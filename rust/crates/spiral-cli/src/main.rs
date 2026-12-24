@@ -37,6 +37,7 @@ use spiral_cli::metrics;
 use spiral_cli::migrate;
 use spiral_cli::models;
 use spiral_cli::observe;
+use spiral_cli::outbox;
 use spiral_cli::owner;
 use spiral_cli::pr;
 use spiral_cli::release_check;
@@ -83,6 +84,7 @@ fn main() {
         Some("models") => std::process::exit(models::run(&argv[1..])),
         Some("migrate") => std::process::exit(migrate::run(&argv[1..])),
         Some("owner") => std::process::exit(owner::run(&argv[1..])),
+        Some("outbox") => std::process::exit(outbox::run(&argv[1..])),
         Some("pr") => std::process::exit(pr::run(&argv[1..])),
         Some("template") => std::process::exit(template::run(&argv[1..])),
         Some("workspace") => std::process::exit(template::run_workspace(&argv[1..])),
@@ -155,6 +157,11 @@ fn serve_cmd(flags: &[String]) {
 
     let port = httpd.local_port();
     println!("spiral serve: http://127.0.0.1:{}/  (loopback only)", port);
+    // The client state warning (issue #1644): a legacy or unavailable
+    // client is loud at startup, never silent.
+    if let Some(warning) = spiral_cli::client_bundle::startup_warning(&httpd.client) {
+        eprintln!("{}", warning);
+    }
     // The routable LAN advertisement (issue #1839): the host other
     // devices could reach this dashboard at, selected by the
     // lan_endpoint rules (routable-first, link-local filtered, explicit

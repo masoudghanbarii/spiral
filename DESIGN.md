@@ -16,6 +16,10 @@ progress and the live cursor — nothing decorative.
 **Focus is always visible.** Every focusable control shows a gold border
 (`elevation.focus.border` = `gold400`) plus a 3px ring at 25% alpha.
 
+**Window chrome is not status.** The three title-bar dots are macOS window
+controls taken from the frame; they are the only place `chromeClose`,
+`chromeMinimize` and `chromeZoom` appear and they never indicate work state.
+
 **Status color is never alone.** `success`, `warning`, `error`, `info` always
 appear with a glyph or label (from `glyph()` in `spiral-core::app`); color is
 never the sole signal.
@@ -77,10 +81,13 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | gold700 | `#8F5F00` | Quiet gold outlines, large fills |
 | gold900 | `#3A2800` | Washes and shadows behind gold |
 | onGold | `#1A1200` | Text on top of any gold fill |
-| success | `#4ADE80` | Positive, running-late states (with glyph) |
-| warning | `#FB923C` | Parked attention (with glyph) |
-| error | `#F87171` | Failure and rollback (with glyph) |
-| info | `#7DD3FC` | Verifying and review-pending states (with glyph) |
+| success | `#86A98F` | Positive, running-late states (with glyph) |
+| warning | `#C9904F` | Parked attention (with glyph) |
+| error | `#C96F63` | Failure and rollback (with glyph) |
+| info | `#8B95A7` | Verifying and review-pending states (with glyph) |
+| chromeClose | `#F87171` | macOS window control, close (chrome only) |
+| chromeMinimize | `#FFC21A` | macOS window control, minimize (chrome only) |
+| chromeZoom | `#4ADE80` | macOS window control, zoom (chrome only) |
 
 ### alpha
 
@@ -109,6 +116,9 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | label | 12/16 | 500 | ui | Labels, badges, toggles |
 | code | 13/20 | 400 | mono | Code spans, ids, logs |
 | caption | 11/14 | 500 | ui | Captions, timestamps |
+| micro | 10/14 | 400 | mono | Shortcuts |
+| badge | 10/14 | 700 | ui | Count badges |
+| sidebarTitle | 15/20 | 700 | display | Fleet and sidebar titles |
 
 ### space, radius and control
 

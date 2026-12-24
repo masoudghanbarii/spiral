@@ -1446,3 +1446,138 @@ fn self_suffix_marks_the_current_user_case_insensitively() {
     assert_eq!(core::with_self_suffix("me@x", None), "me@x");
     assert_eq!(core::with_self_suffix("me@x", Some("  ")), "me@x");
 }
+
+// ------------------------------------------------- liveness (issue #1570)
+// The liveness derivation over the real fold: `build_lifecycle` stamps
+// each in-flight run with its `liveness` word, derived from span-ingest
+// freshness — never from a stored flag — so the API, the desktop UI and
+// the CLI all read the same fold.
+
+/// A run whose newest span landed inside the freshness window reads
+/// `working`: the ingest is recent enough that the run is moving.
+#[test]
+fn liveness_working_from_recent_ingest() {
+    // The run started 5s before now — inside the 30s window.
+    let p = build(
+        vec![one_text(vec![seen_line(100.0, "d1"), run_line(105.0, 7)])],
+        None,
+        Some(110.0),
+    );
+    let inflight = arr(&p, "in_flight");
+    assert_eq!(inflight.len(), 1);
+    assert_eq!(
+        inflight[0]["liveness"],
+        serde_json::json!("working"),
+        "the fresh ingest reads working"
+    );
+}
+
+/// A run whose newest span is older than the window reads `stalled`:
+/// still in-flight (no exit/finish line), but nothing has arrived lately.
+#[test]
+fn liveness_stalled_when_ingest_goes_stale() {
+    // The run started 120s before now — far outside the window.
+    let p = build(
+        vec![one_text(vec![seen_line(100.0, "d1"), run_line(0.0, 7)])],
+        None,
+        Some(120.0),
+    );
+    let inflight = arr(&p, "in_flight");
+    assert_eq!(inflight.len(), 1);
+    assert_eq!(
+        inflight[0]["liveness"],
+        serde_json::json!("stalled"),
+        "the stale ingest reads stalled, not working"
+    );
+    // The transition is the fold's, not a flag: the same run with a
+    // fresh exit line leaves in-flight entirely.
+}
+
+/// A retry stamp counts as ingest freshness: the retry line is the
+/// newest span, so a run whose only recent activity is a retry reads
+/// `working`.
+#[test]
+fn liveness_counts_retry_stamps_as_ingest() {
+    let p = build(
+        vec![one_text(vec![
+            seen_line(100.0, "d1"),
+            run_line(101.0, 7),
+            retry_line(109.0, 7, "ollama-cloud/m", 42),
+        ])],
+        None,
+        Some(110.0),
+    );
+    let inflight = arr(&p, "in_flight");
+    assert_eq!(inflight.len(), 1);
+    assert_eq!(
+        inflight[0]["liveness"],
+        serde_json::json!("working"),
+        "the retry stamp is ingest"
+    );
+}
+
+/// A finished run carries no `liveness` key: the stamp is only for
+/// in-flight runs (a settled run is idle by definition, and the key
+/// would be a lie about a moving state).
+#[test]
+fn liveness_is_stamped_on_in_flight_runs_only() {
+    let p = build(
+        vec![one_text(vec![
+            seen_line(100.0, "d1"),
+            run_line(101.0, 7),
+            finish_line_kw(105.0, 7, "ok", 4.0, &[]),
+        ])],
+        None,
+        Some(110.0),
+    );
+    assert!(
+        arr(&p, "in_flight").is_empty(),
+        "the finished run left in-flight: {}",
+        p["in_flight"]
+    );
+    let recent = arr(&p, "recent_runs");
+    assert_eq!(recent.len(), 1);
+    assert!(
+        recent[0].get("liveness").is_none(),
+        "a finished run is not stamped: {}",
+        recent[0]
+    );
+}
+
+/// The same run reads differently as time passes without ingest — the
+/// working → stalled transition the operator sees: at t=110 the run is
+/// working, at t=200 (nothing arrived since) it is stalled. One fold,
+/// one derivation, no flags.
+#[test]
+fn liveness_reads_working_then_stalled_as_time_passes() {
+    let lines = one_text(vec![seen_line(100.0, "d1"), run_line(105.0, 7)]);
+    let early = build(vec![lines.clone()], None, Some(110.0));
+    assert_eq!(
+        arr(&early, "in_flight")[0]["liveness"],
+        serde_json::json!("working")
+    );
+    let late = build(vec![lines], None, Some(200.0));
+    assert_eq!(
+        arr(&late, "in_flight")[0]["liveness"],
+        serde_json::json!("stalled")
+    );
+}
+
+/// A run with no readable timestamp at all reads `idle`: nothing stamps
+/// the run, so no moving state can be claimed.
+#[test]
+fn liveness_idle_without_any_stamp() {
+    // A queued line only: no run_started, so the run is queued, not
+    // in-flight — but the derive path still reads idle for a run record
+    // with no freshness stamp (the in_flight fixture without a start).
+    let p = build(
+        vec![one_text(vec![seen_line(100.0, "d1")])],
+        None,
+        Some(110.0),
+    );
+    assert!(arr(&p, "in_flight").is_empty());
+    // The pure derivation: no stamps at all.
+    let liveness = spiral_core::run_liveness::derive_liveness_from_ts(None, 110.0, None);
+    assert_eq!(liveness.word(), "idle");
+    assert!(!liveness.spinning());
+}

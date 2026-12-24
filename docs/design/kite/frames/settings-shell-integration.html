@@ -1,0 +1,155 @@
+<!-- Spiral design spec — exported from Kite. Frame: Settings — Shell integration (e2cd01ff-86c1-4a49-8f53-5b3e76f05de5) -->
+<div data-id="e2cd01ff-86c1-4a49-8f53-5b3e76f05de5" data-name="Settings — Shell integration" data-x="32340" data-y="0" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; width: 1440px; height: 900px; color: var(--color-text); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--color-border); border-radius: 12px; background-color: var(--color-ground)">
+  <div data-id="8df565ae-7b06-4d56-bb7c-63db70c7b22d" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0 16px; height: 44px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--color-border); flex-shrink: 0; background-color: var(--color-surface1)">
+    <div data-id="d29d60ac-db86-480d-977f-ce29667dbe7f" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; display: flex; gap: 8px">
+      <div data-id="2d10feef-72b1-4474-9a45-3cdcc1c1b49e" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; width: 12px; height: 12px; border-radius: 50%; background-color: #F87171"></div>
+      <div data-id="c9aa5201-ffc7-49df-9c2f-9b828511e5b8" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; width: 12px; height: 12px; border-radius: 50%; background-color: #FFC21A"></div>
+      <div data-id="2c9de716-12dd-47d3-9dc7-6f7f27ee19ed" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; width: 12px; height: 12px; border-radius: 50%; background-color: #4ADE80"></div>
+    </div>
+    <div data-id="e4f14175-6709-4961-91d6-961a06134186" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; display: flex; gap: 18px; font-size: 13px; color: var(--color-textsoft)">
+      <span data-id="4c349be7-c09b-442c-a187-a281bebb8646" data-name="Spiral" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; color: var(--color-text); font-weight: 700">Spiral</span>
+      <span data-id="af3ece22-f645-477d-927b-889c96f885b6" data-name="File" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">File</span>
+      <span data-id="1ba8ae64-d9ea-4fa1-8ed6-f3ae03af497c" data-name="Edit" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Edit</span>
+      <span data-id="7c27e120-ddf6-44ab-b833-af8771799288" data-name="View" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">View</span>
+      <span data-id="9ce44ca7-c11f-410a-ada6-14a66703c5a7" data-name="Tab" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Tab</span>
+      <span data-id="a4f6eb84-0f0c-4237-9f1b-5feb18d6ae58" data-name="Blocks" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Blocks</span>
+      <span data-id="849d2d8f-f6af-4ed0-a373-12e6ac8fa462" data-name="AI" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">AI</span>
+      <span data-id="64783795-fe9e-4c3a-83d8-5b4074847887" data-name="Drive" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Drive</span>
+      <span data-id="6dd8e98d-0433-4eff-921d-49b1735a7c77" data-name="Window" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Window</span>
+      <span data-id="d1b2abb8-917f-4b02-99ec-9f4f1a162050" data-name="Help" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Help</span>
+    </div>
+    <div data-id="0e8e8c1a-3716-405d-ab77-b974c68b22cf" data-name="Search sessions, agents, files…" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; margin-left: auto; margin-right: auto; width: 340px; height: 28px; border: 1px solid var(--color-border); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--color-textmuted); font-size: 12px; background-color: var(--color-surface2)">Search sessions, agents, files…</div>
+    <div data-id="3a2fd178-3d76-43ad-aa98-f5449c45dfd0" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; font-size: 12px; color: var(--color-textsoft)"></div>
+  </div>
+  <div data-id="fe66ea9c-9336-4cd8-baa8-ab2942d4dd1c" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; flex: 1; display: flex; min-height: 0">
+    <div data-id="a0ef388e-1a04-489f-b7be-5600ed7aad27" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 12px; width: 240px; border-right: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; background-color: var(--color-surface1)">
+      <div data-id="6ca1b9e2-6515-44cc-94bc-d783f86b97ff" data-name="Search tabs… ＋" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 4px 2px; color: var(--color-textmuted); font-size: 12px">Search tabs… ＋</div>
+      <div data-id="e28d09fb-2159-43b7-aca6-d6cd4a6fd511" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; background-color: var(--color-surface2)">
+        <div data-id="92e2bd07-1c29-499f-9fcd-df8c4c925920" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between">
+          <span data-id="441451ac-e5b9-464c-a9d1-a94dd1cc52e8" data-name="● New agent conversation" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">● New agent conversation</span>
+          <span data-id="b8e38ab4-a3fa-4679-957e-92bcfe6d5344" data-name="⌘1" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-family: 'JetBrains Mono'; color: var(--color-textmuted)">⌘1</span>
+        </div>
+        <div data-id="563f093e-bee1-4219-bb8d-4e0d143194b6" data-name="⎇ master" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 11px; color: var(--color-textmuted); margin-top: 2px">⎇ master</div>
+      </div>
+      <div data-id="ce12f04d-1458-40f0-b851-ad520d4477cf" data-name="Settings" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 11px; color: var(--color-textmuted); margin-top: 8px">Settings</div>
+      <div data-id="8a83dfe4-68ca-405b-a8f9-e1a855247f4d" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; background-color: var(--color-surface2)">
+        <div data-id="a586aa50-99c7-4420-861e-9c0528887de5" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between">
+          <span data-id="924878d5-f998-4fb1-85f3-bb9d39863d0b" data-name="⚙ Settings" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">⚙ Settings</span>
+          <span data-id="eb4f0ed0-9f07-4dab-8302-5a231200808d" data-name="⌘2" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-family: 'JetBrains Mono'; color: var(--color-textmuted)">⌘2</span>
+        </div>
+      </div>
+    </div>
+    <div data-id="d4a59318-f45e-4440-8e63-01d2bd7096a1" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 16px 12px; width: 230px; border-right: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; overflow: hidden; background-color: var(--color-surface1)">
+      <div data-id="9f8015ba-c315-44ce-ac86-fe47f5490645" data-name="⌕ Search" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 4px 10px 12px; font-size: 13px; color: var(--color-textmuted)">⌕ Search</div>
+      <div data-id="e7c90973-d78c-4414-b7f4-dad75141d454" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="34ba8ec9-3b16-41a4-8778-0a55d05c96f0" data-name="Account" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Account</span>
+        <span data-id="3c3881e8-cd3c-47c6-954c-811b0f170537" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="a33bfb8a-6313-4154-9653-51f8a6cea29a" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="693ed04c-ce4e-4cf0-af4c-c4f0db43b5db" data-name="Agents" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Agents</span>
+        <span data-id="58e905f3-50ea-4c42-8608-09c7e7a17f03" data-name="⌄" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">⌄</span>
+      </div>
+      <div data-id="e828a951-2f8d-4fc4-8a62-30bb2df4c639" data-name="Spiral Agent" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Spiral Agent</div>
+      <div data-id="5b7047a3-a137-4cdf-8988-3bfd2a9458c7" data-name="Profiles" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Profiles</div>
+      <div data-id="e3df24d3-fc96-467b-a8bf-696e87c8dd81" data-name="MCP servers" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">MCP servers</div>
+      <div data-id="881377d6-7368-4033-aaf0-6ba4daa93207" data-name="Knowledge" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Knowledge</div>
+      <div data-id="4911a4cc-d61b-4201-9b2f-9cb56390fe13" data-name="Third party CLI agents" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Third party CLI agents</div>
+      <div data-id="483b8c13-17b5-4183-bab5-b427bcb4d517" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="b5a9f408-43c2-4b3b-b53b-17203f6372a1" data-name="Billing and usage" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Billing and usage</span>
+        <span data-id="a194d51e-f659-4f49-a29b-1e8ac1cf4d8c" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="9fee64cf-087e-44bf-b5cf-984926ef5d32" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="d3bd2fa7-f8dd-4064-81b8-bd73881fb396" data-name="Code" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Code</span>
+        <span data-id="31ac8721-1839-4a17-be43-9ff45cc09fab" data-name="⌄" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">⌄</span>
+      </div>
+      <div data-id="1504a514-8060-4a6d-8a9c-d52d5fbca120" data-name="Indexing and projects" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Indexing and projects</div>
+      <div data-id="12b829ac-d33d-4b5c-8788-04f0156510f2" data-name="Editor and Code Review" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Editor and Code Review</div>
+      <div data-id="4621bb9c-4805-4a4f-b9a1-ed2b14fe89ac" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="9dedc290-6f48-4094-9827-2e5b59834388" data-name="Cloud platform" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Cloud platform</span>
+        <span data-id="a9f7fe35-f844-47b9-9240-2f66a75bdfe4" data-name="⌄" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">⌄</span>
+      </div>
+      <div data-id="f588762d-0d6d-4caa-9699-1def37d68ee5" data-name="Environments" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">Environments</div>
+      <div data-id="20d4e1f2-d7f1-4fa7-ad4a-0a114a29829f" data-name="API keys" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 5px 10px 5px 24px; font-size: 12px; color: var(--color-textmuted); border-radius: 6px">API keys</div>
+      <div data-id="7575dfec-98a0-4e10-9e97-4d2b32ae0073" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="42d41cc2-4601-4518-8bde-d4fc5150a581" data-name="Teams" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Teams</span>
+        <span data-id="2c0ef67a-e4cd-4386-a218-567a5c1bf708" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="e435e5e8-d7cb-4d20-b0be-645b0beed142" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="27502332-683b-4063-8d1c-79d995d057e3" data-name="Appearance" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Appearance</span>
+        <span data-id="8feea865-8c5b-44f2-9fd5-c31b07d07525" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="37ea24c4-0fc0-41e6-850d-5108dbce1b8d" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="ab35cf28-5a64-458c-ae04-1ac9c7cd6a03" data-name="Features" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Features</span>
+        <span data-id="b5034dcf-2aeb-41d3-9101-b5720bdb3f87" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="3364c436-b43a-4e1e-95cd-7ce10bae7f61" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="23b861d8-14d9-4dc5-83d8-551445e06f0e" data-name="Keyboard shortcuts" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Keyboard shortcuts</span>
+        <span data-id="1965f287-a783-4d66-9a44-95bac59e6e02" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="bc0606a5-26b7-47e9-a141-dee3d730f16a" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-ongold); border-radius: 6px; font-weight: 600; display: flex; justify-content: space-between; background-color: var(--color-gold400)">
+        <span data-id="c8caf960-8ad9-4987-84e9-a546fe814770" data-name="Shell integration" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Shell integration</span>
+        <span data-id="34d1662e-9554-4799-80ed-73a7263f7277" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="4c71d94c-05a9-459c-a579-e41df232821b" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="90106375-b6ce-4522-b2f3-ce11763399f4" data-name="Referrals" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Referrals</span>
+        <span data-id="a43e5aee-e422-48ad-8985-4a50af45959d" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="14a25063-8c44-4c89-9eda-8cebc59dca03" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="090a84c8-a61b-4a37-8307-ca82368dbdcf" data-name="Shared blocks" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Shared blocks</span>
+        <span data-id="1c294e0a-fdfd-44d0-a2a6-6111bd3e2ee1" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="3a7dbe08-03b8-49b1-b356-66b1a701115a" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="2f2d5b23-de2f-4eec-933a-8b712266618b" data-name="Spiral Drive" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Spiral Drive</span>
+        <span data-id="ab7d7343-1f3e-442d-aaee-b61f9812dc02" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="dc7e342e-0cfa-41c1-9d37-9507c98879ef" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="0a06d289-4798-495e-9366-7f4a821fefc1" data-name="Privacy" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Privacy</span>
+        <span data-id="0280e85c-9692-421f-bb2a-bef2c55b7c9b" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="135df89d-af01-4e20-aa82-88970ad4d323" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 6px 10px; font-size: 13px; color: var(--color-textsoft); border-radius: 6px; display: flex; justify-content: space-between">
+        <span data-id="dd2d0f24-2bfe-4d5a-9759-2936b04910c5" data-name="About" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">About</span>
+        <span data-id="cc43f995-bcba-4941-965b-967fcb50f504" data-name="span" style="box-sizing: border-box; position: relative; margin: 0; padding: 0"></span>
+      </div>
+      <div data-id="9828f264-b113-4656-b5d7-ee0fa1588140" data-name="⌘ Open settings file" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 7px 14px; border: 1px solid var(--color-borderstrong); color: var(--color-text); font-size: 12px; border-radius: 8px; margin-top: auto">⌘ Open settings file</div>
+    </div>
+    <div data-id="85905934-c4ee-45ca-903e-4cf9e7264ac6" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 36px 56px; flex: 1; overflow: hidden">
+      <div data-id="55946fda-8f69-4df9-b732-ca7fcc11182c" data-name="Shell integration" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-family: 'Space Grotesk'; font-size: 26px; font-weight: 700; margin-bottom: 8px">Shell integration</div>
+      <div data-id="f7f45449-407c-45c6-9598-19f221a9cb69" data-name="Configure whether Spiral attempts to add" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; color: var(--color-textsoft); line-height: 19px; max-width: 760px">Configure whether Spiral attempts to add support for blocks, input modes, etc. to certain shells. Learn more</div>
+      <div data-id="fd51d281-1462-46f4-b3c8-be67e8f48c46" data-name="Subshells" style="box-sizing: border-box; white-space: pre-wrap; margin: 26px 0 6px; padding: 0; font-family: 'Space Grotesk'; font-size: 17px; font-weight: 700">Subshells</div>
+      <div data-id="e72b719c-6528-497d-9492-c8d28d0271f0" data-name="Subshells supported: bash, zsh, and fish" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; color: var(--color-textsoft); line-height: 19px; max-width: 760px">Subshells supported: bash, zsh, and fish.</div>
+      <div data-id="1b6552af-11e1-47ab-a551-7451430228d5" data-name="Added commands" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; margin-top: 16px">Added commands</div>
+      <div data-id="f39b5275-de33-4652-a50b-c16321c3e0bf" data-name="command (supports regex)" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 9px 12px; border: 1px solid var(--color-borderstrong); border-radius: 8px; font-size: 12px; color: var(--color-textmuted); font-family: 'JetBrains Mono'; margin-top: 8px; background-color: var(--color-surface2)">command (supports regex)</div>
+      <div data-id="dd818225-24c2-485b-a253-e9053a70bcf9" data-name="Denylisted commands" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; margin-top: 14px">Denylisted commands</div>
+      <div data-id="75b8dbc8-13ac-47f1-8036-3027e9503742" data-name="command (supports regex)" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 9px 12px; border: 1px solid var(--color-borderstrong); border-radius: 8px; font-size: 12px; color: var(--color-textmuted); font-family: 'JetBrains Mono'; margin-top: 8px; background-color: var(--color-surface2)">command (supports regex)</div>
+      <div data-id="25a6cfe5-fb24-4011-94da-79e6576f83ef" data-name="SSH" style="box-sizing: border-box; white-space: pre-wrap; margin: 26px 0 6px; padding: 0; font-family: 'Space Grotesk'; font-size: 17px; font-weight: 700">SSH</div>
+      <div data-id="693547e3-fafe-4898-8925-786e7c413635" data-name="Add blocks and agent support to your int" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; color: var(--color-textsoft); line-height: 19px; max-width: 760px">Add blocks and agent support to your interactive SSH sessions.</div>
+      <div data-id="f33dd985-ac4e-47f9-bc47-39d8edda6a7f" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 11px 0; display: flex; justify-content: space-between; align-items: center; gap: 32px; border-bottom: 1px solid var(--color-border)">
+        <div data-id="14969d29-e5a9-4140-9e30-ffc4c4d6b138" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0">
+          <div data-id="84bf2813-320a-4f88-b101-af51c8864d20" data-name="Spiralify SSH Sessions" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; font-weight: 500">Spiralify SSH Sessions</div>
+        </div>
+        <div data-id="ad05635c-c569-4f38-b9eb-2e6810385b08" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 2px; width: 40px; height: 23px; border-radius: 12px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; background-color: var(--color-gold400)">
+          <i data-id="99c403a9-75df-4e13-ad51-40ac544e3c30" data-name="i" style="box-sizing: border-box; position: relative; font-style: italic; margin: 0; padding: 0; width: 19px; height: 19px; border-radius: 50%; display: block; background-color: #fff"></i>
+        </div>
+      </div>
+      <div data-id="cbc04603-879e-42ad-a99e-e763641a2c20" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 11px 0; display: flex; justify-content: space-between; align-items: center; gap: 32px; border-bottom: 1px solid var(--color-border)">
+        <div data-id="6f34ac4d-76e3-44fc-8009-45c9e84d823a" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0">
+          <div data-id="fe0bb8c4-2e7d-43ca-a1cd-1768319989fe" data-name="Install SSH extension" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; font-weight: 500">Install SSH extension</div>
+          <div data-id="7e77b08c-53d7-4351-a8a2-41cf0bac891d" data-name="Controls the installation behavior for S" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 12px; color: var(--color-textmuted); margin-top: 3px; line-height: 16px; max-width: 640px">Controls the installation behavior for Spiral's SSH extension when a remote host doesn't have it installed.</div>
+        </div>
+        <div data-id="69ad52b3-e0b3-4bed-8952-92ab8f3fbd10" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 7px 12px; border: 1px solid var(--color-borderstrong); border-radius: 8px; font-size: 12px; color: var(--color-textsoft); flex-shrink: 0; min-width: 170px; display: flex; justify-content: space-between">
+          <span data-id="fbe40c74-f762-4e69-91ab-e372ed007295" data-name="Always ask" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">Always ask</span>
+          <span data-id="b7c5090c-89eb-44c6-a8c1-7c3c6a6280f4" data-name="⌄" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0">⌄</span>
+        </div>
+      </div>
+      <div data-id="ed1d941f-c9b8-4d7d-8119-c909598b3054" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 11px 0; display: flex; justify-content: space-between; align-items: center; gap: 32px; border-bottom: 1px solid var(--color-border)">
+        <div data-id="07e7f693-1a77-48ad-b2c9-e53a74ae1772" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 0">
+          <div data-id="8bc85a84-7e59-48af-9432-de76b6b52f2d" data-name="Reuse existing SSH ControlMaster" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 13px; font-weight: 500">Reuse existing SSH ControlMaster</div>
+          <div data-id="68a5bf73-5f01-4687-989d-8e140b21de87" data-name="Attach to a live SSH ControlMaster you a" style="box-sizing: border-box; white-space: pre-wrap; margin: 0; padding: 0; font-size: 12px; color: var(--color-textmuted); margin-top: 3px; line-height: 16px; max-width: 640px">Attach to a live SSH ControlMaster you already have configured for the destination host instead of creating a Spiral-owned one.</div>
+        </div>
+        <div data-id="64146e0a-6f2e-4130-b6b8-116f281e56ef" data-name="Frame" style="box-sizing: border-box; position: relative; margin: 0; padding: 2px; width: 40px; height: 23px; border-radius: 12px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-start; background-color: var(--color-surface3)">
+          <i data-id="4c6be8a2-2db5-43fe-af50-542dd623993f" data-name="i" style="box-sizing: border-box; position: relative; font-style: italic; margin: 0; padding: 0; width: 19px; height: 19px; border-radius: 50%; display: block; background-color: #fff"></i>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

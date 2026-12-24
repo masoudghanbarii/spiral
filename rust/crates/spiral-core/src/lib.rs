@@ -45,6 +45,7 @@ pub mod delivery_limits;
 pub mod diff_guard;
 pub mod display;
 pub mod dora;
+pub mod eligibility;
 pub mod error_classification;
 pub mod evidence;
 pub mod experiment;
@@ -60,6 +61,7 @@ pub mod flags;
 pub mod force_start;
 pub mod git_identity;
 pub mod governance;
+pub mod graph;
 pub mod grouping;
 pub mod hooks;
 pub mod identity;
@@ -67,6 +69,7 @@ pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
 pub mod intent;
+pub mod keybindings;
 pub mod lifecycle;
 pub mod linkage;
 pub mod loop_guard;
@@ -91,6 +94,8 @@ pub mod notification_grace;
 pub mod notifications;
 pub mod notify;
 pub mod observability;
+pub mod operations;
+pub mod outbox;
 pub mod owners;
 pub mod permissions;
 pub mod pipeline;
@@ -108,6 +113,7 @@ pub mod redact;
 pub mod redact_patterns;
 pub mod refresh;
 pub mod release;
+pub mod rename;
 pub mod repair_intake;
 pub mod repo_slug;
 pub mod result_delivery;
@@ -118,6 +124,7 @@ pub mod run_artifact;
 pub mod run_control;
 pub mod run_events;
 pub mod run_lifecycle;
+pub mod run_liveness;
 pub mod run_ownership;
 pub mod run_summary;
 pub mod run_type;
@@ -127,6 +134,7 @@ pub mod runner;
 pub mod runner_image;
 pub mod runner_log;
 pub mod runner_resolve;
+pub mod running;
 pub mod scanner;
 pub mod schedule_edit;
 pub mod scheduler;
@@ -155,13 +163,21 @@ pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
 pub mod turn_activity;
+pub mod ui_state;
 pub mod usage;
 pub mod user_state;
 pub mod verify;
 pub mod version_registry;
 pub mod watch;
+pub mod work_session;
 pub mod workspace;
 pub mod workspace_scope;
+/// The pure logic of the auto-refreshing diff tabs (issue #1567): a
+/// per-run worktree write watcher's debounce window, the freshness stamp
+/// a diff tab shows, the content-hash change detector, and the scroll
+/// anchor that survives a refresh. Filesystem reads, the `git` spawns and
+/// the clock live in the serve layer (ADR-0001 D2).
+pub mod worktree_watch;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without

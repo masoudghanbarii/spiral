@@ -483,6 +483,10 @@ reviewers = []
 # test_support module's guard/fresh-store/leak-assertion regressions add
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
+# issue #1709: the ratchet moves for the live agent sheet — the running
+# snapshot fold's unit regressions and the agent-sheet UI tests add 5
+# panicking calls (test verdicts only; the production path is fail-soft).
+# Every other limit is untouched.
 # issue #207: the ratchet moves for the action catalog — the catalog's
 # dispatch-matrix regressions and the executor/endpoint tests add 27
 # panicking calls (test verdicts only); every other limit is untouched.
@@ -995,24 +999,104 @@ reviewers = []
 
 
 
+# issue #1775: the ratchet moves for the commit-graph worktree read
+# (docs/features/1775-commit-graph-api.md): the graph route's contract
+# tests add 19 panicking calls (test verdicts and fixtures only — the
+# handler and the pure graph module are panicking-call-free), captured
+# with `verify quality capture --root .. --allow-raise`; every other
+# limit is untouched.
+# issue #1699: the ratchet moves for the environment-eligibility spans
+# (docs/features/1699-environment-eligibility-and-fallback-visibility.md): the eligibility
+# regression tests add 15 panicking calls (record round-trip
+# assertions and constructors only — the endpoint handler serialises
+# folded records, no unwrap/expect; the pure module itself is
+# panicking-call-free outside its tests), captured with
+# `verify quality capture --root .. --allow-raise`; every other limit
+# is untouched.
+# issue #1695: the ratchet moves for the desktop-control channel
+# (docs/features/1695-desktop-control-channel.md): the serve registry's
+# lock/unwrap paths and the app-side host worker's HTTP/JSON plumbing,
+# plus the desktop contract tests — every panicking call is a test
+# verdict, a fixture or a registry lock unwrap (the server's established
+# style); the pure path gate and the span builders are panicking-call-
+# free. Captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
+
+
+
+
+
+# issue #1668: the ratchet moves for the bounded UI state architecture
+# (docs/features/1668-bounded-ui-state.md): the two `#[allow(dead_code)]`
+# attributes are the regression-test fixtures that prove the frame-scope
+# borrow contract (the fields exist only to be observed by tests, and
+# removing them would remove the proof); the panicking calls are
+# `ItemRef::parse(...).unwrap()` fixture builders and test verdicts in
+# the ui_state tests — every one is a test path, none is a production
+# path. Captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
+# issue #1650: the ratchet moves for the desktop Automations panel
+# (docs/features/1650-desktop-automations-panel.md): the eight
+# panicking calls are `latest_token().unwrap()` and `expect` test
+# verdicts in the automations, keybinding UI and user-state store tests
+# (stale-token, retry, editor and same-millisecond-stamp fixtures) —
+# the fold's and the store's own paths are panicking-call-free;
+# captured with `verify quality capture --root .. --allow-raise`;
+# every other limit is untouched.
+#
+# Ratchet (#1644): lint_suppressions 67 -> 68 and panicking_calls
+# 6158 -> 6202 for the bundled hash-verified web client's 24 contract
+# tests and their Options-literal fixtures.
+#
+# Ratchet (#1605): panicking_calls 6202 -> 6218 for the pending-replies
+# store's mutex locks, its 6 contract tests and the pending-state API
+# handlers.
+#
+# Ratchet (#1599): panicking_calls 6218 -> 6284 for the operation-handle
+# registry's mutex locks, its unit tests, the operation API handlers
+# (enqueue pre-flight, status poll, list) and the operations contract
+# test's raw-HTTP harness.
+#
+# Ratchet (#1595): panicking_calls 6284 -> 6322 for the rename module's
+# span builder, the rename endpoint's row lock and store open, its 5
+# contract tests and the rename UI tests' token assertions.
+#
+# Ratchet (#1579): lint_suppressions 68 -> 69 — the fleet sleep paint's
+# flat 32px row builder (`work_item_row`) carries a `too_many_arguments`
+# allow as the other routed builders do; every other limit is untouched.
+#
+# Ratchet (#1568): panicking_calls 6452 -> 6454 for the revision-keyed
+# read cache's two regression tests asserting the supersession tokens —
+# each token assertion reaches for `latest_token().unwrap()`; every
+# other limit is untouched.
+
+# Ratchet (#1567): panicking_calls 6454 -> 6500 for the auto-refreshing
+# diff tab's worktree watcher: the serve-layer snapshot walk, the
+# per-item watch state, the diff route's error branches and the watcher
+# lifecycle's tests — the unwrap-on-join and the fixture helpers of the
+# contract tests; every other limit is untouched.
+
+
+
+
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 64
-since = "2026-12-21T21:35:33Z"
+limit = 70
+since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 5980
-since = "2026-12-21T21:35:33Z"
+limit = 6500
+since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-21T21:35:33Z"
+since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-21T21:35:33Z"
+since = "2026-12-24T16:10:18Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

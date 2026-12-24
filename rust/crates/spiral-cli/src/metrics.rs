@@ -155,7 +155,22 @@ pub fn metrics_payload(
     let rows = spiral_core::delivery::delivery_quality_rows(&spans);
     let summary = spiral_core::delivery::delivery_quality_summary(&rows);
     metrics.insert("delivery_quality".into(), summary);
+    // The session-cache hit/miss rows (issue #1777): the CLI prints an
+    // empty array — it holds no cache, so the parity contract's
+    // `cache` key is present and equal on both surfaces.
+    metrics.insert("cache".into(), serde_json::json!([]));
     Ok(Value::Object(metrics))
+}
+
+/// The session-cache hit/miss rows for the JSON metrics surface (issue
+/// #1777): the serve side passes the live cache's rows; the CLI has no
+/// cache and gets the empty array. Both surfaces carry the key, so the
+/// parity contract's compare never trips over it.
+pub fn cache_stats_payload(cache: Option<&spiral_store::session_cache::SessionCache>) -> Value {
+    match cache {
+        Some(cache) => serde_json::to_value(cache.stats()).unwrap_or(Value::Null),
+        None => serde_json::json!([]),
+    }
 }
 
 /// Score every item of the trace store — one [`Scorecard`] per run, the

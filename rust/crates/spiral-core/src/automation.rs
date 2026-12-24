@@ -32,7 +32,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 // ---------------------------------------------------------------- document
 
 /// One automation, as written in the YAML document.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AutomationSpec {
     /// The identity. Unique within the document; also the key of the
     /// live state.
@@ -163,6 +163,33 @@ pub fn doc_from_yaml_form(value: &Yaml) -> Result<AutomationDoc, String> {
 /// come out distinct (issue #101 handoff step 2).
 pub fn write_document(doc: &AutomationDoc) -> String {
     automation_yaml::serialize(&doc_to_yaml(doc))
+}
+
+/// The YAML text an editor seeds from a live automation (issue #1650):
+/// the live side's fields the document form carries — name, kind,
+/// enabled, settings, bindings, owner, model source, credentials —
+/// written through [`doc_to_yaml`]'s own shape, so a round-trip through
+/// [`read_document`] + [`validate`] accepts what the editor seeds. The
+/// live-only fields (subscriptions, versions, views, api_only, flags)
+/// are not document form and are not painted: a YAML edit never drops
+/// them — the plan only touches what the document names.
+pub fn yaml_from_live(automation: &LiveAutomation) -> Option<String> {
+    let spec = AutomationSpec {
+        name: automation.name.clone(),
+        kind: automation.kind.clone(),
+        enabled: Some(automation.enabled),
+        settings: automation.settings.clone(),
+        bindings: automation.bindings.clone(),
+        owner: Some(automation.owner.clone()),
+        model_source: automation.model_source.clone(),
+        credentials: automation.credentials.clone(),
+        ..AutomationSpec::default()
+    };
+    Some(write_document(&AutomationDoc {
+        version: None,
+        automations: vec![spec],
+        delete_confirm: Vec::new(),
+    }))
 }
 
 fn doc_from_yaml(value: &Yaml, report: &mut ParseReport) -> Result<AutomationDoc, String> {

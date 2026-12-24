@@ -19,6 +19,8 @@ steps = [
   "rust toolchain",
   "cargo fmt",
   "cargo check",
+  "design tokens",
+  "gpui check",
 ]
 
 # ci.sh's `full` mode: `run_full` calls `run_fast` first, then emits
@@ -28,6 +30,10 @@ steps = [
   "cargo clippy",
   "cargo test",
   "lockfile committed and current",
+  "gpui clippy",
+  "gpui tests",
+  "gpui lockfile",
+  "gallery snapshot",
   "factory definition check",
   "script tests",
   "pytest",

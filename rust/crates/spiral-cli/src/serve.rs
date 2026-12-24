@@ -7,13 +7,17 @@
 //! `/api/stage_history`, `/api/hooks`, `/api/notifications`,
 //! `/api/dora`,
 //! `/api/integrations`, `/metrics`), and the write routes of
-//! issues #115 and #141: `POST /api/runs/{item}/retry` (the
+//! issues #115, #141 and #1595: `POST /api/runs/{item}/retry` (the
 //! `/api/v1/runs/{item}/retry` spelling of the issue is an alias) —
-//! re-queues a failed run, and `POST /api/runs/{item}/force-start`
+//! re-queues a failed run, `POST /api/runs/{item}/force-start`
 //! (the alias spelling likewise) — queues a manual run of an invokable
 //! item past the pre-analysis gates, guarded against double
 //! submissions by an in-memory pending-event
-//! set. The pure logic lives in
+//! set, and `POST /api/runs/{item}/rename`
+//! (the alias spelling likewise) — appends the owner-side `title_renamed`
+//! span the fleet view's inline title editor (issue #1595) writes
+//! through, under the same optimistic lock every JSON API mutation
+//! carries. The pure logic lives in
 //! `spiral-core::lifecycle`, `spiral-core::state`,
 //! `spiral-core::scorecard`, `spiral-core::metrics`,
 //! `spiral-core::stage_history`, `spiral-core::retry` and
@@ -22,6 +26,8 @@
 //! the port of the original Python dashboard that issue #56 removed
 //! once this server took over.
 
+use crate::client_bundle;
+use crate::client_bundle::ClientState;
 use crate::dora::dora_payload;
 use crate::metrics::metrics_payload;
 use crate::observe;
@@ -41,12 +47,16 @@ use spiral_core::display;
 use spiral_core::factory::MergeGateMode;
 use spiral_core::lifecycle;
 use spiral_core::merge_gate;
+use spiral_core::operations::{
+    AdapterFn, AdapterTable, OperationClass, OperationError, OperationRegistry, OperationState,
+};
 use spiral_core::owners::{Account as OwnerAccount, AccountDirectory as OwnerAccountDirectory};
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::retry::Rejection;
 use spiral_core::run_events::{
     Acquired, DrainOutcome, RunEventHub, RunEventPipeline, RunStreamWriter, Transport,
     EVENT_HEALTH_TICKS, EVENT_WATCH_POLL_MS, KIND_HEALTH, KIND_RESYNC, KIND_SPAN, KIND_STATE,
+    KIND_WORKTREE,
 };
 use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
@@ -61,11 +71,13 @@ use spiral_core::task_chat::{
     ATTR_CLASS, ATTR_REQUEST_ID,
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
+use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
+use spiral_store::session_cache::SessionCache;
 use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
 use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
@@ -88,6 +100,36 @@ pub const DEFAULT_PORT: i64 = 8321;
 pub const LOOPBACK_HOSTS: [&str; 4] = ["", "127.0.0.1", "localhost", "::ffff:127.0.0.1"];
 pub const READ_TAIL_BYTES: u64 = 2 * 1024 * 1024; // per-source read cap (logs rotate at 5 MiB)
 pub const SERVER_VERSION: &str = "agent-dashboard/1.0";
+
+/// The embedded client table (issue #1644): the dashboard page is the
+/// bundled client, represented as a const table for the packager and
+/// verifier. The favicon stays a runtime-read asset, excluded from the
+/// embedded client.
+pub const EMBEDDED_CLIENT_FILES: &[(&str, &[u8])] = &[("index.html", crate::page::PAGE.as_bytes())];
+
+/// Resolve the client state (issue #1644): embedded manifest+files →
+/// legacy → supplied dir → unavailable.
+pub fn client_state(options: &Options) -> ClientState {
+    if !EMBEDDED_CLIENT_FILES.is_empty() {
+        return match client_bundle::manifest_from_table(EMBEDDED_CLIENT_FILES) {
+            Ok(entries) => ClientState::Verified {
+                version: client_bundle::version_stamp(&entries),
+                files: entries,
+            },
+            Err(problem) => ClientState::Unavailable { reason: problem },
+        };
+    }
+    let dir = options.client_dir.trim();
+    if !dir.is_empty() {
+        return match client_bundle::load_supplied(dir) {
+            Ok(state) => state,
+            Err(reason) => ClientState::Unavailable { reason },
+        };
+    }
+    ClientState::Unavailable {
+        reason: "no client available".to_string(),
+    }
+}
 
 /// The per-read socket deadline of one connection's request phase
 /// (issue #255's serving hardening): a client that opens a socket and
@@ -125,7 +167,8 @@ pub const SLOT_PRUNE_INTERVAL_S: std::time::Duration = std::time::Duration::from
 /// holds across restarts and processes.
 pub const FORCE_START_GUARD_WINDOW_S: f64 = 300.0;
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>] [--observability <file>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n--observability <file> points at an observability catalog (issue #209):\nthe fan-out of state-fold events to its webhook destinations plus\nGET /api/integrations and the /metrics exposition; empty defers to\nSPIRAL_OBSERVABILITY_CATALOG, then the cwd observability.toml\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / loop-guard / trusted-author / anti-loop / count-ceiling /\ncooldown / hourly-cap / queue gates and append one span per verdict\n(event_seen, queued, skipped, notify_only, queue_full_drop,\nloop_guard_rejection, unmatched_webhook; the connection lifecycle as\nstream_* spans); exits 2 unless [modes] intake = \"on\", and takes the\nrelay URL and hook secret from [intake] in the spiral home's local.toml\n(neither is ever printed); the capability is off by default\n\nusage: spiral owner add <email> --id <opaque-id> [--name <display-name>]\n           [--type human|bot|service] [--status active|inactive]\n           [--disconnected] [--home <dir>]\n       spiral owner remove <email> [--home <dir>]\n       spiral owner show [--home <dir>]\n\nthe account directory of the owner identity resolution (issue #126): the\naccounts a target's `owner` validates against â one row per account,\nkeyed by the email the factory speaks (the portable spelling; an opaque\ninternal id is never accepted as an owner, by add, export or intake).\n`add` records one account (a duplicate email or id is refused) with its\ntype (default human; only a human may own work), its membership (default\nactive) and its subscription connection (default connected;\n--disconnected records it unconnected); `remove` takes one out by email;\n`show` prints the directory as one JSON line. The directory lives in the\nspiral home's owner_directory/ (--home redirects it); a target whose\nowner is missing, not active, not human or disconnected fails the intake\nwith the named reason â the other targets' events queue unaffected.\nExits 0 on success, 1 on I/O or a held row lock (busy is retryable), 2\non usage or validation failures\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent Â· run N Â· phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2; a\ndeclared target owner (issue #126) must also resolve against the\naccount directory of the spiral home (active membership, a human\naccount, a connected subscription) â every unresolved target is one\nerror; a target with no owner is never checked\n\nusage: spiral factory export [--root <dir>]\n\nthe factory definition under <dir> (default: the current directory)\nserialised back to factory.toml text on stdout (issue #126): the\nemail-only round-trip â a target's owner serialises as the email the\nfactory carries, never an opaque account id, and an owner-less target\ncarries no owner line; exit 0 with the text, 2 when the definition\ndoes not load\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) â for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole â no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral stage <move|actions|view> [flags]\n\nthe stage-action catalog (issue #188): move a work item between\nstages (`move --item owner/repo#n --to staged --run R [--from staged]\n[--reason text] [--urgent] [--scopes \"move:owner/repo,move:*\"]\n[--root dir] [--home dir]`; the merge is only the guarded one, a raw\nmerge spells nowhere), print the generated catalog (`actions`) or one\nitem's stage facts (`view --item owner/repo#n`); every move plans\nthrough the pure checks â the caller's authority (the item's active\nrun and its move scope), the `[modes] stage` capability gate\n(off/shadow/on; shadow records the decision without folding it), the\noptimistic from-stage, the guarded merge gate and the per-item\n`[budgets]` cooldown â then appends one transition span under the\nitem's per-active-run state lock; a held lock is the 409-style\nconflict (exit 3), never a wait; exits 0 on a move/`actions`/`view`,\n2 on usage, 3 on a conflict (held lock, superseded run), 4 on a\nrefusal (mode off, authority, merge gate, cooldown), 1 on store\nfailures\n\nusage: spiral models plan [--root <dir>] [--model <text>]\n\nthe resolved dispatch plan of a factory's model configuration (issue\n#254): the declared models.chain as the runs walk it â priority order,\nevery entry printed once, stamped with the funding route it dispatches\nthrough (subscription/hosted/byok, default for the empty entry) and\nits origin (primary/fallback, or explicit with --model <text>: the\none selection that stands, the chain not walked; a legacy name with\nno alias is an error, never a silent fallback); one JSON line\n({\"ok\", \"version\", \"explicit\", \"plan\"}), a definition that loads not\nor a chain that does not resolve as {\"ok\": false, \"errors\": [...]} at\nexit 2 (the factory check shape), read-only\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order â the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads â\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line â {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} â read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` â the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` â a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` â a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status\n       spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} â the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback â the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties â the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n\nusage: spiral verify quality capture|check|propose [--root <dir>]\n\nthe ratcheting code-quality budget (issue #116): capture measures the\ncodebase once and writes the `[quality_budget]` into\nfactory/factory.toml â the baseline, lowered but never raised unless\n--allow-raise is given, and every overridden raise is logged as a\nquality_budget_raised span with the old value, the new value and the\ntimestamp; check measures the same way and enforces the budget as one\nJSON report (pass/fail per metric with the value, the budget and the\ndelta; exit 1 on any regression, a skipped pass with no budget), and\nis what `factory check` runs inside CI so regressing a metric fails\nthe factory step; propose is the drift guard â the limits the improved\ncodebase calls for, with the exact section text to capture\n\nusage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI pipeline optimizer's plan (issue #118): the changed file paths\nof a pull request classified with the committed [ci] rules and one\nJSON line printed ({\"classification\", \"full_ci\", \"selected\", \"skipped\",\n\"post_merge_manifest_validation\", \"allowlist_hits\", \"mode\",\n\"spans_recorded\"}); config-only changes keep the build and the\nsecurity scans and skip the integration and e2e suites, a workspace\nmanifest touch arms the post-merge manifest validation, and every\nsecurity-allowlist or unclassified path folds to full CI; with --item\nand --record the ci_classified and ci_jobs_selected spans are appended\nto the trace store (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record]\n           [--root <dir>] [--store <dir>] [--run <n>]\n\nthe post-merge manifest validation (issue #118): the declared check\nidentifiers of the checkout (rust/Cargo.toml workspace members plus\nthe factory definition's frozen paths) resolved against the files that\nexist; prints {\"ok\", \"declared\", \"unresolved\", \"mode\"} and exits 0\nwhen every identifier resolves, 1 with the unresolved list otherwise;\nwith --item and --record the ci_postmerge_verified or\nci_postmerge_failed span is appended (only under [modes] optimize !=\noff)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233): the CI-wait step the daemon calls\nevery interval after opening the pull request - one bounded gh read\nof the status rollup folded into the dependency-aware grace rule and\nprinted as one JSON line; while a prerequisite check is pending or in\nprogress the grace clock is reset to zero, so an aggregator check\nwhose prerequisite jobs are still running can never expire the\nwindow; the clock only burns once everything registered is terminal,\nan expiry records the ci_grace_expired span and marks the run failed\nwith the reason \"grace period expired while waiting for dependent\ncheck registration\"; exits 0 ready to merge, 1 failed, 3 keep\npolling, 2 on usage or gh errors\n\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--store <dir>] [--run <n>] [--max-rounds <n>]\n           [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212): the item's newest failing\nci_completed fact evaluated against the feedback rounds its head SHA\nalready spent, one JSON line printed (decision no_failure, in_flight,\nretried or exhausted â a round for a SHA already queued and\nunanswered is the per-PR lock, the exhausted line is recorded once\nand escalates to a human); with --record the ci_feedback_retried span\n(or the once-only ci_feedback_exhausted one) is appended, the span-id\ndedup serializing concurrent requeues per PR; --log-file cuts the\ntail from a failing log (last tail-lines lines, then a character\nceiling, the most recent kept); the round limit and tail length come\nfrom the factory's [ci_feedback] table and flag overrides; --check\nevaluates without touching the store\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202): the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the feedback loop to follow, so the intake records\nthe failure as a repair; the store's open intake spans decide one\nJSON line (decision nothing_failed, wrong_branch, already_tracked,\nrepo_limit or created â the origin-based dedup is one repair per\n(branch, head), the live ceiling default 2 with a one-week openness\nwindow the aged intakes age out of), the created (or, once per head,\nthe capped) span is appended under --record and the span-id dedup\nserializes concurrent intakes per origin\n\n\nusage:  template register <dir> [--home <dir>]\n       spiral template list [--home <dir>]\n\nthe workspace template registry (issue #128): register validates a\ntemplate directory (`template.toml`, an optional `files/` tree, an\noptional `scripts/` tree) and stamps its content hash â script bytes\nare stored exactly as given, never trimmed; list prints one JSON line\nper registered template\n\nusage: spiral workspace init <template> <name> [--repo <owner/name>]\n           [--base <branch>] [--branch <branch>] [--dest <dir>]\n           [--idempotency-key <key>] [--home <dir>]\n       spiral workspace migrate up|down [--home <dir>]\n\nthe workspace initialization (issue #128): init allocates the name\nunder an advisory lease, materialises the template's files byte-exact,\nruns its script steps in order (`sh -c`; a script-only setup clears no\nmodel or billing gate) and opens the pull request with conflict retry;\nthe same --idempotency-key resumes an interrupted setup without\nrepeating a side effect. migrate is the two artifacts' migration: up\ncreates or refreshes the templates registry and the setups artifact,\ndown removes both whole â no orphaned schema after a rollback\n\nusage: spiral batch submit (--items <ref1,ref2,...> | --file <items.json>)\n           [--concurrency <n>] [--timeout-secs <s>] [--retry-limit <n>]\n           [--max-prs-per-repo <n>] [--window-secs <s>] [--batch-id <id>]\n           [--worktree-root <dir>] [--home <dir>]\n       spiral batch status <batch-id> [--now <unix-seconds>] [--home <dir>]\n       spiral batch export <batch-id> [--now <unix-seconds>] [--home <dir>]\n\nthe batch job orchestrator (issue #264): submit queues a list of work\nitems (owner/repo#n references, or a JSON file of reference strings\nand/or {\"id\",\"repo\"} descriptors) as one batch; status prints the\nbatch's counts and per-task states as one JSON line; export prints the\nbulk result export as one JSON object per line (status, duration,\nretry count, failure reason). The concurrency limit gates dispatch,\nevery attempt provisions a fresh worktree at <worktree-root>/<batch>/<task>-attempt-<n>, timeouts kill the agent process, and a\nrepository at its sliding-window PR cap is dispatched around; record\nthe executor's callbacks against <state>/<batch-id>.json (complete_task,\nfail_task, record_pr mutate nothing else). POST /api/batch, GET\n/api/batch/{id}, GET /api/batch/{id}/export and GET /api/batch serve\nthe same state from the dashboard; --home redirects the spiral home\nboth edges read. Exits 0 on success, 1 on I/O, 2 on usage or\nvalidation failures\n\n\nusage: spiral sync up|down [--home <dir>]\n       spiral sync binding <owner/name> --credential <key-id> [--actor <login>] [--drop-actor <login>] [--remove] [--home <dir>]\n       spiral sync status [<owner/name>] [--home <dir>]\n       spiral sync actors <owner/name> list|eligible|credential [--members <m1,m2,...>] [--home <dir>]\n       spiral sync enqueue <owner/name> --delivery <id> [--event <type>] [--action <name>] [--head <sha>] [--body-file <path>]\n       spiral sync coalesce <owner/name> [--home <dir>]\n       spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>] [--home <dir>]\n\nthe durable Git sync source (issue #182): up creates or refreshes the\nsync artifact (schema, bindings, source records, reconcile state, the\nmkdir locks in the annotated binding-then-source order) and scaffolds\nthe factory targets' bindings, down removes it whole - no orphans\nafter a rollback; binding is the definition's one locked write (the\ncredential reference by key id, never a secret; the service-actor\nregistry is the filter credential lookups, member counts and token\nresolutions read); status prints the versioned source records\n(generation, cursor, claim, inbox) as one JSON line; enqueue is the\nbatched receipt of one webhook event (the burst path one committed\nwrite covers); coalesce runs the push coalescing once; reconcile runs\none bounded pass of the open PR rows off the checkout's factory\n(idempotent, position-paged, rate-limit aware, serialized across\nreplicas - a deleted repository or a removed PR surfaces as a named\nsync_error row, never a closure). exits 0 on success, 1 on I/O or a\nheld lock (busy is retryable), 2 on usage\n\nusage: spiral factory validate [--root <dir>] [--strict]\n\nthe schema-first pipeline-definition check (issue #215): the same load,\nquality-budget enforcement and owner resolution `factory check` runs,\nplus the cross-field warnings of the parked sections - a section\nconfigured while the capability that reads it stands off (an [ci] table\nwith [modes] optimize = \"off\", an [intake_routing] table with intake =\n\"off\"). Every error names its full field path and a concrete example of\na valid value, every warning names the section, the gating mode and\nwhat would light it up; the JSON line carries `ok`, `version`, `errors`\nand `warnings` - a parked section is never itself a failure, and\n--strict makes it one (the CI or pre-restart gate that wants the whole\ndefinition honest). Exit 0 when only warnings stand, 2 with --strict\nor on any error\n\nusage: spiral factory diff --against <path> [--root <dir>]\n\nthe upgrade diff of the pipeline definition (issue #215): the local\nfactory/factory.toml under <dir> compared leaf-path by leaf-path\nagainst the reference definition at <path> (a factory.toml file, a\nfactory/ directory, or a checkout root holding one - the reference may\ncome from another Spiral version's checkout, the schemas may disagree,\nthe value trees do not care) and one JSON line printed: {\"ok\", \"same\",\n\"added\" (paths only the reference carries - the new defaults),\n\"removed\" (paths only the local definition carries), \"changed\" (paths\nboth carry with different values - every entry names both sides)}.\nExits 0 when the definitions agree, 1 when they differ (the diff(1)\ncontract), 2 when either side cannot be read\n\nusage: spiral factory merge --against <path> [--root <dir>]\n           [--out <file>] [--force]\n\nthe upgrade merge of the pipeline definition (issue #215): the\nreference's new defaults applied into the local definition with every\nlocal customization preserved - the applied paths are listed, the\npaths the local value kept are flagged as `preserved` (both values\nnamed, the manual-review list), and paths only the local definition\ncarries are carried through and flagged (`local_only`); the merged\ndefinition is written to --out when given (an existing file needs\n--force; nothing is overwritten silently) or printed as the\n`merged_toml` text; exits 2 when either side cannot be read or the\nmerged document cannot be serialised - never a partial document\n\nusage: spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]\n           [--out <file>] [--force]\n\nthe live settings sync (issue #196): the definition's reapplication\nagainst the live workspace settings - the concurrency, the review\nthresholds and the fleet memberships the runtime actually holds, read\nfrom the canonical settings text of <file>. The dry-run (default)\nprints the report as one JSON line - every declared setting a\n`written` entry, everything the definition does not declare a\n`preserved` one - and writes nothing. --write (which needs --live)\nrewrites the live file in the canonical settings text and ONLY when\nthe report moves something: a no-op plan writes nothing, so a\nsettings file the definition declares no thresholds for stays\nbyte-identical on disk. --seed is the first-load direction: the live\nvalues materialize into the fields the definition lacks (the\nconcurrency, the thresholds, the fleets) and the seeded definition\nprints as factory.toml text on stdout (--out writes it; an existing\nfile needs --force), never overwriting the configuration silently.\nExits 0 on success, 2 on usage, a definition that loads not or an\nunreadable live file\n\nusage: spiral factory spec <op> <body.json> [--home <dir>]\n\nthe factory-spec lifecycle's CLI edge (issue #299): <op> runs one\nlifecycle operation over the JSON API â install (preflight, then\npersist the spec), preflight (the pure impact report, install or\nupdate shape), preview (the update's impact assessment, carrying the\nconfirmation token when the update is destructive), apply (the\nupdate; a destructive one refuses with confirmation_required until\nthe preview's token is presented), delete (explicit confirm: true\nonly; removes the spec alone and every outcome stream it wrote stays\nqueryable under its id) â reading the JSON body from <body.json> (`-`\nfor stdin) and printing the same JSON line POST /api/factory/specs\nanswers; GET /api/factory/specs lists the installed specs and GET\n/api/factory/outcomes reads the streams; exits 0 on success, 1 on a\nnamed refusal, 2 on usage\n\nusage: spiral factory config-diff [--root <dir>]\n\nthe release's default configuration against the user's local one (issue #163): `factory/factory.toml` under <dir> (default: the current directory) compared with `$SPIRAL_HOME/local.toml`, one JSON line classifying every dotted key added (only the local file carries it), removed (only the defaults carry it) or changed (both, different values) - the silent-misconfiguration visibility an upgrade needs; exits 0 when the two documents agree everywhere, 2 on divergence or when either side cannot be read\n\nusage: spiral factory config-merge [--root <dir>]\n\nthe same two documents merged (issue #163): the release defaults with the local values written on top - every local value preserved, every default the local file does not carry filled in, nothing clobbered; one JSON verdict line (`ok`, `merged`, `added_defaults`) then the merged TOML on stdout, exit 0 on success, 2 on a load or parse error\n\nusage: spiral pr import [--repo <owner/name>] [--line <owner/name>]\n           [--limit <n>] [--dry-run] [--root <dir>] [--home <dir>]\n\nthe pull-request import of the factory's line targets (issue #196):\nthe open pull requests of the factory targets (one repository with\n--repo, which must be a declared target; every target without) are\nplanned through the owner's line selection â --line names the owning\nline (a definition declaring exactly one line needs no pick), and a\nplan without a declared route is refused - named, never defaulted\n(an unknown line, an ambiguous definition, an automation id whose\n{{placeholders}} do not render) â and landed, without --dry-run, as\nthe queued span the state fold's own enqueue spelling builds, so an\nimported item enters the pipeline exactly as the intake's events do,\nthe pr, branch, head sha, author and rendered line automation id\nstamped on it. --dry-run plans everything and appends nothing and\nthe report names each import with its item, line and rendered\nautomation id; every refusal is named in the same report. Exits 0\nwhen every import planned (and applied), 1 on a store write failure,\n2 on usage, a definition that loads not or a GitHub read that\nfailed; the dashboard serves the same pass at POST /api/pr_import\n(the JSON body carries repo, line, limit, dry_run)";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>] [--observability <file>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n--observability <file> points at an observability catalog (issue #209):\nthe fan-out of state-fold events to its webhook destinations plus\nGET /api/integrations and the /metrics exposition; empty defers to\nSPIRAL_OBSERVABILITY_CATALOG, then the cwd observability.toml\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / loop-guard / trusted-author / anti-loop / count-ceiling /\ncooldown / hourly-cap / queue gates and append one span per verdict\n(event_seen, queued, skipped, notify_only, queue_full_drop,\nloop_guard_rejection, unmatched_webhook; the connection lifecycle as\nstream_* spans); exits 2 unless [modes] intake = \"on\", and takes the\nrelay URL and hook secret from [intake] in the spiral home's local.toml\n(neither is ever printed); the capability is off by default\n\nusage: spiral owner add <email> --id <opaque-id> [--name <display-name>]\n           [--type human|bot|service] [--status active|inactive]\n           [--disconnected] [--home <dir>]\n       spiral owner remove <email> [--home <dir>]\n       spiral owner show [--home <dir>]\n\nthe account directory of the owner identity resolution (issue #126): the\naccounts a target's `owner` validates against â one row per account,\nkeyed by the email the factory speaks (the portable spelling; an opaque\ninternal id is never accepted as an owner, by add, export or intake).\n`add` records one account (a duplicate email or id is refused) with its\ntype (default human; only a human may own work), its membership (default\nactive) and its subscription connection (default connected;\n--disconnected records it unconnected); `remove` takes one out by email;\n`show` prints the directory as one JSON line. The directory lives in the\nspiral home's owner_directory/ (--home redirects it); a target whose\nowner is missing, not active, not human or disconnected fails the intake\nwith the named reason â the other targets' events queue unaffected.\nExits 0 on success, 1 on I/O or a held row lock (busy is retryable), 2\non usage or validation failures\n\nusage: spiral outbox dispatch [--root <dir>] [--home <dir>]\n           spiral outbox notify --item <item> --event <event> [--body <text>]\n           [--home <dir>] [--root <dir>]\n       spiral outbox status [--home <dir>]\n       spiral outbox pair --owner <email> --channel <channel>\n           --destination <dest> [--home <dir>]\n       spiral outbox pairings [--home <dir>]\n\nthe owner notification delivery (issue #1594): a durable JSONL outbox\nwith deterministic per-post ids, so a retry, a replay or a restart\nposts exactly once. `dispatch` folds every trace item, enqueues the\nparked/failed ones and (mode `on` only) delivers the pending backlog\nthrough the configured connector — mode `off` records nothing, `shadow`\nrecords the resolved destination and payload without sending, and a\nlater `on` pass delivers the shadow backlog safely. `notify` enqueues\none message explicitly (mode-independent). `status` prints the\npending/sent/dead-letter counts and the per-item delivery history;\n`pair`/`pairings` manage the owner's channel connections. Feishu and\nTelegram are real senders (the webhook URL and the bot token come from\nthe environment, never from factory.toml or any span); iMessage is\nstubbed behind the same transport seam. Exits 0 on success, 1 on\nI/O or store failures, 2 on usage or validation failures\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent Â· run N Â· phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2; a\ndeclared target owner (issue #126) must also resolve against the\naccount directory of the spiral home (active membership, a human\naccount, a connected subscription) â every unresolved target is one\nerror; a target with no owner is never checked\n\nusage: spiral factory export [--root <dir>]\n\nthe factory definition under <dir> (default: the current directory)\nserialised back to factory.toml text on stdout (issue #126): the\nemail-only round-trip â a target's owner serialises as the email the\nfactory carries, never an opaque account id, and an owner-less target\ncarries no owner line; exit 0 with the text, 2 when the definition\ndoes not load\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) â for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole â no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral stage <move|actions|view> [flags]\n\nthe stage-action catalog (issue #188): move a work item between\nstages (`move --item owner/repo#n --to staged --run R [--from staged]\n[--reason text] [--urgent] [--scopes \"move:owner/repo,move:*\"]\n[--root dir] [--home dir]`; the merge is only the guarded one, a raw\nmerge spells nowhere), print the generated catalog (`actions`) or one\nitem's stage facts (`view --item owner/repo#n`); every move plans\nthrough the pure checks â the caller's authority (the item's active\nrun and its move scope), the `[modes] stage` capability gate\n(off/shadow/on; shadow records the decision without folding it), the\noptimistic from-stage, the guarded merge gate and the per-item\n`[budgets]` cooldown â then appends one transition span under the\nitem's per-active-run state lock; a held lock is the 409-style\nconflict (exit 3), never a wait; exits 0 on a move/`actions`/`view`,\n2 on usage, 3 on a conflict (held lock, superseded run), 4 on a\nrefusal (mode off, authority, merge gate, cooldown), 1 on store\nfailures\n\nusage: spiral models plan [--root <dir>] [--model <text>]\n\nthe resolved dispatch plan of a factory's model configuration (issue\n#254): the declared models.chain as the runs walk it â priority order,\nevery entry printed once, stamped with the funding route it dispatches\nthrough (subscription/hosted/byok, default for the empty entry) and\nits origin (primary/fallback, or explicit with --model <text>: the\none selection that stands, the chain not walked; a legacy name with\nno alias is an error, never a silent fallback); one JSON line\n({\"ok\", \"version\", \"explicit\", \"plan\"}), a definition that loads not\nor a chain that does not resolve as {\"ok\": false, \"errors\": [...]} at\nexit 2 (the factory check shape), read-only\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order â the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads â\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line â {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} â read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` â the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` â a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` â a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status\n       spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} â the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback â the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties â the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n\nusage: spiral verify quality capture|check|propose [--root <dir>]\n\nthe ratcheting code-quality budget (issue #116): capture measures the\ncodebase once and writes the `[quality_budget]` into\nfactory/factory.toml â the baseline, lowered but never raised unless\n--allow-raise is given, and every overridden raise is logged as a\nquality_budget_raised span with the old value, the new value and the\ntimestamp; check measures the same way and enforces the budget as one\nJSON report (pass/fail per metric with the value, the budget and the\ndelta; exit 1 on any regression, a skipped pass with no budget), and\nis what `factory check` runs inside CI so regressing a metric fails\nthe factory step; propose is the drift guard â the limits the improved\ncodebase calls for, with the exact section text to capture\n\nusage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI pipeline optimizer's plan (issue #118): the changed file paths\nof a pull request classified with the committed [ci] rules and one\nJSON line printed ({\"classification\", \"full_ci\", \"selected\", \"skipped\",\n\"post_merge_manifest_validation\", \"allowlist_hits\", \"mode\",\n\"spans_recorded\"}); config-only changes keep the build and the\nsecurity scans and skip the integration and e2e suites, a workspace\nmanifest touch arms the post-merge manifest validation, and every\nsecurity-allowlist or unclassified path folds to full CI; with --item\nand --record the ci_classified and ci_jobs_selected spans are appended\nto the trace store (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record]\n           [--root <dir>] [--store <dir>] [--run <n>]\n\nthe post-merge manifest validation (issue #118): the declared check\nidentifiers of the checkout (rust/Cargo.toml workspace members plus\nthe factory definition's frozen paths) resolved against the files that\nexist; prints {\"ok\", \"declared\", \"unresolved\", \"mode\"} and exits 0\nwhen every identifier resolves, 1 with the unresolved list otherwise;\nwith --item and --record the ci_postmerge_verified or\nci_postmerge_failed span is appended (only under [modes] optimize !=\noff)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233): the CI-wait step the daemon calls\nevery interval after opening the pull request - one bounded gh read\nof the status rollup folded into the dependency-aware grace rule and\nprinted as one JSON line; while a prerequisite check is pending or in\nprogress the grace clock is reset to zero, so an aggregator check\nwhose prerequisite jobs are still running can never expire the\nwindow; the clock only burns once everything registered is terminal,\nan expiry records the ci_grace_expired span and marks the run failed\nwith the reason \"grace period expired while waiting for dependent\ncheck registration\"; exits 0 ready to merge, 1 failed, 3 keep\npolling, 2 on usage or gh errors\n\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--store <dir>] [--run <n>] [--max-rounds <n>]\n           [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212): the item's newest failing\nci_completed fact evaluated against the feedback rounds its head SHA\nalready spent, one JSON line printed (decision no_failure, in_flight,\nretried or exhausted â a round for a SHA already queued and\nunanswered is the per-PR lock, the exhausted line is recorded once\nand escalates to a human); with --record the ci_feedback_retried span\n(or the once-only ci_feedback_exhausted one) is appended, the span-id\ndedup serializing concurrent requeues per PR; --log-file cuts the\ntail from a failing log (last tail-lines lines, then a character\nceiling, the most recent kept); the round limit and tail length come\nfrom the factory's [ci_feedback] table and flag overrides; --check\nevaluates without touching the store\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202): the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the feedback loop to follow, so the intake records\nthe failure as a repair; the store's open intake spans decide one\nJSON line (decision nothing_failed, wrong_branch, already_tracked,\nrepo_limit or created â the origin-based dedup is one repair per\n(branch, head), the live ceiling default 2 with a one-week openness\nwindow the aged intakes age out of), the created (or, once per head,\nthe capped) span is appended under --record and the span-id dedup\nserializes concurrent intakes per origin\n\n\nusage:  template register <dir> [--home <dir>]\n       spiral template list [--home <dir>]\n\nthe workspace template registry (issue #128): register validates a\ntemplate directory (`template.toml`, an optional `files/` tree, an\noptional `scripts/` tree) and stamps its content hash â script bytes\nare stored exactly as given, never trimmed; list prints one JSON line\nper registered template\n\nusage: spiral workspace init <template> <name> [--repo <owner/name>]\n           [--base <branch>] [--branch <branch>] [--dest <dir>]\n           [--idempotency-key <key>] [--home <dir>]\n       spiral workspace migrate up|down [--home <dir>]\n\nthe workspace initialization (issue #128): init allocates the name\nunder an advisory lease, materialises the template's files byte-exact,\nruns its script steps in order (`sh -c`; a script-only setup clears no\nmodel or billing gate) and opens the pull request with conflict retry;\nthe same --idempotency-key resumes an interrupted setup without\nrepeating a side effect. migrate is the two artifacts' migration: up\ncreates or refreshes the templates registry and the setups artifact,\ndown removes both whole â no orphaned schema after a rollback\n\nusage: spiral batch submit (--items <ref1,ref2,...> | --file <items.json>)\n           [--concurrency <n>] [--timeout-secs <s>] [--retry-limit <n>]\n           [--max-prs-per-repo <n>] [--window-secs <s>] [--batch-id <id>]\n           [--worktree-root <dir>] [--home <dir>]\n       spiral batch status <batch-id> [--now <unix-seconds>] [--home <dir>]\n       spiral batch export <batch-id> [--now <unix-seconds>] [--home <dir>]\n\nthe batch job orchestrator (issue #264): submit queues a list of work\nitems (owner/repo#n references, or a JSON file of reference strings\nand/or {\"id\",\"repo\"} descriptors) as one batch; status prints the\nbatch's counts and per-task states as one JSON line; export prints the\nbulk result export as one JSON object per line (status, duration,\nretry count, failure reason). The concurrency limit gates dispatch,\nevery attempt provisions a fresh worktree at <worktree-root>/<batch>/<task>-attempt-<n>, timeouts kill the agent process, and a\nrepository at its sliding-window PR cap is dispatched around; record\nthe executor's callbacks against <state>/<batch-id>.json (complete_task,\nfail_task, record_pr mutate nothing else). POST /api/batch, GET\n/api/batch/{id}, GET /api/batch/{id}/export and GET /api/batch serve\nthe same state from the dashboard; --home redirects the spiral home\nboth edges read. Exits 0 on success, 1 on I/O, 2 on usage or\nvalidation failures\n\n\nusage: spiral sync up|down [--home <dir>]\n       spiral sync binding <owner/name> --credential <key-id> [--actor <login>] [--drop-actor <login>] [--remove] [--home <dir>]\n       spiral sync status [<owner/name>] [--home <dir>]\n       spiral sync actors <owner/name> list|eligible|credential [--members <m1,m2,...>] [--home <dir>]\n       spiral sync enqueue <owner/name> --delivery <id> [--event <type>] [--action <name>] [--head <sha>] [--body-file <path>]\n       spiral sync coalesce <owner/name> [--home <dir>]\n       spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>] [--home <dir>]\n\nthe durable Git sync source (issue #182): up creates or refreshes the\nsync artifact (schema, bindings, source records, reconcile state, the\nmkdir locks in the annotated binding-then-source order) and scaffolds\nthe factory targets' bindings, down removes it whole - no orphans\nafter a rollback; binding is the definition's one locked write (the\ncredential reference by key id, never a secret; the service-actor\nregistry is the filter credential lookups, member counts and token\nresolutions read); status prints the versioned source records\n(generation, cursor, claim, inbox) as one JSON line; enqueue is the\nbatched receipt of one webhook event (the burst path one committed\nwrite covers); coalesce runs the push coalescing once; reconcile runs\none bounded pass of the open PR rows off the checkout's factory\n(idempotent, position-paged, rate-limit aware, serialized across\nreplicas - a deleted repository or a removed PR surfaces as a named\nsync_error row, never a closure). exits 0 on success, 1 on I/O or a\nheld lock (busy is retryable), 2 on usage\n\nusage: spiral factory validate [--root <dir>] [--strict]\n\nthe schema-first pipeline-definition check (issue #215): the same load,\nquality-budget enforcement and owner resolution `factory check` runs,\nplus the cross-field warnings of the parked sections - a section\nconfigured while the capability that reads it stands off (an [ci] table\nwith [modes] optimize = \"off\", an [intake_routing] table with intake =\n\"off\"). Every error names its full field path and a concrete example of\na valid value, every warning names the section, the gating mode and\nwhat would light it up; the JSON line carries `ok`, `version`, `errors`\nand `warnings` - a parked section is never itself a failure, and\n--strict makes it one (the CI or pre-restart gate that wants the whole\ndefinition honest). Exit 0 when only warnings stand, 2 with --strict\nor on any error\n\nusage: spiral factory diff --against <path> [--root <dir>]\n\nthe upgrade diff of the pipeline definition (issue #215): the local\nfactory/factory.toml under <dir> compared leaf-path by leaf-path\nagainst the reference definition at <path> (a factory.toml file, a\nfactory/ directory, or a checkout root holding one - the reference may\ncome from another Spiral version's checkout, the schemas may disagree,\nthe value trees do not care) and one JSON line printed: {\"ok\", \"same\",\n\"added\" (paths only the reference carries - the new defaults),\n\"removed\" (paths only the local definition carries), \"changed\" (paths\nboth carry with different values - every entry names both sides)}.\nExits 0 when the definitions agree, 1 when they differ (the diff(1)\ncontract), 2 when either side cannot be read\n\nusage: spiral factory merge --against <path> [--root <dir>]\n           [--out <file>] [--force]\n\nthe upgrade merge of the pipeline definition (issue #215): the\nreference's new defaults applied into the local definition with every\nlocal customization preserved - the applied paths are listed, the\npaths the local value kept are flagged as `preserved` (both values\nnamed, the manual-review list), and paths only the local definition\ncarries are carried through and flagged (`local_only`); the merged\ndefinition is written to --out when given (an existing file needs\n--force; nothing is overwritten silently) or printed as the\n`merged_toml` text; exits 2 when either side cannot be read or the\nmerged document cannot be serialised - never a partial document\n\nusage: spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]\n           [--out <file>] [--force]\n\nthe live settings sync (issue #196): the definition's reapplication\nagainst the live workspace settings - the concurrency, the review\nthresholds and the fleet memberships the runtime actually holds, read\nfrom the canonical settings text of <file>. The dry-run (default)\nprints the report as one JSON line - every declared setting a\n`written` entry, everything the definition does not declare a\n`preserved` one - and writes nothing. --write (which needs --live)\nrewrites the live file in the canonical settings text and ONLY when\nthe report moves something: a no-op plan writes nothing, so a\nsettings file the definition declares no thresholds for stays\nbyte-identical on disk. --seed is the first-load direction: the live\nvalues materialize into the fields the definition lacks (the\nconcurrency, the thresholds, the fleets) and the seeded definition\nprints as factory.toml text on stdout (--out writes it; an existing\nfile needs --force), never overwriting the configuration silently.\nExits 0 on success, 2 on usage, a definition that loads not or an\nunreadable live file\n\nusage: spiral factory spec <op> <body.json> [--home <dir>]\n\nthe factory-spec lifecycle's CLI edge (issue #299): <op> runs one\nlifecycle operation over the JSON API â install (preflight, then\npersist the spec), preflight (the pure impact report, install or\nupdate shape), preview (the update's impact assessment, carrying the\nconfirmation token when the update is destructive), apply (the\nupdate; a destructive one refuses with confirmation_required until\nthe preview's token is presented), delete (explicit confirm: true\nonly; removes the spec alone and every outcome stream it wrote stays\nqueryable under its id) â reading the JSON body from <body.json> (`-`\nfor stdin) and printing the same JSON line POST /api/factory/specs\nanswers; GET /api/factory/specs lists the installed specs and GET\n/api/factory/outcomes reads the streams; exits 0 on success, 1 on a\nnamed refusal, 2 on usage\n\nusage: spiral factory config-diff [--root <dir>]\n\nthe release's default configuration against the user's local one (issue #163): `factory/factory.toml` under <dir> (default: the current directory) compared with `$SPIRAL_HOME/local.toml`, one JSON line classifying every dotted key added (only the local file carries it), removed (only the defaults carry it) or changed (both, different values) - the silent-misconfiguration visibility an upgrade needs; exits 0 when the two documents agree everywhere, 2 on divergence or when either side cannot be read\n\nusage: spiral factory config-merge [--root <dir>]\n\nthe same two documents merged (issue #163): the release defaults with the local values written on top - every local value preserved, every default the local file does not carry filled in, nothing clobbered; one JSON verdict line (`ok`, `merged`, `added_defaults`) then the merged TOML on stdout, exit 0 on success, 2 on a load or parse error\n\nusage: spiral pr import [--repo <owner/name>] [--line <owner/name>]\n           [--limit <n>] [--dry-run] [--root <dir>] [--home <dir>]\n\nthe pull-request import of the factory's line targets (issue #196):\nthe open pull requests of the factory targets (one repository with\n--repo, which must be a declared target; every target without) are\nplanned through the owner's line selection â --line names the owning\nline (a definition declaring exactly one line needs no pick), and a\nplan without a declared route is refused - named, never defaulted\n(an unknown line, an ambiguous definition, an automation id whose\n{{placeholders}} do not render) â and landed, without --dry-run, as\nthe queued span the state fold's own enqueue spelling builds, so an\nimported item enters the pipeline exactly as the intake's events do,\nthe pr, branch, head sha, author and rendered line automation id\nstamped on it. --dry-run plans everything and appends nothing and\nthe report names each import with its item, line and rendered\nautomation id; every refusal is named in the same report. Exits 0\nwhen every import planned (and applied), 1 on a store write failure,\n2 on usage, a definition that loads not or a GitHub read that\nfailed; the dashboard serves the same pass at POST /api/pr_import\n(the JSON body carries repo, line, limit, dry_run)";
+
 /// Wall-clock seconds since the epoch — the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
 /// including reading the clock, that the moved server code needs).
@@ -172,6 +215,10 @@ pub struct Options {
     /// where the daemon runs from; an explicit value is the test seam
     /// that points the gate at a checkout's root.
     pub factory_root: String,
+    /// The launcher-supplied client directory (issue #1644): a client
+    /// dist directory plus manifest the server verifies with the same
+    /// rules as an embedded one. Env `SPIRAL_CLIENT_DIR` or `--client-dir`.
+    pub client_dir: String,
 }
 
 impl Options {
@@ -189,6 +236,7 @@ impl Options {
             observability: String::new(),
             auth_token: String::new(),
             factory_root: String::new(),
+            client_dir: String::new(),
         }
     }
 }
@@ -227,6 +275,7 @@ pub fn load_options(
         observability: String::new(),
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
+        client_dir: env_get(env, "SPIRAL_CLIENT_DIR").unwrap_or_default(),
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -241,6 +290,7 @@ pub fn load_options(
                 | "--logs-dir"
                 | "--daemon-log"
                 | "--daemon-dir"
+                | "--client-dir"
                 | "--observability"
                 | "--help"
                 | "-h"
@@ -275,6 +325,7 @@ pub fn load_options(
                 opts.daemon_dir = val.clone();
                 opts.daemon_dir_hint = val.clone();
             }
+            "--client-dir" => opts.client_dir = val.clone(),
             "--observability" => opts.observability = val.clone(),
             _ => unreachable!(),
         }
@@ -756,6 +807,13 @@ pub fn collect_payload(options: &Options) -> Value {
     // The finished-run gate (issue #117): a live run has no snapshot key;
     // a finished one says pending / complete / unavailable.
     enrich_run_snapshots(&mut payload, &stats);
+    // Issue #1673: the per-repo display aliases ride on the lifecycle
+    // payload next to the raw identities they alias — queue rows, the
+    // assignment map, the run snapshots and the work items all gain an
+    // additive `alias` key. The raw issue ID always stays alongside.
+    let aliases = load_aliases(options);
+    enrich_aliases(&mut payload, &aliases);
+    enrich_workitems_aliases(&mut payload, &aliases);
     // Issue #93: the delivery-quality rows (the verify-deliveries sweep's
     // spans) surface here — one row per shipped issue, plus the fleet
     // summary. The batch fetch reads the whole fleet in one pass (issue
@@ -892,6 +950,97 @@ fn log_export_payload(home: &str) -> Value {
 // HTTP surface
 // --------------------------------------------------------------------------
 
+/// Read the alias table for the enrichment paths (issue #1673). A broken or
+/// missing table is not a lifecycle failure: the payload ships without
+/// aliases and the raw identities still render.
+fn load_aliases(options: &Options) -> std::collections::BTreeMap<String, String> {
+    let home = options.home.clone();
+    std::panic::catch_unwind(move || {
+        let store = match AliasStore::open(std::path::Path::new(&home)) {
+            Ok(s) => s,
+            Err(_) => return std::collections::BTreeMap::new(),
+        };
+        store.list().unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
+/// Attach the alias (issue #1673) to every identity-carrying section of the
+/// lifecycle payload: queue rows, the assignment map and the run snapshots
+/// (queue/in_flight/recent_runs). Additive only — the raw `issue`/`repo`
+/// keys stay untouched; a missing alias leaves `alias` null.
+fn enrich_aliases(payload: &mut Value, aliases: &std::collections::BTreeMap<String, String>) {
+    let alias_of = |repo: &Value, issue: &Value| -> Value {
+        // The alias table keys on the ItemRef display form `repo#issue`;
+        // the payload's `issue` may be a JSON number, so py_str is the
+        // identity-faithful stringification (38 -> "38").
+        let key = format!("{}#{}", lifecycle::py_str(repo), lifecycle::py_str(issue));
+        match aliases.get(&key) {
+            Some(a) => json!(a),
+            None => Value::Null,
+        }
+    };
+    let o = match payload.as_object_mut() {
+        Some(o) => o,
+        None => return,
+    };
+    for section in ["queue", "in_flight", "recent_runs"] {
+        if let Some(arr) = o.get_mut(section).and_then(|v| v.as_array_mut()) {
+            for row in arr.iter_mut() {
+                if let Some(row) = row.as_object_mut() {
+                    let alias = alias_of(
+                        row.get("repo").unwrap_or(&Value::Null),
+                        row.get("issue").unwrap_or(&Value::Null),
+                    );
+                    row.insert("alias".into(), alias);
+                }
+            }
+        }
+    }
+    if let Some(map) = o.get_mut("assignments").and_then(|v| v.as_object_mut()) {
+        for (_key, entry) in map.iter_mut() {
+            if let Some(entry) = entry.as_object_mut() {
+                let alias = alias_of(
+                    entry.get("repo").unwrap_or(&Value::Null),
+                    entry.get("issue").unwrap_or(&Value::Null),
+                );
+                entry.insert("alias".into(), alias);
+            }
+        }
+    }
+}
+
+/// Attach the alias (issue #1673) to the `/api/workitems` rows, keyed by the
+/// same `owner/repo#issue` identity the alias table uses. The rows serialize
+/// the folded `ItemView`, whose `item` field is the ItemRef's Display form.
+fn enrich_workitems_aliases(
+    payload: &mut Value,
+    aliases: &std::collections::BTreeMap<String, String>,
+) {
+    let items = match payload.get("items").and_then(|v| v.as_array()) {
+        Some(items) => items.clone(),
+        None => return,
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let mut item = item;
+        if let Some(o) = item.as_object_mut() {
+            let alias = match o.get("item").and_then(|v| v.as_str()) {
+                Some(key) => match aliases.get(key) {
+                    Some(a) => json!(a),
+                    None => Value::Null,
+                },
+                None => Value::Null,
+            };
+            o.insert("alias".into(), alias);
+        }
+        out.push(item);
+    }
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("items".into(), Value::Array(out));
+    }
+}
+
 static FAVICON_BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// favicon candidates: env override, then the repo layout (build-time
@@ -1005,6 +1154,157 @@ impl RetryGuard {
 impl Default for RetryGuard {
     fn default() -> Self {
         RetryGuard::new()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Desktop-control channel (issue #1695)
+//
+// The loopback `serve` process owns one pull-based control channel for
+// opening folders on the operator's desktop. There is deliberately no
+// second IPC mechanism: the desktop app is a host that registers over
+// this same listener, polls for pending commands, executes them in the
+// foreground and reports the result. The server validates every path,
+// records request and delivery spans, and returns a delivery status —
+// a request never "succeeds" in the background (the issue's pitfall).
+// ---------------------------------------------------------------------
+
+/// One registered desktop host.
+#[derive(Debug, Clone)]
+pub struct DesktopHost {
+    /// Stable id the host chose at registration.
+    pub id: String,
+    /// Human-readable host name (machine name at registration).
+    pub name: String,
+    /// Wall-clock second of the last heartbeat (registration or poll).
+    pub seen_at: f64,
+}
+
+/// A queued open-folder command.
+#[derive(Debug, Clone)]
+pub struct DesktopCommand {
+    pub id: String,
+    /// Absolute path the operator asked to open.
+    pub path: String,
+    /// Operator identity recorded on the spans.
+    pub operator: String,
+    /// The item the request is bound to, when there is one.
+    pub item: Option<String>,
+    /// Wall-clock second the command was queued.
+    pub queued_at: f64,
+    /// Set once a poll has handed the command to a host (issue #1695):
+    /// the command is claimed, so a later poll does not re-deliver it,
+    /// and the host's result report finishes it.
+    pub claimed: bool,
+}
+
+/// Server-side memory of the channel: hosts and pending commands.
+#[derive(Default)]
+pub struct DesktopRegistry {
+    hosts: Mutex<Vec<DesktopHost>>,
+    commands: Mutex<Vec<DesktopCommand>>,
+}
+
+/// A host is considered live for this many seconds after its last
+/// registration or poll.
+const HOST_LIVENESS_S: f64 = 90.0;
+
+/// Commands older than this are dropped when handed out: a host that
+/// never polled for this long is not coming back for the command.
+const COMMAND_TTL_S: f64 = 120.0;
+
+impl DesktopRegistry {
+    pub fn new() -> DesktopRegistry {
+        DesktopRegistry {
+            hosts: Mutex::new(Vec::new()),
+            commands: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Register (or re-register, heartbeating) a host.
+    pub fn register(&self, id: &str, name: &str, now: f64) {
+        let mut hosts = self.hosts.lock().unwrap();
+        match hosts.iter_mut().find(|host| host.id == id) {
+            Some(host) => {
+                host.name = name.to_string();
+                host.seen_at = now;
+            }
+            None => hosts.push(DesktopHost {
+                id: id.to_string(),
+                name: name.to_string(),
+                seen_at: now,
+            }),
+        }
+    }
+
+    /// The live hosts, oldest first. A host whose last heartbeat is
+    /// older than [`HOST_LIVENESS_S`] is gone and filtered out.
+    pub fn live_hosts(&self, now: f64) -> Vec<DesktopHost> {
+        self.hosts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|host| now - host.seen_at <= HOST_LIVENESS_S)
+            .cloned()
+            .collect()
+    }
+
+    /// Re-stamp every registered host's liveness (issue #1695): a poll
+    /// is a heartbeat, so a host that keeps polling never ages out.
+    pub fn heartbeat_all(&self, now: f64) {
+        let mut hosts = self.hosts.lock().unwrap();
+        for host in hosts.iter_mut() {
+            host.seen_at = now;
+        }
+    }
+
+    /// Queue one open-folder command; returns its id.
+    pub fn enqueue(&self, command: DesktopCommand) -> String {
+        let id = command.id.clone();
+        self.commands.lock().unwrap().push(command);
+        id
+    }
+
+    /// Hand the first pending command to a polling host (FIFO, one per
+    /// poll so the host reports the result before the next one);
+    /// expired commands are dropped and their ids returned for logging.
+    /// The command stays pending until the host reports its result, so
+    /// the result route can still recognize it, but it is marked
+    /// claimed: a later poll does not re-deliver it.
+    pub fn claim_for_poll(&self, now: f64) -> (Vec<DesktopCommand>, Vec<String>) {
+        let mut commands = self.commands.lock().unwrap();
+        let mut dropped = Vec::new();
+        commands.retain(|command| {
+            if now - command.queued_at > COMMAND_TTL_S {
+                dropped.push(command.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let claimed = commands
+            .iter_mut()
+            .find(|command| !command.claimed)
+            .map(|command| {
+                command.claimed = true;
+                command.clone()
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        (claimed, dropped)
+    }
+
+    /// Drop a command after a host reported its execution result, and
+    /// return the command it dropped so the delivery span can carry
+    /// the item the request was bound to (issue #1695). `None` means
+    /// the command was already finished or expired — the result route
+    /// answers that as a conflict.
+    pub fn finish_known(&self, command_id: &str) -> Option<DesktopCommand> {
+        let mut commands = self.commands.lock().unwrap();
+        commands
+            .iter()
+            .position(|command| command.id == command_id)
+            .map(|index| commands.remove(index))
     }
 }
 
@@ -1368,12 +1668,193 @@ fn api_auth_session_revoke(sessions: &SessionVault, request: &Request) -> Vec<u8
     )
 }
 
+/// The state of a pending reply (issue #1605): the four states of the
+/// correlation-key fold — sending, confirmed, failed, superseded.
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+pub enum PendingState {
+    /// The reply is in flight, waiting for the host's confirmation.
+    Sending,
+    /// The host confirmed the reply (correlation key matched).
+    Confirmed,
+    /// The reply timed out without confirmation (30s stuck in Sending).
+    Failed,
+    /// The reply was superseded by a newer submission to the same target.
+    Superseded,
+}
+
+impl PendingState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PendingState::Sending => "sending",
+            PendingState::Confirmed => "confirmed",
+            PendingState::Failed => "failed",
+            PendingState::Superseded => "superseded",
+        }
+    }
+}
+
+/// One pending reply record (issue #1605): the correlation-key fold's
+/// unit. The id is monotonic (`p1`, `p2`, ...), the correlation key is
+/// `corr-{id}`, and the state tracks the fold's progress.
+#[derive(Debug, Clone)]
+pub struct PendingRecord {
+    /// The monotonic record id (p1, p2, ...).
+    pub id: String,
+    /// The reply content (the text the operator submitted).
+    pub content: String,
+    /// The target this reply is addressed to (the correlation target).
+    pub target: String,
+    /// When the record was created (unix timestamp).
+    pub created_ts: f64,
+    /// The current state of the fold.
+    pub state: PendingState,
+}
+
+impl PendingRecord {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "id": self.id,
+            "content": self.content,
+            "target": self.target,
+            "created_ts": self.created_ts,
+            "state": self.state.as_str(),
+        })
+    }
+}
+
+/// The pending-replies store (issue #1605): tracks queued reply
+/// submissions with correlation-key fold, timeout→failed, and retry-by-id.
+///
+/// Design:
+/// - Monotonic id counter (p1, p2, ...) with correlation keys (corr-p1, ...).
+/// - In-flight target map: one sending record per target; resubmit supersedes.
+/// - Lazy timeout sweep (PENDING_TIMEOUT_S = 30.0): stuck-sending records
+///   become failed on the next snapshot read; no background thread.
+/// - Retry reuses the same record id and correlation key — no duplicate.
+pub struct PendingReplies {
+    /// All records, keyed by id.
+    records: Mutex<HashMap<String, PendingRecord>>,
+    /// The in-flight targets: target → record id currently sending.
+    in_flight: Mutex<HashMap<String, String>>,
+    /// The monotonic id counter (p1, p2, ...).
+    next_id: Mutex<u64>,
+}
+
+const PENDING_TIMEOUT_S: f64 = 30.0;
+
+impl PendingReplies {
+    pub fn new() -> Self {
+        PendingReplies {
+            records: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
+            next_id: Mutex::new(1),
+        }
+    }
+
+    /// Submit a new reply. Returns the record id and correlation key.
+    /// If the target already has an in-flight record, that record is
+    /// superseded and the new one takes its place.
+    pub fn submit(&self, target: &str, content: &str) -> (String, String) {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+        let mut next_id = self.next_id.lock().unwrap();
+
+        // Supersede any in-flight record for this target.
+        if let Some(old_id) = in_flight.get(target) {
+            if let Some(old_record) = records.get_mut(old_id) {
+                old_record.state = PendingState::Superseded;
+            }
+        }
+
+        let id = format!("p{}", *next_id);
+        *next_id += 1;
+
+        let record = PendingRecord {
+            id: id.clone(),
+            content: content.to_string(),
+            target: target.to_string(),
+            created_ts: system_now_f64(),
+            state: PendingState::Sending,
+        };
+
+        records.insert(id.clone(), record);
+        in_flight.insert(target.to_string(), id.clone());
+
+        let correlation_key = format!("corr-{}", id);
+        (id, correlation_key)
+    }
+
+    /// Settle a record by correlation key. Returns true if the record
+    /// was found and settled, false otherwise.
+    pub fn settle(&self, correlation_key: &str) -> bool {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+
+        // Parse the correlation key to get the record id.
+        let Some(id) = correlation_key.strip_prefix("corr-") else {
+            return false;
+        };
+
+        if let Some(record) = records.get_mut(id) {
+            if record.state == PendingState::Sending {
+                record.state = PendingState::Confirmed;
+                in_flight.remove(&record.target);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Retry a failed record by id. Returns the correlation key if the
+    /// record was found and retried, None otherwise. The retry reuses
+    /// the same id and correlation key — no duplicate content.
+    pub fn retry(&self, id: &str) -> Option<String> {
+        let mut records = self.records.lock().unwrap();
+        let mut in_flight = self.in_flight.lock().unwrap();
+
+        if let Some(record) = records.get_mut(id) {
+            if record.state == PendingState::Failed {
+                record.state = PendingState::Sending;
+                record.created_ts = system_now_f64();
+                in_flight.insert(record.target.clone(), id.to_string());
+                return Some(format!("corr-{}", id));
+            }
+        }
+        None
+    }
+
+    /// Snapshot all records, applying the lazy timeout sweep.
+    pub fn snapshot(&self) -> Vec<Value> {
+        let mut records = self.records.lock().unwrap();
+        let now = system_now_f64();
+
+        // Lazy timeout sweep: stuck-sending records become failed.
+        for record in records.values_mut() {
+            if record.state == PendingState::Sending && now - record.created_ts > PENDING_TIMEOUT_S
+            {
+                record.state = PendingState::Failed;
+            }
+        }
+
+        records.values().map(|r| r.to_json()).collect()
+    }
+}
+
+impl Default for PendingReplies {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct AgentDashboard {
     pub listener: TcpListener,
     pub options: Arc<Options>,
     /// The POST routes' pending-event guard (issue #115): the retry
     /// endpoint's double-submit protection.
     pub retry_guard: Arc<RetryGuard>,
+    /// The desktop-control channel's host registry and command queue
+    /// (issue #1695), shared with every connection.
+    pub desktop_registry: Arc<DesktopRegistry>,
     /// The per-item row locks (issue #2115): the single serialization
     /// point between an archival's guard evaluation and a manual
     /// start's append — one mutex per item, grown on demand, held only
@@ -1388,6 +1869,19 @@ pub struct AgentDashboard {
     /// The run event hub (issue #2029): one bounded pipeline per streamed
     /// work item, fed by the watcher and drained by the live streams.
     pub events: Arc<RunEventHub>,
+    /// The client state (issue #1644): the resolved client bundle state
+    /// (verified, unverified, or unavailable) with its version stamp.
+    pub client: Arc<ClientState>,
+    /// The pending-replies store (issue #1605): tracks queued reply
+    /// submissions with correlation-key fold, timeout→failed, and retry-by-id.
+    pub pending_replies: Arc<PendingReplies>,
+    /// The operation registry (issue #1599): the in-memory record store
+    /// behind the operation-handle API — enqueue returns a handle, the
+    /// caller polls until the state settles.
+    pub operations: Arc<OperationRegistry>,
+    /// The typed payload adapters (issue #1599): one builder per
+    /// operation class, registered once and shared by every worker.
+    pub adapters: Arc<AdapterTable>,
     /// Boots the event watcher exactly once, on the first accept loop.
     watch_once: Once,
 }
@@ -1508,12 +2002,17 @@ impl AgentDashboard {
         }
         Ok(AgentDashboard {
             listener,
-            options: Arc::new(bound_opts),
+            options: Arc::new(bound_opts.clone()),
             retry_guard: Arc::new(RetryGuard::new()),
+            desktop_registry: Arc::new(DesktopRegistry::new()),
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
             events: Arc::new(RunEventHub::new()),
+            client: Arc::new(client_state(&bound_opts)),
+            pending_replies: Arc::new(PendingReplies::new()),
+            operations: Arc::new(OperationRegistry::new()),
+            adapters: Arc::new(build_adapter_table(&bound_opts)),
             watch_once: Once::new(),
         })
     }
@@ -1550,20 +2049,42 @@ impl AgentDashboard {
             });
         // The run event watcher (issue #2029): boots once, publishes the
         // tracked items' state-fold and span events to the live streams.
+        // The worktree watcher (issue #1567) boots on the same guard: it
+        // scans each live run's worktree raw and publishes the debounced
+        // write batch as one KIND_WORKTREE event to that run's stream.
         self.watch_once.call_once(|| {
             let hub = Arc::clone(&self.events);
             std::thread::spawn(move || run_event_watcher(hub));
+            let hub = Arc::clone(&self.events);
+            std::thread::spawn(move || worktree_watch_thread(hub));
         });
         for stream in self.listener.incoming() {
             match stream {
                 Ok(s) => {
                     let opts = Arc::clone(&self.options);
                     let guard = Arc::clone(&self.retry_guard);
+                    let registry = Arc::clone(&self.desktop_registry);
                     let row_locks = Arc::clone(&self.row_locks);
                     let sessions = Arc::clone(&self.sessions);
                     let events = Arc::clone(&self.events);
+                    let client = Arc::clone(&self.client);
+                    let pending_replies = Arc::clone(&self.pending_replies);
+                    let operations = Arc::clone(&self.operations);
+                    let adapters = Arc::clone(&self.adapters);
                     std::thread::spawn(move || {
-                        handle_conn(s, &opts, &guard, &row_locks, &sessions, events)
+                        handle_conn(
+                            s,
+                            &opts,
+                            &guard,
+                            &registry,
+                            &row_locks,
+                            &sessions,
+                            events,
+                            &client,
+                            &pending_replies,
+                            &operations,
+                            &adapters,
+                        )
                     });
                 }
                 Err(_) => continue,
@@ -1702,6 +2223,33 @@ fn classified_error_response(error: &spiral_core::api_error::ApiError) -> Vec<u8
             .to_string()
             .as_bytes(),
         "application/json; charset=utf-8",
+    )
+}
+
+/// The fallback page served when no client is available (issue #1644):
+/// loud and distinguishable, never a silent empty serve.
+fn client_unavailable_page(reason: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>spiral · client unavailable</title>
+<style>
+:root{{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;--warn:#d29922}}
+body{{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}}
+main{{max-width:40rem;margin:18vh auto;padding:2rem;background:var(--panel);border:1px solid var(--line);border-radius:8px}}
+h1{{font-size:1.2rem;margin:0 0 .75rem;color:var(--warn)}}
+code{{background:var(--bg);padding:.1rem .3rem;border-radius:4px}}
+.dim{{color:var(--dim)}}
+</style></head>
+<body><main>
+<h1>client unavailable</h1>
+<p>This server was built without an embedded web client and none was supplied.</p>
+<p class="dim">Reason: <code>{}</code></p>
+<p class="dim">The API is still served: <code>GET /api/lifecycle</code>,
+<code>GET /api/client</code> (reports <code>client: unavailable</code>).</p>
+</main></body></html>
+"#,
+        reason
     )
 }
 
@@ -1853,7 +2401,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// arrive as owner sections (issue #360), resolved in ONE batched lookup
 /// against the account directory; anything else (including no param)
 /// groups by status — zero owner lookups.
-fn api_lifecycle(options: &Options, query: &str) -> Vec<u8> {
+fn api_lifecycle(options: &Options, query: &str, client: &Arc<ClientState>) -> Vec<u8> {
     let now = system_now_f64();
     let payload = match std::panic::catch_unwind(|| collect_payload(options)) {
         Ok(p) => p,
@@ -1869,6 +2417,7 @@ fn api_lifecycle(options: &Options, query: &str) -> Vec<u8> {
         let mut p = payload;
         if let Some(o) = p.as_object_mut() {
             o.insert("grouped_by".into(), Value::String("status".into()));
+            o.insert("client".into(), client.to_json());
         }
         p
     };
@@ -1917,6 +2466,68 @@ fn group_payload_by_owner(options: &Options, payload: Value) -> Value {
             .collect()
     };
     spiral_core::lifecycle::group_lifecycle(payload, "owner", &lookup)
+}
+
+/// GET /api/running_agents (issue #1709) — the single source of truth for
+/// the live active-agent count. One fold of the lifecycle payload's
+/// `in_flight` runs and `stream.health` plus the work-item state fold's
+/// running states, stamped with a monotonically increasing revision, so
+/// the egui count indicator, the agent sheet, and the CLI in-flight tables
+/// all read the same snapshot and can never disagree (pitfall 1). Never
+/// crash the server on bad data.
+fn api_running_agents(options: &Options) -> Vec<u8> {
+    let now = system_now_f64();
+    let body = match std::panic::catch_unwind(|| running_agents_payload(options, now)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({
+            "revision": 0,
+            "count": 0,
+            "agents": [],
+            "stream_health": "unknown",
+            "built_at": now,
+            "error": "RuntimeError: running-agents build panicked",
+        }),
+    };
+    send(
+        200,
+        body.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// Fold the lifecycle payload and the work-item states into the running
+/// snapshot (issue #1709). Server layer: all I/O here; the fold is the
+/// pure [`spiral_core::running::RunningAgentSource::snapshot`]. The
+/// revision is served per-process from a single shared source so the
+/// endpoint's revision sequence is monotonic for every client.
+fn running_agents_payload(options: &Options, now: f64) -> Value {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    let revision = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
+
+    let lifecycle = collect_payload(options);
+    // The work-item states: fold each item's spans (the same read
+    // /api/workitems does) and keep only the running ones.
+    let mut states: Vec<(String, String)> = Vec::new();
+    if let Ok(store) = TraceStore::open(spiral_home()) {
+        if let Ok(items) = store.list_items() {
+            for item in items {
+                let trace = store.read_item(&item);
+                let view = spiral_core::state::fold(&trace.spans);
+                let Some(state) = view.state else { continue };
+                let Some(phase) = spiral_core::running::phase_of_state(state) else {
+                    continue;
+                };
+                let Some(agent_id) = view.item.as_ref().map(ToString::to_string) else {
+                    continue;
+                };
+                states.push((agent_id, phase.to_string()));
+            }
+        }
+    }
+    let snapshot = spiral_core::running::RunningAgentSource::new()
+        .snapshot_with_revision(revision, now, &lifecycle, &states);
+    snapshot.to_json()
 }
 
 /// GET /api/workitems (ADR-0001 F4) — never crash the server on bad data.
@@ -2111,7 +2722,11 @@ pub fn workitems_payload(home: &str) -> Value {
             .unwrap_or_default();
 
         // Extract title from span attrs (issue #1841): look for title in queued or event_seen spans
-        let title = extract_run_title(spans);
+        // The owner-set rename (issue #1595) wins over the run-derived
+        // title: when the fold carries a `title_renamed` span's title,
+        // that is what the fleet shows; otherwise the run-derived title
+        // stands (unrenamed items behave exactly as before).
+        let title = view.title.clone().or_else(|| extract_run_title(spans));
 
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
@@ -2450,7 +3065,18 @@ pub fn scorecards_payload(home: &str) -> Value {
 fn api_metrics(options: &Options, query: &str) -> Vec<u8> {
     let last = parse_last(query);
     let home = options.home.clone();
-    let payload = match std::panic::catch_unwind(|| metrics_payload(&home, last, true)) {
+    let payload = match std::panic::catch_unwind(|| {
+        // The session-cache hit/miss rows (issue #1777): the server's
+        // own cache, in the payload's `cache` key.
+        let cache_rows = crate::metrics::cache_stats_payload(Some(&session_cache()));
+        match metrics_payload(&home, last, true) {
+            Ok(mut payload) => {
+                payload["cache"] = cache_rows;
+                Ok(payload)
+            }
+            Err(e) => Err(e),
+        }
+    }) {
         Ok(Ok(payload)) => payload,
         Ok(Err(e)) => serde_json::json!({
             "metrics": Value::Null,
@@ -2480,6 +3106,15 @@ fn parse_last(query: &str) -> Option<usize> {
         .split('&')
         .find_map(|pair| pair.strip_prefix("last="))
         .and_then(|value| value.parse::<usize>().ok())
+}
+
+/// The server's session-scoped lookup cache (issue #1777): one
+/// process-wide cache, shared by the serve threads — the provenance
+/// index's pattern. The `/api/metrics` payload carries its per-session
+/// hit/miss rows under `cache`.
+fn session_cache() -> SessionCache {
+    static CACHE: std::sync::OnceLock<SessionCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(SessionCache::new).clone()
 }
 
 /// GET /api/hooks (issue #108) — never crash the server on bad data.
@@ -2715,6 +3350,52 @@ fn api_triggers(options: &Options) -> Vec<u8> {
         Err(e) => json(
             500,
             json!({"ok": false, "error": "read_failed", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// `GET /api/outbox` (issue #1594): the delivery state of the owner
+/// notification outbox — per-status counts and the per-item delivery
+/// history — one JSON object. A store without an outbox answers an empty
+/// state (`200`): the API of the feature is there whenever the server
+/// is, the log arrives with the first dispatch.
+fn api_outbox(options: &Options) -> Vec<u8> {
+    use spiral_core::outbox::{delivery_history, OutboxCounts};
+    use spiral_store::outbox::OutboxStore;
+    let home = PathBuf::from(&options.home);
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let store = match OutboxStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                json!({"ok": false, "error": "outbox_store", "message": format!("{e}")}),
+            );
+        }
+    };
+    match store.read_all() {
+        Ok(log) => {
+            let counts = OutboxCounts::of(&log.messages);
+            let history = delivery_history(&log.messages);
+            json(
+                200,
+                json!({
+                    "ok": true,
+                    "counts": serde_json::to_value(counts).unwrap_or_default(),
+                    "history": &history,
+                    "parse_errors": log.parse_errors,
+                }),
+            )
+        }
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "outbox_read", "message": format!("{e}")}),
         ),
     }
 }
@@ -3948,6 +4629,43 @@ fn api_pipelines_list(options: &Options) -> Vec<u8> {
     )
 }
 
+/// `GET /api/automations` (issue #1650): the `automation/` store's
+/// declared automations with their live state, the store's revision
+/// and its presence flag, one JSON object. The read is the store's own
+/// peek ([`spiral_store::automation_store::AutomationStore::peek_state`])
+/// — it never creates the directory — so a home without the store
+/// answers `present: false` with an empty list (`200`): the same
+/// strictly-opt-in read `GET /api/triggers` answers. An unreadable or
+/// corrupt state file is a `500` carrying the read's error, never a
+/// guess at the store's contents.
+fn api_automations(options: &Options) -> Vec<u8> {
+    let home = PathBuf::from(&options.home);
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let present = home.join("automation").is_dir();
+    match spiral_store::automation_store::AutomationStore::peek_state(&home) {
+        Ok(state) => json(
+            200,
+            json!({
+                "ok": true,
+                "present": present,
+                "revision": state.revision,
+                "automations": &state.automations,
+            }),
+        ),
+        Err(e) => json(
+            500,
+            json!({"ok": false, "error": "read_failed",
+                "message": format!("automation state: {e}")}),
+        ),
+    }
+}
+
 /// `GET /api/pipelines/{name}` (issue #206): one definition — the
 /// store loads the document and re-checks its schema stamp. `404` a
 /// name never stored, `400` a name that is no safe store key, `500` a
@@ -4965,6 +5683,495 @@ fn api_switch_rollback(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+// ---------------------------------------------------- worktree graph (#1775)
+
+/// The `local.toml` under the spiral home that names the runner's repo
+/// checkouts (`[repos]`), the same file the intake wiring reads.
+const LOCAL_TOML: &str = "local.toml";
+
+/// The capability flag the graph endpoint advertises (issue #1775): an
+/// older client sees the flag and degrades gracefully instead of
+/// erroring on an unknown endpoint.
+const GRAPH_CAPABILITY: &str = "graph.v1";
+
+/// GET /api/items/{item}/graph (issue #1775) — the read-only commit graph
+/// of the work item's worktree, served as bounded JSON. One `git
+/// rev-list` invocation per request, capped on both records
+/// ([`spiral_core::graph::MAX_COMMITS`]) and bytes; the revisions end with
+/// `--` so a file named `HEAD` cannot hijack them; lanes are the item's
+/// own ref namespace, filtered server-side; a truncated stream renders
+/// the surviving records plus a `+` marker and a dropped count, never a
+/// partial record.
+fn api_item_graph(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    // The workspace boundary: the repo checkouts come from the home's
+    // local.toml [repos]; a request can only ever reach a checkout the
+    // runner home names — never a path of its own choosing.
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_repo",
+                "message": format!("{item_text}: no checkout in {} [repos]", home.join(LOCAL_TOML).display())}),
+        );
+    };
+    // The worktree under the repo (`<repo>/wt/<worktree-name>`), the
+    // layout the runner's agent wires create.
+    let worktree = worktree_dir_for(&repo, item.issue);
+    if !worktree.is_dir() {
+        return json(
+            404,
+            serde_json::json!({"error": "no_worktree",
+                "message": format!("{item_text}: no worktree at {}", worktree.display())}),
+        );
+    }
+    match read_worktree_graph(&worktree) {
+        Ok(graph) => json(200, graph),
+        Err(e) => json(
+            502,
+            serde_json::json!({"error": "git_read", "message": e.to_string()}),
+        ),
+    }
+}
+
+/// The checkout path the home's local.toml `[repos]` names for the item's
+/// `owner/repo` (the first `[repos]` entry that matches); `None` when the
+/// home has no readable local.toml or names no such checkout.
+fn repo_checkout_for(home: &Path, item: &ItemRef) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(home.join(LOCAL_TOML)).ok()?;
+    let runner_home = spiral_core::runner::runner_home_config(&text)?;
+    let key = format!("{}/{}", item.owner, item.repo);
+    runner_home.repos.get(&key).map(PathBuf::from)
+}
+
+/// The environment-eligibility route of issue #1699: `GET
+/// /api/items/<item>/eligibility` — the assignment map's why and
+/// where, read back from the trace. The response carries the item's
+/// whole eligibility history: every environment evaluation (verdict,
+/// machine-checkable reason code, human-readable message, the
+/// observed values the verdict rested on, and the evaluation
+/// timestamp), every superseded record marked stale so a
+/// failing-then-recovering scratch root reads as history and never
+/// rewritten away, and every fallback decision (the rejected
+/// environment, its reason, and the chosen replacement). The
+/// workitems payload already serialises the same fields through
+/// `ItemView`; this endpoint is the focused read for a single item —
+/// the same shape, so a client that reads either gets one contract.
+fn api_item_eligibility(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    let view = spiral_core::state::fold(&trace.spans);
+    let evaluations: Vec<Value> = view
+        .eligibility_evaluations
+        .iter()
+        .map(|evaluation| serde_json::to_value(evaluation).unwrap_or(Value::Null))
+        .collect();
+    let fallbacks: Vec<Value> = view
+        .fallbacks
+        .iter()
+        .map(|fallback| serde_json::to_value(fallback).unwrap_or(Value::Null))
+        .collect();
+    json(
+        200,
+        serde_json::json!({
+            "item": item_text,
+            "evaluations": evaluations,
+            "fallbacks": fallbacks,
+        }),
+    )
+}
+
+/// The worktree directory the runner wires for an issue number: the
+/// `<repo>/wt/<worktree-name>` layout of the agent's worktree wiring.
+fn worktree_dir_for(repo: &Path, issue: u64) -> PathBuf {
+    // The name shape mirrors `spiral_core::runner::worktree_name` minus the
+    // timestamp digits: the graph route reads whatever worktree the item
+    // left behind, so it scans `wt/` for the issue's worktree instead of
+    // guessing one.
+    let prefix = format!("issue-{issue}-");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(repo.join("wt"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().starts_with(&prefix))
+                            .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Newest first by name (the digit suffixes are compact timestamps, so
+    // lexicographic order is chronological). `sort` + `pop` takes the last
+    // element, so the candidates sort ascending and pop hands back the
+    // newest name — reversing first would return the oldest instead.
+    candidates.sort();
+    candidates
+        .pop()
+        .unwrap_or_else(|| repo.join("wt").join(format!("{prefix}unknown")))
+}
+
+/// One bounded `git rev-list` read of a worktree's graph: the refs of the
+/// worktree's own branch namespace first (server-side ref filtering), then
+/// the bounded revision list. `Err` carries the git failure for the 502.
+fn read_worktree_graph(worktree: &Path) -> Result<Value, String> {
+    let refs = worktree_refs(worktree)?;
+    let revisions: Vec<String> = if refs.is_empty() {
+        // No branch of the item's namespace resolved (a detached worktree,
+        // say): HEAD is the only honest revision, still `--`-terminated.
+        vec!["HEAD".to_string()]
+    } else {
+        refs
+    };
+    let args = spiral_core::graph::rev_list_args(&revisions);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&args)
+        .output()
+        .map_err(|e| format!("git rev-list failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git rev-list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let read = spiral_core::graph::parse_rev_list(&output.stdout);
+    // The true total for the `+` marker (issue #1775): `--count` replaces
+    // the record stream with the total, so the total is its own cheap
+    // invocation — no object reading, still one bounded `--`-terminated
+    // revision list. An unreadable total degrades to `None`, never a guess.
+    let count_args = spiral_core::graph::rev_count_args(&revisions);
+    let count_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&count_args)
+        .output()
+        .map_err(|e| format!("git rev-list --count failed to spawn: {e}"))?;
+    let total = if count_output.status.success() {
+        spiral_core::graph::parse_count(&count_output.stdout)
+    } else {
+        None
+    };
+    // Truncated whenever the cap or the byte boundary clipped the stream:
+    // the rendered count alone would lie. The `+` marker rides the total
+    // (the issue's "count plus '+' marker"); the parsed stream's dropped
+    // records count too, so a half-cut trailing record is never silent.
+    let truncated = read.dropped > 0
+        || read.byte_truncated
+        || total.is_some_and(|total| total > read.commits.len());
+    let rendered: Vec<Value> = read
+        .commits
+        .iter()
+        .map(|commit| {
+            serde_json::json!({
+                "hash": commit.hash,
+                "short_hash": commit.short_hash(),
+                "parents": commit.parents,
+            })
+        })
+        .collect();
+    let marker = if truncated { "+" } else { "" };
+    Ok(serde_json::json!({
+        "capability": GRAPH_CAPABILITY,
+        "worktree": worktree.display().to_string(),
+        "commits": rendered,
+        "count": rendered.len(),
+        "total": total,
+        "marker": marker,
+        "truncated": truncated,
+        "dropped": read.dropped,
+    }))
+}
+
+/// The worktree's own branch namespace, newest first (the lane set): the
+/// `refs/heads/opencode/<worktree-name>` branches of the worktree's own
+/// name, collected server-side with a bounded `for-each-ref`. `Err`
+/// carries the git failure for the 502.
+fn worktree_refs(worktree: &Path) -> Result<Vec<String>, String> {
+    let name = worktree
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let namespace = format!("refs/heads/opencode/{name}");
+    let args = spiral_core::graph::ref_filter_args(&namespace);
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(&args)
+        .output()
+        .map_err(|e| format!("git for-each-ref failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git for-each-ref failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let refs: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(refs)
+}
+
+// ------------------------------------------------- diff API + watch (#1567)
+
+/// The largest diff the route returns whole (bytes): past this the
+/// response is flagged `truncated` and the client falls back to a
+/// per-file read. Bounded so one enormous generated file cannot blow up
+/// a diff tab's memory — the tab degrades, it never OOMs.
+const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// The largest per-file list the route returns whole: the same bound
+/// the worktree lane set uses, so a worktree with a huge generated tree
+/// still answers.
+const DIFF_MAX_FILES: usize = 512;
+
+/// The raw worktree snapshot the diff route and the watch loop share
+/// (issue #1567): the directory walk — the edge-side I/O of pitfall 1,
+/// reading each file's bytes and mtime here and handing them to the
+/// pure [`spiral_core::worktree_watch::stamp`] to shape the stamp. The
+/// `.git` directory is skipped (a watcher that stamped it would fire on
+/// every internal git write) and a file that cannot be read is skipped,
+/// never fatal: the next poll re-reads it.
+fn scan_worktree_snapshot(worktree: &Path) -> spiral_core::worktree_watch::FileSnapshot {
+    let mut snapshot = spiral_core::worktree_watch::FileSnapshot::new();
+    let mut stack = vec![worktree.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if path.file_name().is_some_and(|n| n == ".git") {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let mtime_ms = metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let (relative, stamp) = spiral_core::worktree_watch::stamp(
+                &path,
+                worktree,
+                &bytes,
+                mtime_ms,
+                metadata.len(),
+            );
+            snapshot.insert(relative, stamp);
+        }
+    }
+    snapshot
+}
+
+/// The diff payload for one worktree: `diff`, `files`, `freshness` and
+/// `truncated`, shaped for the desktop tab and the JSON contract at once.
+///
+/// The diff is the worktree's `git diff HEAD` (its own branch), the
+/// file list is the porcelain status, and the freshness stamp is the
+/// raw-worktree comparison the watch loop also uses: pitfall 1 of
+/// issue #1567 — a write that never produced a trace event still moves
+/// the stamp, because the scan reads the worktree itself, not the
+/// event feed. `previous` is the last scan's snapshot (empty on a cold
+/// read), so the stamp's `changed_files` lists what moved since then.
+fn read_worktree_diff(
+    worktree: &Path,
+    previous: &spiral_core::worktree_watch::FileSnapshot,
+    now_ms: u64,
+) -> Result<Value, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output()
+        .map_err(|e| format!("git diff failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .map_err(|e| format!("git status failed to spawn: {e}"))?;
+    let mut files: Vec<Value> = if status.status.success() {
+        String::from_utf8_lossy(&status.stdout)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                // Porcelain v1: the XY status is columns 0..3, the path
+                // follows (with rename arrows kept whole).
+                let path = line
+                    .get(3..)
+                    .unwrap_or("")
+                    .trim_start()
+                    .rsplit(" -> ")
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    files.truncate(DIFF_MAX_FILES);
+    // The raw scan (pitfall 1): the worktree as it is *now*, stamped
+    // against the previous scan. The scan's own snapshot is returned so
+    // the caller (the route's cold read keeps its own) can chain.
+    let snapshot = scan_worktree_snapshot(worktree);
+    let (added, removed, modified) = spiral_core::worktree_watch::scan_changes(previous, &snapshot);
+    let mut changed_files: Vec<String> = added
+        .iter()
+        .chain(removed.iter())
+        .chain(modified.iter())
+        .cloned()
+        .collect();
+    changed_files.truncate(DIFF_MAX_FILES);
+    let freshness = spiral_core::worktree_watch::DiffFreshness {
+        last_change_ms: Some(now_ms),
+        revision: 1,
+        changed_files,
+    };
+    let mut diff = String::from_utf8_lossy(&output.stdout).into_owned();
+    let truncated = diff.len() > DIFF_MAX_BYTES;
+    if truncated {
+        diff.truncate(DIFF_MAX_BYTES);
+    }
+    let mut payload = serde_json::json!({
+        "capability": "diff.v1",
+        "worktree": worktree.display().to_string(),
+        "diff": diff,
+        "files": files,
+        "files_count": files.len(),
+        "freshness": freshness.to_value(),
+        "changed_files": freshness.changed_files.len(),
+        "added": added.len(),
+        "removed": removed.len(),
+        "modified": modified.len(),
+        "truncated": truncated,
+    });
+    // The watcher chains its snapshots through this call; the route's
+    // cold read discards it (the snapshot is the watcher's state, not
+    // the contract's — the JSON response never carries it).
+    let snapshot_value = serde_json::json!({
+        "files": snapshot.len(),
+    });
+    payload["snapshot"] = snapshot_value;
+    Ok(payload)
+}
+
+/// The worktree's `git diff` against its own branch, plus the
+/// changed-file list and the freshness stamp (issue #1567): the JSON
+/// contract of the auto-refreshing diff tab. `GET /api/items/{item}/diff`
+/// — the same home resolution and the same error shapes as the graph
+/// route of #1775: `400 bad_item`, `404 no_repo`, `404 no_worktree`,
+/// `502 git_read`.
+fn api_item_diff(options: &Options, item_text: &str) -> Vec<u8> {
+    let item = match spiral_core::span::ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(_) => return send(400, br#"{"error":"bad_item"}"#, "application/json"),
+    };
+    let home = resolve_home(options);
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return send(404, br#"{"error":"no_repo"}"#, "application/json");
+    };
+    let worktree = worktree_dir_for(&repo, item.issue);
+    if !worktree.is_dir() {
+        return send(404, br#"{"error":"no_worktree"}"#, "application/json");
+    }
+    let now_ms = (system_now_f64() * 1000.0) as u64;
+    // A cold read: no previous scan, so the freshness stamp reports the
+    // whole tree as the changed set — the tab's first paint, before any
+    // watch window has run.
+    let previous = spiral_core::worktree_watch::FileSnapshot::new();
+    match read_worktree_diff(&worktree, &previous, now_ms) {
+        Ok(mut payload) => {
+            // The snapshot map is the watcher's state, not the contract's:
+            // the route keeps it out of the response.
+            if let Some(map) = payload.as_object_mut() {
+                map.remove("snapshot");
+            }
+            send(
+                200,
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+                "application/json",
+            )
+        }
+        Err(error) => send(
+            502,
+            &serde_json::json!({ "error": "git_read", "detail": error })
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+    }
+}
+
 // -------------------------------------------------------- retry API (#115)
 
 /// The work item a POST path names (`/api/runs/{item}/retry`, and the
@@ -4987,6 +6194,29 @@ fn force_start_item(path: &str) -> Option<String> {
         .or_else(|| path.strip_prefix("/api/runs/"))?;
     let encoded = rest.strip_suffix("/force-start")?;
     (!encoded.is_empty()).then(|| percent_decode(encoded))
+}
+
+/// The work item a rename POST path names (`/api/runs/{item}/rename`,
+/// and the `/api/v1/runs/{item}/rename` spelling), percent-decoded;
+/// `None` for any other POST path.
+fn rename_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/rename")
+}
+
+/// The pending-replies record id a retry POST path names
+/// (`/api/pending_replies/{id}/retry`), percent-decoded; `None` for any
+/// other POST path.
+fn pending_retry_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/pending_replies/")?;
+    let encoded = rest.strip_suffix("/retry")?;
+    (!encoded.is_empty()).then(|| percent_decode(encoded))
+}
+
+/// The operation id a GET path names (`/api/operations/{id}`),
+/// percent-decoded; `None` for any other path.
+fn operations_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/operations/")?;
+    (!rest.is_empty() && !rest.contains('/')).then(|| percent_decode(rest))
 }
 
 /// The work item an archive POST path names (`/api/items/{item}/archive`
@@ -5546,6 +6776,226 @@ fn api_force_start(
             // fight with.
             409,
             serde_json::json!({"error": rejection.code(), "message": rejection.message()}),
+        ),
+    }
+}
+
+// --------------------------------------------------- rename API (#1595)
+
+/// The rename endpoint of issue #1595: `POST /api/runs/{item}/rename`
+/// sets the item's display title. The write is one append-only
+/// `title_renamed` span on the item's trace — the store never rewrites
+/// what came before, and every earlier span of the item's history stays
+/// readable in place. The body is a required JSON object:
+///
+///   - `title` — the new display title: required, trimmed, non-blank,
+///     at most 200 characters (else `bad_title`);
+///   - `actor` — who performs the rename, `"owner"` or `"bot"`:
+///     required (else `bad_actor`), never defaulted;
+///   - `expected_revision` — the revision the editor's copy of the item
+///     carries (else `bad_revision`); the endpoint checks it against the
+///     fold's current revision and refuses a stale editor with 409
+///     `revision_conflict` (carrying `current_revision`) instead of
+///     clobbering a newer title — the optimistic lock;
+///   - `operator` — the operator identity, optional (defaults to the
+///     manual-run default);
+///   - `note` — the optional reason, optional, capped at 200 characters.
+///
+/// The concurrency control is the item's row lock (the same per-item
+/// lock the agent archival takes): the read-fold-check-append runs
+/// inside one lock hold, so two renames of one item serialize and the
+/// revision check cannot be raced. No TTL guard: a rename is not a run
+/// submission, and the revision lock is the idempotency handle.
+fn api_rename(
+    options: &Options,
+    row_locks: &RowLocks,
+    item_text: &str,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: a JSON object, always required (unlike force-start,
+    // which accepts an empty body); an oversized one is refused unread,
+    // an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the rename endpoint's size cap"}),
+        );
+    }
+    let body: (
+        serde_json::Map<String, Value>,
+        serde_json::Map<String, Value>,
+    ) = if request.body.is_empty() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                    "message": "the rename body must be one JSON object"}),
+        );
+    } else {
+        match serde_json::from_slice::<Value>(&request.body) {
+            Ok(Value::Object(map)) => {
+                // The versioned-body gate (issue #292): the envelope
+                // check and the named/extension split, before effect.
+                let classified = match contract_gate("/api/runs/rename", map) {
+                    Ok(classified) => classified,
+                    Err(refusal) => {
+                        return json(
+                            refusal.code,
+                            serde_json::json!({"error": refusal.error, "message": refusal.message}),
+                        )
+                    }
+                };
+                (classified.fields, classified.extensions)
+            }
+            Ok(_) | Err(_) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": "bad_body",
+                            "message": "the rename body must be one JSON object"}),
+                )
+            }
+        }
+    };
+    let (fields, _extensions) = body;
+    // The actor (issue #1595): required, exactly the two spellings,
+    // never defaulted — a rename body that does not name its actor is
+    // refused, not guessed.
+    let actor = match fields
+        .get(spiral_core::rename::ACTOR_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::Actor::parse)
+    {
+        Some(actor) => actor,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_actor",
+                        "message": "the rename body must name its actor: \"owner\" or \"bot\""}),
+            )
+        }
+    };
+    // The title (issue #1595): required, trimmed, non-blank, capped.
+    let title = match fields
+        .get(spiral_core::rename::TITLE_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::clean_title)
+    {
+        Some(title) => title,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_title",
+                        "message": "the rename body must carry a non-blank title of at most 200 characters"}),
+            )
+        }
+    };
+    // The expected revision (issue #1595): required — the optimistic
+    // lock's handle. The editor's copy of the item carries the revision
+    // the fold last produced; a body without one is refused, never
+    // treated as "always wins".
+    let expected_revision = match fields.get("expected_revision") {
+        Some(Value::Number(number)) => number.as_u64(),
+        _ => None,
+    };
+    let Some(expected_revision) = expected_revision else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_revision",
+                    "message": "the rename body must carry the expected_revision the editor's copy holds"}),
+        );
+    };
+    // The optional reason note (issue #1595): trimmed, capped, kept
+    // only when non-empty.
+    let note = fields
+        .get(spiral_core::rename::NOTE_ATTR)
+        .and_then(Value::as_str)
+        .and_then(spiral_core::rename::clean_note);
+    // The operator identity (issue #1595): optional, defaults to the
+    // manual-run default spelling.
+    let operator = fields
+        .get(spiral_core::rename::OPERATOR_ATTR)
+        .and_then(Value::as_str)
+        .unwrap_or(spiral_core::force_start::DEFAULT_OPERATOR);
+    // The item ref in canonical spelling governs (the same text decodes
+    // to one store item, whatever the request spelled).
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        // issue #282: the classification layer maps a malformed
+        // reference to the not-found class — never a bogus 500.
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let key = item.to_string();
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    // The item's row lock (issue #1595): the rename's read-fold-check-
+    // append runs inside the same per-item lock an agent archival takes
+    // for its guard window, so two renames of one item serialize and the
+    // revision check cannot be raced — exactly one of them appends
+    // first, and the other reads the newer revision.
+    let row = row_locks.lock(&key);
+    let _row_guard = row.lock().unwrap();
+    let trace = store.read_item(&item);
+    let view = spiral_core::state::fold(&trace.spans);
+    // The optimistic lock (issue #1595): the editor's copy must carry
+    // the revision the fold currently holds. A stale editor (someone
+    // renamed the item since it was opened) is refused with a conflict
+    // carrying the current revision — the editor can re-read and retry,
+    // the newer title is never clobbered.
+    if view.revision != expected_revision as usize {
+        return json(
+            409,
+            serde_json::json!({"error": "revision_conflict",
+                    "message": "the item was renamed since this editor opened — re-read the item and retry",
+                    "current_revision": view.revision}),
+        );
+    }
+    // The previous title (issue #1595): the fold's title when one was
+    // ever set (the newest rename's title, or the run-derived title the
+    // UI showed before any rename), `None` when the item was never
+    // renamed — the span then carries no `previous_title` attr.
+    let previous = view.title.as_deref();
+    let now = system_now_f64();
+    let span = spiral_core::rename::rename_span(
+        &item,
+        &title,
+        previous,
+        actor,
+        operator,
+        note.as_deref(),
+        now,
+    );
+    match store.append(&span) {
+        Ok(_) => json(
+            200,
+            serde_json::json!({"ok": true, "item": key, "title": title,
+                "revision": view.revision + 1, "span": span.id}),
+        ),
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
         ),
     }
 }
@@ -7523,6 +8973,752 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+// ---------------------------------------------------- alias API (#1673)
+
+/// Span kinds stamped by the alias routes (issue #1673). `alias_set` rides
+/// on a written alias (attrs carry the new alias and the previous one);
+/// `alias_cleared` rides on removing one. Both are pure display history:
+/// `state::fold` has no arm for them, so a rollback or a state-fold replay
+/// never touches the alias table they describe.
+pub const ALIAS_SET_KIND: &str = "alias_set";
+pub const ALIAS_CLEARED_KIND: &str = "alias_cleared";
+
+/// GET /api/aliases (issue #1673): the whole per-repo display-alias table.
+/// `{"aliases": {"owner/repo#issue": "alias", ...}}` — an empty or missing
+/// table reads as `{"aliases": {}}`, never an error (the app falls back to
+/// raw identities).
+fn api_aliases_list(options: &Options) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let payload = match std::panic::catch_unwind(move || aliases_payload(&home)) {
+        Ok(p) => p,
+        Err(_) => serde_json::json!({"aliases": {},
+            "error": "RuntimeError: alias read panicked"}),
+    };
+    json(200, payload)
+}
+
+/// The alias table read for [`api_aliases_list`] (fail-soft): the store is
+/// optional — a broken or missing table ships as `{}` with the error text.
+fn aliases_payload(home: &std::path::Path) -> Value {
+    let store = match AliasStore::open(home) {
+        Ok(store) => store,
+        Err(e) => return serde_json::json!({"aliases": {}, "error": format!("{e}")}),
+    };
+    match store.list() {
+        Ok(aliases) => serde_json::json!({"aliases": aliases}),
+        Err(e) => serde_json::json!({"aliases": {}, "error": format!("{e}")}),
+    }
+}
+
+/// GET /api/aliases/{item} (issue #1673): one item's alias. The item ref is
+/// percent-decoded from the path segment; a missing alias reads as
+/// `{"alias": null}` — a 404 would make the app's render path special-case
+/// emptiness it can just as well treat as "no alias".
+fn api_alias_get(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let alias = match store.get(&item) {
+        Ok(alias) => alias,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    json(
+        200,
+        serde_json::json!({"item": item.to_string(), "alias": alias}),
+    )
+}
+
+/// POST /api/aliases (issue #1673): set one item's display alias.
+/// Body: `{"item", "alias"}` — the item ref and the new alias. The write
+/// goes through [`AliasStore::set`], which is idempotent (re-setting the
+/// same alias reports `written: false` and rewrites nothing) and refuses an
+/// empty alias ("clear it instead"). A written alias appends exactly one
+/// `alias_set` span; the raw issue identity is never rewritten anywhere.
+fn api_alias_set(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    // Body shape: exactly one JSON object; an oversized one is refused
+    // unread, an unparsable one refused before any effect.
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the aliases endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the alias body must be one JSON object"}),
+            )
+        }
+    };
+    let field_of = |name: &str| -> Option<String> {
+        body.get(name)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let Some(item_text) = field_of("item") else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the alias body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let Some(alias) = field_of("alias") else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_alias",
+                "message": "the alias body must carry a non-empty alias — clear the item instead"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    match store.set(&item, &alias) {
+        Ok(outcome) => {
+            let written = matches!(outcome, AliasSetOutcome::Written { .. });
+            let previous = match &outcome {
+                AliasSetOutcome::Written { previous } => previous.clone(),
+                AliasSetOutcome::Unchanged => None,
+            };
+            if written {
+                // The display history: one new span per written edit, linked
+                // to the same work item — the alias table itself is the
+                // truth; the span records the change. An idempotent re-set
+                // stamps nothing (the table did not move).
+                let now = system_now_f64();
+                let trace_store = match TraceStore::open(&home) {
+                    Ok(store) => store,
+                    Err(e) => {
+                        return json(
+                            500,
+                            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                        )
+                    }
+                };
+                let span = alias_span(&item, &alias, previous.as_deref(), now);
+                match trace_store.append(&span) {
+                    Ok(_) => json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "alias": alias,
+                            "written": true, "span": span.id}),
+                    ),
+                    Err(e) => json(
+                        500,
+                        serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                    ),
+                }
+            } else {
+                // Already applied: the current value, no rewrite, no span.
+                json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key, "alias": alias,
+                        "written": false}),
+                )
+            }
+        }
+        Err(e) => {
+            let (error, message) = match &e {
+                spiral_store::alias_store::AliasStoreError::Io(message) => {
+                    ("alias_store", message.clone())
+                }
+                spiral_store::alias_store::AliasStoreError::Schema(_) => (
+                    "alias_schema",
+                    "the alias table is not readable — fix or remove aliases/aliases.json"
+                        .to_string(),
+                ),
+            };
+            json(500, serde_json::json!({"error": error, "message": message}))
+        }
+    }
+}
+
+/// POST /api/aliases/clear (issue #1673): remove one item's alias. Body:
+/// `{"item"}`. Clearing a missing alias reports `written: false` and
+/// rewrites nothing; a cleared alias appends exactly one `alias_cleared`
+/// span (the raw identity stays in the store untouched).
+fn api_alias_clear(options: &Options, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the aliases endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the alias-clear body must be one JSON object"}),
+            )
+        }
+    };
+    let item_text = body
+        .get("item")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(item_text) = item_text else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_item",
+                "message": "the alias-clear body must name an item (owner/repo#issue)"}),
+        );
+    };
+    let item = match ItemRef::parse(&item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match AliasStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let key = item.to_string();
+    match store.clear(&item) {
+        Ok(previous) => {
+            if let Some(previous_alias) = previous {
+                // The display history of the removal: one new span. The
+                // removed alias rides in the attrs so a later reader can
+                // tell what the item used to be called.
+                let now = system_now_f64();
+                let trace_store = match TraceStore::open(&home) {
+                    Ok(store) => store,
+                    Err(e) => {
+                        return json(
+                            500,
+                            serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                        )
+                    }
+                };
+                let span = alias_cleared_span(&item, &previous_alias, now);
+                match trace_store.append(&span) {
+                    Ok(_) => json(
+                        200,
+                        serde_json::json!({"ok": true, "item": key, "written": true,
+                            "cleared": previous_alias, "span": span.id}),
+                    ),
+                    Err(e) => json(
+                        500,
+                        serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                    ),
+                }
+            } else {
+                json(
+                    200,
+                    serde_json::json!({"ok": true, "item": key, "written": false}),
+                )
+            }
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "alias_store", "message": format!("{e}")}),
+        ),
+    }
+}
+
+/// The pending-replies snapshot handler (issue #1605): returns the list
+/// of all pending records with their current state.
+fn api_pending_replies_list(pending_replies: &PendingReplies) -> Vec<u8> {
+    send(
+        200,
+        serde_json::json!({"records": pending_replies.snapshot()})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The pending-replies submit handler (issue #1605): creates a new
+/// pending reply record and returns its id and correlation key.
+fn api_pending_submit(pending_replies: &PendingReplies, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the pending-replies endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the pending-reply submit body must be one JSON object"}),
+            )
+        }
+    };
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(target) = target else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_target",
+                "message": "the pending-reply submit body must name a target"}),
+        );
+    };
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+    let (id, correlation_key) = pending_replies.submit(&target, content);
+    json(
+        200,
+        serde_json::json!({"ok": true, "id": id, "correlation_key": correlation_key}),
+    )
+}
+
+/// The pending-replies settle handler (issue #1605): settles a pending
+/// record by correlation key when the host confirms the reply.
+fn api_pending_settle(pending_replies: &PendingReplies, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the settle endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the settle body must be one JSON object"}),
+            )
+        }
+    };
+    let correlation_key = body
+        .get("correlation_key")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(correlation_key) = correlation_key else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_correlation_key",
+                "message": "the settle body must name a correlation_key"}),
+        );
+    };
+    let settled = pending_replies.settle(&correlation_key);
+    json(200, serde_json::json!({"ok": true, "settled": settled}))
+}
+
+/// The pending-replies retry handler (issue #1605): retries a failed
+/// record by id, reusing the same record and correlation key.
+fn api_pending_retry(pending_replies: &PendingReplies, id: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the retry endpoint's size cap"}),
+        );
+    }
+    match pending_replies.retry(id) {
+        Some(correlation_key) => json(
+            200,
+            serde_json::json!({"ok": true, "id": id, "correlation_key": correlation_key}),
+        ),
+        None => json(
+            404,
+            serde_json::json!({"error": "not_found",
+                "message": format!("no failed pending-reply record with id '{id}'")}),
+        ),
+    }
+}
+
+/// The typed payload adapters of the operation API (issue #1599): one
+/// builder per class, each the same pure payload builder the matching
+/// GET route serves, wrapped in the panic guard and the sanitized error
+/// taxonomy every api_* handler uses. The registry refuses a class with
+/// no adapter — a visible error, never a silent empty result — so the
+/// table registers exactly the classes the API names.
+fn build_adapter_table(options: &Options) -> AdapterTable {
+    let mut table = AdapterTable::new();
+    // The view classes all read through the shared work-item view:
+    // the queue, the in-flight set, the finished set and the assignment
+    // map are the same fold, filtered — the filtering is the pure
+    // `spiral_core::operations` vocabulary's business, and the builders
+    // here stay the thin I/O the serve layer is allowed to be.
+    let view = |states: &'static [&'static ItemState]| {
+        let home = options.home.clone();
+        Box::new(move |_home: &str| -> Value {
+            let payload = match std::panic::catch_unwind(|| workitems_payload(&home)) {
+                Ok(p) => p,
+                Err(_) => {
+                    return serde_json::json!({
+                        "items": [],
+                        "parse_errors": 0,
+                        "error": "RuntimeError: workitems build panicked",
+                    })
+                }
+            };
+            let mut payload = payload;
+            if let Some(items) = payload.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain(|item| {
+                    item.get("state")
+                        .and_then(Value::as_str)
+                        .map(|state| states.iter().any(|wanted| wanted.event_name() == state))
+                        .unwrap_or(false)
+                });
+            }
+            payload
+        }) as AdapterFn
+    };
+    table.register(OperationClass::Queue, view(&[&ItemState::Queued]));
+    table.register(
+        OperationClass::InFlight,
+        view(&[
+            &ItemState::Planning,
+            &ItemState::Building,
+            &ItemState::Verifying,
+            &ItemState::ReviewPending,
+        ]),
+    );
+    table.register(
+        OperationClass::Finished,
+        view(&[&ItemState::Merged, &ItemState::Released, &ItemState::Live]),
+    );
+    table.register(
+        OperationClass::AssignmentMap,
+        view(&[&ItemState::Seen, &ItemState::Queued]),
+    );
+    // Scorecards: the same payload GET /api/scorecards serves.
+    {
+        let home = options.home.clone();
+        table.register(
+            OperationClass::Scorecards,
+            Box::new(move |_home: &str| -> Value {
+                match std::panic::catch_unwind(|| scorecards_payload(&home)) {
+                    Ok(p) => p,
+                    Err(_) => serde_json::json!({
+                        "scorecards": [],
+                        "error": "RuntimeError: scorecards build panicked",
+                    }),
+                }
+            }) as AdapterFn,
+        );
+    }
+    // Cold scan: the lifecycle payload GET /api/collect serves — every
+    // source on disk, read in one pass. This is the class the issue's
+    // acceptance criterion exercises: a cold scan that outlives the
+    // short read timeout still completes, and the handle retrieves it.
+    {
+        let opts = options.clone();
+        table.register(
+            OperationClass::ColdScan,
+            Box::new(move |_home: &str| -> Value {
+                match std::panic::catch_unwind(|| collect_payload(&opts)) {
+                    Ok(p) => p,
+                    Err(_) => serde_json::json!({
+                        "error": "RuntimeError: collect build panicked",
+                    }),
+                }
+            }) as AdapterFn,
+        );
+    }
+    table
+}
+
+/// The operation enqueue handler (issue #1599): the POST body names the
+/// class; the answer is the handle — `{id, state, timeout_class_s}` —
+/// never the work. An unknown class or a missing adapter is a visible
+/// error here, at the edge, not a silent empty result later.
+fn api_operations_enqueue(
+    operations: &Arc<OperationRegistry>,
+    adapters: &Arc<AdapterTable>,
+    options: &Options,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the operations endpoint's size cap"}),
+        );
+    }
+    let body = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) | Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the operation enqueue body must be one JSON object"}),
+            )
+        }
+    };
+    let class_name = body
+        .get("class")
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let Some(class_name) = class_name else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_class",
+                "message": "the operation enqueue body must name a class"}),
+        );
+    };
+    let class = match OperationClass::parse(&class_name) {
+        Some(class) => class,
+        None => {
+            return json(
+                400,
+                serde_json::json!({"error": "unknown_class",
+                    "message": format!("no operation class '{class_name}'")}),
+            )
+        }
+    };
+    // The adapter gate at the edge: a class without an adapter is
+    // refused now, visibly, instead of enqueuing work that can only
+    // fail later.
+    if let Err(error) = adapters.run(class, &resolve_home(options).to_string_lossy()) {
+        // A missing adapter is the only failure this pre-flight can
+        // produce (the run's payload is not inspected here); any other
+        // error still refuses the enqueue — loudly.
+        return match &error {
+            OperationError::MissingAdapter { .. } => json(
+                400,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            ),
+            _ => json(
+                500,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            ),
+        };
+    }
+    let now = system_now_f64();
+    let id = match operations.enqueue(class, now) {
+        Ok(id) => id,
+        Err(error) => {
+            return json(
+                500,
+                serde_json::json!({"error": error.code(), "message": error.message()}),
+            )
+        }
+    };
+    // The worker thread: the operation runs off the request thread, so
+    // a cold scan that outlives the request timeout still completes and
+    // the handle retrieves it. The registry is shared; the adapter runs
+    // on the worker; every timestamp is injected from the server clock.
+    {
+        let operations = Arc::clone(operations);
+        let adapters = Arc::clone(adapters);
+        let home = resolve_home(options);
+        let worker_id = id.clone();
+        std::thread::spawn(move || {
+            if !operations
+                .mark_running(&worker_id, system_now_f64())
+                .unwrap_or(false)
+            {
+                return;
+            }
+            match adapters.run(class, &home.to_string_lossy()) {
+                Ok(payload) => {
+                    let _ = operations.complete(&worker_id, payload, system_now_f64());
+                }
+                Err(error) => {
+                    let _ = operations.fail(&worker_id, error, system_now_f64());
+                }
+            }
+        });
+    }
+    json(
+        200,
+        serde_json::json!({
+            "ok": true,
+            "id": id,
+            "state": OperationState::Queued.as_str(),
+            "timeout_class_s": spiral_core::operations::timeout_class_s(class),
+        }),
+    )
+}
+
+/// The operation status handler (issue #1599): the handle poll. The
+/// record rides the response — state, timestamps, and the payload or
+/// error once the worker settled. An id that names no record is a
+/// visible 404, never an empty success.
+fn api_operations_status(operations: &Arc<OperationRegistry>, id: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    match operations.get(id) {
+        Some(record) => json(200, record.to_json()),
+        None => json(
+            404,
+            serde_json::json!({"error": "not_found",
+                "message": format!("no operation record with id '{id}'")}),
+        ),
+    }
+}
+
+/// The operation list handler (issue #1599): every record with its
+/// state, in id order.
+fn api_operations_list(operations: &Arc<OperationRegistry>) -> Vec<u8> {
+    send(
+        200,
+        serde_json::json!({"operations": operations.snapshot()})
+            .to_string()
+            .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The `alias_set` span of a written edit (issue #1673): one per change,
+/// attrs carrying the new alias and the previous one (when there was one).
+fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    if let Some(previous) = previous {
+        attrs.insert("previous".into(), serde_json::json!(previous));
+    }
+    Span::new(
+        span_id("spiral", &format!("alias_set:{}:{}", item, now)),
+        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_SET_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+/// The `alias_cleared` span of a removal (issue #1673): attrs carry the
+/// alias that was removed.
+fn alias_cleared_span(item: &ItemRef, alias: &str, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    Span::new(
+        span_id("spiral", &format!("alias_cleared:{}:{}", item, now)),
+        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_CLEARED_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+// ------------------------------------------------- authorization middleware (#124)
+
 // ------------------------------------------------ chat-session API (issue #149)
 
 /// The chat-session routes (issue #149): `GET /api/sessions` (with an
@@ -7647,6 +9843,220 @@ fn api_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
     json(
         404,
         serde_json::json!({"error": "not_found", "message": format!("no chat session {session_id}")}),
+    )
+}
+
+// ------------------------------------------------- work-session API (#1646)
+
+/// The work-session routes (issue #1646): `GET /api/work-sessions` (with
+/// optional `?repo=` and `?status=` narrows) and `GET
+/// /api/work-sessions/{id}`. Both are thin edges over the pure
+/// [`spiral_core::work_session`] fold — one session per issue, keyed by
+/// the stable `ws-…` id of the issue's identity, grouped by normalized
+/// repo identity. Distinct from the chat-session routes above: the names
+/// never collide and the data never mixes.
+fn work_session_json_value(session: &spiral_core::work_session::WorkSession) -> Value {
+    serde_json::to_value(session).unwrap_or(Value::Null)
+}
+
+/// Every work session the store records — one per issue that ever had a
+/// run, newest first — plus the count of unreadable item traces (the same
+/// fail-soft accounting the work-items endpoint keeps). `repo` narrows to
+/// one normalized repo identity; `states` narrows to lifecycle badges.
+fn collect_work_sessions(
+    store: &TraceStoreReader,
+    repo: Option<&str>,
+    states: &[ItemState],
+) -> (Vec<spiral_core::work_session::WorkSession>, usize) {
+    // The batch query layer (issue #179): the whole fleet in one bulk
+    // pass — never one store query per item.
+    let (spans_by_item, parse_errors) = match store.read_all_items() {
+        Ok(batch) => batch.into_spans(),
+        Err(_) => (Default::default(), 0),
+    };
+    let sessions =
+        spiral_core::work_session::fold_work_sessions_batch(&collect_items(&spans_by_item));
+    // The narrows (issue #1646): `?repo=` keeps the sessions of one
+    // normalized identity (the fold's own normalization reads it), and
+    // `?status=` keeps the sessions of the asked lifecycle badges.
+    let sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|session| match repo {
+            Some(wanted) => session.repo == spiral_core::work_session::normalize_repo(wanted),
+            None => true,
+        })
+        .filter(|session| states.is_empty() || states.contains(&session.state))
+        .collect();
+    (sessions, parse_errors)
+}
+
+/// The `(ItemRef, Vec<Span>)` pairs of a span map, in the map's order —
+/// the shape the work-session batch fold reads.
+fn collect_items(
+    spans_by_item: &std::collections::BTreeMap<ItemRef, Vec<Span>>,
+) -> Vec<(ItemRef, Vec<Span>)> {
+    spans_by_item
+        .iter()
+        .map(|(item, spans)| (item.clone(), spans.clone()))
+        .collect()
+}
+
+/// The `?status=` filter of the work-sessions read (issue #1646): the
+/// parsed item states, or an empty vec when the request names none. The
+/// words are the fold's own event spellings ([`ItemState::parse_event`]),
+/// the same vocabulary `/api/workitems` speaks.
+fn parse_work_session_filter(query: &str) -> (Option<String>, Result<Vec<ItemState>, String>) {
+    let repo = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "repo")
+        .map(|(_, value)| percent_decode(value))
+        .filter(|repo| !repo.is_empty());
+    let mut states: Vec<ItemState> = Vec::new();
+    let mut error = Ok(states.clone());
+    for (name, value) in parse_query(query) {
+        if name != "status" {
+            continue;
+        }
+        for word in percent_decode(&value).split(',') {
+            let word = word.trim();
+            if word.is_empty() {
+                continue;
+            }
+            match ItemState::parse_event(word) {
+                Some(state) => {
+                    if !states.contains(&state) {
+                        states.push(state);
+                    }
+                }
+                None => {
+                    error = Err(format!(
+                        "unknown status '{word}' — the accepted spellings are the item-state \
+                         names: seen, queued, building, verifying, review_pending, merged, \
+                         released, live, closed, answered, failed, parked, rolled_back, \
+                         interrupted, partial, archived"
+                    ));
+                }
+            }
+        }
+    }
+    match error {
+        Ok(_) => (repo, Ok(states)),
+        Err(message) => (repo, Err(message)),
+    }
+}
+
+/// `GET /api/work-sessions` and its `?repo=` / `?status=` narrows (issue
+/// #1646): the session-centric fleet listing — one session per issue,
+/// grouped by repo identity and lifecycle badge, newest first.
+fn api_work_sessions_list(
+    options: &Options,
+    credential: &RequestCredential,
+    query: &str,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let (repo, states) = parse_work_session_filter(query);
+    let states = match states {
+        Ok(states) => states,
+        Err(message) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_status", "message": message}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let reader = TraceStoreReader::open(&home);
+    let (sessions, parse_errors) = collect_work_sessions(&reader, repo.as_deref(), &states);
+    // The sidebar's grouping: repo sections (pitfall 4 — one normalized
+    // identity per repo) and, inside each, the lifecycle badges.
+    let groups = spiral_core::work_session::group_sessions(&sessions);
+    let repos = spiral_core::work_session::group_sessions_by_repo(&sessions);
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "sessions".into(),
+        Value::Array(sessions.iter().map(work_session_json_value).collect()),
+    );
+    payload.insert(
+        "groups".into(),
+        Value::Array(groups.iter().map(|group| json!({
+            "key": group.key,
+            "label": group.label,
+            "state": group.state.as_name(),
+            "count": group.sessions.len(),
+            "sessions": group.sessions.iter().map(work_session_json_value).collect::<Vec<_>>(),
+        })).collect()),
+    );
+    payload.insert(
+        "repos".into(),
+        Value::Array(repos.iter().map(|group| json!({
+            "key": group.key,
+            "count": group.sessions.len(),
+            "sessions": group.sessions.iter().map(work_session_json_value).collect::<Vec<_>>(),
+        })).collect()),
+    );
+    payload.insert("parse_errors".into(), json!(parse_errors));
+    let mut value = Value::Object(payload);
+    // The field gate rides the caller's credential like /api/workitems.
+    gate_provenance(&mut value, credential);
+    json(200, value)
+}
+
+/// `GET /api/work-sessions/{id}` (issue #1646): one work session's detail
+/// — the session, its lifecycle group's siblings and its repo group's
+/// siblings (404 without it). The id is the stable `ws-…` hash of the
+/// issue's identity: a worktree deletion changes nothing, and no session
+/// ever carries another's id.
+fn api_work_session_detail(options: &Options, session_id: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let home = resolve_home(options);
+    let reader = TraceStoreReader::open(&home);
+    let (sessions, _) = collect_work_sessions(&reader, None, &[]);
+    let Some(found) = sessions.iter().find(|session| session.id == session_id) else {
+        return json(
+            404,
+            serde_json::json!({"error": "not_found", "message": format!("no work session {session_id}")}),
+        );
+    };
+    let groups = spiral_core::work_session::group_sessions(&sessions);
+    let repos = spiral_core::work_session::group_sessions_by_repo(&sessions);
+    let group = groups
+        .iter()
+        .find(|group| group.state == found.state)
+        .map(|group| {
+            json!({
+                "key": group.key,
+                "label": group.label,
+                "count": group.sessions.len(),
+            })
+        });
+    let repo = repos
+        .iter()
+        .find(|repo| repo.key == found.repo)
+        .map(|repo| {
+            json!({
+                "key": repo.key,
+                "count": repo.sessions.len(),
+            })
+        });
+    json(
+        200,
+        serde_json::json!({
+            "session": work_session_json_value(found),
+            "group": group,
+            "repo": repo,
+        }),
     )
 }
 
@@ -9124,6 +11534,483 @@ fn confirm_request(
     })
 }
 
+// --------------------------------------------- desktop-control API (#1695)
+
+/// The span kind the server appends when an open-folder request is
+/// accepted (issue #1695): the request landed, the delivery status
+/// rides its `status` attr. The kind is open (ADR-0001 D4); the state
+/// fold does not map it (a desktop request never changes an item's
+/// state), and the scorecard does not count it (it is not an outcome).
+pub const DESKTOP_OPEN_REQUESTED: &str = "desktop_open_requested";
+
+/// The span kind the server appends when a host reports the result of
+/// a delivered command (issue #1695): the delivery status rides its
+/// `status` attr (`delivered` or `host_error`).
+pub const DESKTOP_OPEN_DELIVERED: &str = "desktop_open_delivered";
+
+/// The `attrs` key carrying the delivery status on both span kinds
+/// (issue #1695): `delivered`, `host_error`, `no-host`.
+const DESKTOP_STATUS_ATTR: &str = "status";
+
+/// The `attrs` key carrying the folder path on the requested span
+/// (issue #1695).
+const DESKTOP_PATH_ATTR: &str = "path";
+
+/// The `attrs` key carrying the command id linking a request span to
+/// its delivery span (issue #1695).
+const DESKTOP_COMMAND_ATTR: &str = "command_id";
+
+/// The `attrs` key carrying the host id on the delivered span
+/// (issue #1695).
+const DESKTOP_HOST_ATTR: &str = "host";
+
+/// The POST /api/desktop/register route (issue #1695): a desktop host
+/// announces itself (id, optional name) and heartbeats by re-posting.
+/// The registry answers 200 with the live-host count so the host can
+/// tell whether it is the first registration or a heartbeat.
+fn api_desktop_register(
+    _options: &Options,
+    registry: &DesktopRegistry,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the register body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the register body is not JSON"}),
+            )
+        }
+    };
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().chars().take(120).collect::<String>());
+    let Some(id) = id else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the register body must name a non-empty host id"}),
+        );
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let now = system_now_f64();
+    registry.register(&id, &name, now);
+    let live = registry.live_hosts(now).len();
+    json(
+        200,
+        serde_json::json!({"ok": true, "id": id, "live_hosts": live}),
+    )
+}
+
+/// The POST /api/desktop/open-folder route (issue #1695): validate the
+/// path against the known Spiral directories, record the request span,
+/// queue the command, and report the delivery status — `delivered`
+/// when a live host can take it, `no-host` when none is registered.
+/// The request never "succeeds" in the background (the issue's
+/// pitfall): a `no-host` answer is `ok: false` and no command is
+/// queued.
+fn api_desktop_open_folder(
+    options: &Options,
+    registry: &DesktopRegistry,
+    request: &Request,
+) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the open-folder body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the open-folder body is not JSON"}),
+            )
+        }
+    };
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(|path| path.trim().to_string());
+    let Some(path) = path else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the open-folder body must name a non-empty path"}),
+        );
+    };
+    let item = body
+        .get("item")
+        .and_then(Value::as_str)
+        .filter(|item| !item.trim().is_empty())
+        .map(|item| item.trim().to_string());
+    // Path validation: the folder must exist and live under a known
+    // Spiral directory (the trace store's traces/, the run logs'
+    // logs/runs/, or a repo's wt/ worktree dirs). Anything else is
+    // refused with 400 — the server never asks a desktop to open an
+    // arbitrary path.
+    let canonical = match canonicalize_known(&path, options) {
+        Ok(canonical) => canonical,
+        Err(reason) => {
+            return json(
+                400,
+                serde_json::json!({"error": "path_refused",
+                    "message": reason}),
+            )
+        }
+    };
+    let now = system_now_f64();
+    let live = registry.live_hosts(now);
+    let command_id = span_id("desktop", &format!("{path}|{now}"));
+    // Record the request span before the delivery decision: a request
+    // that lands is on the record whether or not a host takes it.
+    let _ = append_desktop_span(
+        options,
+        DESKTOP_OPEN_REQUESTED,
+        item.as_deref(),
+        &command_id,
+        &canonical,
+        live_status(&live),
+        now,
+    );
+    if live.is_empty() {
+        // The pitfall made explicit: no host, no delivery, and the
+        // answer says so. No command is queued — a request that can
+        // never be delivered is refused, not silently dropped.
+        return json(
+            200,
+            serde_json::json!({"ok": false, "status": "no-host",
+                "command_id": command_id, "path": canonical}),
+        );
+    }
+    let command = DesktopCommand {
+        id: command_id.clone(),
+        path: canonical.clone(),
+        operator: String::new(),
+        item: item.clone(),
+        queued_at: now,
+        claimed: false,
+    };
+    registry.enqueue(command);
+    json(
+        200,
+        serde_json::json!({"ok": true, "status": "delivered",
+            "command_id": command_id, "path": canonical}),
+    )
+}
+
+/// The GET /api/desktop/commands route (issue #1695): a polling host
+/// heartbeats by claiming its command. The answer is one command (or
+/// an empty list when none is pending) plus the live-host count.
+fn api_desktop_commands(_options: &Options, registry: &DesktopRegistry) -> Vec<u8> {
+    let now = system_now_f64();
+    // The poll itself is the heartbeat: re-stamp every host's liveness
+    // so a host that polls keeps its slot without re-registering.
+    registry.heartbeat_all(now);
+    let (commands, dropped) = registry.claim_for_poll(now);
+    let payload = serde_json::json!({
+        "ok": true,
+        "commands": commands.iter().map(|command| serde_json::json!({
+            "id": command.id,
+            "path": command.path,
+            "item": command.item,
+        })).collect::<Vec<_>>(),
+        "dropped": dropped,
+        "live_hosts": registry.live_hosts(now).len(),
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The POST /api/desktop/result route (issue #1695): a host reports
+/// the outcome of one claimed command. The delivery span records
+/// `delivered` (the host opened the folder) or `host_error` (the host
+/// refused). Unknown command ids are answered 409 — the command was
+/// already finished or expired.
+fn api_desktop_result(options: &Options, registry: &DesktopRegistry, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large",
+                "message": "the request body is over the desktop endpoint's size cap"}),
+        );
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        Ok(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the result body must be a JSON object"}),
+            )
+        }
+        Err(_) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the result body is not JSON"}),
+            )
+        }
+    };
+    let command_id = body
+        .get("command_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.trim().to_string());
+    let Some(command_id) = command_id else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the result body must name a non-empty command_id"}),
+        );
+    };
+    let status = body
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|status| *status == "delivered" || *status == "host_error")
+        .map(|status| status.to_string());
+    let Some(status) = status else {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the result body must name status delivered or host_error"}),
+        );
+    };
+    let host = body
+        .get("host")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    // The delivery span: the command's fate on the record, on the
+    // item's trace when the request named one. The command is taken
+    // from the queue first so the span carries its item. A report for
+    // a command the server no longer knows (already finished or
+    // expired) is a conflict — the request span already holds that
+    // verdict, so no orphan delivery span is written for it.
+    let now = system_now_f64();
+    let Some(dropped) = registry.finish_known(&command_id) else {
+        return json(
+            409,
+            serde_json::json!({"error": "unknown_command",
+                "message": "the command is not pending (already finished or expired)"}),
+        );
+    };
+    let _ = append_desktop_span_result(
+        options,
+        &command_id,
+        dropped.item.as_deref(),
+        &status,
+        &host,
+        now,
+    );
+    json(
+        200,
+        serde_json::json!({"ok": true, "command_id": command_id, "status": status}),
+    )
+}
+
+/// The delivery status of a live-host list (issue #1695): `delivered`
+/// when at least one host can take the command, `no-host` when none.
+fn live_status(live: &[DesktopHost]) -> &'static str {
+    if live.is_empty() {
+        "no-host"
+    } else {
+        "delivered"
+    }
+}
+
+/// Append one desktop span (issue #1695) to the store. Best-effort:
+/// the span records the request; a refused append must not fail the
+/// route that asked for it (the host's delivery is what matters).
+fn append_desktop_span(
+    options: &Options,
+    kind: &str,
+    item: Option<&str>,
+    command_id: &str,
+    path: &str,
+    status: &str,
+    now: f64,
+) -> Result<(), String> {
+    let home = resolve_home(options);
+    let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
+    let item_ref = match item {
+        Some(text) => Some(ItemRef::parse(text).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(DESKTOP_COMMAND_ATTR.into(), serde_json::json!(command_id));
+    attrs.insert(DESKTOP_PATH_ATTR.into(), serde_json::json!(path));
+    attrs.insert(DESKTOP_STATUS_ATTR.into(), serde_json::json!(status));
+    let id = span_id("desktop", &format!("{kind}|{command_id}"));
+    let span = Span::new(
+        id,
+        lifecycle::iso(Some(now)).unwrap_or_else(|| format!("{now}")),
+        item_ref,
+        None,
+        Stage::Run,
+        kind,
+        "desktop",
+        "spiral/serve",
+        attrs,
+    );
+    store
+        .append(&span)
+        .map(|_| ())
+        .map_err(|e| format!("append: {e}"))
+}
+
+/// Append the delivery span (issue #1695): the command's fate, keyed
+/// by the command id so the request and delivery spans of one command
+/// are adjacent in the store. The command's item (when it had one)
+/// carries the span onto the item's trace; without one it lands in
+/// the fleet file.
+fn append_desktop_span_result(
+    options: &Options,
+    command_id: &str,
+    item: Option<&str>,
+    status: &str,
+    host: &str,
+    now: f64,
+) -> Result<(), String> {
+    let home = resolve_home(options);
+    let store = TraceStore::open(&home).map_err(|e| format!("trace store: {e}"))?;
+    let item_ref = match item {
+        Some(text) => Some(ItemRef::parse(text).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(DESKTOP_COMMAND_ATTR.into(), serde_json::json!(command_id));
+    attrs.insert(DESKTOP_STATUS_ATTR.into(), serde_json::json!(status));
+    if !host.is_empty() {
+        attrs.insert(DESKTOP_HOST_ATTR.into(), serde_json::json!(host));
+    }
+    let id = span_id(
+        "desktop",
+        &format!("{}|{}", DESKTOP_OPEN_DELIVERED, command_id),
+    );
+    let span = Span::new(
+        id,
+        lifecycle::iso(Some(now)).unwrap_or_else(|| format!("{now}")),
+        item_ref,
+        None,
+        Stage::Run,
+        DESKTOP_OPEN_DELIVERED,
+        "desktop",
+        "spiral/serve",
+        attrs,
+    );
+    store
+        .append(&span)
+        .map(|_| ())
+        .map_err(|e| format!("append: {e}"))
+}
+
+/// The known-directory check (issue #1695): canonicalize the requested
+/// path (it must exist) and verify it lives under one of the Spiral
+/// directories the server knows:
+///
+/// - `<home>/traces` and `<home>/logs` — the trace store and run logs
+///   under the store home (`$SPIRAL_HOME`, `--home`);
+/// - each repo's `wt/` worktree directory — the builder's checkouts
+///   named in `<home>/local.toml`'s `[repos]`.
+///
+/// The repo roots themselves are **not** allowed: only the worktree
+/// dirs under them. `Err` carries the refusal reason for the route's
+/// 400 message.
+fn canonicalize_known(path: &str, options: &Options) -> Result<String, String> {
+    let requested = std::path::Path::new(path);
+    let canonical = requested
+        .canonicalize()
+        .map_err(|_| format!("the path {path} does not exist or cannot be read"))?;
+    let home = resolve_home(options);
+    let mut roots: Vec<std::path::PathBuf> = vec![home.join("traces"), home.join("logs")];
+    // The repo worktree dirs out of local.toml (issue #41's runner
+    // home): every configured repo's `wt/` directory.
+    if let Ok(text) = std::fs::read_to_string(home.join("local.toml")) {
+        if let Some(runner) = spiral_core::runner::runner_home_config(&text) {
+            for checkout in runner.repos.values() {
+                if !checkout.trim().is_empty() {
+                    roots.push(std::path::Path::new(checkout).join("wt"));
+                }
+            }
+        }
+    }
+    for root in &roots {
+        let Ok(canonical_root) = root.canonicalize() else {
+            continue;
+        };
+        if canonical.starts_with(&canonical_root) {
+            return Ok(canonical.to_string_lossy().into_owned());
+        }
+    }
+    Err(format!(
+        "the path {path} is not under a known Spiral directory \
+         (traces, logs, or a repo's wt/ worktree dirs)"
+    ))
+}
+
 // ------------------------------------------------- authorization middleware (#124)
 
 /// The default credential of a request that presents no credential at
@@ -9136,8 +12023,9 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 39] = [
+pub const DASHBOARD_SCOPES: [&str; 54] = [
     "read:lifecycle",
+    "read:client",
     "read:workitems",
     "read:scorecards",
     "read:experiments",
@@ -9220,6 +12108,47 @@ pub const DASHBOARD_SCOPES: [&str; 39] = [
     // reads the trace store's readiness; the route is permission-mapped
     // (not ungated) so the route-matrix test keeps one source of truth.
     "read:health",
+    // The worktree graph reader (issue #1775): the commit graph of one
+    // work item's worktree, read-only and bounded.
+    "read:graph",
+    // The worktree diff reader (issue #1567): one work item's
+    // auto-refreshing diff (git diff HEAD + freshness stamp), read-only
+    // and bounded — the desktop tab's and the JSON contract's source.
+    "read:diff",
+    // The environment-eligibility reader (issue #1699): the assignment
+    // map's evaluation records and fallback decisions of one work item,
+    // read-only — the trace's eligibility half, served as JSON.
+    "read:eligibility",
+    // The desktop-control channel (issue #1695): the dashboard console
+    // hosts the registry and the open-folder requests; the poll reads
+    // the queued commands.
+    "read:desktop",
+    "write:desktop",
+    // The display-alias console (issue #1673): the dashboard lists,
+    // sets and clears the per-repository display aliases of work items.
+    "read:aliases",
+    "write:aliases",
+    // The automations panel's read (issue #1650): the dashboard lists
+    // the `automation/` store's declared automations with their live
+    // state, and the editor's YAML document travels the factory write
+    // resource (no automations write route of its own).
+    "read:automations",
+    // The work-session console (issue #1646): the dashboard's
+    // session-centric fleet list — sessions grouped by repo identity,
+    // independent of the worktrees they ran in.
+    "read:work_sessions",
+    // The pending-replies console (issue #1605): the dashboard submits
+    // queued replies, folds the host's confirmation by correlation key,
+    // and retries a timed-out reply by id.
+    "read:pending_replies",
+    "write:pending_replies",
+    // The operation handles (issue #1599): the dashboard enqueues scan
+    // and view operations and polls their status by handle.
+    "read:operations",
+    "write:operations",
+    // The outbox console (issue #1594): the dashboard lists the owner
+    // notification outbox state and its delivery history.
+    "read:outbox",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -9271,6 +12200,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
     };
     match (method, path) {
         ("GET", "/api/lifecycle") => resource_route("lifecycle"),
+        ("GET", "/api/running_agents") => resource_route("lifecycle"), // issue #1709: same data, one fold
+        ("GET", "/api/client") => resource_route("client"), // issue #1644: the bundled client state
         ("GET", "/api/workitems") => resource_route("workitems"),
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
@@ -9286,6 +12217,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/memory") => resource_route("memory"), // issue #342
         ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
+        // The automations panel's read (issue #1650): the `automation/`
+        // store's declared automations with their live state.
+        ("GET", "/api/automations") => resource_route("automations"),
         ("GET", "/api/reviews") => resource_route("reviews"), // issue #129
         // The factory spec lifecycle's reads (issue #299): the
         // installed specs and the outcome streams.
@@ -9304,6 +12238,11 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/dora") => resource_route("dora"), // issue #239
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
+        // The work-session list (issue #1646): the session-centric fleet
+        // view — one session per issue, grouped by normalized repo
+        // identity, independent of worktrees. Distinct from the chat
+        // session routes above.
+        ("GET", "/api/work-sessions") => resource_route("work_sessions"),
         ("GET", "/api/batch") => resource_route("batch"), // issue #264
         ("GET", "/api/pipelines") => resource_route("pipelines"), // issue #206
         // The user-state store (issue #297): one identity's persisted
@@ -9313,6 +12252,10 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The attention-event log (issue #298): the watcher's record,
         // newest first (?limit= names the tail's length).
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
+        // The desktop-control channel's poll (issue #1695): a read of
+        // the queued commands.
+        ("GET", "/api/desktop/commands") => resource_route("desktop"),
+        ("GET", "/api/outbox") => resource_route("outbox"), // issue #1594
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -9520,6 +12463,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The alias routes (issue #1673): one write resource,
+                // item-less — the body names the item (the same shape
+                // as the review and trigger routes).
+                if path == "/api/aliases" || path == "/api/aliases/clear" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "aliases",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",
@@ -9532,6 +12487,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 // The manual-run route (issue #141): the same write
                 // resource the retry names — one work item's queue.
                 if let Some(item) = force_start_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The rename write (issue #1595): the same write
+                // resource the retry names — one work item's display
+                // title.
+                if let Some(item) = rename_item(path) {
                     return Some(RoutePermission {
                         action: "write",
                         resource: "runs",
@@ -9589,6 +12556,20 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // The desktop-control channel (issue #1695): registration,
+                // the open-folder request and the result report are writes.
+                if path == "/api/desktop/register"
+                    || path == "/api/desktop/open-folder"
+                    || path == "/api/desktop/result"
+                {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "desktop",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 // The per-task chat write (issue #187): one work item's
                 // conversation — a message, a typed lifecycle request,
                 // its confirmation, or a question's ask/answer. The
@@ -9599,6 +12580,37 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         action: "write",
                         resource: "chat",
                         item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The pending-replies writes (issue #1605): submit, settle,
+                // and retry are all the same write resource.
+                if path == "/api/pending_replies" || path == "/api/pending_replies/settle" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "pending_replies",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                if let Some(_id) = pending_retry_id(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "pending_replies",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The operation enqueue (issue #1599): the POST is the
+                // write resource; the status read is its GET twin below.
+                if path == "/api/operations" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "operations",
+                        item: None,
                         stream: false,
                         field_scope: false,
                     });
@@ -9656,6 +12668,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "sessions",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The work-session detail route (issue #1646): one session's
+            // `{id}` segment — the stable `ws-…` id of a work campaign.
+            if path.starts_with("/api/work-sessions/") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "work_sessions",
                     item: None,
                     stream: false,
                     field_scope: false,
@@ -9720,6 +12743,90 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     action: "read",
                     resource: "chat",
                     item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The worktree graph route of issue #1775: the bounded commit
+            // graph of one work item's worktree — a dedicated read scope
+            // (`read:graph`) covers it, item-scoped like the other reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/graph") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "graph",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The worktree diff route of issue #1567: one work item's
+            // auto-refreshing diff (its `git diff HEAD` plus the
+            // freshness stamp) — a dedicated read scope (`read:diff`)
+            // covers it, item-scoped like the other reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/diff") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "diff",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The environment-eligibility route of issue #1699: one work
+            // item's evaluation records and fallback decisions — the
+            // assignment map's why and where — a dedicated read scope
+            // (`read:eligibility`) covers it, item-scoped like the other
+            // reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/eligibility") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "eligibility",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The alias read routes (issue #1673): the list, or one
+            // item's current alias.
+            if path == "/api/aliases" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "aliases",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            if let Some(item) = path
+                .strip_prefix("/api/aliases/")
+                .and_then(|s| (!s.is_empty()).then(|| s.to_string()))
+            {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "aliases",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The pending-replies snapshot read (issue #1605): the
+            // correlation-key fold's list view.
+            if path == "/api/pending_replies" {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "pending_replies",
+                    item: None,
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The operation reads (issue #1599): the list view and the
+            // per-handle status read share the operations resource.
+            if path == "/api/operations" || operations_id(path).is_some() {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "operations",
+                    item: None,
                     stream: false,
                     field_scope: false,
                 });
@@ -10684,6 +13791,157 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
     }
 }
 
+/// Per-item watch state the worktree watcher keeps between polls: the
+/// last scan's snapshot (the baseline a change is compared against), the
+/// freshness stamp the published events carry, and the debounce window
+/// the writes are folding into (issue #1567).
+#[derive(Default)]
+struct WorktreeWatchState {
+    snapshot: spiral_core::worktree_watch::FileSnapshot,
+    window: Option<spiral_core::worktree_watch::DebouncedWindow>,
+    freshness: spiral_core::worktree_watch::DiffFreshness,
+    /// The item's worktree, re-resolved every poll (the checkout can
+    /// move, the worktree is recreated): `None` when the repo or the
+    /// worktree is not there yet.
+    worktree: Option<std::path::PathBuf>,
+}
+
+/// The per-run worktree watcher (issue #1567): every poll, each live
+/// pipeline's worktree is *scanned raw* — the directory walk and read
+/// pitfall 1 of the issue demands — and the writes are folded into a
+/// ~250 ms debounce window instead of being published per event. When
+/// the window goes quiet the batch is published as one [`KIND_WORKTREE`]
+/// event carrying the freshness payload the diff tab renders; a tab
+/// that reads `/diff` between windows picks the same state up itself,
+/// so the event is the push half and the route the pull half of one
+/// mechanism.
+///
+/// The lifecycle maps to the run's: a pipeline's worktree is watched
+/// while the pipeline streams, and when the pipeline closes its state
+/// drops out of the map on the very poll that observes the close — no
+/// watcher outlives the run it belongs to (the teardown is by
+/// construction: the state *is* the map entry, and the map entry is
+/// gone with the pipeline).
+fn worktree_watch_thread(hub: Arc<RunEventHub>) {
+    let mut states: HashMap<String, WorktreeWatchState> = HashMap::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(EVENT_WATCH_POLL_MS));
+        let pipelines = hub.pipelines();
+        // Dispose first: closed pipelines (and their watch state) leave
+        // the map before anything new is scanned, so a finished run's
+        // watcher is gone on the very poll that observes the close.
+        states.retain(|item, _| pipelines.iter().any(|p| p.item() == item && !p.closed()));
+        if pipelines.is_empty() {
+            continue;
+        }
+        let home = spiral_home();
+        let now_ms = (system_now_f64() * 1000.0) as u64;
+        for pipeline in &pipelines {
+            if pipeline.closed() {
+                continue;
+            }
+            let item = pipeline.item().to_string();
+            let Ok(item_ref) = spiral_core::span::ItemRef::parse(&item) else {
+                continue;
+            };
+            let Some(repo) = repo_checkout_for(&home, &item_ref) else {
+                continue;
+            };
+            let worktree = worktree_dir_for(&repo, item_ref.issue);
+            if !worktree.is_dir() {
+                continue;
+            }
+            let state = states.entry(item.clone()).or_default();
+            state.worktree = Some(worktree.clone());
+            // The raw scan: the worktree as it is *now* versus the last
+            // poll's snapshot — writes with no trace event behind them
+            // still land here (pitfall 1).
+            let snapshot = scan_worktree_snapshot(&worktree);
+            let (added, removed, modified) =
+                spiral_core::worktree_watch::scan_changes(&state.snapshot, &snapshot);
+            let events: Vec<spiral_core::worktree_watch::WatchEvent> = added
+                .iter()
+                .chain(removed.iter())
+                .chain(modified.iter())
+                .filter_map(|path| snapshot.get(path).map(|stamp| (path, stamp)))
+                .map(|(path, stamp)| spiral_core::worktree_watch::WatchEvent {
+                    path: path.clone(),
+                    len: stamp.len,
+                    ts_ms: now_ms,
+                })
+                .collect();
+            state.snapshot = snapshot;
+            if events.is_empty() {
+                // Quiet: a window that opened on an earlier poll and has
+                // now gone quiet closes here, with the batch it folded.
+                if let Some(window) = state.window.as_ref() {
+                    if spiral_core::worktree_watch::window_quiet(window, now_ms) {
+                        publish_worktree_batch(pipeline, state, &worktree);
+                        state.window = None;
+                    }
+                }
+                continue;
+            }
+            state.window =
+                spiral_core::worktree_watch::fold_debounced(state.window.as_ref(), &events, now_ms);
+            // Publish when the window went quiet on this poll — a burst
+            // that stops between polls still produces exactly one event.
+            if let Some(window) = state.window.as_ref() {
+                if spiral_core::worktree_watch::window_quiet(window, now_ms) {
+                    publish_worktree_batch(pipeline, state, &worktree);
+                    state.window = None;
+                }
+            }
+        }
+    }
+}
+
+/// Publish one folded write batch as a [`KIND_WORKTREE`] event: the
+/// window's files, the freshness stamp advanced by it, and the current
+/// diff's payload so a subscriber that only reads events still sees
+/// what changed. The freshness stamp is the watcher's own state — it
+/// advances once per published window, never per write.
+fn publish_worktree_batch(
+    pipeline: &Arc<RunEventPipeline>,
+    state: &mut WorktreeWatchState,
+    worktree: &Path,
+) {
+    let window = match state.window.take() {
+        Some(window) => window,
+        None => return,
+    };
+    state.freshness.apply(&window);
+    let changed: Vec<String> = window.files.keys().cloned().collect();
+    // The diff text rides the event so an event-only subscriber sees
+    // the batch's effect without a second request; a bounded read like
+    // the route's (the tab's own refresh reads the route anyway).
+    let diff = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if text.len() > DIFF_MAX_BYTES {
+                text.chars().take(DIFF_MAX_BYTES).collect()
+            } else {
+                text
+            }
+        })
+        .unwrap_or_default();
+    pipeline.publish(
+        KIND_WORKTREE,
+        serde_json::json!({
+            "freshness": state.freshness.to_value(),
+            "changed_files": changed,
+            "diff": diff,
+        }),
+        false,
+    );
+}
+
 /// The stream's update frame payload (issue #124): the work-item board
 /// serialization with the same scoped field gate, cut to the
 /// subscribed item when one was named.
@@ -10730,13 +13988,19 @@ pub fn gate_provenance(payload: &mut Value, credential: &RequestCredential) {
     strip_provenance(payload);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_conn(
     mut stream: TcpStream,
     options: &Options,
     retry_guard: &RetryGuard,
+    registry: &DesktopRegistry,
     row_locks: &RowLocks,
     sessions: &SessionVault,
     events: Arc<RunEventHub>,
+    client: &Arc<ClientState>,
+    pending_replies: &PendingReplies,
+    operations: &Arc<OperationRegistry>,
+    adapters: &Arc<AdapterTable>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -10810,6 +14074,9 @@ fn handle_conn(
         } else if let Some(item) = force_start_item(&path) {
             // The manual-run write (issue #141).
             api_force_start(options, retry_guard, row_locks, &item, &request)
+        } else if let Some(item) = rename_item(&path) {
+            // The rename write (issue #1595).
+            api_rename(options, row_locks, &item, &request)
         }
         // The archive/restore writes (issue #189).
         else if let Some(item) = archive_item(&path) {
@@ -10955,6 +14222,15 @@ fn handle_conn(
                 ),
             }
         }
+        // The desktop-control channel (issue #1695): registration,
+        // result report and the open-folder request (the poll is a GET).
+        else if path == "/api/desktop/register" {
+            api_desktop_register(options, registry, &request)
+        } else if path == "/api/desktop/result" {
+            api_desktop_result(options, registry, &request)
+        } else if path == "/api/desktop/open-folder" {
+            api_desktop_open_folder(options, registry, &request)
+        }
         // The model-source switch's writes (issue #199): the confirm
         // (the atomic transaction) and the rollback (the saved
         // snapshot's restore), beside the preview POST — it plans and
@@ -10965,6 +14241,26 @@ fn handle_conn(
             api_switch_rollback(options, &request)
         } else if path == "/api/switch/preview" {
             api_switch_preview(options, &request)
+        } else if path == "/api/aliases" {
+            // The alias write (issue #1673): {"item", "alias"} — one
+            // alias set, stamped as a span; an identical alias is a
+            // no-op that returns the current value with "written": false.
+            api_alias_set(options, &request)
+        } else if path == "/api/aliases/clear" {
+            api_alias_clear(options, &request)
+        }
+        // The pending-replies writes (issue #1605): submit, settle, and retry.
+        else if path == "/api/pending_replies" {
+            api_pending_submit(pending_replies, &request)
+        } else if path == "/api/pending_replies/settle" {
+            api_pending_settle(pending_replies, &request)
+        } else if let Some(id) = pending_retry_id(&path) {
+            api_pending_retry(pending_replies, &id, &request)
+        }
+        // The operation-handle writes (issue #1599): enqueue a scan or
+        // view operation; the answer carries the handle, not the work.
+        else if path == "/api/operations" {
+            api_operations_enqueue(operations, adapters, options, &request)
         } else {
             send(
                 501,
@@ -10980,11 +14276,21 @@ fn handle_conn(
             "application/json; charset=utf-8",
         )
     } else if path == "/" || path == "/index.html" {
-        send(
-            200,
-            crate::page::PAGE.as_bytes(),
-            "text/html; charset=utf-8",
-        )
+        // The dashboard page (issue #1644): when the build carries no
+        // client, the page says the client is unavailable — loud and
+        // distinguishable, never a silent empty serve.
+        match &**client {
+            ClientState::Unavailable { reason } => send(
+                200,
+                client_unavailable_page(reason).as_bytes(),
+                "text/html; charset=utf-8",
+            ),
+            _ => send(
+                200,
+                crate::page::PAGE.as_bytes(),
+                "text/html; charset=utf-8",
+            ),
+        }
     } else if path == "/favicon.png" || path == "/favicon.ico" {
         let body = favicon_bytes();
         if !body.is_empty() {
@@ -10993,7 +14299,17 @@ fn handle_conn(
             send(404, b"favicon not found", "text/plain; charset=utf-8")
         }
     } else if path == "/api/lifecycle" {
-        api_lifecycle(options, &query)
+        api_lifecycle(options, &query, client)
+    } else if path == "/api/client" {
+        // The client state (issue #1644): verified / unverified /
+        // unavailable, with the version stamp when there is one.
+        send(
+            200,
+            client.to_json().to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    } else if path == "/api/running_agents" {
+        api_running_agents(options) // issue #1709
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None
@@ -11031,6 +14347,25 @@ fn handle_conn(
         api_notifications(options, &query) // issue #298
     } else if path == "/api/actions" {
         api_actions(options) // issue #207
+    } else if path == "/api/aliases" {
+        // The per-repo display aliases (issue #1673): the list. The
+        // write rides POST /api/aliases and /api/aliases/clear above.
+        api_aliases_list(options)
+    } else if let Some(item) = path
+        .strip_prefix("/api/aliases/")
+        .and_then(|s| (!s.is_empty()).then(|| s.to_string()))
+    {
+        api_alias_get(options, &percent_decode(&item))
+    } else if path == "/api/pending_replies" {
+        // The pending-replies snapshot (issue #1605): the list of all
+        // records with their current state.
+        api_pending_replies_list(pending_replies)
+    } else if path == "/api/operations" {
+        // The operation list (issue #1599): every record with its state.
+        api_operations_list(operations)
+    } else if let Some(id) = operations_id(&path) {
+        // One operation's status (issue #1599): the handle poll.
+        api_operations_status(operations, &id)
     } else if path == "/api/reviews" {
         api_reviews(options) // issue #129
     } else if path == "/api/merge_gate" {
@@ -11071,6 +14406,28 @@ fn handle_conn(
                 "application/json; charset=utf-8",
             ),
         }
+    } else if path == "/api/work-sessions" {
+        // The work-session list (issue #1646): the session-centric fleet
+        // view — one session per issue, grouped by normalized repo
+        // identity. Distinct from the chat-session route above.
+        match credential {
+            Some(ref credential) => api_work_sessions_list(options, credential, &query),
+            None => send(
+                500,
+                serde_json::json!({"error": "authorization_state",
+                    "message": "the work-sessions route reached dispatch without its credential"})
+                .to_string()
+                .as_bytes(),
+                "application/json; charset=utf-8",
+            ),
+        }
+    } else if let Some(session_id) = path
+        .strip_prefix("/api/work-sessions/")
+        .filter(|id| !id.is_empty())
+    {
+        // One work session's detail (issue #1646). No sub-path ever
+        // collides with a `ws-…` id, so the 404 is honest.
+        api_work_session_detail(options, &percent_decode(session_id))
     } else if let Some(session_id) = path
         .strip_prefix("/api/sessions/")
         .filter(|id| !id.is_empty())
@@ -11091,8 +14448,18 @@ fn handle_conn(
         api_item_failure_log(options, &item, &query) // issue #193
     } else if let Some(item) = item_segment(&path, "/api/items/", "/chat") {
         api_task_chat_get(options, &item) // issue #187
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/graph") {
+        api_item_graph(options, &item) // issue #1775
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/diff") {
+        api_item_diff(options, &item) // issue #1567
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/eligibility") {
+        api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
+    } else if path == "/api/automations" {
+        api_automations(options) // issue #1650
+    } else if path == "/api/desktop/commands" {
+        api_desktop_commands(options, registry) // issue #1695
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {
@@ -11138,6 +14505,8 @@ fn handle_conn(
         } else {
             api_batch_status(options, &batch_id, &query)
         }
+    } else if path == "/api/outbox" {
+        api_outbox(options) // issue #1594
     } else {
         send(
             404,

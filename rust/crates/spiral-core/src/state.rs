@@ -342,6 +342,24 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// The owner-set display title (issue #1595): the `attrs.title` of
+    /// the latest `title_renamed` span. `None` when the item was never
+    /// renamed — the UI falls back to the run-derived title then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The item's change revision (issue #1595, extended by issue #1568):
+    /// the count of the item's change-carrying spans — a `title_renamed`
+    /// span, a run's start, a run's finish, and a checkpoint. Zero until
+    /// the item's first change.
+    ///
+    /// The rename endpoint compares it against the editor's expected
+    /// revision and refuses a stale copy with 409 instead of clobbering a
+    /// newer title. The run view's reads are keyed on it (issue #1568): a
+    /// transcript tail read against the revision it answered for is a
+    /// cache hit; a newer revision is a cache miss and supersedes the
+    /// in-flight read.
+    #[serde(default)]
+    pub revision: usize,
     /// The newest `ci_completed` span's `attrs.conclusion` (issue #258):
     /// `success` or `failure` — the check failure the tracker answers
     /// with, surfaced where the item is shown instead of left buried in
@@ -498,6 +516,26 @@ pub struct ItemView {
     /// failure — a pre-#169 item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_instructions: Option<String>,
+    /// The environment-eligibility evaluations of this item (issue
+    /// #1699): every `eligibility_evaluated` record the trace carries,
+    /// newest-first, each one marked [`EligibilityEvaluation::stale`]
+    /// when a newer evaluation for the same environment supersedes it.
+    /// The trace keeps *every* evaluation — a failing-then-recovering
+    /// scratch root folds to the fresh verdict, but the earlier record
+    /// stays visible and marked stale, so nothing about the rejection
+    /// history is silently dropped. Empty while the item never saw an
+    /// evaluation — a pre-#1699 item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eligibility_evaluations: Vec<crate::eligibility::EligibilityEvaluation>,
+    /// The fallback decisions of this item (issue #1699): every
+    /// `fallback_chosen` record the trace carries, newest-first — each
+    /// naming the rejected environment, its reason code, and the chosen
+    /// replacement. A reassignment without a named rejected environment
+    /// is the silent fallback this issue exists to stop, and the
+    /// fallback record's shape makes that unspellable. Empty while the
+    /// item never saw a reassignment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<crate::eligibility::FallbackDecision>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -1272,6 +1310,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Queued);
                 }
             }
+            "title_renamed" => {
+                // Owner-side title editing (issue #1595): a rename is a
+                // pure title update — the item's state never moves on a
+                // rename, the append-only record is display data only.
+                // The title rides the view; the revision counts this
+                // change in the tail counter below (issue #1568), the
+                // optimistic-locking handle the endpoint checks against
+                // the editor's copy.
+                if let Some(title) = attr_str(&span.attrs, crate::rename::TITLE_ATTR) {
+                    view.title = Some(title);
+                }
+            }
             // The merge-confidence records (issue #211): the same
             // source discipline as the review spans — a `spiral`-sourced
             // record moves the view; the same kind from any other source
@@ -1297,6 +1347,32 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     Some(ItemState::Verifying) | Some(ItemState::ReviewPending)
                 ) {
                     state = Some(ItemState::Parked);
+                }
+            }
+            // The environment-eligibility records (issue #1699): the
+            // daemon's evaluation pass, same source discipline as the
+            // confidence gate — a `daemon`-sourced record is the
+            // evaluation; the same kind from any other source is inert
+            // (an agent-injected span can never pose as a verdict).
+            // Evaluations accumulate newest-first and never move
+            // `state`: the assignment map's decision is the daemon's
+            // to make, and the fold only carries what it recorded.
+            // The staleness pass after the loop marks every record
+            // superseded by a newer evaluation of the same environment
+            // stale — the record stays (the trace keeps every
+            // evaluation), so a failing-then-recovering scratch root
+            // folds to the fresh verdict while the failure history
+            // stays visible. Fallback records accumulate the same way:
+            // each names the rejected environment, its reason, and the
+            // chosen replacement — the silent fallback is unspellable.
+            "eligibility_evaluated" if span.source == crate::eligibility::SOURCE => {
+                if let Some(evaluation) = crate::eligibility::evaluation_of_span(span) {
+                    view.eligibility_evaluations.push(evaluation);
+                }
+            }
+            "fallback_chosen" if span.source == crate::eligibility::SOURCE => {
+                if let Some(fallback) = crate::eligibility::fallback_of_span(span) {
+                    view.fallbacks.push(fallback);
                 }
             }
             // The review-history snapshot (issue #204): the verify
@@ -1366,9 +1442,40 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 });
             }
         }
+
+        // The change counter (issue #1568): a span that carries a state
+        // move or a change-carrying kind is an item change. Counted here
+        // — after the arm, beside the transition trace — so every
+        // change-carrying span counts exactly once whatever path took
+        // it, and the count stays deterministic from the spans alone
+        // (the fold is pure, ADR-0001 D2). The run view's read cache
+        // keys on this counter: a newer revision is a cache miss.
+        if state != before
+            || matches!(
+                span.kind.as_str(),
+                "run_started" | "run_finished" | "checkpoint" | "title_renamed"
+            )
+        {
+            view.revision += 1;
+        }
     }
 
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
+    // The eligibility ordering (issue #1699): evaluations and fallbacks
+    // newest-first (the spans arrive oldest-first, so the accumulated
+    // lists are reversed), then the staleness pass — for every
+    // environment, the newest evaluation keeps its place and every
+    // earlier one is marked stale. The record stays: the trace keeps
+    // every evaluation, and a superseded soft condition (a cooldown
+    // that later expires) is visible history, never a rewritten one.
+    view.eligibility_evaluations.reverse();
+    view.fallbacks.reverse();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for evaluation in &mut view.eligibility_evaluations {
+        if !seen.insert(evaluation.environment.clone()) {
+            evaluation.stale = true;
+        }
+    }
     // Intake source attribution (issue #106): the item's first-carried
     // spellings, each field independently (the fold's state work never
     // reads them, so they are set in one place, after the span loop).

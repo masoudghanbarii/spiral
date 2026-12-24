@@ -44,6 +44,7 @@ fn tmp_path(tag: &str) -> String {
 
 fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
     Options {
+        client_dir: String::new(),
         auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
@@ -409,7 +410,7 @@ fn test_log_export_state_on_the_lifecycle_payload() {
 
 // ----------------------------------------------------------- work items API
 
-use spiral_core::span::{span_id, Span, Stage};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_store::trace::TraceStore;
 
 /// One span with the fields the state fold reads; `attrs` merged in.
@@ -2939,6 +2940,322 @@ fn test_force_start_refuses_a_subscription_item_while_the_flag_is_off() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+// ---------------------------------------------------------- rename (#1595)
+
+/// An owner dashboard with its own trace store, serving on a loopback
+/// port; the item sits **seen** (one `event_seen` span, the work item
+/// issue #1595 names) with a queued run on file, so the rename has an
+/// item to rename and a state the fold must not move.
+fn rename_dashboard(home: String) -> u16 {
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#1595";
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-10T21:00:00Z",
+                "event_seen",
+                serde_json::json!({"event": "issues", "action": "opened"}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                item,
+                Some(51),
+                "2026-12-10T21:01:00Z",
+                "queued",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    port
+}
+
+/// The endpoint path for the fixture item, URL-encoded the way the
+/// dashboard's `encodeURIComponent` spells it.
+const RENAME_PATH: &str = "/api/runs/masoudghanbarii%2Fspiral%231595/rename";
+
+/// The rename endpoint (issue #1595): the happy path appends one
+/// `title_renamed` span carrying the title and operator provenance, the
+/// state never moves, and the served work items carry the new title and
+/// the bumped revision the next editor's lock reads.
+#[test]
+fn test_rename_endpoint_records_a_title() {
+    let home = tmp_path("rename-accept");
+    let port = rename_dashboard(home.clone());
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "  Sharper title  ", "actor": "owner", "expected_revision": 2, "operator": "ada", "note": "clearer"}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["title"], serde_json::json!("Sharper title"));
+    assert_eq!(payload["revision"], serde_json::json!(3));
+
+    // The span the endpoint appended: item-linked (never run-scoped),
+    // carrying the trimmed title and the provenance the caller gave.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    let span = trace
+        .spans
+        .iter()
+        .find(|s| s.kind == "title_renamed")
+        .unwrap();
+    assert_eq!(span.run, None, "the span is linked, not run-scoped");
+    assert_eq!(span.attrs["title"], serde_json::json!("Sharper title"));
+    assert_eq!(span.attrs["actor"], serde_json::json!("owner"));
+    assert_eq!(span.attrs["operator"], serde_json::json!("ada"));
+    assert_eq!(span.attrs["note"], serde_json::json!("clearer"));
+    // The first rename of an item has no previous title to record.
+    assert!(
+        span.attrs.get("previous_title").is_none(),
+        "the first rename records no previous_title: {:?}",
+        span.attrs
+    );
+
+    // The work items payload reflects the rename: the state unchanged,
+    // the title and the revision readable for the next editor.
+    let (status, items_body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let items: Value = serde_json::from_slice(&items_body).unwrap();
+    let row = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1595"))
+        .expect("the renamed item")
+        .clone();
+    assert_eq!(row["state"], serde_json::json!("queued"));
+    assert_eq!(row["title"], serde_json::json!("Sharper title"));
+    assert_eq!(row["revision"], serde_json::json!(3));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The optimistic lock (issue #1595's contract): an editor carrying a
+/// stale `expected_revision` is refused with 409 and the current
+/// revision, and the refusal never wedges the row — a fresh editor with
+/// the current revision still wins.
+#[test]
+fn test_rename_refuses_a_stale_revision() {
+    let home = tmp_path("rename-conflict");
+    let port = rename_dashboard(home.clone());
+    // The fixture's revision is 2 (both the event_seen and queued spans
+    // count under the change-carrying span revision): a stale editor
+    // is one carrying a revision from the future.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Stale", "actor": "owner", "expected_revision": 5}"#,
+    );
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("revision_conflict"));
+    assert_eq!(payload["current_revision"], serde_json::json!(2));
+    // The refusal left the row free: a fresh editor with the current
+    // revision is accepted.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Fresh", "actor": "owner", "expected_revision": 2}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["title"], serde_json::json!("Fresh"));
+    assert_eq!(payload["revision"], serde_json::json!(3));
+    // The stale request never appended: the store carries exactly one
+    // rename.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(
+        trace
+            .spans
+            .iter()
+            .filter(|s| s.kind == "title_renamed")
+            .count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The rename's gate vocabulary: an unparsable body, an empty body and
+/// a non-object body are 400 `bad_body`, an oversized body is 413
+/// refused unread, a non-item path segment is classified to the
+/// not-found status (issue #282), a body without the required `actor`
+/// is 400 `bad_actor`, and the `/api/v1/runs/{item}/rename` alias
+/// reaches the same endpoint.
+#[test]
+fn test_rename_contract_shapes() {
+    let home = tmp_path("rename-shapes");
+    let port = rename_dashboard(home.clone());
+    // Unparsable body refused before any effect.
+    let (status, body, _) = post(port, RENAME_PATH, b"not json");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A body that is not an object is refused the same way.
+    let (status, body, _) = post(port, RENAME_PATH, b"[1,2]");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // An empty body is refused too (the rename body is always
+    // required — unlike force-start, which accepts an empty one).
+    let (status, body, _) = post(port, RENAME_PATH, b"");
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    // A non-item path segment is a malformed reference: classified to
+    // the not-found status (issue #282), never a 500.
+    let (status, body, _) = post(
+        port,
+        "/api/runs/not-an-item/rename",
+        br#"{"title": "T", "actor": "owner", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 404);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("invalid_key"));
+    // The actor is required, never guessed: a body without it is
+    // refused, whatever else it carries.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "No actor", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_actor"));
+    // An unknown actor spelling is refused the same way.
+    let (status, body, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Wrong actor", "actor": "human", "expected_revision": 0}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_actor"));
+    // The issue's `/api/v1/runs/{item}/rename` spelling: accepted and
+    // locked like the canonical path.
+    let (status, body, _) = post(
+        port,
+        "/api/v1/runs/masoudghanbarii%2Fspiral%231595/rename",
+        br#"{"title": "Alias", "actor": "bot", "expected_revision": 2}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    // An oversized body is refused unread with 413.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {RENAME_PATH} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 999999\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).unwrap();
+    let (status, body, _) = header_split(buf);
+    assert_eq!(status, 413);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("body_too_large"));
+    // The refusal held no effect: the canonical path still serves.
+    let (status, _, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Still here", "actor": "owner", "expected_revision": 3}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "the refusals held no revision — the rename still wins"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A blank or malformed title is not a rename: the endpoint refuses
+/// with 400 `bad_title` — and the refusal never wedges the row (a valid
+/// rename afterwards still wins).
+#[test]
+fn test_rename_refuses_a_blank_title() {
+    let home = tmp_path("rename-blank");
+    let port = rename_dashboard(home.clone());
+    for body in [
+        br#"{"title": "", "actor": "owner", "expected_revision": 2}"#.as_slice(),
+        br#"{"title": "   ", "actor": "owner", "expected_revision": 2}"#,
+        br#"{"title": 42, "actor": "owner", "expected_revision": 2}"#,
+    ] {
+        let (status, resp, _) = post(port, RENAME_PATH, body);
+        assert_eq!(status, 400);
+        let payload: Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(payload["error"], serde_json::json!("bad_title"));
+    }
+    // A body without the required expected_revision is refused with
+    // `bad_revision` — the lock's handle is not optional.
+    let (status, resp, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Valid", "actor": "owner"}"#,
+    );
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&resp).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_revision"));
+    // Nothing was recorded by any refusal, and the row is free.
+    let store = TraceStore::open(&home).unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#1595".parse().unwrap();
+    let trace = store.read_item(&item);
+    assert_eq!(trace.spans.len(), 2);
+    let (status, _, _) = post(
+        port,
+        RENAME_PATH,
+        br#"{"title": "Valid", "actor": "owner", "expected_revision": 2}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "the bad-title refusals held no revision — the rename still wins"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The rename route permissions (issue #1595): the POST needs
+/// `write:runs` on the named item — the same write resource the retry
+/// and the manual run name — and an item-scoped credential is checked
+/// against it.
+#[test]
+fn test_rename_route_permission() {
+    let permission = server::route_permission(
+        "POST",
+        "/api/runs/masoudghanbarii%2Fspiral%231595/rename",
+        "",
+    )
+    .expect("the rename route routes");
+    assert_eq!(permission.action, "write");
+    assert_eq!(permission.resource, "runs");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#1595")
+    );
+    // The alias routes identically.
+    let permission = server::route_permission(
+        "POST",
+        "/api/v1/runs/masoudghanbarii%2Fspiral%231595/rename",
+        "",
+    )
+    .expect("the alias routes");
+    assert_eq!(
+        permission.item.as_deref(),
+        Some("masoudghanbarii/spiral#1595")
+    );
+}
+
 // ------------------------------------------------------------ reviews (#129)
 
 /// The served review route permissions (issue #129): reads need
@@ -2954,6 +3271,16 @@ fn test_reviews_route_permissions() {
     assert_eq!(write.resource, "reviews");
     assert!(server::DASHBOARD_SCOPES.contains(&"read:reviews"));
     assert!(server::DASHBOARD_SCOPES.contains(&"write:reviews"));
+}
+
+/// The served outbox route permission (issue #1594): reads need
+/// `read:outbox`, and the resource is in the shipped scope vocabulary.
+#[test]
+fn test_outbox_route_permission() {
+    let read = server::route_permission("GET", "/api/outbox", "").expect("a GET permission");
+    assert_eq!(read.action, "read");
+    assert_eq!(read.resource, "outbox");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:outbox"));
 }
 
 /// The reviews ledger endpoint reads review spans back from the store:
@@ -3348,6 +3675,78 @@ fn test_merge_gate_lists_holds_observations_and_evaluations() {
         serde_json::from_slice::<Value>(&body).unwrap()["error"],
         serde_json::json!("unsupported method")
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The outbox endpoint (issue #1594): the delivery state of the owner
+/// notification outbox — per-status counts and the per-item delivery
+/// history — one JSON object. Without a factory root the log answers
+/// empty state; with a seeded store the counts and the history reflect
+/// the log.
+#[test]
+fn test_outbox_endpoint_reports_counts_and_history() {
+    let home = tmp_path("outbox-api");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -3927,6 +4326,22 @@ fn building_run_spans(item: &str, at: &str) -> Vec<Span> {
 fn stored_spans(home: &str, item: &str) -> usize {
     let store = TraceStore::open(home).unwrap();
     store.read_item(&item.parse().unwrap()).spans.len()
+}
+
+/// A panicking-free dashboard start: an ephemeral loopback port serving
+/// `home` with these options, or `None` when the bind itself fails —
+/// the test then fails on the assert, not on a panic mid-setup.
+fn start_dashboard(options: Options) -> Option<u16> {
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).ok()?;
+    let port = httpd.local_port();
+    std::thread::spawn(move || httpd.serve_forever());
+    Some(port)
+}
+
+/// A panicking-free ISO stamp from an epoch; the caller asserts on the
+/// payload, so a `None` here fails the test loudly at the assert.
+fn iso_ts(epoch: f64) -> String {
+    spiral_core::lifecycle::iso(Some(epoch)).unwrap_or_default()
 }
 
 /// One dashboard serving `home` on an ephemeral loopback port.
@@ -4860,4 +5275,853 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
     );
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ------------------------------------------------------------- graph route
+
+/// The fixture the graph route walks (issue #1775): a repo whose home
+/// `local.toml` names, with two worktrees of item 4711 — the newest one
+/// carrying a real branch ref, plus a decoy file literally named `HEAD`
+/// in the older worktree that must never hijack the revision arguments.
+fn graph_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree with the branch ref (the shape `git worktree add
+    // --no-checkout -b opencode/<name>` leaves): newest by name sort.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    run(
+        &format!("{repo}/wt/issue-4711-261221220000"),
+        &["commit", "-q", "--allow-empty", "-m", "worktree commit"],
+    );
+    // The decoy: an older worktree whose checked-out file is named HEAD.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "opencode/issue-4711-261220000000",
+            &format!("{repo}/wt/issue-4711-261220000000"),
+        ],
+    );
+    std::fs::write(
+        format!("{repo}/wt/issue-4711-261220000000/HEAD"),
+        "not a revision\n",
+    )
+    .unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_graph_route_reports_the_worktree_lanes() {
+    let home = graph_home("item-graph");
+    let port = serve_home(&home);
+    // The item's graph: the newest worktree's branch ref is the revision,
+    // so the commit it holds renders and nothing partial ever can.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the graph of the fixture item: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["capability"].as_str(),
+        Some("graph.v1"),
+        "the capability flag rides the response: {body:?}"
+    );
+    let count = payload["count"].as_u64().unwrap_or(0);
+    assert!(count >= 1, "the worktree commit renders: {body:?}");
+    assert_eq!(count as usize, payload["commits"].as_array().unwrap().len());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    assert_eq!(payload["dropped"].as_u64(), Some(0));
+    assert_eq!(payload["marker"].as_str(), Some(""), "no clip, no marker");
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(count),
+        "the total matches the rendered count"
+    );
+    // Every record is complete: full-length hash plus its parents.
+    for commit in payload["commits"].as_array().unwrap() {
+        assert_eq!(commit["hash"].as_str().unwrap().len(), 40);
+        assert!(commit["parents"].is_array(), "a record carries parents");
+    }
+    // The item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/graph");
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn test_item_graph_route_never_hijacks_a_head_named_file() {
+    let home = graph_home("graph-head-file");
+    let port = serve_home(&home);
+    // The `--` terminator keeps the file named HEAD in the worktree out
+    // of the revision arguments: the graph still resolves.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "a HEAD-named file must not break the route");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("graph.v1"));
+}
+
+#[test]
+fn test_item_graph_route_caps_a_long_history_and_says_so() {
+    let home = graph_home("item-graph-cap");
+    let port = serve_home(&home);
+    let repo = format!("{home}/repo");
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    // 600 more commits on the item's branch ref: well over the cap. They
+    // are built with plumbing (`commit-tree` + one `update-ref` at the end)
+    // rather than 600 `git commit` spawns: a plain-commit loop trips this
+    // machine's git auto-maintenance, which repacks under the loop and can
+    // drop the commit the ref just moved to ("could not parse HEAD", fsck:
+    // invalid sha1 pointer). Plumbing writes the objects and moves the ref
+    // in one step, so no window in which a concurrent repack can orphan the
+    // branch — and the cap semantics under test (record cap, total,
+    // marker) are unchanged.
+    // The chain builds on the branch tip the fixture left (base + the
+    // worktree commit), so the ref's true total is 2 + 600.
+    let tip = std::process::Command::new("git")
+        .args(["rev-parse", "refs/heads/opencode/issue-4711-261221220000"])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(tip.status.success(), "rev-parse tip failed");
+    let mut parent = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+    for i in 0..600 {
+        let msg = format!("deep {i}");
+        let mut args = vec![
+            "commit-tree".to_string(),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(), // the empty tree
+            "-m".to_string(),
+            msg,
+        ];
+        if !parent.is_empty() {
+            args.push("-p".to_string());
+            args.push(parent.clone());
+        }
+        let commit = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .expect("git runs");
+        assert!(
+            commit.status.success(),
+            "commit-tree {i}: {}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+        parent = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    }
+    let update = std::process::Command::new("git")
+        .args([
+            "update-ref",
+            "refs/heads/opencode/issue-4711-261221220000",
+            &parent,
+        ])
+        .current_dir(&repo)
+        .output()
+        .expect("git runs");
+    assert!(
+        update.status.success(),
+        "update-ref: {}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let _ = worktree; // the ref lives in the repo; the worktree reads it
+
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/graph");
+    assert_eq!(status, 200, "the capped graph: {body:?}");
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["count"].as_u64(), Some(512), "the record cap");
+    assert_eq!(
+        payload["truncated"].as_bool(),
+        Some(true),
+        "honest truncation"
+    );
+    assert_eq!(
+        payload["total"].as_u64(),
+        Some(602),
+        "the true total rides the marker (2 fixture commits + 600)"
+    );
+    assert_eq!(payload["marker"].as_str(), Some("+"), "the '+' marker");
+    assert_eq!(
+        payload["commits"].as_array().unwrap().len(),
+        512,
+        "every rendered record is complete"
+    );
+}
+
+// ------------------------------------------------- worktree diff (#1567)
+
+/// The fixture the diff route reads (issue #1567): a repo whose home
+/// `local.toml` names, with one worktree of item 4711 — a real `git
+/// worktree add` checkout with a modified tracked file and an untracked
+/// file on top, so `git diff HEAD` and `git status` both have something
+/// to report and the freshness scan has a tree to walk.
+fn diff_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base\n").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree: a real checkout the diff route can read, with two
+    // dirty paths — a tracked file rewritten and an untracked file.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    std::fs::write(format!("{worktree}/base.txt"), "rewritten\n").unwrap();
+    std::fs::write(format!("{worktree}/untracked.txt"), "new file\n").unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_diff_route_reports_worktree_state() {
+    let home = diff_home("item-diff");
+    let port = serve_home(&home);
+    let (status, body, headers) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the diff of the fixture item: {body:?}");
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("diff.v1"));
+    // The dirty tree shows: the tracked rewrite in the diff text and
+    // both paths in the status list.
+    let diff = payload["diff"].as_str().unwrap_or("");
+    assert!(
+        diff.contains("rewritten"),
+        "the diff text renders: {diff:?}"
+    );
+    let files = payload["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "base.txt"),
+        "the tracked rewrite lists: {files:?}"
+    );
+    assert!(
+        files.iter().any(|f| f["path"] == "untracked.txt"),
+        "the untracked file lists: {files:?}"
+    );
+    assert_eq!(
+        payload["files_count"].as_u64(),
+        Some(files.len() as u64),
+        "the count matches the list"
+    );
+    // The freshness stamp rides the response (issue #1567): the epoch
+    // seconds float the API's other timestamps use.
+    let freshness = &payload["freshness"];
+    assert!(
+        freshness["last_change"].as_f64().is_some(),
+        "a cold read stamps last_change: {freshness:?}"
+    );
+    assert!(freshness["revision"].is_number());
+    assert!(freshness["changed_files"].is_array());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    // The watcher's internal snapshot never leaks into the contract.
+    assert!(payload.get("snapshot").is_none());
+    // An item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/diff");
+    assert_eq!(status, 404);
+    // A well-formed item with no worktree either.
+    let (status, _, _) = get(port, "/api/items/acme%2Fwidget%239999/diff");
+    assert_eq!(status, 404);
+    // A malformed item is a 400, not a 404: the shape is wrong.
+    let (status, body, _) = get(port, "/api/items/%23notanitem/diff");
+    assert_eq!(status, 400, "a malformed item is a 400: {body:?}");
+    assert!(String::from_utf8_lossy(&body).contains("bad_item"));
+}
+
+#[test]
+fn test_item_diff_route_reflects_a_raw_write() {
+    // Pitfall 1 of the issue: the freshness stamp is driven by the raw
+    // worktree, not by trace events. A plain filesystem write between
+    // two reads moves the stamp — no run, no span, no trace.
+    let home = diff_home("item-diff-raw");
+    let port = serve_home(&home);
+    let worktree = format!("{home}/repo/wt/issue-4711-261221220000");
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the cold read: {body:?}");
+    let before: Value = serde_json::from_slice(&body).unwrap();
+    let before_change = before["freshness"]["last_change"].as_f64().unwrap();
+    // A raw write: the file the watcher's scan walks, no git involved.
+    std::fs::write(format!("{worktree}/raw.txt"), "raw\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the warm read: {body:?}");
+    let after: Value = serde_json::from_slice(&body).unwrap();
+    let after_change = after["freshness"]["last_change"].as_f64().unwrap();
+    assert!(
+        after_change > before_change,
+        "the raw write moved the stamp: {before_change} -> {after_change}"
+    );
+    let changed = after["freshness"]["changed_files"].as_array().unwrap();
+    assert!(
+        changed.iter().any(|p| p == "raw.txt"),
+        "the raw write is in the changed set: {changed:?}"
+    );
+    let files = after["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "raw.txt"),
+        "the raw write lists in the status: {files:?}"
+    );
+}
+
+// ------------------------------------------------------ desktop control (#1695)
+
+/// The desktop-control route permissions (issue #1695): the commands
+/// poll is a read (`read:desktop`), the register, open-folder and
+/// result POSTs are writes (`write:desktop`), and both scopes are in
+/// the shipped vocabulary.
+#[test]
+fn test_desktop_route_permissions() {
+    let poll =
+        server::route_permission("GET", "/api/desktop/commands", "").expect("a GET permission");
+    assert_eq!(poll.action, "read");
+    assert_eq!(poll.resource, "desktop");
+    let register =
+        server::route_permission("POST", "/api/desktop/register", "").expect("a POST permission");
+    assert_eq!(register.action, "write");
+    assert_eq!(register.resource, "desktop");
+    let open = server::route_permission("POST", "/api/desktop/open-folder", "")
+        .expect("a POST permission");
+    assert_eq!(open.action, "write");
+    assert_eq!(open.resource, "desktop");
+    let result =
+        server::route_permission("POST", "/api/desktop/result", "").expect("a POST permission");
+    assert_eq!(result.action, "write");
+    assert_eq!(result.resource, "desktop");
+    assert!(server::DASHBOARD_SCOPES.contains(&"read:desktop"));
+    assert!(server::DASHBOARD_SCOPES.contains(&"write:desktop"));
+}
+
+/// A desktop home with the known dirs a request may name: the store's
+/// `traces/` and the daemon's `logs/`, both inside the home the
+/// path validation canonicalizes against. The home path is the
+/// canonical one the server itself reports (`/tmp` is a symlink on
+/// macOS), so the path assertions compare like with like.
+fn desktop_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    std::fs::create_dir_all(format!("{home}/traces")).unwrap();
+    std::fs::create_dir_all(format!("{home}/logs/runs")).unwrap();
+    std::fs::canonicalize(&home)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A registered host: the POST that stamps it live.
+fn register_host(port: u16, id: &str, name: &str) {
+    let body = format!(r#"{{"id": "{id}", "name": "{name}"}}"#);
+    let (status, _, _) = post(port, "/api/desktop/register", body.as_bytes());
+    assert_eq!(status, 200);
+}
+
+/// The open-folder request against the plain dashboard (issue #1695):
+/// no host registered, the request is not delivered — `ok: false`,
+/// `status: no-host`, a fresh command id, and the path echoed back.
+#[test]
+fn test_desktop_open_folder_without_a_host_is_not_delivered() {
+    let home = desktop_home("desktop-no-host");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let body = format!(r#"{{"path": "{home}/traces", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(false));
+    assert_eq!(payload["status"], serde_json::json!("no-host"));
+    assert_eq!(payload["path"], serde_json::json!(format!("{home}/traces")));
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    assert!(!command_id.is_empty());
+
+    // Nothing was queued: the commands poll is empty, so a host that
+    // starts up never opens a stale folder.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The open-folder path gate (issue #1695): only the home's own `traces/`
+/// and `logs/` trees are openable. A path outside them — a system
+/// directory, the home root, a file, a nonexistent path — is refused
+/// 400 `path_refused` with the reason in the message, and no command
+/// is queued.
+#[test]
+fn test_desktop_open_folder_refuses_paths_outside_the_known_dirs() {
+    let home = desktop_home("desktop-refused");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The home root itself: not a known dir.
+    let body = format!(r#"{{"path": "{home}"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+    assert!(payload["message"]
+        .as_str()
+        .unwrap()
+        .contains("not under a known Spiral directory"));
+
+    // A system directory: outside every known dir.
+    let (status, body, _) = post(port, "/api/desktop/open-folder", br#"{"path": "/etc"}"#);
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+
+    // A path that does not exist: refused, not silently accepted.
+    let body = format!(r#"{{"path": "{home}/traces/does-not-exist"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("path_refused"));
+
+    // Nothing was queued for any of them.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The delivered flow (issue #1695): a registered host polls, claims
+/// the one queued command, opens the folder and reports the result —
+/// the open-folder request answers `ok: true`, `status: delivered`,
+/// the poll hands the command over exactly once, the result lands, and
+/// a second report of the same command is a 409 (already finished).
+#[test]
+fn test_desktop_delivered_flow_with_a_registered_host() {
+    let home = desktop_home("desktop-delivered");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // The host registers: the dashboard answers with the live-host count.
+    let (status, body, _) = post(
+        port,
+        "/api/desktop/register",
+        br#"{"id": "mac", "name": "hmac"}"#,
+    );
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["live_hosts"], serde_json::json!(1));
+
+    // The request: a live host, so the command is delivered.
+    let body = format!(r#"{{"path": "{home}/logs", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["status"], serde_json::json!("delivered"));
+    assert_eq!(payload["path"], serde_json::json!(format!("{home}/logs")));
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+
+    // The poll claims exactly the one command, with the path it was
+    // asked to open.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let commands = payload["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1, "exactly one command is claimed");
+    assert_eq!(commands[0]["id"], serde_json::json!(command_id));
+    assert_eq!(
+        commands[0]["path"],
+        serde_json::json!(format!("{home}/logs"))
+    );
+
+    // The poll is empty again: the command is claimed, not re-delivered.
+    let (status, body, _) = get(port, "/api/desktop/commands");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["commands"], serde_json::json!([]));
+
+    // The host reports the verdict; the result endpoint accepts it.
+    let result =
+        format!(r#"{{"command_id": "{command_id}", "status": "delivered", "host": "hmac"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["status"], serde_json::json!("delivered"));
+
+    // A second report of the same command is a conflict: the command
+    // is finished, and a duplicate is not a re-delivery.
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_command"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The result endpoint's refusals (issue #1695): a result naming an
+/// unknown command id is 409 `unknown_command`; a result whose status
+/// is neither `delivered` nor `host_error` is 400 `bad_body`; and a
+/// result body that is not JSON at all is 400.
+#[test]
+fn test_desktop_result_refusals() {
+    let home = desktop_home("desktop-result-refusals");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    register_host(port, "mac", "hmac");
+
+    // An unknown command id: nothing pending under that name.
+    let (status, body, _) = post(
+        port,
+        "/api/desktop/result",
+        br#"{"command_id": "nope", "status": "delivered"}"#,
+    );
+    assert_eq!(status, 409);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("unknown_command"));
+
+    // A queued command, then a result with a status outside the
+    // vocabulary: refused, and the command stays pending.
+    let body = format!(r#"{{"path": "{home}/traces"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    let result = format!(r#"{{"command_id": "{command_id}", "status": "shrug"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 400);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["error"], serde_json::json!("bad_body"));
+
+    // A non-JSON result body: refused the same way.
+    let (status, _, _) = post(port, "/api/desktop/result", b"not json");
+    assert_eq!(status, 400);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The desktop spans on the record (issue #1695): the open-folder
+/// request appends `desktop_open_requested` (status `no-host` when no
+/// host is live), a delivered result appends `desktop_open_delivered`
+/// (status `delivered`), and both carry the command id, the path and
+/// the status on their attrs — on the item's trace when the request
+/// named one. The state fold is not broken by the unknown kinds: the
+/// item's fold is unchanged.
+#[test]
+fn test_desktop_spans_land_on_the_record() {
+    let home = desktop_home("desktop-spans");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    // One span on the item's trace before the request, so the fold has
+    // a state to be unchanged from.
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let item = "masoudghanbarii/spiral#1695";
+        store
+            .append(&work_span(
+                item,
+                None,
+                "2026-12-20T09:00:00Z",
+                "event_seen",
+                serde_json::json!({"event": "issues", "action": "opened"}),
+            ))
+            .unwrap();
+    }
+
+    // No host: the request span says `no-host`.
+    let body = format!(r#"{{"path": "{home}/traces", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let trace = store.read_item(&"masoudghanbarii/spiral#1695".parse().unwrap());
+        let span = trace
+            .spans
+            .iter()
+            .find(|s| s.kind == "desktop_open_requested")
+            .expect("the request span is on the item's trace");
+        assert_eq!(span.attrs["command_id"], serde_json::json!(command_id));
+        assert_eq!(
+            span.attrs["path"],
+            serde_json::json!(format!("{home}/traces"))
+        );
+        assert_eq!(span.attrs["status"], serde_json::json!("no-host"));
+        // The fold is unchanged by the unknown kind: still the Seen
+        // state the one `event_seen` span left.
+        let fold = spiral_core::state::fold(&trace.spans);
+        assert_eq!(
+            fold.state,
+            Some(spiral_core::state::ItemState::Seen),
+            "the desktop span does not move the item's state"
+        );
+    }
+
+    // A host comes up and a second request lands: the delivery span
+    // says `delivered` on the item's trace.
+    register_host(port, "mac", "hmac");
+    let body = format!(r#"{{"path": "{home}/logs", "item": "masoudghanbarii/spiral#1695"}}"#);
+    let (status, body, _) = post(port, "/api/desktop/open-folder", body.as_bytes());
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = payload["command_id"].as_str().unwrap().to_string();
+    let result =
+        format!(r#"{{"command_id": "{command_id}", "status": "delivered", "host": "hmac"}}"#);
+    let (status, _, _) = post(port, "/api/desktop/result", result.as_bytes());
+    assert_eq!(status, 200);
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let trace = store.read_item(&"masoudghanbarii/spiral#1695".parse().unwrap());
+        let span = trace
+            .spans
+            .iter()
+            .find(|s| s.kind == "desktop_open_delivered")
+            .expect("the delivery span is on the item's trace");
+        assert_eq!(span.attrs["command_id"], serde_json::json!(command_id));
+        assert_eq!(span.attrs["status"], serde_json::json!("delivered"));
+        assert_eq!(span.attrs["host"], serde_json::json!("hmac"));
+    }
+
+    // An empty store answers 200 with zero counts — the API is there
+    // whenever the server is.
+    let (status, body, headers) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["ok"], serde_json::json!(true));
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(0));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+    assert!(payload["history"].as_object().unwrap().is_empty());
+    assert_eq!(payload["parse_errors"], serde_json::json!(0));
+
+    // Seed the store: one pending and one sent message on the same item.
+    let store = spiral_store::outbox::OutboxStore::open(&home).unwrap();
+    let resolution = spiral_core::outbox::Resolution {
+        owner_id: "o@x".into(),
+        channel_id: "c1".into(),
+        last_error: None,
+    };
+    let pending = spiral_core::outbox::build_message(
+        Some("126"),
+        "parked",
+        &resolution,
+        "feishu",
+        "work item 126 reached state parked",
+        "2026-12-23T00:00:00Z",
+    );
+    let mut sent = spiral_core::outbox::build_message(
+        Some("126"),
+        "verified",
+        &resolution,
+        "feishu",
+        "work item 126 reached state verified",
+        "2026-12-23T00:00:10Z",
+    );
+    sent = spiral_store::outbox::mark_sent(&sent, "2026-12-23T00:00:11Z");
+    store.append(&pending).unwrap();
+    store.append(&sent).unwrap();
+
+    let (status, body, _) = get(port, "/api/outbox");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["counts"]["pending"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["sent"], serde_json::json!(1));
+    assert_eq!(payload["counts"]["dead_letter"], serde_json::json!(0));
+
+    // The history is grouped by item, newest first, with the delivery
+    // status of every message.
+    let history = payload["history"]["126"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["event"], serde_json::json!("verified"));
+    assert_eq!(history[0]["status"], serde_json::json!("sent"));
+    assert_eq!(history[1]["event"], serde_json::json!("parked"));
+    assert_eq!(history[1]["status"], serde_json::json!("pending"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ------------------------------------------- liveness + Stop (issue #1570)
+
+/// The liveness stamp over the real HTTP loop: `/api/lifecycle` reads the
+/// daemon log, derives each in-flight run's working/stalled/idle state
+/// from span-ingest freshness (never a stored flag), and stamps the
+/// `liveness` key on every in-flight run record.
+#[test]
+fn test_lifecycle_stamps_liveness_on_in_flight_runs() {
+    let base = tmp_path("liveness");
+    assert!(
+        std::fs::create_dir_all(&base).is_ok(),
+        "the temp home creates"
+    );
+    let log_path = format!("{base}/daemon.jsonl");
+    let now = server::system_now_f64();
+    // Two runs, both still in-flight: one whose newest ingest landed
+    // 5s ago (inside the window → working), one whose newest ingest
+    // landed 120s ago (outside → stalled). Same fold, one derivation.
+    let fresh_iso = iso_ts(now - 5.0);
+    let stale_iso = iso_ts(now - 120.0);
+    let lines = [
+        serde_json::json!({"ts": stale_iso, "kind": "run_started", "run_id": 6,
+            "repo": "masoudghanbarii/R", "issue": 38, "event": "issues",
+            "action": "opened", "models": ["ollama-cloud/m"],
+            "log": "/x/run6.log"})
+        .to_string(),
+        serde_json::json!({"ts": fresh_iso, "kind": "run_started", "run_id": 7,
+            "repo": "masoudghanbarii/R", "issue": 39, "event": "issues",
+            "action": "opened", "models": ["llamacpp/q"],
+            "log": "/x/run7.log"})
+        .to_string(),
+    ];
+    assert!(
+        std::fs::write(&log_path, lines.join("\n") + "\n").is_ok(),
+        "the daemon log lands on disk"
+    );
+    let options = make_options(Some(&log_path), None);
+    let Some(port) = start_dashboard(options) else {
+        panic!("the dashboard binds");
+    };
+
+    let (status, body, _) = get(port, "/api/lifecycle");
+    assert_eq!(status, 200);
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => panic!("the payload is JSON: {e}"),
+    };
+    let inflight = payload["in_flight"].as_array().cloned().unwrap_or_default();
+    assert_eq!(inflight.len(), 2, "both runs are in-flight: {payload}");
+    let run6 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(6))
+        .cloned();
+    let run7 = inflight
+        .iter()
+        .find(|run| run["run_id"] == serde_json::json!(7))
+        .cloned();
+    assert!(run6.is_some(), "the stale run rides the payload");
+    assert!(run7.is_some(), "the fresh run rides the payload");
+    let run6 = run6.unwrap_or(Value::Null);
+    let run7 = run7.unwrap_or(Value::Null);
+    assert_eq!(
+        run6["liveness"],
+        serde_json::json!("stalled"),
+        "the stale ingest reads stalled"
+    );
+    assert_eq!(
+        run7["liveness"],
+        serde_json::json!("working"),
+        "the fresh ingest reads working"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The Stop control's server-side path, end to end over real HTTP: the
+/// desktop's Stop button posts the cancel, the endpoint refuses a run
+/// that is not in flight, and an in-flight cancel lands the
+/// `run_cancelled` span the trace shows.
+#[test]
+fn test_stop_control_cancel_round_trip() {
+    let home = tmp_path("stop-control");
+    let port = archive_dashboard(home.clone());
+    let item = "masoudghanbarii/spiral#1570";
+    // Nothing seeded: a cancel of a run that is not in flight refuses —
+    // the refusal the button's gate never lets through, but the API
+    // owes anyway.
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 409, "the not-in-flight refusal: {payload}");
+    assert!(
+        payload["error"].as_str().is_some(),
+        "the refusal carries the API's own code: {payload}"
+    );
+    // Seed an in-flight run and cancel it: the span lands.
+    seed_in_flight(&home, item);
+    let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
+    assert_eq!(status, 200, "the in-flight cancel: {payload}");
+    assert_eq!(payload["item"], serde_json::json!(item));
+    let store = match TraceStore::open(&home) {
+        Ok(s) => s,
+        Err(e) => panic!("the trace store reopens: {e}"),
+    };
+    let item_ref = match item.parse() {
+        Ok(r) => r,
+        Err(e) => panic!("the item ref parses: {e}"),
+    };
+    let trace = store.read_item(&item_ref);
+    let cancel = trace.spans.iter().find(|span| span.kind == "run_cancelled");
+    assert!(cancel.is_some(), "the cancel span is on the trail");
+    assert_eq!(
+        cancel.map(|span| &span.attrs["run"]),
+        Some(&serde_json::json!(7))
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

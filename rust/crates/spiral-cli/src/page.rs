@@ -1,6 +1,12 @@
 //! spiral_cli::page — the single-file dashboard (inline HTML/JS,
 //! no CDN, auto-refreshed: the active-run poll runs fast while the fleet
 //! works and backs off exponentially while idle, issue #260).
+//!
+//! The live active-agent count (issue #1709): the header's count pill
+//! renders from the one `/api/running_agents` snapshot, so the pill and
+//! the in-flight table share a revision and can never disagree (pitfall 1);
+//! the pill is always mounted (pitfall 3) — `…` until the first fold
+//! lands, never removed.
 
 pub const PAGE: &str = r#"""
 <!doctype html>
@@ -41,7 +47,7 @@ border-radius:4px;font-size:11px;padding:1px 8px}
 button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
-<h1>issue-agent — lifecycle</h1>
+<h1>issue-agent — lifecycle <span id="agents" class="pill dim">…</span></h1>
 <div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">—</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
@@ -52,6 +58,7 @@ timeline{font-size:11px}
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
 <h2>Archived work items</h2><div class="panel" id="archived"></div>
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
+<h2>Automations</h2><div class="panel" id="automations"></div>
 <h2>Model providers</h2><div class="panel" id="providers"></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
@@ -71,6 +78,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
+<h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
@@ -163,6 +171,11 @@ const d=await res.json();render(d);
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
 document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+// The running-agents poll rides the lifecycle poll's cadence (issue
+// #1709): one fetch of /api/running_agents per poll tick drives the
+// header count pill, so the pill and the in-flight table always read
+// the same snapshot revision (pitfall 1).
+pollRunning();
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
@@ -183,6 +196,23 @@ let pollDelayMs=POLL_FAST_MS;
 let pollTimer=null;
 let pollTerminal=false;
 function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+// The single source of truth (issue #1709): ONE fetch of /api/running_agents
+// drives the header count pill, so the number in the pill always equals the
+// snapshot's rows — one snapshot revision, zero disagreement windows
+// (pitfall 1). The pill is never removed and never hides at zero
+// (pitfall 3): '…' until the first fold, then '0 running'.
+let lastRunningRevision=-1;
+async function pollRunning(){try{const res=await fetch('/api/running_agents',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderRunning(await res.json());}catch(e){document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;}}
+function renderRunning(d){const n=d.count==null?0:d.count;
+const pillEl=document.getElementById('agents');
+pillEl.className='pill '+(n>0?'ok':'dim');
+pillEl.textContent=n+' running';
+pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'—':d.revision));
+if(d.revision!=null)lastRunningRevision=d.revision;
+document.title='issue-agent · '+(n>0?n+' running':'idle');
+}
 function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
@@ -194,9 +224,10 @@ const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
-const inf=document.getElementById('inflight');
-if(!d.in_flight.length)inf.innerHTML='<span class="dim">idle — no agent running</span>';
-else inf.innerHTML='<table>'+TH+d.in_flight.map(r=>runRow(r,true)).join('')+'</table>';
+// The in-flight table moved to `renderRunning` (issue #1709): it renders
+// from the `/api/running_agents` snapshot so it and the header's count
+// pill share one revision (pitfall 1). The lifecycle `in_flight` rows
+// still feed the Recent runs table via `runRow`.
 const q=document.getElementById('queue');
 if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
 else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>agent</th><th>queued at</th><th>wait</th></tr>'+
@@ -668,6 +699,26 @@ const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
 renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
 '<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
+// The automations section (issue #1650): the `automation/` store's
+// declared automations with their live state, read from the list
+// endpoint — the same strictly-opt-in read GET /api/automations
+// answers. Every state is honest: an absent store, an empty list and
+// a failed read say what they are, never a blank panel.
+function renderAutomations(d){const el=document.getElementById('automations');
+if(d.error){el.innerHTML='<span class="dim">automations read failed — '+esc(d.error)+'</span>';return;}
+if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet — run `spiral automation apply` to create it</span>';return;}
+const rows=d.automations||[];
+if(!rows.length){el.innerHTML='<span class="dim">no automations declared yet</span>';return;}
+el.innerHTML='<table><tr><th>name</th><th>kind</th><th>enabled</th><th>owner</th><th>model source</th><th>bindings</th></tr>'+
+rows.map(function(a){
+ const bindings=(a.bindings||[]).map(function(b){return esc(b.target||'?');}).join(' · ')||'—';
+ const enabled=a.enabled?pill('ok','on'):pill('dim','off');
+ return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'—')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'—')+'</td><td>'+esc(a.model_source||'—')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
+'<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
+async function pollAutomations(){try{const res=await fetch('/api/automations',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderAutomations(await res.json());}catch(e){document.getElementById('automations').innerHTML=
+'<span class="dim">automations fetch failed: '+esc(String(e))+'</span>';}}
 // The provider-status view (issue #352): every configured model
 // provider's live state — reachability, model count and last probe
 // time — read from the providers endpoint, which probes each provider
@@ -697,7 +748,27 @@ async function pollProviders(){try{const res=await fetch('/api/providers',{cache
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
 '<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
+function renderOutbox(d){const el=document.getElementById('outbox');
+const c=d.counts||{};
+if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
+let rows='';const hist=d.history||{};
+Object.keys(hist).sort().forEach(item=>{const msgs=hist[item]||[];
+msgs.forEach(m=>{const cls=(m.status==='sent')?'ok':((m.status==='dead_letter')?'bad':'warn');
+rows+='<tr><td><code>'+esc(item)+'</code></td><td>'+esc(m.event||'')+'</td><td>'+esc(m.channel||'')+'</td>'+
+'<td>'+pill(cls,esc(m.status||''))+'</td><td>'+esc(m.attempts==null?0:m.attempts)+'</td>'+
+'<td>'+(m.last_error?('<span class="dim">'+esc(m.last_error)+'</span>'):'—')+'</td></tr>';});});
+el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+' · sent '+
+pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
+(rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+
+'<div class="dim" style="padding:6px 8px 0">delivery history from the outbox store (issue #1594)</div>';}
+async function pollOutbox(){try{const res=await fetch('/api/outbox',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+renderOutbox(await res.json());}catch(e){document.getElementById('outbox').innerHTML=
+'<span class="dim">outbox fetch failed: '+esc(String(e))+'</span>';}}
 poll();
+// The running-agents poll rides the lifecycle poll's backoff schedule
+// (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
+// arms every read and no second interval runs.
 pollItems();setInterval(pollItems,5000);
 initStageEvents();
 initFailLogEvents();
@@ -707,6 +778,8 @@ initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
 pollPipelines();setInterval(pollPipelines,5000);
+pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
+pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
 """#;

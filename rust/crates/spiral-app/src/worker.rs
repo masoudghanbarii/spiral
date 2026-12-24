@@ -26,11 +26,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use spiral_core::app::{
-    detail, factory_view, Effect, FailureSlice, ItemDetail, MergeGateOutcome, MergeGateRuleView,
-    MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail, StreamHealth, TriggersCounts,
-    TriggersView, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
+    detail, factory_view, AutomationsView, DiffFile, Effect, FailureSlice, ItemDetail,
+    MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PipelinesView, ReactorHealth, RunTail,
+    StreamHealth, TriggersCounts, TriggersView, WorktreeDiff, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
+use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
 use spiral_core::state::fold;
@@ -43,13 +44,49 @@ use spiral_store::run_logs::{
 };
 use spiral_store::trace::TraceStore;
 
+/// The desktop-control poll (issue #1695): how often the worker's
+/// effect wait gives way to a `GET /api/desktop/commands` — every two
+/// seconds, well inside the registry's liveness window (a poll IS the
+/// heartbeat: it re-stamps every host) and the command TTL, so a
+/// delivered command is claimed long before it can expire.
+const DESKTOP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The reader thread's whole life: one effect per message, one answer per
 /// effect, until the app drops its end and the channel closes.
+///
+/// Between effects the thread gives way to the desktop-control poll
+/// (issue #1695): every [`DESKTOP_POLL_INTERVAL`] it polls
+/// `GET /api/desktop/commands` — the poll doubles as the host
+/// heartbeat — and any claimed command rides to the fold as
+/// [`Msg::DesktopCommand`] for the window thread to carry out in the
+/// foreground.
 pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     // The one gh client the actions go through (issue #31); the token is
     // `gh`'s own, found on PATH (ADR-0001 D12).
     let gh = GhCli::default();
-    while let Ok(effect) = effects.recv() {
+    let mut next_poll = std::time::Instant::now();
+    loop {
+        // The wait gives way to the desktop-control poll (issue #1695):
+        // an idle worker polls every two seconds so a desktop-control
+        // command never waits longer than that. `Disconnected` means
+        // the app dropped its end: the thread ends with the app, as it
+        // always has. A timeout is not an error — it is the poll's cue.
+        let effect = match effects.recv_timeout(DESKTOP_POLL_INTERVAL) {
+            Ok(effect) => effect,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                poll_desktop_commands(serve_base().as_str(), &out);
+                next_poll = std::time::Instant::now();
+                continue;
+            }
+        };
+        // After every effect the elapsed-time check re-arms (issue
+        // #1695): a busy worker still polls, just less often than the
+        // idle one.
+        if next_poll.elapsed() >= DESKTOP_POLL_INTERVAL {
+            poll_desktop_commands(serve_base().as_str(), &out);
+            next_poll = std::time::Instant::now();
+        }
         match effect {
             // Each load effect carries the request's supersession token
             // (issue #353); every answer echoes it back so the fold can
@@ -87,6 +124,14 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     token,
                     Box::new(load_detail(&home, &item)),
                 )));
+            }
+            // The live active-agent snapshot (issue #1709): the single
+            // source of truth the count indicator and the agent sheet both
+            // read. Tokenless on purpose — the running stream is tick-driven,
+            // not request-driven, so there is no supersession to check; the
+            // fold keeps the newest answer wholesale.
+            Effect::LoadRunning => {
+                let _ = out.send(Msg::RunningLoaded(load_running(&home)));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
@@ -137,6 +182,24 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::DeletePipeline(name) => {
                 let _ = out.send(Msg::PipelinesWritten(delete_pipeline(&home, &name)));
             }
+            // The automations panel (issue #1650): the read answers the
+            // panel's view — the declared automations with their live
+            // state — and the store write performs the plan the CLI's
+            // apply would, through the store's own plan/apply path. The
+            // read carries the supersession token (pitfall 1's home: a
+            // stale answer never overwrites a newer one).
+            Effect::LoadAutomations(token) => {
+                let _ = out.send(Msg::AutomationsLoaded(
+                    spiral_core::supersession::Request::new(token, read_automations(&home)),
+                ));
+            }
+            Effect::StoreAutomation(editing, body) => {
+                let _ = out.send(Msg::AutomationsWritten(store_automation(
+                    &home,
+                    editing.as_deref(),
+                    &body,
+                )));
+            }
             Effect::TailRunLog {
                 token,
                 item,
@@ -146,6 +209,15 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 let _ = out.send(Msg::RunTailLoaded(spiral_core::supersession::Request::new(
                     token,
                     tail_run_log(&home, &item, run, offset),
+                )));
+            }
+            // The worktree diff read (issue #1567): resolve the item's
+            // worktree under the repo checkout and read its diff — the
+            // raw-write truth the Diff tab paints.
+            Effect::LoadDiff { token, item } => {
+                let _ = out.send(Msg::DiffLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    read_worktree_diff(&home, &item),
                 )));
             }
             // The failure panel's anchored window (issue #193): resolve
@@ -176,9 +248,96 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     item,
                 });
             }
+            // The Stop control (issue #1570): one POST against the serve
+            // process's cancel endpoint — the same subprocess edge as the
+            // manual run — and the trace store is never touched from
+            // here. The endpoint appends the `run_cancelled` span; one
+            // StopRunFinished answer, the toast's words both ways.
+            Effect::StopRun { item } => {
+                let _ = out.send(Msg::StopRunFinished {
+                    result: stop_run(serve_base().as_str(), &item),
+                    item,
+                });
+            }
+            // The rename (issue #1595): one POST against the serve
+            // process's rename endpoint — the same subprocess edge as
+            // the manual run — carrying the title and the expected
+            // revision. The endpoint appends the `title_renamed` span;
+            // this thread never writes a store file. One
+            // RenameFinished answer, the toast's words both ways.
+            Effect::Rename {
+                item,
+                title,
+                expected_revision,
+            } => {
+                let _ = out.send(Msg::RenameFinished {
+                    result: rename(serve_base().as_str(), &item, &title, expected_revision),
+                    item,
+                });
+            }
+            // The desktop-control channel (issue #1695): the
+            // folder-open request rides the same subprocess edge — one
+            // POST against the serve process's desktop endpoint, one
+            // DesktopOpenFinished answer. A request with no live host
+            // answers the not-delivered verdict as text.
+            Effect::RequestDesktopOpen(path) => {
+                let _ = out.send(Msg::DesktopOpenFinished(desktop_open_request(
+                    serve_base().as_str(),
+                    &path,
+                )));
+            }
+            // The desktop host's announcement (issue #1695): one POST
+            // against the serve process's register endpoint — the
+            // heartbeat the registry's liveness window watches. Silent
+            // either way: a serve that is not up answers on the next
+            // poll.
+            Effect::RegisterDesktopHost => {
+                desktop_register(serve_base().as_str());
+            }
+            // The desktop result report (issue #1695): the window thread
+            // opened the folder (or could not); one POST against the
+            // serve process's result endpoint retires the claimed
+            // command. Silent either way — the server expires what
+            // never arrives.
+            Effect::ReportDesktopResult {
+                command_id,
+                status,
+                host,
+            } => {
+                desktop_result(serve_base().as_str(), &command_id, &status, &host);
+            }
+            // The rename (issue #1673): one POST against the serve
+            // process's alias endpoint — again the subprocess edge, the
+            // alias table is written there and never from here. One
+            // AliasFinished answer, the toast's words both ways; the
+            // answer carries the serve's sentence so the toast can say
+            // what happened, not just that it did.
+            Effect::SetAlias { item, alias } => {
+                let _ = out.send(Msg::AliasFinished(set_alias(
+                    serve_base().as_str(),
+                    &item,
+                    &alias,
+                )));
+            }
+            // The alias table (issue #1673): read straight from the
+            // store's table — a read, so the subprocess edge does not
+            // apply, exactly like LoadItems and LoadHealth. A missing
+            // table is the empty one: the app shows item references
+            // until the first rename lands. The answer echoes the
+            // request's token (issue #353).
+            Effect::LoadAliases(token) => {
+                let _ = out.send(Msg::AliasesLoaded(spiral_core::supersession::Request::new(
+                    token,
+                    load_aliases(&home),
+                )));
+            }
             // Never reaches this thread: the shell opens the browser from
-            // the paint pass ([A5], issue #31).
+            // the paint pass ([A5], issue #31). The folder-open effect
+            // never reaches this thread either: the window thread opens
+            // the folder from the paint pass (issue #1695) — the reader
+            // thread only ever talks to the serve process.
             Effect::OpenUrl(_) => {}
+            Effect::OpenFolder { .. } => {}
             // The onboarding flow's two reads (issue #50): the shells the
             // Shell screen offers and the repos the Project screen lists.
             // Both are answered once, both read-only, both on this thread.
@@ -339,6 +498,290 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         )),
     }
+}
+
+/// One Stop request (issue #1570): POST the item to the serve process's
+/// cancel endpoint with `curl` — the same subprocess edge as the manual
+/// run, no credential headers, exactly the loopback trust the shipped
+/// dashboard keeps. The endpoint appends the `run_cancelled` span; this
+/// function only carries the answer's words: a cancelled run names the
+/// item, a refusal carries the API's own message (the not-in-flight
+/// refusal among them), an unreachable serve says so in plain text.
+fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/cancel");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            "{}",
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the stop control: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => stop_run_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+// -- The desktop-control channel (issue #1695) ------------------------------
+
+/// One desktop-control poll (issue #1695): `GET /api/desktop/commands`
+/// against the serve process — the poll doubles as the host heartbeat,
+/// re-stamping every live host's liveness — and every claimed command
+/// rides to the fold as [`Msg::DesktopCommand`] for the window thread
+/// to open in the foreground. Silent either way: an unreachable serve
+/// costs nothing, the next poll tries again, and the command TTL
+/// expires what could not be claimed.
+fn poll_desktop_commands(base: &str, out: &Sender<Msg>) {
+    let url = format!("{}/api/desktop/commands", base.trim_end_matches('/'));
+    let output = match std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "5", "-X", "GET", &url])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return,
+    };
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    for command in desktop_commands(&body) {
+        let _ = out.send(Msg::DesktopCommand {
+            command_id: command.id,
+            path: command.path,
+        });
+    }
+}
+
+/// One command a poll claimed (issue #1695): the id the result POST
+/// names and the folder path the window thread opens.
+pub struct DesktopCommandClaim {
+    /// The command's id.
+    pub id: String,
+    /// The folder path, canonicalized by the endpoint.
+    pub path: String,
+}
+
+/// Parse the commands poll's answer (issue #1695): the `commands`
+/// array of `{id, path, item}` entries, in the server's order. A body
+/// that is not JSON, has no `commands`, or carries entries without an
+/// id or path yields no commands — the poll is best-effort by design.
+/// Pure, so the tests cover the parse without a server.
+pub fn desktop_commands(body: &str) -> Vec<DesktopCommandClaim> {
+    let value: spiral_core::serde_json::Value = match spiral_core::serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(_) => return Vec::new(),
+    };
+    let Some(commands) = value
+        .get("commands")
+        .and_then(|commands| commands.as_array())
+    else {
+        return Vec::new();
+    };
+    commands
+        .iter()
+        .filter_map(|command| {
+            let id = command
+                .get("id")
+                .and_then(|id| id.as_str())
+                .filter(|id| !id.is_empty())?
+                .to_string();
+            let path = command
+                .get("path")
+                .and_then(|path| path.as_str())
+                .filter(|path| !path.is_empty())?
+                .to_string();
+            Some(DesktopCommandClaim { id, path })
+        })
+        .collect()
+}
+
+/// The host's announcement name (issue #1695): the machine's own
+/// hostname, or `desktop` when it cannot be read. The registry keys
+/// liveness per host id, so a stable, honest name is enough. The fold's
+/// verdicts carry the same name, read here and passed in.
+fn desktop_host_name() -> String {
+    let name = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("HOST").ok());
+    spiral_core::app::desktop_host_name(name.as_deref())
+}
+
+/// This app's desktop-control host (issue #1695): announce it to the
+/// serve process's register endpoint with `curl` — the same subprocess
+/// edge the manual run rides, no credential headers. The answer is
+/// silent: registration is a heartbeat, and the poll loop's next tick
+/// re-announces it. An unreachable serve costs nothing — the worker
+/// keeps polling, the operator keeps seeing nothing.
+fn desktop_register(base: &str) {
+    let url = format!("{}/api/desktop/register", base.trim_end_matches('/'));
+    let host = desktop_host_name();
+    let body = format!(r#"{{"id":"{host}","name":"{host}"}}"#);
+    let _ = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-o",
+            "/dev/null",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output();
+}
+
+/// One folder-open request (issue #1695): POST the path to the serve
+/// process's desktop endpoint with `curl` — the same edge as the manual
+/// run, the same loopback trust. The endpoint answers the delivery
+/// verdict both ways: `delivered` names the host that claimed it,
+/// `no-host` is the not-delivered verdict in the API's own words, and a
+/// path outside the known dirs is the refusal's own message.
+fn desktop_open_request(base: &str, path: &str) -> Result<String, String> {
+    let url = format!("{}/api/desktop/open-folder", base.trim_end_matches('/'));
+    // The path goes through `jq`-free JSON escaping: backslash, quote,
+    // and the control characters JSON forbids raw.
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    let body = format!(r#"{{"path":"{escaped}"}}"#);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the folder open: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => desktop_open_answer(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #1695):
+/// 200 carries the verdict — the delivered line says the folder is
+/// handed to a desktop host, the `no-host` line is the not-delivered
+/// verdict — and every other status carries the endpoint's own
+/// `message`, the path-refusal's words among them. Pure, so the tests
+/// cover the words without a server.
+fn desktop_open_answer(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    match status {
+        200 => {
+            let delivered = value.get("ok").and_then(|ok| ok.as_bool()).unwrap_or(false);
+            if delivered {
+                Ok("Folder handed to the desktop host — it opens in the foreground.".into())
+            } else {
+                let message = value
+                    .get("message")
+                    .and_then(|message| message.as_str())
+                    .unwrap_or("no live desktop host is registered");
+                Err(message.to_string())
+            }
+        }
+        _ => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                Err(format!("the folder-open request failed (HTTP {status})"))
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+/// The result report (issue #1695): POST the command's outcome to the
+/// serve process's result endpoint with `curl` — the registry drops the
+/// command and the endpoint appends the delivery span, the trace's
+/// record either way. Silent: the toast already rode the fold, and an
+/// unreachable serve costs nothing (the command expires on its TTL).
+fn desktop_result(base: &str, command_id: &str, status: &str, host: &str) {
+    let url = format!("{}/api/desktop/result", base.trim_end_matches('/'));
+    let escaped = status
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let escaped_host = host
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let escaped_id = command_id
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let body =
+        format!(r#"{{"command_id":"{escaped_id}","status":"{escaped}","host":"{escaped_host}"}}"#);
+    let _ = std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-o",
+            "/dev/null",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output();
 }
 
 // -- The user-state store's client (issue #297) ----------------------------
@@ -515,6 +958,232 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
                 .description,
         )
     }
+}
+
+/// The stop control's answer (issue #1570): the same words both ways —
+/// a cancelled run names the item, a refusal carries the API's own
+/// message (the not-in-flight refusal among them), and the JSON
+/// vocabulary stays the API's (`normalize_response` owns it). Pure, so
+/// the tests can cover the words without a server.
+fn stop_run_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        Ok(format!("Stopped {item} — the run was cancelled."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
+/// One rename request (issue #1595): POST the title and the expected
+/// revision to the serve process's rename endpoint with `curl`, the same
+/// subprocess edge as the manual run — no credential headers, exactly the
+/// loopback trust the shipped dashboard keeps. The answer goes to the
+/// toast's words both ways: a success names the item and its new title,
+/// a refusal carries the API's own message — the revision-conflict and
+/// bad-title refusals' words among them — and an unreachable serve (no
+/// `spiral serve` running, no `curl` on PATH) says so in plain text.
+fn rename(
+    base: &str,
+    item: &ItemRef,
+    title: &str,
+    expected_revision: usize,
+) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/rename");
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    // The endpoint reads the title and the expected revision from the
+    // JSON body; the title is escaped by hand so a quote in it cannot
+    // break the shape.
+    let body = format!(
+        "{{\"title\":{},\"actor\":\"owner\",\"expected_revision\":{expected_revision}}}",
+        json_string(title)
+    );
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the rename: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // `curl -w` appends the status as the last line; the body is all
+    // before it. No line that parses means the POST never reached HTTP —
+    // the stderr text is the honest words.
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => rename_answer(status, body, &path),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The POST's (status, body) pair as the toast's answer (issue #1595):
+/// 200 names the item and the title it now carries; every other status
+/// is one structured, capped line from the refresh normalizer (issue
+/// #192) — the API's own `message` for a JSON refusal (the revision
+/// conflict, the bad-title and bad-actor refusals' words among them),
+/// the gateway page's plain-text title and the HTTP status for an HTML
+/// interstitial — and markup never reaches the toast. Pure, so the
+/// tests can cover the words without a server.
+fn rename_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+    if status == 200 {
+        let value: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_str(body).unwrap_or_default();
+        let item = value
+            .get("item")
+            .and_then(|item| item.as_str())
+            .unwrap_or("");
+        let title = value
+            .get("title")
+            .and_then(|title| title.as_str())
+            .unwrap_or("");
+        Ok(format!("Renamed {item} to “{title}”."))
+    } else {
+        Err(
+            spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
+                .description,
+        )
+    }
+}
+
+/// The rename's POST, answered (issue #1673). The body is the item and
+/// the alias as the operator wrote it; the serve validates, writes the
+/// table, stamps the trace and answers with the sentence the toast
+/// shows — the same shape as the force-start answer. The app-side
+/// `AliasFinished` carries the result both ways.
+fn set_alias(base: &str, item: &ItemRef, alias: &str) -> Result<String, String> {
+    let url = format!("{}/api/aliases", base.trim_end_matches('/'));
+    // The JSON body, escaped by hand — the crate pins only serde, and
+    // the two strings are the only things in it. The escape covers
+    // what JSON requires (quotes, backslash, control bytes); an alias
+    // with anything else in it passes through as UTF-8.
+    let body = format!(
+        "{{\"item\":{},\"alias\":{}}}",
+        json_string(&item.to_string()),
+        json_string(alias)
+    );
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            &body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the rename: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) => alias_answer(status, body),
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+/// The alias POST's answer: a 200 carries the serve's sentence, any
+/// other status the `message` field (the serve's 400s explain: an
+/// empty alias, an unparsable item, a body that is not an object).
+fn alias_answer(status: u16, body: &str) -> Result<String, String> {
+    let value: spiral_core::serde_json::Value =
+        spiral_core::serde_json::from_str(body).unwrap_or_default();
+    match status {
+        200 => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("Renamed.")
+                .to_string();
+            Ok(message)
+        }
+        _ => {
+            let message = value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("")
+                .to_string();
+            if message.is_empty() {
+                Err(format!("the rename request failed (HTTP {status})"))
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+/// One JSON string, quoted and escaped — the minimal escape for the
+/// two fields the rename body carries (issue #1673).
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The app's copy of the alias table (issue #1673): read from the
+/// store's table directly. This is a read, not a write, so the
+/// subprocess edge does not apply — the same exemption LoadItems and
+/// LoadHealth ride. A missing table is the empty one.
+fn load_aliases(home: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let dir = home.join("aliases");
+    let store = match spiral_store::alias_store::AliasStore::open_dir(&dir) {
+        Ok(store) => store,
+        Err(e) => return Err(format!("the alias table could not be opened: {e}")),
+    };
+    store
+        .list()
+        .map_err(|e| format!("the alias table could not be read: {e}"))
 }
 
 /// Fold every item the store holds, in the store's order (owner, repo,
@@ -810,7 +1479,7 @@ pub fn read_pipelines(home: &Path) -> Result<PipelinesView, String> {
 /// opt-in, but unlike the trigger store a store creates its
 /// `pipelines/` directory on the first definition — there is no
 /// migration to refuse. The toast's words name a store and a replace
-/// apart: the artifact either held the definition's name before or it
+/// apart: the artifact eith held the definition's name before or it
 /// did not.
 pub fn store_pipeline(home: &Path, definition: &PipelineDefinition) -> Result<String, String> {
     let name = &definition.name;
@@ -831,6 +1500,72 @@ pub fn delete_pipeline(home: &Path, name: &str) -> Result<String, String> {
         Ok(true) => Ok(format!("Deleted pipeline {name}")),
         Ok(false) => Err(format!("No pipeline of name {name:?}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The automations panel's view (issue #1650): the `automation/`
+/// store's declared automations with their live state, as the core's
+/// [`AutomationsView`] the panel paints. The read is the store's own
+/// peek — it never creates the directory, so a home without the store
+/// answers the empty view with `present: false` (the panel shows the
+/// setup hint). Every failure — an unreadable state file, a corrupt
+/// document — becomes the error text the panel shows with its Retry
+/// affordance (pitfall 3), never a panic.
+pub fn read_automations(home: &Path) -> Result<AutomationsView, String> {
+    let present = home.join("automation").is_dir();
+    let state = spiral_store::automation_store::AutomationStore::peek_state(home)
+        .map_err(|e| format!("automation state: {e}"))?;
+    Ok(AutomationsView {
+        present,
+        automations: state.automations,
+        revision: state.revision,
+        error: None,
+    })
+}
+
+/// Store one automation through the store's own plan/apply path
+/// (issue #1650): the editor's YAML document is parsed, validated and
+/// planned exactly the way `spiral automation plan`/`apply` walk it —
+/// the same [`crate::automation::read_document`] and
+/// [`crate::automation::validate`] the CLI's read uses — then the plan
+/// token it prints is the token the apply is presented. Automations are
+/// configuration, not spans: like the trigger rules and pipeline
+/// definitions above, the write goes to the `automation/` store's own
+/// table and never touches a trace file (ADR-0001 D15). The toast's
+/// success names the store's new revision; every refusal — a parse
+/// error, a validation failure, a non-executable plan, a stale token —
+/// is the error text the toast carries.
+pub fn store_automation(home: &Path, _editing: Option<&str>, body: &str) -> Result<String, String> {
+    let doc = spiral_core::automation::read_document(body)
+        .map_err(|error| format!("cannot parse the document: {error}"))?;
+    spiral_core::automation::validate(&doc).map_err(|error| error.to_string())?;
+    let store = spiral_store::automation_store::AutomationStore::open(home)
+        .map_err(|error| format!("cannot open the automation store: {error}"))?;
+    let plan = store.plan(&doc).map_err(|error| format!("{error}"))?;
+    if !plan.executable() {
+        return Err(format!(
+            "the plan cannot be executed — review the deletions it names: {}",
+            plan.warnings.join("; ")
+        ));
+    }
+    match store.apply(&plan.token, &doc) {
+        Ok(outcome) => {
+            let revision = store
+                .state()
+                .map(|state| state.revision)
+                .unwrap_or(outcome.revision);
+            let names: Vec<&str> = doc
+                .automations
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect();
+            Ok(format!(
+                "Applied {} automation(s) — revision {revision} ({})",
+                names.len(),
+                names.join(", ")
+            ))
+        }
+        Err(error) => Err(format!("{error}")),
     }
 }
 
@@ -906,6 +1641,130 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     }
     answer
 }
+
+/// The worktree diff read (issue #1567): resolve the item's worktree
+/// under the repo checkout and read its `git diff HEAD`. The worker is
+/// the app's I/O edge — it reads the worktree directly, the raw-write
+/// truth (pitfall 1). A missing checkout, missing worktree or git
+/// failure answers an empty diff with `worktree: None`; the tab says
+/// "no worktree" and the fold keeps whatever it had.
+fn read_worktree_diff(home: &Path, item: &ItemRef) -> WorktreeDiff {
+    let mut answer = WorktreeDiff {
+        item: item.clone(),
+        worktree: None,
+        files: Vec::new(),
+        complete: true,
+        changed_at: None,
+    };
+    // Resolve the repo checkout from local.toml's [repos] map.
+    let local_text = match std::fs::read_to_string(home.join("local.toml")) {
+        Ok(text) => text,
+        Err(_) => return answer,
+    };
+    let runner_home = match spiral_core::runner::runner_home_config(&local_text) {
+        Some(rh) => rh,
+        None => return answer,
+    };
+    let key = format!("{}/{}", item.owner, item.repo);
+    let repo = match runner_home.repos.get(&key) {
+        Some(path) => PathBuf::from(path),
+        None => return answer,
+    };
+    // Resolve the worktree: scan wt/ for issue-{num}-*, newest first.
+    let prefix = format!("issue-{}-", item.issue);
+    let wt_dir = repo.join("wt");
+    let worktree = match std::fs::read_dir(&wt_dir) {
+        Ok(entries) => {
+            let mut candidates: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with(&prefix))
+                            .unwrap_or(false)
+                })
+                .collect();
+            candidates.sort();
+            candidates.pop()
+        }
+        Err(_) => None,
+    };
+    let worktree = match worktree {
+        Some(wt) => wt,
+        None => return answer,
+    };
+    answer.worktree = worktree
+        .file_name()
+        .map(|n| format!("wt/{}", n.to_string_lossy()));
+    // Read the unified diff.
+    let diff_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output();
+    let diff_text = match diff_output {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        _ => return answer,
+    };
+    // Read the file list from porcelain status.
+    let status_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output();
+    let files = match status_output {
+        Ok(output) if output.status.success() => {
+            let mut files: Vec<DiffFile> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(|line| {
+                    let status = line.get(0..2).unwrap_or("??");
+                    let path = line
+                        .get(3..)
+                        .unwrap_or("")
+                        .trim_start()
+                        .rsplit(" -> ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let kind = match status.trim() {
+                        "??" => "added",
+                        "D" | " D" => "removed",
+                        _ => "modified",
+                    };
+                    Some(DiffFile {
+                        path,
+                        kind: kind.to_string(),
+                        diff: diff_text.clone(),
+                    })
+                })
+                .collect();
+            files.truncate(DIFF_MAX_FILES);
+            files
+        }
+        _ => Vec::new(),
+    };
+    answer.files = files;
+    answer.complete = answer.files.len() < DIFF_MAX_FILES;
+    // The freshness stamp: now, epoch seconds.
+    answer.changed_at = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64(),
+    );
+    answer
+}
+
+/// The file-count cap for the worker's diff read (issue #1567): the
+/// same bound the serve route uses.
+const DIFF_MAX_FILES: usize = 512;
 
 /// One anchored window of a failed run's log (issue #193): the bare log
 /// name the item's fold `failure_log` recorded, resolved through
@@ -1005,6 +1864,43 @@ fn load_health(home: &Path) -> Option<ReactorHealth> {
         last_ingest_ts,
         stream: StreamHealth::NoData,
     })
+}
+
+/// The live active-agent snapshot (issue #1709): the work items whose
+/// folded state is Building/Verifying, stamped with a revision. The app's
+/// fleet view and agent sheet both read this one fold, so the count and
+/// the list cannot disagree (pitfall 1). The source is created fresh per
+/// call (the revision still advances: consecutive snapshots of the same
+/// data are valid "nothing changed" answers), and the app's tick drives
+/// the refresh.
+fn load_running(home: &Path) -> RunningSnapshot {
+    let Some(store) = open_if_present(home) else {
+        return RunningSnapshot::default();
+    };
+    let Ok(items) = store.list_items() else {
+        return RunningSnapshot::default();
+    };
+    let mut states: Vec<(String, String)> = Vec::new();
+    for item in items {
+        let view = fold(&store.read_item(&item).spans);
+        let Some(state) = view.state else { continue };
+        let Some(phase) = spiral_core::running::phase_of_state(state) else {
+            continue;
+        };
+        let Some(agent_id) = view.item.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        states.push((agent_id, phase.to_string()));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    // No lifecycle payload here (the app runs without the daemon): the
+    // in-flight set is empty, so only the state fold's running items
+    // count — the honest local view of the fleet.
+    let lifecycle = spiral_core::running::empty_lifecycle();
+    spiral_core::running::RunningAgentSource::new().snapshot(now, &lifecycle, &states)
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would
@@ -1107,6 +2003,129 @@ mod tests {
             "{words:?}"
         );
         assert!(!words.contains("xxxx"), "the fill stays out: {words:?}");
+    }
+
+    // -- The rename's answer shapes (issue #1595) -----------------------
+
+    /// The rename endpoint, as the toast's records name it.
+    const RENAME_ENDPOINT: &str = "/api/runs/octo/widget#7/rename";
+
+    /// The success answer names the item and the title it now carries,
+    /// the toast's ok line (issue #1595).
+    #[test]
+    fn a_renamed_answer_names_the_item_and_the_title() {
+        assert_eq!(
+            rename_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","title":"Fix the widget","revision":3,"span":"s1"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Ok("Renamed octo/widget#7 to “Fix the widget”.".into()),
+        );
+    }
+
+    /// The revision conflict — the API's own words, the status and the
+    /// endpoint, one structured line (issue #192's shape, issue #1595's
+    /// refusal).
+    #[test]
+    fn a_rename_conflict_carries_the_apis_words() {
+        assert_eq!(
+            rename_answer(
+                409,
+                r#"{"error":"revision_conflict","message":"the item is at revision 3; the editor asked for 2"}"#,
+                RENAME_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/rename — ",
+                "says: the item is at revision 3; the editor asked for 2"
+            )
+            .into()),
+        );
+    }
+
+    /// A refusal whose body is not the JSON envelope at all — an unknown
+    /// body shape — condenses to the status and the endpoint; no panic,
+    /// no markup (issue #1595's unparseable-answer path).
+    #[test]
+    fn a_rename_refusal_with_an_unknown_body_stays_one_line() {
+        let words = rename_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            RENAME_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(RENAME_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
+    }
+
+    // -- The Stop control's answer shapes (issue #1570) ----------------
+
+    /// The stop endpoint, as the toast's records name it.
+    const STOP_ENDPOINT: &str = "/api/runs/octo/widget#7/cancel";
+
+    /// The cancelled answer names the item, the toast's ok line
+    /// (issue #1570).
+    #[test]
+    fn a_cancelled_answer_names_the_item() {
+        assert_eq!(
+            stop_run_answer(
+                200,
+                r#"{"ok":true,"item":"octo/widget#7","span":"s1","run":7}"#,
+                STOP_ENDPOINT,
+            ),
+            Ok("Stopped octo/widget#7 — the run was cancelled.".into()),
+        );
+    }
+
+    /// The not-in-flight refusal carries the API's own words, the status
+    /// and the endpoint — the structured record's one line (issue #192's
+    /// shape, issue #1570's refusal).
+    #[test]
+    fn a_stop_refusal_carries_the_apis_words() {
+        assert_eq!(
+            stop_run_answer(
+                409,
+                r#"{"error":"not_in_flight","message":"the run is not in flight — nothing to stop"}"#,
+                STOP_ENDPOINT,
+            ),
+            Err(concat!(
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/cancel — ",
+                "says: the run is not in flight — nothing to stop"
+            )
+            .into()),
+        );
+    }
+
+    /// A body that is not the JSON envelope at all — a gateway's HTML
+    /// interstitial — condenses to one structured line: the status, the
+    /// endpoint, the page's plain-text title, never markup (issue #1570's
+    /// unparseable-answer path).
+    #[test]
+    fn a_gateway_502_page_becomes_one_structured_line_for_stop() {
+        let words = stop_run_answer(
+            502,
+            "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
+            STOP_ENDPOINT,
+        )
+        .expect_err("a 502 is refused");
+        assert!(words.contains("HTTP 502"), "{words:?}");
+        assert!(words.contains(STOP_ENDPOINT), "{words:?}");
+        assert!(
+            !words.contains('<'),
+            "no markup reaches the toast: {words:?}"
+        );
+        assert!(
+            words.len() <= spiral_core::refresh::MAX_DESCRIPTION_BYTES,
+            "{words:?}"
+        );
     }
 
     // -- The user-state client's answer shapes (issue #297) ------------
@@ -1416,5 +2435,76 @@ mod tests {
         let error = read_merge_gate(&block, Path::new(".")).unwrap_err();
         assert!(error.contains("could not create"), "got: {error}");
         let _ = std::fs::remove_file(&block);
+    }
+
+    /// The commands poll's parse (issue #1695): the `commands` array in
+    /// the server's order, each entry's id and path.
+    #[test]
+    fn the_poll_parse_reads_the_command_array() {
+        let claims = desktop_commands(
+            r#"{"ok":true,"commands":[{"id":"c1","path":"/tmp/a","item":"x#1"},{"id":"c2","path":"/tmp/b"}],"dropped":[],"live_hosts":1}"#,
+        );
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].id, "c1");
+        assert_eq!(claims[0].path, "/tmp/a");
+        assert_eq!(claims[1].id, "c2");
+        assert_eq!(claims[1].path, "/tmp/b");
+    }
+
+    /// A body that is not JSON, has no `commands`, or carries entries
+    /// without an id or path yields no commands: the poll is
+    /// best-effort by design.
+    #[test]
+    fn the_poll_parse_refuses_malformed_answers() {
+        assert!(desktop_commands("not json").is_empty());
+        assert!(desktop_commands(r#"{"ok":true}"#).is_empty());
+        assert!(desktop_commands(
+            r#"{"commands":[{"id":"c1"},{"path":"/p"},{"id":"","path":"/p2"}]}"#
+        )
+        .is_empty());
+    }
+
+    /// The delivered verdict (issue #1695): the folder is handed to a
+    /// desktop host, and the toast says so.
+    #[test]
+    fn the_open_answer_names_the_delivered_folder() {
+        assert_eq!(
+            desktop_open_answer(200, r#"{"ok":true,"status":"delivered","command_id":"c1"}"#),
+            Ok("Folder handed to the desktop host — it opens in the foreground.".into()),
+        );
+    }
+
+    /// The not-delivered verdict: `ok: false` with no message falls
+    /// back to the registered-hosts line — the request never opened
+    /// anything in the background.
+    #[test]
+    fn the_no_host_answer_is_not_a_success() {
+        assert_eq!(
+            desktop_open_answer(200, r#"{"ok":false,"status":"no-host","command_id":"c1"}"#),
+            Err("no live desktop host is registered".into()),
+        );
+    }
+
+    /// A refusal carries the endpoint's own words, the path-refusal's
+    /// among them.
+    #[test]
+    fn the_open_refusal_carries_the_apis_words() {
+        assert_eq!(
+            desktop_open_answer(
+                400,
+                r#"{"error":"path_refused","message":"/etc is not under a known Spiral directory"}"#,
+            ),
+            Err("/etc is not under a known Spiral directory".into()),
+        );
+    }
+
+    /// A body without the envelope (an unexpected proxy page) falls
+    /// back to the bare HTTP status: the words stay honest.
+    #[test]
+    fn the_open_unknown_body_reads_as_the_bare_status() {
+        assert_eq!(
+            desktop_open_answer(502, "<html>bad gateway</html>"),
+            Err("the folder-open request failed (HTTP 502)".into()),
+        );
     }
 }
