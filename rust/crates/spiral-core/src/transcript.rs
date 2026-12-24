@@ -183,7 +183,10 @@ pub fn visible_chunk_window(
         return first..(first + 1).min(chunks.len());
     }
     let first = window_first(chunks, offset.saturating_sub(height / 2));
-    let last = window_first(chunks, offset.saturating_add(height).saturating_add(height / 2));
+    let last = window_first(
+        chunks,
+        offset.saturating_add(height).saturating_add(height / 2),
+    );
     first..(last + 1).min(chunks.len())
 }
 
@@ -408,7 +411,10 @@ mod tests {
     fn collapse_merges_empty_text_lines_then_real_text() {
         // The first empty line contributes no break (the merge only
         // joins non-empty bodies with '\n'), so the result is "real".
-        let blocks = collapse(vec![parse_transcript_line(""), parse_transcript_line("real")]);
+        let blocks = collapse(vec![
+            parse_transcript_line(""),
+            parse_transcript_line("real"),
+        ]);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].body, "real");
     }
@@ -467,7 +473,9 @@ mod tests {
     /// overlap — the property the rich-parse cache depends on.
     #[test]
     fn chunks_cover_the_text_exactly() {
-        let text: String = (0..300_000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let text: String = (0..300_000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
         let chunks = chunk_span_text(&text, 64 * 1024);
         assert!(chunks.len() > 1);
         assert_eq!(chunks[0].start, 0);
@@ -513,7 +521,10 @@ mod tests {
         assert!(chunks.len() > 1);
         for chunk in &chunks {
             // Both ends are code point starts.
-            assert_eq!(text[chunk.start..].chars().next().unwrap().len_utf8() >= 1, true);
+            assert_eq!(
+                text[chunk.start..].chars().next().unwrap().len_utf8() >= 1,
+                true
+            );
             let start_ok = chunk.start == 0 || text.as_bytes()[chunk.start] & 0xC0 != 0x80;
             let end_ok = chunk.end == text.len() || text.as_bytes()[chunk.end] & 0xC0 != 0x80;
             assert!(start_ok, "chunk start splits a code point");
@@ -522,19 +533,20 @@ mod tests {
         // And chunking 5 MB is linear: bounded by construction here.
     }
 
-    /// The visible window is arithmetic: bounded, no layout.
+    /// The visible window is arithmetic: bounded, no layout. The
+    /// timing check lives in the app's tests (the core is pure — no
+    /// clock); here the window is computed for a large span and the
+    /// iteration itself must not blow up.
     #[test]
     fn the_visible_window_is_bounded_and_ordered() {
         let text = "l\n".repeat(100_000);
         let chunks = chunk_span_text(&text, CHUNK_TARGET_BYTES);
-        let start = std::time::Instant::now();
         for offset in (0..text.len()).step_by(65536) {
             let window = visible_chunk_window(&chunks, offset, 40 * 1024);
             assert!(!window.is_empty());
             assert!(window.start <= window.end);
             assert!(window.end <= chunks.len());
         }
-        assert!(start.elapsed().as_secs() < 1, "window scan is bounded");
         // A window near the end clamps.
         let window = visible_chunk_window(&chunks, text.len() - 10, 40 * 1024);
         assert!(window.end <= chunks.len());
