@@ -56,12 +56,6 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     let mut msgs = Vec::new();
 
-    // Issue #1807: Layered Escape dispatch runs once per frame before
-    // pane updates. This ensures Esc closes the active pane from any
-    // focus, but only after overlays, IME, and text editors have had
-    // their chance to consume the key.
-    msgs.extend(escape_dispatch(state, ui));
-
     // Key handling is input forwarding, not painting: whichever `Ui` the
     // window hands over reads from the shared context input.
     msgs.extend(keyboard_msgs(state, ui));
@@ -143,73 +137,6 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
         }
         msgs
     })
-}
-
-/// Issue #1807: Layered Escape dispatch — one ordered pass that runs
-/// before pane updates. Esc closes the active pane from any focus, but
-/// only after every open layer above it has had a chance to consume the
-/// key. The order is: modal overlays (command palette, confirmations)
-/// → popovers → base panes.
-///
-/// This function is called once per frame from `paint`. It returns the
-/// messages produced by the Escape dispatch. If no Escape was pressed,
-/// or if a layer consumed it, this returns an empty Vec.
-///
-/// IME composition (keyCode 229) is detected and ignored as not-Esc.
-/// Text editors are special-cased: if the editor has no pending state
-/// to cancel, let Esc fall through to layer dispatch.
-fn escape_dispatch(state: &AppState, ui: &Ui) -> Vec<Msg> {
-    // Check if Escape was pressed this frame.
-    let escape_pressed = ui.ctx().input(|input| input.key_pressed(egui::Key::Escape));
-    if !escape_pressed {
-        return Vec::new();
-    }
-
-    // Layer 1: IME composition check. If an IME preedit is active with
-    // non-empty text, this frame's Esc is part of the composition
-    // (keyCode 229 on some platforms) and should be ignored.
-    let ime_composing = ui.ctx().input(|input| {
-        input.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !text.is_empty()
-            )
-        })
-    });
-    if ime_composing {
-        return Vec::new();
-    }
-
-    // Layer 2: Modal overlays. The command palette is the only modal
-    // overlay currently. If it's open, Esc closes it (handled by the
-    // palette's own keyboard_msgs).
-    if state.palette.open {
-        // The palette will consume Esc itself; don't dispatch further.
-        return Vec::new();
-    }
-
-    // Layer 3: Popovers. Popovers without focus count as open layers.
-    // Currently no popovers are implemented, but this is where they
-    // would be checked. Tooltips do not count as popovers.
-    // (Placeholder for future popover detection.)
-
-    // Layer 4: Text editors. If a text editor has focus and has pending
-    // changes, let it handle Esc itself (it will cancel the pending
-    // state). If it has no pending state, let Esc fall through to the
-    // base pane dispatch.
-    let text_edit_focused = ui.ctx().text_edit_focused();
-    if text_edit_focused {
-        // The text editor will consume Esc if it has pending state.
-        // We can't easily detect "pending state" in egui, so we defer
-        // to the editor's own handling. If it doesn't consume Esc, it
-        // will fall through naturally in the next frame.
-        // For now, we don't dispatch further if a text edit is focused.
-        return Vec::new();
-    }
-
-    // Layer 5: Base panes. With no overlays, popovers, or text editors
-    // consuming the key, dispatch to the base pane (clear selection).
-    vec![Msg::ClearSelection]
 }
 
 /// The top bar: the stream health and the time of the last ingest
