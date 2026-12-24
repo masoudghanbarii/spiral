@@ -42,6 +42,7 @@ pub mod run_logs;
 /// The workflow output persistence for finished runs (issue #2033): the
 /// top-level output value captured at terminal states, not a step record.
 pub mod run_results;
+pub mod runtime_record;
 /// The session-scoped fold cache (issue #1777): lookups keyed by
 /// `(session id, factory version)`, per-session generation counters,
 /// narrow invalidation, a settled-session reaper, and per-session
