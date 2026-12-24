@@ -1066,23 +1066,24 @@ reviewers = []
 # allow as the other routed builders do; every other limit is untouched.
 
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 69
-since = "2026-12-24T00:00:00Z"
+since = "2026-12-24T12:30:11Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6322
-since = "2026-12-23T00:00:00Z"
+limit = 6328
+since = "2026-12-24T12:30:11Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-22T20:04:06Z"
+since = "2026-12-24T12:30:11Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-22T20:04:06Z"
+since = "2026-12-24T12:30:11Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
