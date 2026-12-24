@@ -170,7 +170,14 @@ impl Shell {
             }
             ShellAction::Assign => self.send([Msg::Desk(DeskMsg::Assign)], cx),
             ShellAction::Stop => self.send([Msg::Desk(DeskMsg::Stop)], cx),
-            ShellAction::TogglePane(pane) => self.send([Msg::Desk(DeskMsg::TogglePane(pane))], cx),
+            ShellAction::TogglePane(pane) => self.send(
+                [
+                    Msg::Desk(DeskMsg::TogglePane(pane)),
+                    Msg::Desk(DeskMsg::Follow),
+                ],
+                cx,
+            ),
+            ShellAction::OpenOnGitHub => self.send([Msg::Desk(DeskMsg::OpenOnGitHub)], cx),
             ShellAction::ClosePane => self.send([Msg::Desk(DeskMsg::ClosePane)], cx),
             ShellAction::CloseInspector => {
                 self.send([Msg::ClearSelection, Msg::Desk(DeskMsg::Follow)], cx)

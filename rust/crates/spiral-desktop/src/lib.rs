@@ -3,6 +3,7 @@
 //! egui and GPUI shells pin incompatible dependency versions and cannot
 //! share a crate that draws, so the worker lives here and both use it.
 
+pub mod change;
 pub mod desk;
 pub mod discover;
 pub mod feed;

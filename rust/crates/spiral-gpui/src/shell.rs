@@ -47,6 +47,7 @@ pub enum ShellAction {
     Stop,
     TogglePane(Pane),
     ClosePane,
+    OpenOnGitHub,
 }
 
 /// The shell's text fields.
@@ -692,6 +693,7 @@ impl PaneScroll {
             self.list.reset(count);
             self.list.set_follow_mode(match view.pane {
                 Pane::Conversation => FollowMode::Tail,
+                Pane::Diff => FollowMode::Normal,
             });
         } else {
             self.list.splice(0..gone, 0);
@@ -709,7 +711,7 @@ impl PaneScroll {
     }
 }
 
-/// The conversation in the Work items list's place: a header that leads
+/// The conversation or the diff in the Work items list's place: a header that leads
 /// back, then the Terminal blocks frame's cards.
 pub fn pane_panel(view: Rc<PaneView>, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let body = if view.cards.is_empty() {
@@ -782,7 +784,13 @@ pub fn pane_panel(view: Rc<PaneView>, scroll: &PaneScroll, on: &OnAction) -> imp
                         .text_size(px(CAPTION_SIZE))
                         .text_color(rgb(TEXT_MUTED))
                         .child(view.subtitle.clone()),
-                ),
+                )
+                .child(acts(
+                    "open-github",
+                    on,
+                    ShellAction::OpenOnGitHub,
+                    compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0),
+                )),
         )
         .child(body)
 }
@@ -1150,11 +1158,20 @@ pub fn inspector(view: &InspectorView, open: Option<Pane>, on: &OnAction) -> imp
                         8.0,
                     ),
                 ))
-                .child(compact_button(
-                    "View diff".into(),
-                    ButtonKind::Secondary,
-                    14.0,
-                    7.0,
+                .child(acts(
+                    "diff",
+                    on,
+                    ShellAction::TogglePane(Pane::Diff),
+                    compact_button(
+                        if open == Some(Pane::Diff) {
+                            "Close diff".into()
+                        } else {
+                            "View diff".into()
+                        },
+                        ButtonKind::Secondary,
+                        14.0,
+                        7.0,
+                    ),
                 ))
                 .when_some(view.stop, |row, words| {
                     row.child(acts(

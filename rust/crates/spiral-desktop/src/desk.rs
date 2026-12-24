@@ -39,6 +39,14 @@ pub fn run(gh: &dyn GitHub, effect: DeskEffect) -> DeskMsg {
             let chunk = daemon_dir().and_then(|dir| crate::log::read(&dir, &item, &file, next));
             return DeskMsg::LogRead { item, chunk };
         }
+        DeskEffect::ReadChange {
+            item,
+            worktree,
+            pull,
+        } => {
+            let result = crate::change::read(&item, worktree.as_deref(), pull);
+            return DeskMsg::ChangeRead { item, result };
+        }
     };
     DeskMsg::ActionFinished { item, result }
 }

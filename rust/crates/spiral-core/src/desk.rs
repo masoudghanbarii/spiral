@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::{relative_time, AppState, Effect, Toast};
+use crate::run_diff::Change;
 use crate::run_log::{self, Card, LogChunk, RunLog};
 use crate::scorecard::rfc3339_utc_to_epoch;
 use crate::span::{ts_key, ItemRef};
@@ -190,12 +191,27 @@ pub struct Desk {
     /// What replaced the Work items list, if anything.
     pub pane: Option<Pane>,
     pub follow: Follow,
+    pub review: Review,
 }
 
 /// A screen over the selected item, in the Work items list's place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     Conversation,
+    Diff,
+}
+
+/// The selected item's change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Review {
+    pub item: Option<ItemRef>,
+    reading: bool,
+    /// Unix seconds of the last read that ended.
+    read: Option<u64>,
+    /// What was last read; a failed read keeps it.
+    pub change: Option<Change>,
+    /// Counts the reads that changed something: a new list to paint.
+    revision: u64,
 }
 
 /// The selected item's newest run log.
@@ -225,6 +241,14 @@ pub enum DeskEffect {
         item: ItemRef,
         file: String,
         next: u64,
+    },
+    /// Read what the item changed: in `worktree` while its run works
+    /// there, else in its pull request; answered with
+    /// [`DeskMsg::ChangeRead`].
+    ReadChange {
+        item: ItemRef,
+        worktree: Option<String>,
+        pull: Option<u64>,
     },
 }
 
@@ -264,6 +288,13 @@ pub enum DeskMsg {
         /// `None` when the item has no run log.
         chunk: Option<LogChunk>,
     },
+    ChangeRead {
+        item: ItemRef,
+        /// `None` when the item has neither a worktree nor a pull request.
+        result: Result<Option<Change>, String>,
+    },
+    /// Open the item's pull request on GitHub, or its issue.
+    OpenOnGitHub,
     /// Show or leave a screen over the selected item.
     TogglePane(Pane),
     ClosePane,
@@ -312,7 +343,40 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
                 Err(text) => warn(state, text),
             }
         }
-        DeskMsg::Follow => return follow(state),
+        DeskMsg::Follow => {
+            let mut effects = follow(state);
+            effects.extend(review(state));
+            return effects;
+        }
+        DeskMsg::ChangeRead { item, result } => {
+            if state.desk.review.item.as_ref() != Some(&item) {
+                return Vec::new();
+            }
+            let review = &mut state.desk.review;
+            review.reading = false;
+            review.read = Some(state.now);
+            match result {
+                Ok(change) => {
+                    if review.change != change {
+                        review.change = change;
+                        review.revision += 1;
+                    }
+                }
+                Err(error) => warn(state, format!("The change of {item}: {error}")),
+            }
+        }
+        DeskMsg::OpenOnGitHub => {
+            return state.selected.as_ref().map_or_else(Vec::new, |item| {
+                let (kind, number) = match pull_of(state, item) {
+                    Some(pull) => ("pull", pull),
+                    None => ("issues", item.issue),
+                };
+                vec![Effect::OpenUrl(format!(
+                    "https://github.com/{}/{kind}/{number}",
+                    repo_of(item)
+                ))]
+            });
+        }
         DeskMsg::LogRead { item, chunk } => {
             let follow = &mut state.desk.follow;
             if follow.item.as_ref() == Some(&item) {
@@ -358,6 +422,66 @@ fn follow(state: &mut AppState) -> Vec<Effect> {
     })]
 }
 
+/// How often an open diff, or a live run's, is read again.
+pub const REVIEW_EVERY_SECONDS: u64 = 20;
+
+/// Read the selected item's change when it is due. A live run's worktree
+/// is on this computer, so the Inspector always knows it; GitHub is asked
+/// only for a diff that is open.
+fn review(state: &mut AppState) -> Vec<Effect> {
+    let now = state.now;
+    if state.desk.review.item != state.selected {
+        state.desk.review = Review {
+            item: state.selected.clone(),
+            revision: state.desk.review.revision + 1,
+            ..Review::default()
+        };
+    }
+    let Some(item) = state.selected.clone() else {
+        return Vec::new();
+    };
+    let worktree = live_run(state, &item)
+        .and(state.desk.follow.log.worktree.clone())
+        .filter(|_| state.desk.follow.item.as_ref() == Some(&item));
+    let wanted = worktree.is_some() || state.desk.pane == Some(Pane::Diff);
+    let pull = pull_of(state, &item);
+    let review = &mut state.desk.review;
+    let due = review
+        .read
+        .is_none_or(|at| now.saturating_sub(at) >= REVIEW_EVERY_SECONDS);
+    if !wanted || !due || review.reading {
+        return Vec::new();
+    }
+    review.reading = true;
+    vec![Effect::Desk(DeskEffect::ReadChange {
+        item,
+        worktree,
+        pull,
+    })]
+}
+
+/// The item's pull request: as just read, else as the trace has it.
+fn pull_of(state: &AppState, item: &ItemRef) -> Option<u64> {
+    change_of(state, item)
+        .and_then(|change| change.pull.as_ref())
+        .map(|pull| pull.number)
+        .or_else(|| {
+            state
+                .items
+                .iter()
+                .find(|view| view.item.as_ref() == Some(item))
+                .and_then(|view| view.pr)
+        })
+}
+
+fn change_of<'a>(state: &'a AppState, item: &ItemRef) -> Option<&'a Change> {
+    let review = &state.desk.review;
+    review
+        .change
+        .as_ref()
+        .filter(|_| review.item.as_ref() == Some(item))
+}
+
 /// `building · 03:12` while a run is in flight on the item.
 fn live_words(state: &AppState, item: &ItemRef) -> Option<String> {
     let run = live_run(state, item)?;
@@ -390,6 +514,24 @@ pub fn pane(state: &AppState) -> Option<PaneView> {
     let known = follow.item.as_ref() == Some(item);
     let live = live_words(state, item);
     match pane {
+        Pane::Diff => {
+            let review = &state.desk.review;
+            let change = change_of(state, item);
+            let read = review.read.is_some() && review.item.as_ref() == Some(item);
+            Some(PaneView {
+                pane,
+                title: title(state, Some(item)),
+                subtitle: change.map(Change::summary).unwrap_or_default(),
+                cards: change.map(|c| c.cards.clone()).unwrap_or_default(),
+                key: format!("{item} diff {}", review.revision),
+                dropped: 0,
+                empty: match (read, change) {
+                    (false, _) => "Reading the change…",
+                    (true, Some(_)) => "Nothing changed yet",
+                    (true, None) => "No worktree or pull request for this item",
+                },
+            })
+        }
         Pane::Conversation => Some(PaneView {
             pane,
             title: title(state, Some(item)),
@@ -772,9 +914,12 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
     let mut details = vec![
         ("Issue", Some(format!("{}#{}", item.repo, item.issue))),
         ("Agent", agent.clone()),
-        ("Branch", None),
+        (
+            "Branch",
+            change_of(state, &item).and_then(|c| c.branch.clone()),
+        ),
         ("Worktree", worktree),
-        ("Diff", None),
+        ("Diff", change_of(state, &item).map(Change::summary)),
         (
             "Stream",
             log.and_then(|log| log.stream(state.now, live.is_some())),
@@ -800,7 +945,10 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
             .as_deref()
             .map(|ts| relative_time(Some(ts), state.now)),
     );
-    also("Pull request", view.pr.map(|pr| format!("#{pr}")));
+    also(
+        "Pull request",
+        pull_of(state, &item).map(|pr| format!("#{pr}")),
+    );
     also(
         "Head",
         view.head_sha
@@ -1171,7 +1319,8 @@ mod tests {
         assert_eq!(cards[0].meta, "building · 03:12");
         let details = inspector(&state).map(|v| v.details).unwrap_or_default();
         assert!(details.contains(&("Worktree", Some("issue-1-5".into()))));
-        assert_eq!(click(&mut state, DeskMsg::Follow), read(1, "a.log", 40));
+        let next = click(&mut state, DeskMsg::Follow);
+        assert_eq!(next[..1], read(1, "a.log", 40));
 
         // A new selection starts over; the old answer is not its log.
         state.selected = Some(item(4));
@@ -1185,6 +1334,62 @@ mod tests {
         state.selected = None;
         click(&mut state, DeskMsg::Follow);
         assert!(state.desk.pane.is_none());
+    }
+
+    #[test]
+    fn a_diff_is_read_when_open_or_live_and_keeps_its_place() {
+        let mut state = desk_state();
+        let reads = |effects: Vec<Effect>| -> Vec<(Option<String>, Option<u64>)> {
+            effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Desk(DeskEffect::ReadChange { worktree, pull, .. }) => {
+                        Some((worktree, pull))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // Nothing runs on it and no diff is open: GitHub is not asked.
+        state.items[4].pr = Some(12);
+        state.selected = Some(item(5));
+        assert!(reads(click(&mut state, DeskMsg::Follow)).is_empty());
+        send(&mut state, DeskMsg::TogglePane(Pane::Diff));
+        assert_eq!(
+            reads(click(&mut state, DeskMsg::Follow)),
+            [(None, Some(12))]
+        );
+        assert!(reads(click(&mut state, DeskMsg::Follow)).is_empty());
+        let diff = "diff --git a/x b/x\n@@ -1 +1 @@\n+a\n";
+        let answer = |issue| DeskMsg::ChangeRead {
+            item: item(issue),
+            result: Ok(Some(Change::new(Some("fix".into()), None, diff))),
+        };
+        send(&mut state, answer(5));
+        let first = pane(&state);
+        assert_eq!(
+            first.as_ref().map(|p| p.subtitle.as_str()),
+            Some("+1 -0 · 1 file")
+        );
+        state.now += REVIEW_EVERY_SECONDS;
+        assert_eq!(reads(click(&mut state, DeskMsg::Follow)).len(), 1);
+        send(&mut state, answer(5));
+        assert_eq!(pane(&state), first);
+        let url = click(&mut state, DeskMsg::OpenOnGitHub);
+        let wanted = "https://github.com/o/r/pull/12".to_string();
+        assert_eq!(url, vec![Effect::OpenUrl(wanted)]);
+
+        // A live run is read from its worktree, open or not.
+        send(&mut state, DeskMsg::ClosePane);
+        state.selected = Some(item(1));
+        assert!(reads(click(&mut state, DeskMsg::Follow)).is_empty());
+        state.desk.follow.log.worktree = Some("/w/1".into());
+        assert_eq!(
+            reads(click(&mut state, DeskMsg::Follow)),
+            [(Some("/w/1".into()), None)]
+        );
+        send(&mut state, answer(5));
+        assert!(state.desk.review.change.is_none());
     }
 
     #[test]
