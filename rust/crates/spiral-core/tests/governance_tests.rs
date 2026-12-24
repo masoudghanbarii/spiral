@@ -568,3 +568,41 @@ fn the_intake_span_carries_the_verdict() {
         .expect("reasons");
     assert_eq!(reasons.len(), 1);
 }
+
+/// The intake span's id is the judged record's, never the clock's
+/// (ADR-0001 D4): a re-run in a later second is the same span, while
+/// another run, another block or another verdict is a new one.
+#[test]
+fn the_intake_span_id_ignores_the_clock() {
+    use spiral_core::governance::{intake_span, Lane, Proposal};
+    let proposal = Proposal {
+        lane: Lane::BudgetRaise,
+        invariants: vec!["G7".into()],
+        pillar: "correctness".into(),
+        evidence: "capture".into(),
+        self_assessment: "the count grew".into(),
+        gate_report: "substantive".into(),
+        mixed_lanes: false,
+    };
+    let id = |run, proposal: &Proposal, verdict: &Result<(), Vec<String>>, ts| {
+        intake_span(&item(), run, proposal, verdict, ts, "test-factory").id
+    };
+    let first = id(Some(44), &proposal, &Ok(()), "2026-12-14T09:00:00Z");
+    assert_eq!(
+        first,
+        id(Some(44), &proposal, &Ok(()), "2026-12-14T09:00:01Z"),
+        "a second boundary between two runs is not a new record"
+    );
+
+    let ts = "2026-12-14T09:00:00Z";
+    assert_ne!(first, id(Some(45), &proposal, &Ok(()), ts), "another run");
+    assert_ne!(first, id(None, &proposal, &Ok(()), ts), "no run");
+    assert_ne!(
+        first,
+        id(Some(44), &proposal, &Err(vec!["a reason".into()]), ts),
+        "another verdict"
+    );
+    let mut edited = proposal.clone();
+    edited.evidence = "a better capture".into();
+    assert_ne!(first, id(Some(44), &edited, &Ok(()), ts), "an edited block");
+}

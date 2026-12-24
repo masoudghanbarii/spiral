@@ -9,17 +9,15 @@ use spiral_store::trace::TraceStore;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static N: AtomicU64 = AtomicU64::new(0);
-
-/// A unique temp path.
+/// A fresh temp dir, created here and so never one an earlier process
+/// left behind: a name built from the pid comes back when the pid does.
 fn temp_dir(label: &str) -> PathBuf {
-    let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "spiral-governance-cli-{label}-{}-{id}",
-        std::process::id() as u64 + id * 1_000_000,
-    ))
+    tempfile::Builder::new()
+        .prefix(&format!("spiral-governance-cli-{label}-"))
+        .tempdir()
+        .expect("the temp dir is created")
+        .keep()
 }
 
 /// The committed checkout: three levels above this crate.
