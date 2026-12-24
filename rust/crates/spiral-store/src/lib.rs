@@ -13,6 +13,7 @@ pub mod corrupted;
 pub mod credentials;
 pub mod credentials_secure;
 pub mod credit_ledger;
+pub mod device_pairing;
 pub mod factory_files;
 pub mod factory_specs;
 pub mod health;
@@ -20,6 +21,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;
+pub mod liveness;
 pub mod memory_store;
 pub mod migrate;
 pub mod notifications;
@@ -42,6 +44,7 @@ pub mod run_logs;
 /// The workflow output persistence for finished runs (issue #2033): the
 /// top-level output value captured at terminal states, not a step record.
 pub mod run_results;
+pub mod runtime_record;
 /// The session-scoped fold cache (issue #1777): lookups keyed by
 /// `(session id, factory version)`, per-session generation counters,
 /// narrow invalidation, a settled-session reaper, and per-session
@@ -54,6 +57,7 @@ pub mod stage_index;
 pub mod startup_recovery;
 pub mod switch_store;
 pub mod sync;
+pub mod sync_api;
 pub mod sync_plan;
 pub mod template_store;
 pub mod trace;

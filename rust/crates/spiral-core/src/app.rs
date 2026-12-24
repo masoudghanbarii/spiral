@@ -121,7 +121,8 @@ impl StreamHealth {
 /// sidebar's per-repo counts and the central panel's toggles both speak
 /// these, never the twelve raw [`ItemState`]s. The groups match the
 /// glyphs [`glyph`] paints: `●` running, `○` waiting, `✓` done, `⚡`
-/// needs attention.
+/// needs attention — with one exception (issue #1579): a parked item
+/// paints the moon `🌙` while still sitting in the attention group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateGroup {
@@ -274,7 +275,9 @@ pub struct FleetRow {
     pub running: usize,
     /// Items seen or queued (`○`).
     pub waiting: usize,
-    /// Items failed, parked or rolled back (`⚡`).
+    /// Items failed, parked or rolled back (`⚡`): a parked item still
+    /// owes the operator an answer (issue #1579), it just paints the
+    /// moon `🌙` in the item rows.
     pub attention: usize,
     /// Every item of the repo, all groups and stateless ones included.
     pub total: usize,
@@ -379,7 +382,9 @@ pub struct OwnerFleetRow {
     pub running: usize,
     /// Items seen or queued (`○`).
     pub waiting: usize,
-    /// Items failed, parked or rolled back (`⚡`).
+    /// Items failed, parked or rolled back (`⚡`): a parked item still
+    /// owes the operator an answer (issue #1579), it just paints the
+    /// moon `🌙` in the item rows.
     pub attention: usize,
     /// Every item of the owner, all groups and stateless ones included.
     pub total: usize,
@@ -5476,10 +5481,12 @@ fn step_selection(state: &mut AppState, direction: isize) {
 }
 
 /// The house glyph for a work-item state (ADR-0001 A1): `●` running,
-/// `○` waiting, `✓` done, `⚡` needs attention. The match is exhaustive and
-/// deliberately has no wildcard — a new `ItemState` variant is a compile
-/// error here, and `tests`' `ALL_STATES` array forces the test list to
-/// grow in the same commit.
+/// `○` waiting, `✓` done, `⚡` needs attention, `🌙` parked (issue
+/// #1579: a parked item sleeps — the moon, never `⚡`; failed and
+/// rolled-back keep the bright attention glyph). The match is
+/// exhaustive and deliberately has no wildcard — a new `ItemState`
+/// variant is a compile error here, and `tests`' `ALL_STATES` array
+/// forces the test list to grow in the same commit.
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Planning | ItemState::Building | ItemState::Verifying => "●",
@@ -5499,10 +5506,13 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => "✓",
+        // A parked item (issue #1579) sleeps: the moon says "asleep
+        // until told otherwise", and the parked row dims with it. It
+        // stays in the attention *group* — a parked item still owes
+        // the operator an answer — but it is not a failure.
+        ItemState::Parked => "🌙",
         // An interrupted run (issue #217) needs the operator.
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
-            "⚡"
-        }
+        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted => "⚡",
     }
 }
 
@@ -5952,12 +5962,15 @@ mod tests {
                         state,
                         // An interrupted run (issue #217) needs the
                         // operator the same way a failure does.
-                        ItemState::Failed
-                            | ItemState::Parked
-                            | ItemState::RolledBack
-                            | ItemState::Interrupted
+                        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted
                     ),
                     "⚡ is only for attention states, saw {state:?}"
+                ),
+                // A parked item sleeps (issue #1579): the moon is its
+                // own glyph — failed and rolled-back keep the bright ⚡.
+                "🌙" => assert!(
+                    matches!(state, ItemState::Parked),
+                    "🌙 is only for the parked state, saw {state:?}"
                 ),
                 other => panic!("unmapped glyph {other:?} for {state:?}"),
             }
@@ -5970,6 +5983,8 @@ mod tests {
         assert_eq!(glyph(ItemState::Queued), "○");
         assert_eq!(glyph(ItemState::Merged), "✓");
         assert_eq!(glyph(ItemState::Failed), "⚡");
+        // Issue #1579: the parked state sleeps — the moon, not ⚡.
+        assert_eq!(glyph(ItemState::Parked), "🌙");
     }
 
     #[test]
@@ -5986,7 +6001,15 @@ mod tests {
         for state in ALL_STATES {
             // Every group_of answer must be one of the four groups; the
             // exhaustive match in `group_of` proves coverage, this proves
-            // the four group glyphs agree with the state glyphs.
+            // the four group glyphs agree with the state glyphs. The
+            // one exception (issue #1579): Parked stays in the
+            // Attention group — it still owes the operator an answer —
+            // but its glyph is the moon 🌙, not the group's ⚡.
+            if state == ItemState::Parked {
+                assert_eq!(group_of(state), StateGroup::Attention);
+                assert_eq!(glyph(state), "🌙");
+                continue;
+            }
             assert_eq!(group_of(state).glyph(), glyph(state));
         }
     }
