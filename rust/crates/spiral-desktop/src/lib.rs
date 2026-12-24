@@ -6,5 +6,6 @@
 pub mod desk;
 pub mod discover;
 pub mod feed;
+pub mod log;
 pub mod settings;
 pub mod worker;

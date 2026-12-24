@@ -5,22 +5,27 @@
 use std::process::Command;
 use std::rc::Rc;
 
-use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
+use spiral_core::desk::{DeskAgent, DeskRow, InspectorView, Pane, PaneView};
+use spiral_core::run_log::{Card, Tone};
 use spiral_core::span::ItemRef;
 use spiral_core::state::ItemState;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, uniform_list, App, SharedString, UniformListScrollHandle, Window};
+use gpui::{
+    div, list, px, rgb, uniform_list, App, FollowMode, ListAlignment, ListState, SharedString,
+    UniformListScrollHandle, Window,
+};
 
 use crate::kit::{
-    compact_button, fleet_agent_row, mono_chip, session_tab, ButtonKind, FleetAgent, SessionTab,
+    block_card, compact_button, fleet_agent_row, mono_chip, session_tab, BlockCard, ButtonKind,
+    FleetAgent, SessionTab,
 };
 use crate::theme::{
     ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
     BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
-    FONT_MONO, FONT_UI, GOLD400, GROUND, LABEL_SIZE, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE,
-    SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT,
-    TITLE_WEIGHT,
+    FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, LABEL_SIZE, RADIUS_LG, RADIUS_MD,
+    SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 
 const MENUS: [&str; 9] = [
@@ -40,6 +45,8 @@ pub enum ShellAction {
     CloseInspector,
     Assign,
     Stop,
+    TogglePane(Pane),
+    ClosePane,
 }
 
 /// The shell's text fields.
@@ -623,13 +630,161 @@ fn stage_rank(state: Option<ItemState>) -> Option<usize> {
     }
 }
 
-/// The Inspector's latest command block: the command, its output lines, and
-/// the closing line with its highlighted first word.
-#[derive(Clone)]
-pub struct LatestBlock {
-    pub command: SharedString,
-    pub output: Vec<SharedString>,
-    pub result: Option<(SharedString, SharedString)>,
+/// A core card as the kit paints it.
+fn block_of(card: &Card) -> BlockCard {
+    let (glyph, title_color, meta_color, border) = match card.tone {
+        Tone::Live => ("●", GOLD400, WARNING, GOLD600),
+        Tone::Bad => ("⚡", ERROR, ERROR, BORDER),
+        Tone::Good => ("✓", TEXT, TEXT_MUTED, BORDER),
+        Tone::Muted => ("○", TEXT_MUTED, TEXT_MUTED, BORDER),
+        Tone::Plain => ("●", TEXT, TEXT_MUTED, BORDER),
+    };
+    BlockCard {
+        glyph: glyph.into(),
+        title: card.title.clone().into(),
+        title_color,
+        meta: card.meta.clone().into(),
+        meta_color,
+        border,
+        lines: card
+            .lines
+            .iter()
+            .map(|(tone, line)| (line.clone().into(), line_color(*tone)))
+            .collect(),
+    }
+}
+
+fn line_color(tone: Tone) -> u32 {
+    match tone {
+        Tone::Plain => TEXT_SOFT,
+        Tone::Muted => TEXT_MUTED,
+        Tone::Good => SUCCESS,
+        Tone::Bad => ERROR,
+        Tone::Live => GOLD400,
+    }
+}
+
+/// The scroll state of a [`pane_panel`]: it keeps its place while cards
+/// arrive, and stays at the end of a conversation that grows.
+pub struct PaneScroll {
+    key: String,
+    dropped: u64,
+    list: ListState,
+}
+
+impl Default for PaneScroll {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            dropped: 0,
+            list: ListState::new(0, ListAlignment::Top, px(400.0)),
+        }
+    }
+}
+
+impl PaneScroll {
+    /// Follow the view: a new list starts over, a grown one gains rows.
+    pub fn sync(&mut self, view: &PaneView) {
+        let count = view.cards.len();
+        let known = self.list.item_count();
+        let gone = usize::try_from(view.dropped.saturating_sub(self.dropped)).unwrap_or(known);
+        if view.key != self.key || known == 0 || gone > known || known - gone > count {
+            self.list.reset(count);
+            self.list.set_follow_mode(match view.pane {
+                Pane::Conversation => FollowMode::Tail,
+            });
+        } else {
+            self.list.splice(0..gone, 0);
+            let kept = known - gone;
+            // The last card may have gained lines.
+            self.list.remeasure_items(kept.saturating_sub(1)..kept);
+            self.list.splice(kept..kept, count - kept);
+        }
+        self.key.clone_from(&view.key);
+        self.dropped = view.dropped;
+    }
+
+    pub fn scroll_by(&self, distance: f32) {
+        self.list.scroll_by(px(distance));
+    }
+}
+
+/// The conversation in the Work items list's place: a header that leads
+/// back, then the Terminal blocks frame's cards.
+pub fn pane_panel(view: Rc<PaneView>, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
+    let body = if view.cards.is_empty() {
+        div()
+            .flex_1()
+            .py(px(24.0))
+            .px(px(32.0))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(view.empty)
+            .into_any_element()
+    } else {
+        let cards = view.clone();
+        list(scroll.list.clone(), move |index, _, _| {
+            // The list can ask for a row that has just left.
+            match cards.cards.get(index) {
+                Some(card) => div()
+                    .w_full()
+                    .px(px(32.0))
+                    .pt(px(if index == 0 { 24.0 } else { 0.0 }))
+                    .pb(px(14.0))
+                    .child(block_card(block_of(card)))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            }
+        })
+        .flex_1()
+        .min_h(px(0.0))
+        .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .bg(rgb(GROUND))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(SPACE_S4))
+                .py(px(14.0))
+                .px(px(18.0))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(acts(
+                    "close-pane",
+                    on,
+                    ShellAction::ClosePane,
+                    compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_family(crate::theme::FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .child(view.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(view.subtitle.clone()),
+                ),
+        )
+        .child(body)
 }
 
 /// The Work items zone's inputs: rows and words, already decided.
@@ -784,11 +939,7 @@ fn work_row(row: &DeskRow, selected: bool) -> impl IntoElement {
 
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
-pub fn inspector(
-    view: &InspectorView,
-    block: Option<&LatestBlock>,
-    on: &OnAction,
-) -> impl IntoElement {
+pub fn inspector(view: &InspectorView, open: Option<Pane>, on: &OnAction) -> impl IntoElement {
     let (glyph, label, color, _dim) = state_parts(view.state);
     let item = &view.item;
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
@@ -975,7 +1126,7 @@ pub fn inspector(
                 .line_height(px(17.0))
                 .child("Latest block"),
         )
-        .child(latest_block(block))
+        .child(latest_block(view.block.as_ref()))
         .child(
             div()
                 .flex()
@@ -984,11 +1135,20 @@ pub fn inspector(
                 .flex_shrink_0()
                 .gap(px(SPACE_S2))
                 .mt(px(16.0))
-                .child(compact_button(
-                    "Open conversation".into(),
-                    ButtonKind::Primary,
-                    14.0,
-                    8.0,
+                .child(acts(
+                    "conversation",
+                    on,
+                    ShellAction::TogglePane(Pane::Conversation),
+                    compact_button(
+                        if open == Some(Pane::Conversation) {
+                            "Close conversation".into()
+                        } else {
+                            "Open conversation".into()
+                        },
+                        ButtonKind::Primary,
+                        14.0,
+                        8.0,
+                    ),
                 ))
                 .child(compact_button(
                     "View diff".into(),
@@ -1009,7 +1169,7 @@ pub fn inspector(
 
 /// The Inspector's block card. Without a recorded block it says so; it never
 /// shows invented output.
-fn latest_block(block: Option<&LatestBlock>) -> impl IntoElement {
+fn latest_block(block: Option<&Card>) -> impl IntoElement {
     let card = div()
         .flex()
         .flex_col()
@@ -1028,21 +1188,106 @@ fn latest_block(block: Option<&LatestBlock>) -> impl IntoElement {
     let Some(block) = block else {
         return card.child(div().text_color(rgb(TEXT_MUTED)).child("No block recorded"));
     };
-    card.child(
-        div()
-            .text_color(rgb(GOLD400))
-            .child(format!("● {}", block.command)),
-    )
-    .children(block.output.iter().map(|line| div().child(line.clone())))
-    .when_some(block.result.clone(), |card, (word, rest)| {
-        card.child(
+    let color = match block.tone {
+        Tone::Bad => ERROR,
+        _ => GOLD400,
+    };
+    let glyph = if block.tone == Tone::Bad {
+        "⚡"
+    } else {
+        "●"
+    };
+    card.overflow_hidden()
+        .child(
             div()
-                .flex()
-                .flex_row()
-                .child(div().text_color(rgb(SUCCESS)).child(word))
-                .child(format!(" {rest}")),
+                .truncate()
+                .text_color(rgb(color))
+                .child(format!("{glyph} {}", block.title)),
         )
-    })
+        .children(block.lines.iter().map(|(tone, line)| {
+            div()
+                .truncate()
+                .text_color(rgb(line_color(*tone)))
+                .child(line.clone())
+        }))
+        .when(!block.meta.is_empty(), |card| {
+            card.child(
+                div()
+                    .truncate()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(block.meta.clone()),
+            )
+        })
+}
+
+/// Snapshot subject: the conversation screen with the Terminal blocks
+/// frame's cards.
+pub struct ConversationPreview;
+
+impl Render for ConversationPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let card = |title: &str, meta: &str, tone, lines: &[(Tone, &str)]| Card {
+            title: title.into(),
+            meta: meta.into(),
+            tone,
+            lines: lines
+                .iter()
+                .map(|(tone, line)| (*tone, line.to_string()))
+                .collect(),
+        };
+        let view = PaneView {
+            pane: Pane::Conversation,
+            title: "Fix CI gate failure".into(),
+            subtitle: "building · 03:12".into(),
+            cards: vec![
+                card(
+                    "cargo test -p spiral-core",
+                    "2.4s · exit 0",
+                    Tone::Good,
+                    &[
+                        (Tone::Plain, "running 148 tests"),
+                        (Tone::Good, "test result: ok. 148 passed; 0 failed"),
+                    ],
+                ),
+                card("git push origin master", "0.8s · exit 0", Tone::Good, &[]),
+                card(
+                    "make",
+                    "0.2s · exit 2",
+                    Tone::Bad,
+                    &[(Tone::Plain, "No rule")],
+                ),
+                card(
+                    "agent",
+                    "building · 03:12",
+                    Tone::Live,
+                    &[
+                        (Tone::Plain, "Reading release gate annotations…"),
+                        (Tone::Plain, "Editing scripts/ci.sh"),
+                    ],
+                ),
+            ],
+            key: "preview".into(),
+            dropped: 0,
+            empty: "",
+        };
+        let mut scroll = PaneScroll::default();
+        scroll.sync(&view);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(GROUND))
+            .child(title_bar(None, &SearchText::default(), &inert()))
+            .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
+                Rc::new(view),
+                &scroll,
+                &inert(),
+            )))
+    }
 }
 
 /// Snapshot subject: the Fleet / Work items / Inspector layout with the
@@ -1104,11 +1349,15 @@ impl Render for ThreeZonePreview {
                 ("Tokens", None),
             ],
             stop: None,
-        };
-        let block = LatestBlock {
-            command: "cargo build -p spiral-gpui".into(),
-            output: vec![" Compiling gpui v0.3.0".into()],
-            result: Some(("Finished".into(), "dev profile in 41.2s".into())),
+            block: Some(Card {
+                title: "cargo build -p spiral-gpui".into(),
+                meta: String::new(),
+                tone: Tone::Live,
+                lines: vec![
+                    (Tone::Plain, " Compiling gpui v0.3.0".into()),
+                    (Tone::Good, "Finished dev profile in 41.2s".into()),
+                ],
+            }),
         };
         let agents = vec![
             FleetAgent {
@@ -1193,7 +1442,7 @@ impl Render for ThreeZonePreview {
                         },
                         &inert(),
                     ))
-                    .child(inspector(&detail, Some(&block), &inert())),
+                    .child(inspector(&detail, None, &inert())),
             )
     }
 }

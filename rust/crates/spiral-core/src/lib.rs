@@ -129,6 +129,7 @@ pub mod run_lifecycle;
 /// #1570): computed from span ingest freshness, not from an explicit
 /// daemon flag, so every view reads the same fold and cannot disagree.
 pub mod run_liveness;
+pub mod run_log;
 pub mod run_summary;
 pub mod run_type;
 pub mod run_view_merge;

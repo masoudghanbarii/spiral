@@ -35,6 +35,10 @@ pub fn run(gh: &dyn GitHub, effect: DeskEffect) -> DeskMsg {
             let result = agent_dir().and_then(|dir| stop(gh, &dir, &item, run));
             (item, result)
         }
+        DeskEffect::ReadLog { item, file, next } => {
+            let chunk = daemon_dir().and_then(|dir| crate::log::read(&dir, &item, &file, next));
+            return DeskMsg::LogRead { item, chunk };
+        }
     };
     DeskMsg::ActionFinished { item, result }
 }

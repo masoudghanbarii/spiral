@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::{relative_time, AppState, Effect, Toast};
+use crate::run_log::{self, Card, LogChunk, RunLog};
 use crate::scorecard::rfc3339_utc_to_epoch;
 use crate::span::{ts_key, ItemRef};
 use crate::state::{ItemState, ItemView};
@@ -186,9 +187,29 @@ pub struct Desk {
     pub pending: BTreeSet<ItemRef>,
     /// The run a first "Stop run" click named, and when.
     pub stop_armed: Option<(u64, u64)>,
+    /// What replaced the Work items list, if anything.
+    pub pane: Option<Pane>,
+    pub follow: Follow,
 }
 
-/// What the desk asks its worker to do; each answers with
+/// A screen over the selected item, in the Work items list's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Conversation,
+}
+
+/// The selected item's newest run log.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Follow {
+    pub item: Option<ItemRef>,
+    /// A read is on its way; the next one waits for it.
+    reading: bool,
+    /// The first read ended: an empty log now means there is none.
+    pub read: bool,
+    pub log: RunLog,
+}
+
+/// What the desk asks its worker to do. An action answers with
 /// [`DeskMsg::ActionFinished`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeskEffect {
@@ -198,6 +219,13 @@ pub enum DeskEffect {
     RunNext(ItemRef),
     /// End this run, and take `agent-ready` off so it does not come back.
     Stop { item: ItemRef, run: u64 },
+    /// Read what the item's newest run log gained after `next` in `file`;
+    /// answered with [`DeskMsg::LogRead`].
+    ReadLog {
+        item: ItemRef,
+        file: String,
+        next: u64,
+    },
 }
 
 /// One message to the desk.
@@ -229,6 +257,16 @@ pub enum DeskMsg {
         item: ItemRef,
         result: Result<String, String>,
     },
+    /// Read on in the selected item's run log; sent about once a second.
+    Follow,
+    LogRead {
+        item: ItemRef,
+        /// `None` when the item has no run log.
+        chunk: Option<LogChunk>,
+    },
+    /// Show or leave a screen over the selected item.
+    TogglePane(Pane),
+    ClosePane,
 }
 
 /// Fold one desk message into the state.
@@ -274,8 +312,107 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
                 Err(text) => warn(state, text),
             }
         }
+        DeskMsg::Follow => return follow(state),
+        DeskMsg::LogRead { item, chunk } => {
+            let follow = &mut state.desk.follow;
+            if follow.item.as_ref() == Some(&item) {
+                follow.reading = false;
+                follow.read = true;
+                if let Some(chunk) = chunk {
+                    follow.log.apply(chunk);
+                }
+            }
+        }
+        DeskMsg::TogglePane(pane) => {
+            state.desk.pane = if state.desk.pane == Some(pane) || state.selected.is_none() {
+                None
+            } else {
+                Some(pane)
+            };
+        }
+        DeskMsg::ClosePane => state.desk.pane = None,
     }
     Vec::new()
+}
+
+/// Read on in the selected item's log, from the start for a new selection.
+fn follow(state: &mut AppState) -> Vec<Effect> {
+    if state.selected.is_none() {
+        state.desk.pane = None;
+    }
+    let follow = &mut state.desk.follow;
+    if follow.item != state.selected {
+        *follow = Follow {
+            item: state.selected.clone(),
+            ..Follow::default()
+        };
+    }
+    let Some(item) = follow.item.clone().filter(|_| !follow.reading) else {
+        return Vec::new();
+    };
+    follow.reading = true;
+    vec![Effect::Desk(DeskEffect::ReadLog {
+        item,
+        file: follow.log.file.clone(),
+        next: follow.log.next,
+    })]
+}
+
+/// `building · 03:12` while a run is in flight on the item.
+fn live_words(state: &AppState, item: &ItemRef) -> Option<String> {
+    let run = live_run(state, item)?;
+    let elapsed = duration(state.now.saturating_sub(run.started));
+    Some(format!("building · {elapsed}"))
+}
+
+/// A screen over the selected item, ready to paint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneView {
+    pub pane: Pane,
+    pub title: String,
+    /// Said beside the title: what the cards are of.
+    pub subtitle: String,
+    pub cards: Vec<Card>,
+    /// Names the list: while it stays, cards only leave at the front and
+    /// arrive at the end.
+    pub key: String,
+    /// Cards that already left at the front.
+    pub dropped: u64,
+    /// Said in place of the cards while there are none.
+    pub empty: &'static str,
+}
+
+/// The open screen; `None` shows the Work items list.
+pub fn pane(state: &AppState) -> Option<PaneView> {
+    let pane = state.desk.pane?;
+    let item = state.selected.as_ref()?;
+    let follow = &state.desk.follow;
+    let known = follow.item.as_ref() == Some(item);
+    let live = live_words(state, item);
+    match pane {
+        Pane::Conversation => Some(PaneView {
+            pane,
+            title: title(state, Some(item)),
+            subtitle: match (&live, follow.log.cut || follow.log.dropped > 0) {
+                (Some(words), false) => words.clone(),
+                (Some(words), true) => format!("{words} · newest blocks"),
+                (None, false) => "last run".into(),
+                (None, true) => "last run · newest blocks".into(),
+            },
+            cards: if known {
+                run_log::cards(&follow.log, live.as_deref())
+            } else {
+                Vec::new()
+            },
+            key: format!("{item} {}", follow.log.file),
+            dropped: follow.log.dropped,
+            empty: if known && follow.read {
+                "No run log for this item"
+            } else {
+                "Reading the run log…"
+            },
+        }),
+    }
 }
 
 /// Hand the selected item to the issue agent, or say why not.
@@ -605,6 +742,8 @@ pub struct InspectorView {
     pub details: Vec<(&'static str, Option<String>)>,
     /// The stop button's words; `None` while nothing runs.
     pub stop: Option<&'static str>,
+    /// The newest block of the item's run.
+    pub block: Option<Card>,
 }
 
 /// The Inspector for the selected item; `None` while nothing is selected.
@@ -621,16 +760,30 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
         .unwrap_or(&unknown);
     let live = live_run(state, &item);
     let agent = agent_of(state, view);
+    let log = Some(&state.desk.follow)
+        .filter(|follow| follow.item.as_ref() == Some(&item))
+        .map(|follow| &follow.log);
+    let worktree = log
+        .and_then(|log| log.worktree.as_deref())
+        .and_then(|path| path.rsplit('/').next())
+        .map(str::to_string);
     // The frame's rows first; the facts it does not draw follow only when
     // there is something to say.
     let mut details = vec![
         ("Issue", Some(format!("{}#{}", item.repo, item.issue))),
         ("Agent", agent.clone()),
         ("Branch", None),
-        ("Worktree", None),
+        ("Worktree", worktree),
         ("Diff", None),
-        ("Stream", None),
-        ("Tokens", None),
+        (
+            "Stream",
+            log.and_then(|log| log.stream(state.now, live.is_some())),
+        ),
+        (
+            "Tokens",
+            log.and_then(|log| log.context)
+                .map(|count| format!("{} in context", run_log::compact_count(count))),
+        ),
     ];
     let mut also = |name, value: Option<String>| {
         if value.is_some() {
@@ -661,6 +814,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
         agent,
         details,
         stop: stop_label(state, &item),
+        block: log.and_then(|log| run_log::latest(log, live_words(state, &item).as_deref())),
         item,
     })
 }
@@ -984,6 +1138,53 @@ mod tests {
             run: 9,
         };
         assert_eq!(sent, vec![Effect::Desk(stop)]);
+    }
+
+    #[test]
+    fn the_log_follows_the_selection_one_read_at_a_time() {
+        let mut state = desk_state();
+        assert!(click(&mut state, DeskMsg::Follow).is_empty());
+        state.selected = Some(item(1));
+        let read = |issue, file: &str, next| {
+            vec![Effect::Desk(DeskEffect::ReadLog {
+                item: item(issue),
+                file: file.into(),
+                next,
+            })]
+        };
+        assert_eq!(click(&mut state, DeskMsg::Follow), read(1, "", 0));
+        assert!(click(&mut state, DeskMsg::Follow).is_empty());
+        send(&mut state, DeskMsg::TogglePane(Pane::Conversation));
+        assert_eq!(pane(&state).map(|p| p.empty), Some("Reading the run log…"));
+        let chunk = LogChunk {
+            file: "a.log".into(),
+            next: 40,
+            lines: vec!["worktree /w/issue-1-5".into()],
+            ..LogChunk::default()
+        };
+        let answer = |issue, chunk| DeskMsg::LogRead {
+            item: item(issue),
+            chunk,
+        };
+        send(&mut state, answer(1, Some(chunk.clone())));
+        let cards = pane(&state).map(|p| p.cards).unwrap_or_default();
+        assert_eq!(cards[0].meta, "building · 03:12");
+        let details = inspector(&state).map(|v| v.details).unwrap_or_default();
+        assert!(details.contains(&("Worktree", Some("issue-1-5".into()))));
+        assert_eq!(click(&mut state, DeskMsg::Follow), read(1, "a.log", 40));
+
+        // A new selection starts over; the old answer is not its log.
+        state.selected = Some(item(4));
+        assert_eq!(click(&mut state, DeskMsg::Follow), read(4, "", 0));
+        send(&mut state, answer(1, Some(chunk)));
+        send(&mut state, answer(4, None));
+        assert_eq!(
+            pane(&state).map(|p| p.empty),
+            Some("No run log for this item")
+        );
+        state.selected = None;
+        click(&mut state, DeskMsg::Follow);
+        assert!(state.desk.pane.is_none());
     }
 
     #[test]

@@ -234,6 +234,69 @@ pub fn compact_button(
     .child(label)
 }
 
+/// One block card from the Terminal blocks frame: a command, a message or a
+/// file, with its outcome at the right and its lines below.
+pub struct BlockCard {
+    pub glyph: SharedString,
+    pub title: SharedString,
+    pub title_color: u32,
+    pub meta: SharedString,
+    pub meta_color: u32,
+    pub border: u32,
+    /// Each line and its color.
+    pub lines: Vec<(SharedString, u32)>,
+}
+
+pub fn block_card(card: BlockCard) -> impl IntoElement {
+    let body = !card.lines.is_empty();
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .py(px(14.0))
+        .px(px(16.0))
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(rgb(card.border))
+        .bg(rgb(SURFACE1))
+        .text_size(px(LABEL_SIZE))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .gap(px(SPACE_S4))
+                .line_height(px(16.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_family(FONT_MONO)
+                        .text_color(rgb(card.title_color))
+                        .child(format!("{} {}", card.glyph, card.title)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(FONT_UI)
+                        .text_color(rgb(card.meta_color))
+                        .child(card.meta),
+                ),
+        )
+        .when(body, |block| {
+            block.child(
+                div()
+                    .mt(px(10.0))
+                    .font_family(FONT_MONO)
+                    .line_height(px(19.0))
+                    .children(card.lines.into_iter().map(|(line, color)| {
+                        div().min_h(px(19.0)).text_color(rgb(color)).child(line)
+                    })),
+            )
+        })
+}
+
 /// Label-only status chip, for rows that already show the glyph.
 pub fn label_badge(label: SharedString, _color: u32) -> impl IntoElement {
     div()

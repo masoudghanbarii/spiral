@@ -17,11 +17,11 @@ use gpui::{
 use gpui_platform::application;
 
 use spiral_core::app::{update, AppState, Effect, Msg};
-use spiral_core::desk::{self, DeskMsg, DeskRow};
+use spiral_core::desk::{self, DeskMsg, DeskRow, PaneView};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_sidebar, inspector, palette_entries, title_bar,
-    work_items_panel, Field, OnAction, PaletteAction, PaletteCommand, SearchText, ShellAction,
-    TitleBarStatus, WorkItems,
+    command_palette, fleet_agents, fleet_sidebar, inspector, palette_entries, pane_panel,
+    title_bar, work_items_panel, Field, OnAction, PaletteAction, PaletteCommand, PaneScroll,
+    SearchText, ShellAction, TitleBarStatus, WorkItems,
 };
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
@@ -30,12 +30,18 @@ use spiral_gpui::theme::{
 /// How often the window collects what the threads sent.
 const DRAIN_EVERY: Duration = Duration::from_millis(100);
 
+/// What one arrow key moves an open screen by.
+const SCROLL_STEP: f32 = 80.0;
+
 struct Shell {
     state: AppState,
     effects: Sender<Effect>,
     msgs: Receiver<Msg>,
     /// [`desk::rows`] of the current state, shared with the list.
     rows: Rc<Vec<DeskRow>>,
+    /// [`desk::pane`] of the current state.
+    pane: Option<Rc<PaneView>>,
+    pane_scroll: PaneScroll,
     /// The first list to arrive picks its first row, once.
     picked_first: bool,
     /// The text field the keyboard types into.
@@ -76,6 +82,8 @@ impl Shell {
             effects,
             msgs,
             rows: Rc::default(),
+            pane: None,
+            pane_scroll: PaneScroll::default(),
             picked_first: false,
             field: None,
             list_scroll: UniformListScrollHandle::new(),
@@ -100,6 +108,7 @@ impl Shell {
         let mut msgs: Vec<Msg> = self.msgs.try_iter().collect();
         if now != self.state.now {
             msgs.push(Msg::Tick(now));
+            msgs.push(Msg::Desk(DeskMsg::Follow));
         }
         if !msgs.is_empty() {
             self.send(msgs, cx);
@@ -121,6 +130,10 @@ impl Shell {
                     self.carry(effect, cx);
                 }
             }
+        }
+        self.pane = desk::pane(&self.state).map(Rc::new);
+        if let Some(pane) = &self.pane {
+            self.pane_scroll.sync(pane);
         }
         cx.notify();
     }
@@ -144,7 +157,9 @@ impl Shell {
                 self.send([Msg::Desk(DeskMsg::ToggleAgent(name))], cx);
                 self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
-            ShellAction::Select(item) => self.send([Msg::Select(item)], cx),
+            ShellAction::Select(item) => {
+                self.send([Msg::Select(item), Msg::Desk(DeskMsg::Follow)], cx)
+            }
             ShellAction::CycleStage => {
                 self.send([Msg::Desk(DeskMsg::CycleStage)], cx);
                 self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -155,7 +170,11 @@ impl Shell {
             }
             ShellAction::Assign => self.send([Msg::Desk(DeskMsg::Assign)], cx),
             ShellAction::Stop => self.send([Msg::Desk(DeskMsg::Stop)], cx),
-            ShellAction::CloseInspector => self.send([Msg::ClearSelection], cx),
+            ShellAction::TogglePane(pane) => self.send([Msg::Desk(DeskMsg::TogglePane(pane))], cx),
+            ShellAction::ClosePane => self.send([Msg::Desk(DeskMsg::ClosePane)], cx),
+            ShellAction::CloseInspector => {
+                self.send([Msg::ClearSelection, Msg::Desk(DeskMsg::Follow)], cx)
+            }
         }
     }
 
@@ -222,7 +241,7 @@ impl Shell {
         if let Some(row) = self.rows.get(to) {
             let item = row.item.clone();
             self.list_scroll.scroll_to_item(to, ScrollStrategy::Center);
-            self.send([Msg::Select(item)], cx);
+            self.send([Msg::Select(item), Msg::Desk(DeskMsg::Follow)], cx);
         }
     }
 
@@ -281,6 +300,12 @@ impl Shell {
         }
         let keys = &event.keystroke;
         match (keys.modifiers.platform, keys.key.as_str()) {
+            // An open screen scrolls; the list under it keeps its place.
+            (false, "up") if self.pane.is_some() => self.pane_scroll.scroll_by(-SCROLL_STEP),
+            (false, "down") if self.pane.is_some() => self.pane_scroll.scroll_by(SCROLL_STEP),
+            (false, "escape") if self.pane.is_some() => {
+                self.send([Msg::Desk(DeskMsg::ClosePane)], cx)
+            }
             (false, "up") => self.step(-1, cx),
             (false, "down") => self.step(1, cx),
             (true, "p") => {
@@ -339,24 +364,28 @@ impl Render for Shell {
             &search(Field::Agents),
             &on,
         );
-        let items = work_items_panel(
-            WorkItems {
-                rows: self.rows.clone(),
-                selected: state.selected.as_ref(),
-                stage: state.desk.stage.label(),
-                sort: state.desk.sort.label(),
-                assign: desk::assign_label(state),
-                empty: if state.items.is_empty() {
-                    "Reading the trace store…"
-                } else {
-                    "No work items match"
+        let items = match &self.pane {
+            Some(pane) => pane_panel(pane.clone(), &self.pane_scroll, &on).into_any_element(),
+            None => work_items_panel(
+                WorkItems {
+                    rows: self.rows.clone(),
+                    selected: state.selected.as_ref(),
+                    stage: state.desk.stage.label(),
+                    sort: state.desk.sort.label(),
+                    assign: desk::assign_label(state),
+                    empty: if state.items.is_empty() {
+                        "Reading the trace store…"
+                    } else {
+                        "No work items match"
+                    },
+                    notice: state.toast.as_ref().map(|t| (t.ok, t.text.clone())),
+                    scroll: self.list_scroll.clone(),
                 },
-                notice: state.toast.as_ref().map(|t| (t.ok, t.text.clone())),
-                scroll: self.list_scroll.clone(),
-            },
-            &on,
-        );
-        let detail = desk::inspector(state).map(|view| inspector(&view, None, &on));
+                &on,
+            )
+            .into_any_element(),
+        };
+        let detail = desk::inspector(state).map(|view| inspector(&view, state.desk.pane, &on));
         let title = title_bar(status, &search(Field::Items), &on);
         let zone = |focus: &FocusHandle, cx: &mut Context<Self>| {
             let handle = focus.clone();
