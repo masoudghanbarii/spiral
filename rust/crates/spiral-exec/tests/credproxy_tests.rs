@@ -877,10 +877,16 @@ fn home() -> RunnerHome {
 }
 
 fn temp_json(label: &str, serial: u64) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "spiral-credproxy-tests-{}-{label}-{serial}-credentials.json",
+    // A scoped subdir the test process owns: `ensure_dir_0700` chmods the
+    // store's parent, and a shared system temp root (`/tmp` on a hosted
+    // Linux runner) is not ours to chmod — the chmod must land on a dir we
+    // just created (issue #191's hosted-runner case, PR #3411).
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-{label}-{serial}",
         std::process::id() as u64
-    ))
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("credentials.json")
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

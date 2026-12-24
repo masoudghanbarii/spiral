@@ -240,6 +240,8 @@ for i in range(w * h):
 assert ring_white > 50, ("spiral-logo-full.png", "spiral does not cross the square", ring_white)
 print(f"full-logo checks passed ({square} square px, {ring_white} crossings)")
 
+if have sips && have iconutil; then
+  # the iconset exists only on tool-backed platforms; its member
 # the iconset members: the square above 32 px, spiral-only at 32 px and below
 members = {
     "icon_16x16.png": 16, "icon_16x16@2x.png": 32, "icon_32x32.png": 32,
@@ -270,6 +272,10 @@ for name, size in sorted(members.items(), key=lambda kv: kv[1]):
     else:
         assert counts["sq"] > 0, (name, "the square is missing", counts["sq"])
 print("iconset member checks passed")
+
+else
+  echo "warn sips/iconutil: iconset member checks skipped"
+fi
 
 # the SVGs: parse, one polyline with round caps, ring only in the full logo,
 # re-rasterised spiral vs the PNG it belongs to
