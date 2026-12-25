@@ -1,0 +1,718 @@
+//! The Settings screen: the side list and the tab beside it, as the Kite
+//! frames "Settings — …" draw them.
+//!
+//! What each tab says is [`pages`], generated from the frames. The frames
+//! draw a long tab in parts; the window shows the parts as one page.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+use gpui::prelude::*;
+use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
+use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
+
+use crate::kit::{
+    badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
+    ButtonKind, NavItem, SessionTab,
+};
+use crate::shell::{
+    acts, framed, inert, tabs_panel, title_bar, Chrome, Field, OnAction, SearchText, ShellAction,
+};
+use crate::theme::{
+    BADGE_SIZE, BODY_SIZE, BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY,
+    FONT_MONO, FONT_UI, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
+    RADIUS_LG, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1,
+    TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+};
+
+#[rustfmt::skip]
+mod pages;
+
+/// One drawn frame.
+pub struct Page {
+    pub name: &'static str,
+    nodes: &'static [Node],
+}
+
+/// A piece of a page, and the space the frame leaves above and below it.
+struct Node {
+    top: f32,
+    bottom: f32,
+    part: Part,
+}
+
+enum Part {
+    Words {
+        face: Face,
+        /// The line height, where the frame sets one.
+        line: Option<f32>,
+        /// The widest a line gets.
+        room: Option<f32>,
+        lines: &'static [&'static [Run]],
+    },
+    Group {
+        layout: Layout,
+        card: bool,
+        nodes: &'static [Node],
+    },
+    Toggle {
+        id: &'static str,
+        on: bool,
+    },
+    Select(&'static str),
+    Input {
+        width: Width,
+        text: &'static str,
+    },
+    Button {
+        look: Look,
+        /// As wide as its page.
+        wide: bool,
+        label: &'static str,
+    },
+    /// A keyboard shortcut.
+    Key(&'static str),
+    Badge(&'static str),
+    Slider(f32),
+}
+
+/// Words in one face and one ink.
+struct Run(Face, Ink, &'static str);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    Logo,
+    PageTitle,
+    SectionTitle,
+    Tag,
+    Icon,
+    Count,
+    Plus,
+    Strong,
+    Body,
+    ControlStrong,
+    Name,
+    Control,
+    Small,
+    Caption,
+    Rank,
+    Code,
+    Chip,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ink {
+    Text,
+    Soft,
+    Muted,
+    Link,
+}
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Stack,
+    /// Centered in the page.
+    Middle,
+    /// A setting and its control, over a rule.
+    SettingRow,
+    /// A count and what it earns, over a rule.
+    Tally,
+    /// Over a rule.
+    Underlined,
+    Split,
+    SplitCentered,
+    Flow(f32),
+    FlowCentered(f32),
+    Grow(f32),
+    Fixed(f32),
+}
+
+#[derive(Clone, Copy)]
+enum Look {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+#[derive(Clone, Copy)]
+enum Width {
+    Fill,
+    Grow,
+    Fixed(f32),
+}
+
+impl Face {
+    fn size(self) -> f32 {
+        match self {
+            Self::Logo => 56.0,
+            Self::Icon => 44.0,
+            Self::PageTitle => PAGE_TITLE_SIZE,
+            Self::Count => 20.0,
+            Self::Plus => 18.0,
+            Self::SectionTitle => SECTION_TITLE_SIZE,
+            Self::Strong | Self::Body => BODY_SIZE,
+            Self::ControlStrong | Self::Name | Self::Control => CONTROL_SIZE,
+            Self::Small | Self::Code => LABEL_SIZE,
+            Self::Caption | Self::Chip => CAPTION_SIZE,
+            Self::Tag | Self::Rank => BADGE_SIZE,
+        }
+    }
+
+    /// The line height the frames leave to the font.
+    fn line(self) -> f32 {
+        match self {
+            Self::Logo => 71.0,
+            Self::Icon => 54.0,
+            Self::PageTitle => PAGE_TITLE_LINE,
+            Self::Count => 24.0,
+            Self::Plus => 21.0,
+            Self::SectionTitle => SECTION_TITLE_LINE,
+            Self::Strong | Self::Body => 17.0,
+            Self::ControlStrong | Self::Name | Self::Control => CONTROL_LINE,
+            Self::Code => 16.0,
+            Self::Small => 15.0,
+            Self::Caption | Self::Chip => 14.0,
+            Self::Tag | Self::Rank => 12.0,
+        }
+    }
+
+    fn family(self) -> &'static str {
+        match self {
+            Self::Logo | Self::PageTitle | Self::SectionTitle | Self::Tag => FONT_DISPLAY,
+            Self::Code | Self::Chip => FONT_MONO,
+            _ => FONT_UI,
+        }
+    }
+
+    fn weight(self) -> f32 {
+        match self {
+            Self::Name => LABEL_WEIGHT as f32,
+            Self::Logo
+            | Self::PageTitle
+            | Self::SectionTitle
+            | Self::Tag
+            | Self::Strong
+            | Self::ControlStrong
+            | Self::Rank => TITLE_WEIGHT as f32,
+            _ => 400.0,
+        }
+    }
+
+    /// How far the baseline is below the middle of a line.
+    fn baseline(self) -> f32 {
+        let share = match self.family() {
+            FONT_DISPLAY => 0.346,
+            FONT_MONO => 0.36,
+            _ => 0.364,
+        };
+        self.size() * share
+    }
+}
+
+impl Ink {
+    fn color(self) -> u32 {
+        match self {
+            Self::Text => TEXT,
+            Self::Soft => TEXT_SOFT,
+            Self::Muted => TEXT_MUTED,
+            Self::Link => INFO,
+        }
+    }
+}
+
+/// The frames a tab is drawn in.
+fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
+    match tab {
+        SettingsTab::Account => &[&pages::ACCOUNT],
+        SettingsTab::SpiralAgent => &[
+            &pages::SPIRAL_AGENT,
+            &pages::SPIRAL_AGENT_ATTRIBUTION,
+            &pages::SPIRAL_AGENT_INFERENCE,
+        ],
+        SettingsTab::Profiles => &[&pages::PROFILES],
+        SettingsTab::McpServers => &[&pages::MCP_SERVERS],
+        SettingsTab::Knowledge => &[&pages::KNOWLEDGE],
+        SettingsTab::CliAgents => &[&pages::THIRD_PARTY_CLI_AGENTS],
+        SettingsTab::Billing => &[&pages::BILLING_AND_USAGE],
+        SettingsTab::Indexing => &[&pages::CODEBASE_INDEXING],
+        SettingsTab::Editor => &[&pages::EDITOR_AND_CODE_REVIEW],
+        SettingsTab::Environments => &[&pages::ENVIRONMENTS],
+        SettingsTab::ApiKeys => &[&pages::API_KEYS],
+        SettingsTab::Teams => &[&pages::TEAMS],
+        SettingsTab::Appearance => &[
+            &pages::APPEARANCE,
+            &pages::APPEARANCE_INPUT,
+            &pages::APPEARANCE_TABS,
+        ],
+        SettingsTab::Features => &[
+            &pages::FEATURES_GENERAL,
+            &pages::FEATURES_NOTIFICATIONS,
+            &pages::FEATURES_TERMINAL_INPUT,
+        ],
+        SettingsTab::Shortcuts => &[&pages::KEYBOARD_SHORTCUTS],
+        SettingsTab::ShellIntegration => &[&pages::SHELL_INTEGRATION],
+        SettingsTab::Referrals => &[&pages::REFERRALS],
+        SettingsTab::SharedBlocks => &[&pages::SHARED_BLOCKS],
+        SettingsTab::Drive => &[&pages::SPIRAL_DRIVE],
+        SettingsTab::Privacy => &[&pages::PRIVACY],
+        SettingsTab::About => &[&pages::ABOUT],
+    }
+}
+
+/// What the screen shows.
+#[derive(Clone)]
+pub struct View {
+    /// The app's own version; `None` leaves what the frames print.
+    pub version: Option<String>,
+    pub tab: SettingsTab,
+    pub search: SearchText,
+    /// The toggles that are not as the frame draws them.
+    pub flipped: BTreeSet<&'static str>,
+    /// The session the first card of the tabs panel names.
+    pub session: SessionTab,
+}
+
+/// The tabs panel, the side list and the open tab, below the title bar.
+pub fn settings(view: &View, on: &OnAction) -> impl IntoElement {
+    layout(view, pages_of(view.tab), on)
+}
+
+fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
+    let painter = Painter {
+        version: view.version.as_deref(),
+        flipped: &view.flipped,
+        on,
+        count: Cell::new(0),
+    };
+    let parts = shown.iter().enumerate().flat_map(|(at, page)| {
+        page.nodes.iter().enumerate().map(move |(index, node)| {
+            // A part's first heading has no space above it. Below another
+            // part it is a heading like any other.
+            let top = if at > 0 && index == 0 { 26.0 } else { node.top };
+            (top, node)
+        })
+    });
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h(px(0.0))
+        .font_family(FONT_UI)
+        .text_color(rgb(TEXT))
+        .child(tabs_panel(&view.session, &settings_card(), on))
+        .child(side_list(view, on))
+        .child(
+            div()
+                // A tab keeps its own place.
+                .id(("settings-tab-page", view.tab as usize))
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .overflow_y_scroll()
+                .py(px(36.0))
+                .px(px(56.0))
+                .children(
+                    parts
+                        .map(|(top, node)| painter.node(node, top, false))
+                        .collect::<Vec<_>>(),
+                ),
+        )
+}
+
+/// The tabs panel's own card for this screen.
+pub fn settings_card() -> SessionTab {
+    SessionTab {
+        title: "⚙ Settings".into(),
+        shortcut: "⌘2".into(),
+        detail: None,
+    }
+}
+
+fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
+    let (words, color) = view.search.shown("⌕ Search");
+    let entries = entries(&view.search.text);
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(2.0))
+        .w(px(230.0))
+        .h_full()
+        .py(px(SPACE_S4))
+        .px(px(SPACE_S3))
+        .border_r_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .child(acts(
+            "settings-search",
+            on,
+            ShellAction::Edit(Field::Settings),
+            div()
+                .pt(px(4.0))
+                .pb(px(12.0))
+                .px(px(10.0))
+                .text_size(px(CONTROL_SIZE))
+                .line_height(px(CONTROL_LINE))
+                .text_color(rgb(color))
+                .truncate()
+                .child(words),
+        ))
+        .child(
+            div()
+                .id("settings-tabs")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .gap(px(2.0))
+                .overflow_y_scroll()
+                .when(entries.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .px(px(10.0))
+                            .text_size(px(LABEL_SIZE))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("No settings match"),
+                    )
+                })
+                .children(entries.into_iter().map(|entry| {
+                    match entry {
+                        Entry::Group(name) => {
+                            nav_item(name.into(), NavItem::Top { heading: true }, false)
+                                .into_any_element()
+                        }
+                        Entry::Tab { tab, grouped } => acts(
+                            ("settings-tab", tab as usize),
+                            on,
+                            ShellAction::OpenTab(tab),
+                            nav_item(
+                                tab.label().into(),
+                                if grouped {
+                                    NavItem::Sub
+                                } else {
+                                    NavItem::Top { heading: false }
+                                },
+                                tab == view.tab,
+                            ),
+                        )
+                        .into_any_element(),
+                    }
+                })),
+        )
+        .child(acts(
+            "settings-file",
+            on,
+            ShellAction::OpenSettingsFile,
+            compact_button(
+                "⌘ Open settings file".into(),
+                ButtonKind::Secondary,
+                14.0,
+                7.0,
+            ),
+        ))
+}
+
+/// The version the frames print.
+const FRAME_VERSION: &str = "v0.2026.12.16.08.18.stable_00";
+
+struct Painter<'a> {
+    version: Option<&'a str>,
+    flipped: &'a BTreeSet<&'static str>,
+    on: &'a OnAction,
+    /// Counts the pieces that can be clicked, to tell them apart.
+    count: Cell<usize>,
+}
+
+impl Painter<'_> {
+    /// `flex` tells whether the piece sits in a row, where it takes only the
+    /// width it needs.
+    fn node(&self, node: &'static Node, top: f32, flex: bool) -> AnyElement {
+        let place = div().mt(px(top)).mb(px(node.bottom));
+        match &node.part {
+            Part::Words {
+                face,
+                line,
+                room,
+                lines,
+            } => {
+                let words = words(*face, *line, lines, self.version);
+                let link = lines
+                    .iter()
+                    .flat_map(|line| line.iter())
+                    .find(|run| run.1 == Ink::Link);
+                place
+                    .when(flex, |place| place.min_w(px(0.0)))
+                    .when_some(*room, |place, room| place.max_w(px(room)))
+                    .child(match link {
+                        Some(run) => self.unbuilt(run.2, words).into_any_element(),
+                        None => words.into_any_element(),
+                    })
+                    .into_any_element()
+            }
+            Part::Group {
+                layout,
+                card,
+                nodes,
+            } => self.group(place, *layout, *card, nodes).into_any_element(),
+            Part::Toggle { id, on } => place
+                .child(acts(
+                    *id,
+                    self.on,
+                    ShellAction::Flip(id),
+                    switch(*on != self.flipped.contains(id)),
+                ))
+                .into_any_element(),
+            Part::Select(choice) => place
+                .flex_shrink_0()
+                .child(self.unbuilt(choice, select((*choice).into())))
+                .into_any_element(),
+            Part::Input { width, text } => {
+                let field = text_box((*text).into());
+                match width {
+                    Width::Fill => place,
+                    Width::Grow => place.flex_1().min_w(px(0.0)),
+                    Width::Fixed(width) => place.w(px(*width)),
+                }
+                .child(field)
+                .into_any_element()
+            }
+            Part::Button { look, wide, label } => {
+                let button = |label: SharedString| {
+                    let kind = match look {
+                        Look::Primary => ButtonKind::Primary,
+                        Look::Secondary => ButtonKind::Secondary,
+                        Look::Danger => ButtonKind::Danger,
+                    };
+                    compact_button(label, kind, 14.0, 7.0).h_full()
+                };
+                let button = self.unbuilt(label, button((*label).into()));
+                if flex {
+                    // In a row whose items stretch, the button does too.
+                    let place = place.flex().flex_row().flex_shrink_0();
+                    place.child(button).into_any_element()
+                } else if *wide {
+                    place.child(button).into_any_element()
+                } else {
+                    place.flex().flex_row().child(button).into_any_element()
+                }
+            }
+            Part::Key(keys) => place.child(mono_chip((*keys).into())).into_any_element(),
+            Part::Badge(label) => place.child(badge((*label).into())).into_any_element(),
+            Part::Slider(share) => place.child(slider(*share)).into_any_element(),
+        }
+    }
+
+    fn group(
+        &self,
+        place: gpui::Div,
+        layout: Layout,
+        card: bool,
+        nodes: &'static [Node],
+    ) -> gpui::Div {
+        let row = |group: gpui::Div| group.flex().flex_row();
+        let (group, flex) = match layout {
+            Layout::Stack => (place, false),
+            Layout::Middle => (place.flex().flex_col().items_center(), false),
+            Layout::SettingRow => (
+                row(place)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_S6))
+                    .py(px(11.0))
+                    .border_b_1()
+                    .border_color(rgb(BORDER)),
+                true,
+            ),
+            Layout::Tally => (
+                row(place)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_S6))
+                    .border_b_1()
+                    .border_color(rgb(BORDER)),
+                true,
+            ),
+            Layout::Underlined => (
+                place.pb(px(8.0)).border_b_1().border_color(rgb(BORDER)),
+                false,
+            ),
+            Layout::Split => (row(place).justify_between(), true),
+            Layout::SplitCentered => (row(place).items_center().justify_between(), true),
+            Layout::Flow(gap) => (row(place).gap(px(gap)), true),
+            Layout::FlowCentered(gap) => (row(place).items_center().gap(px(gap)), true),
+            Layout::Grow(share) => (place.flex_grow(share).flex_basis(px(0.0)), false),
+            Layout::Fixed(width) => (place.w(px(width)).flex_shrink_0(), false),
+        };
+        group
+            .when(card, |group| {
+                group
+                    .py(px(14.0))
+                    .px(px(SPACE_S4))
+                    .rounded(px(RADIUS_LG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(SURFACE1))
+            })
+            .children(
+                nodes
+                    .iter()
+                    .map(|node| self.node(node, node.top, flex))
+                    .collect::<Vec<_>>(),
+            )
+    }
+
+    /// A control the app has nothing behind yet: a click says so.
+    fn unbuilt(&self, label: &'static str, content: impl IntoElement) -> impl IntoElement {
+        let id = self.count.get();
+        self.count.set(id + 1);
+        acts(
+            ("settings-control", id),
+            self.on,
+            ShellAction::NotBuilt(label),
+            content,
+        )
+    }
+}
+
+fn words(
+    face: Face,
+    line: Option<f32>,
+    lines: &'static [&'static [Run]],
+    version: Option<&str>,
+) -> impl IntoElement {
+    div()
+        .text_size(px(face.size()))
+        .children(lines.iter().map(|runs| {
+            let height = line.unwrap_or_else(|| {
+                let tall = |run: &Run| line_of(run.0.size(), face.line(), run.2);
+                runs.iter().map(tall).fold(face.line(), f32::max)
+            });
+            let line = div().min_h(px(height)).line_height(px(height));
+            if runs.iter().all(|run| run.0.size() == face.size()) {
+                line.child(one_size(runs, version))
+            } else {
+                // Text of several sizes stands on one baseline.
+                line.flex().flex_row().children(runs.iter().map(|run| {
+                    div()
+                        .relative()
+                        .top(px(face.baseline() - run.0.baseline()))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(run.0.size()))
+                        .child(one_size(std::slice::from_ref(run), version))
+                }))
+            }
+        }))
+}
+
+/// What the frames say of the app itself, put right for the running one.
+fn said(text: &'static str, version: Option<&str>) -> String {
+    match version {
+        Some(version) if text.contains(FRAME_VERSION) => text.replace(FRAME_VERSION, version),
+        // Nothing looks for updates yet.
+        Some(_) if text.trim() == "Up to date" => text.replace("Up to date", "Not checked"),
+        _ => text.to_string(),
+    }
+}
+
+fn one_size(runs: &[Run], version: Option<&str>) -> StyledText {
+    let texts: Vec<String> = runs.iter().map(|run| said(run.2, version)).collect();
+    StyledText::new(texts.concat()).with_runs(
+        runs.iter()
+            .zip(&texts)
+            .map(|(Run(face, ink, _), text)| {
+                let mut font = gpui::font(face.family());
+                font.weight = gpui::FontWeight(face.weight());
+                TextRun {
+                    len: text.len(),
+                    font,
+                    color: rgb(ink.color()).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Snapshot subject: one Settings frame.
+pub struct Preview(pub &'static Page);
+
+/// Every frame, for the snapshots.
+pub static PAGES: &[Page] = &pages::ALL;
+
+impl Preview {
+    fn tab(&self) -> SettingsTab {
+        SettingsTab::ALL
+            .into_iter()
+            .find(|tab| pages_of(*tab).iter().any(|page| page.name == self.0.name))
+            .unwrap_or_default()
+    }
+}
+
+impl Render for Preview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let view = View {
+            version: None,
+            tab: self.tab(),
+            search: SearchText::default(),
+            flipped: BTreeSet::new(),
+            session: SessionTab {
+                title: "● New agent conversation".into(),
+                shortcut: "⌘1".into(),
+                detail: Some("⎇ master".into()),
+            },
+        };
+        framed()
+            .child(title_bar(
+                Chrome::Drawn,
+                None,
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
+            .child(layout(&view, &[self.0], &inert()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_frame_belongs_to_one_tab() {
+        let mut shown: Vec<_> = SettingsTab::ALL
+            .into_iter()
+            .flat_map(|tab| pages_of(tab).iter().map(|page| page.name))
+            .collect();
+        shown.sort_unstable();
+        let mut drawn: Vec<_> = PAGES.iter().map(|page| page.name).collect();
+        drawn.sort_unstable();
+        assert_eq!(shown, drawn);
+    }
+
+    #[test]
+    fn no_two_toggles_share_a_name() {
+        fn toggles(nodes: &'static [Node], into: &mut Vec<&'static str>) {
+            for node in nodes {
+                match &node.part {
+                    Part::Toggle { id, .. } => into.push(id),
+                    Part::Group { nodes, .. } => toggles(nodes, into),
+                    _ => {}
+                }
+            }
+        }
+        let mut names = Vec::new();
+        for page in PAGES {
+            toggles(page.nodes, &mut names);
+        }
+        let unique: BTreeSet<_> = names.iter().copied().collect();
+        assert!(names.len() > 100, "{}", names.len());
+        assert_eq!(unique.len(), names.len());
+    }
+}

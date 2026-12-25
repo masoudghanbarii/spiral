@@ -508,6 +508,9 @@ pub struct InspectorView {
     pub title: String,
     pub state: Option<ItemState>,
     pub elapsed: Option<String>,
+    /// When each lifecycle stage was reached, from "Queued" on. Empty until
+    /// the feed tells it.
+    pub reached: Vec<String>,
     pub agent: Option<String>,
     /// The Details rows, in order. `None` paints the frame's dash.
     pub details: Vec<(&'static str, Option<String>)>,
@@ -564,6 +567,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
         title: title(state, Some(&item)),
         state: state_now(state, view),
         elapsed: live.map(|run| duration(state.now.saturating_sub(run.started))),
+        reached: Vec::new(),
         agent,
         details,
         item,
@@ -631,6 +635,96 @@ pub fn counts(state: &AppState) -> (u32, u32, u32) {
         }
     }
     counts
+}
+
+/// One row of the Fleet screen: an agent and what it is on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverviewRow {
+    pub agent: DeskAgent,
+    /// The title of its newest item.
+    pub title: Option<String>,
+    /// What there is to know beside the item.
+    pub note: Option<String>,
+    /// `building 03:12`; `idle` once its item is settled.
+    pub status: String,
+}
+
+/// The Fleet screen: how much is in each stage, and every agent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Overview {
+    pub building: usize,
+    pub verifying: usize,
+    pub queued: usize,
+    /// Merged since midnight, UTC.
+    pub merged_today: usize,
+    pub parked: usize,
+    pub rows: Vec<OverviewRow>,
+}
+
+pub fn overview(state: &AppState) -> Overview {
+    const DAY: u64 = 86_400;
+    let queue = QueueIndex::new(state);
+    let mut overview = Overview::default();
+    for view in &state.items {
+        match state_with(state, &queue, view) {
+            Some(ItemState::Building) => overview.building += 1,
+            Some(ItemState::Verifying) => overview.verifying += 1,
+            Some(ItemState::Queued) => overview.queued += 1,
+            Some(ItemState::Parked) => overview.parked += 1,
+            Some(ItemState::Merged) => {
+                let at = view.last_ts.as_deref().and_then(rfc3339_utc_to_epoch);
+                if at.is_some_and(|at| at as u64 / DAY == state.now / DAY) {
+                    overview.merged_today += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    overview.rows = agents(state)
+        .into_iter()
+        .map(|agent| {
+            let item = agent.item.as_ref();
+            let last = item.and_then(|item| {
+                let view = state.items.iter().find(|v| v.item.as_ref() == Some(item))?;
+                Some(relative_time(Some(view.last_ts.as_deref()?), state.now))
+            });
+            let name = agent.state.map(|now| now.as_name().replace('_', " "));
+            let settled = matches!(
+                agent.state,
+                None | Some(
+                    ItemState::Merged
+                        | ItemState::Released
+                        | ItemState::Live
+                        | ItemState::Closed
+                        | ItemState::Answered
+                        | ItemState::Archived
+                )
+            );
+            let note = match (agent.state, &name) {
+                (Some(ItemState::Parked), _) => Some("needs a decision".to_string()),
+                (Some(ItemState::Queued), _) => item
+                    .and_then(|item| queue_position(state, item))
+                    .map(|at| format!("place {at} in the queue")),
+                (Some(_), Some(name)) if settled => last.map(|ago| format!("{name} {ago}")),
+                _ => None,
+            };
+            let elapsed = item
+                .and_then(|item| live_run(state, item))
+                .map(|run| duration(state.now.saturating_sub(run.started)));
+            let status = match (settled, name, elapsed) {
+                (false, Some(name), Some(elapsed)) => format!("{name} {elapsed}"),
+                (false, Some(name), None) => name,
+                _ => "idle".to_string(),
+            };
+            OverviewRow {
+                title: item.map(|item| title(state, Some(item))),
+                note,
+                status,
+                agent,
+            }
+        })
+        .collect();
+    overview
 }
 
 #[cfg(test)]
@@ -831,5 +925,47 @@ mod tests {
     fn durations_read_like_the_frame() {
         assert_eq!(duration(107), "01:47");
         assert_eq!(duration(3900), "1h05");
+    }
+
+    #[test]
+    fn the_overview_counts_stages_and_calls_settled_agents_idle() {
+        let mut state = AppState {
+            now: rfc3339_utc_to_epoch("2026-12-25T12:00:00Z").unwrap_or(0.0) as u64,
+            ..AppState::default()
+        };
+        let by = |agent: &str, view: ItemView| ItemView {
+            agent: Some(agent.into()),
+            ..view
+        };
+        state.items = vec![
+            by("a", view(1, ItemState::Building, "2026-12-25T11:59:00Z")),
+            by("b", view(2, ItemState::Merged, "2026-12-25T10:00:00Z")),
+            by("b", view(3, ItemState::Merged, "2026-12-24T10:00:00Z")),
+            by("c", view(4, ItemState::Parked, "2026-12-25T09:00:00Z")),
+        ];
+        let overview = overview(&state);
+        assert_eq!(
+            (overview.building, overview.merged_today, overview.parked),
+            (1, 1, 1)
+        );
+        let said: Vec<_> = overview
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.agent.name.as_str(),
+                    row.status.as_str(),
+                    row.note.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("a", "building", false),
+                ("b", "idle", true),
+                ("c", "parked", true)
+            ]
+        );
     }
 }

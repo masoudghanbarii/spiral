@@ -3,7 +3,8 @@
 //!
 //! The agent is the issue agent's own `opencode`, with the model the
 //! person set there. It runs without `--auto`: what opencode would ask a
-//! person about is refused, not approved.
+//! person about is refused, not approved. The Terminal's commands run the
+//! same way, in the person's own shell.
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 use spiral_core::agent_conversation::Ask;
 use spiral_core::redact::redact;
 use spiral_core::serde_json::{self, Value};
+use spiral_core::terminal_blocks;
 
 use crate::desk::signal;
 
@@ -63,15 +65,37 @@ pub fn start(program: &Path, dir: &Path, ask: &Ask) -> Result<Reply, String> {
     if let Some(session) = &ask.session {
         command.args(["--session", session]);
     }
+    command.args(["--", &ask.prompt]);
+    spawn(command, dir)
+        .map_err(|e| format!("The agent could not start ({}): {e}", program.display()))
+}
+
+/// Run one command line in the person's own shell, in `dir`. It ends its
+/// output with the line [`terminal_blocks`] reads.
+pub fn run(line: &str, dir: &Path) -> Result<Reply, String> {
+    // The script is for the shells that share sh's words; fish does not.
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| {
+            let name = Path::new(shell).file_name().and_then(|name| name.to_str());
+            matches!(name, Some("zsh" | "bash" | "sh" | "dash" | "ksh"))
+        })
+        .unwrap_or_else(|| "/bin/sh".into());
+    let mut command = Command::new(&shell);
+    command
+        .args(["-l", "-c", terminal_blocks::SCRIPT, "spiral", line])
+        // The blocks show text, not a screen.
+        .env("TERM", "dumb");
+    spawn(command, dir).map_err(|e| format!("The shell could not start: {e}"))
+}
+
+fn spawn(mut command: Command, dir: &Path) -> std::io::Result<Reply> {
     let mut child = command
-        .args(["--", &ask.prompt])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .spawn()
-        .map_err(|e| format!("The agent could not start ({}): {e}", program.display()))?;
+        .spawn()?;
     let (output, errors) = (child.stdout.take(), child.stderr.take());
     let child = Arc::new(Mutex::new(child));
     let (tell, heard) = channel();
@@ -258,6 +282,43 @@ mod tests {
             asked.elapsed() < Duration::from_secs(20),
             "it was waited out"
         );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_tells_its_code_and_folder() -> Tested {
+        let (dir, _) = agent("shell", "")?;
+        std::fs::create_dir_all(dir.join("in"))?;
+        let mut blocks = terminal_blocks::TerminalBlocks::default();
+        for (line, meta) in [
+            ("cd in; echo \"it's $((1 + 1))\"; exit 3", "exit 3"),
+            ("pwd", "exit 0"),
+        ] {
+            let turn = blocks.start(line, None, 0).ok_or("one still runs")?;
+            let folder = blocks.folder().map_or(dir.clone(), PathBuf::from);
+            for heard in all(&run(line, &folder)?) {
+                match heard {
+                    Heard::Line(line) => blocks.hear(turn, &[line], 0),
+                    Heard::Ended(result) => blocks.end(turn, result, 0),
+                }
+            }
+            let cards = blocks.cards(0);
+            let card = cards.last().ok_or("no card")?;
+            assert!(card.meta.ends_with(meta), "{card:?}");
+        }
+        let said: Vec<_> = blocks
+            .cards(0)
+            .into_iter()
+            .map(|card| {
+                card.lines
+                    .into_iter()
+                    .map(|(_, line)| line)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(said[0], ["it's 2"]);
+        assert!(said[1][0].ends_with("/in"), "{said:?}");
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
