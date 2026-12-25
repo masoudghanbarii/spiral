@@ -11,10 +11,12 @@
 //! the trace never saw finish does not read as "building" forever.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use spiral_core::desk::{DaemonSnapshot, LiveRun};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::LogChunk;
 use spiral_core::serde_json::{json, Value};
@@ -50,8 +52,8 @@ pub enum DeskMsg {
 /// What runs now and what waits now, read from the issue agent's folder.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeskFacts {
-    /// Runs in flight, in registry order: (run number, item).
-    pub live: Vec<(u64, ItemRef)>,
+    /// Runs in flight, in registry order.
+    pub live: Vec<LiveRun>,
     /// The queue, front first.
     pub queue: Vec<ItemRef>,
 }
@@ -61,8 +63,16 @@ impl DeskFacts {
     pub fn live_run(&self, item: &ItemRef) -> Option<u64> {
         self.live
             .iter()
-            .find(|(_, candidate)| candidate == item)
-            .map(|(run, _)| *run)
+            .find(|live| live.item == *item)
+            .map(|live| live.run)
+    }
+
+    /// The same facts as the core's desk reads them.
+    pub fn snapshot(&self) -> DaemonSnapshot {
+        DaemonSnapshot {
+            live: self.live.clone(),
+            queue: self.queue.clone(),
+        }
     }
 
     /// The item's one-based place in the queue.
@@ -99,11 +109,11 @@ pub fn assign_label(
     }
 }
 
-/// One read of the issue agent's own folder. Missing files mean offline, not
-/// empty: `None` keeps the last facts rather than claiming "nothing runs".
+/// One read of the issue agent's own folder. A missing or half-written file
+/// means unknown, not empty: `None` keeps the last facts rather than claiming
+/// "nothing runs".
 pub fn read_facts() -> Option<DeskFacts> {
-    let dir = daemon_dir()?;
-    Some(read_facts_from(&dir))
+    read_facts_from(&daemon_dir()?)
 }
 
 /// Read on in the item's newest run log: what it gained after `next` in
@@ -124,34 +134,47 @@ pub fn read_change(
     crate::change::read(item, worktree, pull)
 }
 
-pub fn read_facts_from(dir: &Path) -> DeskFacts {
-    let live = read_registry(dir)
-        .and_then(|registry| {
-            registry.as_object().map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(run, entry)| {
-                        Some((
-                            run.parse().ok()?,
-                            item_ref(entry.get("repo")?.as_str()?, entry.get("issue")?.as_u64()?)?,
-                        ))
-                    })
-                    .collect()
+pub fn read_facts_from(dir: &Path) -> Option<DeskFacts> {
+    let live = read_registry(dir)?
+        .as_object()?
+        .iter()
+        .filter_map(|(run, entry)| {
+            Some(LiveRun {
+                item: item_ref(entry.get("repo")?.as_str()?, entry.get("issue")?.as_u64()?)?,
+                run: run.parse().ok()?,
+                started: entry.get("wall_start")?.as_f64()? as u64,
+                agent: entry
+                    .get("log")
+                    .and_then(Value::as_str)
+                    .and_then(|log| model_of(Path::new(log))),
             })
         })
-        .unwrap_or_default();
-    let queue = std::fs::read(dir.join("state/queue.json"))
-        .ok()
-        .and_then(|bytes| spiral_core::serde_json::from_slice::<Vec<Value>>(&bytes).ok())
-        .and_then(|jobs| {
-            let list: Option<Vec<ItemRef>> = jobs
-                .iter()
-                .map(|job| item_ref(job.get("repo")?.as_str()?, job.get("num")?.as_u64()?))
-                .collect();
-            list
-        })
-        .unwrap_or_default();
-    DeskFacts { live, queue }
+        .collect();
+    let queue = match std::fs::read(dir.join("state/queue.json")) {
+        Ok(bytes) => spiral_core::serde_json::from_slice::<Vec<Value>>(&bytes)
+            .ok()?
+            .iter()
+            .filter_map(|job| item_ref(job.get("repo")?.as_str()?, job.get("num")?.as_u64()?))
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return None,
+    };
+    Some(DeskFacts { live, queue })
+}
+
+/// The model the run log's first line names, without its provider:
+/// `# run 12 repo o/r issue #3 … model llamacpp/qwen4` → `qwen4`.
+fn model_of(log: &Path) -> Option<String> {
+    let mut head = Vec::new();
+    std::fs::File::open(log)
+        .ok()?
+        .take(1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    let head = String::from_utf8_lossy(&head);
+    let (_, model) = head.lines().next()?.rsplit_once(" model ")?;
+    let model = model.trim().rsplit('/').next()?;
+    (!model.is_empty() && model != "None").then(|| model.to_string())
 }
 
 /// The issue agent's control folder: `$ISSUE_AGENT_DIR`, then the
@@ -396,7 +419,7 @@ mod tests {
             dir.join("state/queue.json"),
             spiral_core::serde_json::to_vec(&queue)?,
         )?;
-        let facts = read_facts_from(&dir);
+        let facts = read_facts_from(&dir).ok_or("no facts")?;
         let three = ItemRef::parse("o/r#3")?;
         assert_eq!(facts.live_run(&three), Some(7));
         let five = ItemRef::parse("o/r#5")?;
@@ -409,6 +432,38 @@ mod tests {
             refusal_for(&five, &facts),
             Some("is already next in the queue")
         );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_run_carries_its_start_and_model() -> Tested {
+        let dir = scratch("live")?;
+        let log = dir.join("run.log");
+        std::fs::write(&log, "# run 7 repo o/r issue #3 model llamacpp/qwen4\n{}\n")?;
+        let entry = json!({"repo": "o/r", "issue": 3, "pid": 1, "wall_start": 100.5,
+                           "log": log.display().to_string()});
+        std::fs::write(
+            dir.join("state/run_registry.json"),
+            spiral_core::serde_json::to_vec(&json!({"7": entry}))?,
+        )?;
+        let snapshot = read_facts_from(&dir).ok_or("no facts")?.snapshot();
+        assert_eq!(snapshot.live[0].started, 100);
+        assert_eq!(snapshot.live[0].agent.as_deref(), Some("qwen4"));
+        assert!(snapshot.queue.is_empty());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_facts_are_unknown_not_idle() -> Tested {
+        let dir = scratch("unknown")?;
+        assert!(read_facts_from(&dir).is_none());
+        std::fs::write(dir.join("state/run_registry.json"), "{half")?;
+        assert!(read_facts_from(&dir).is_none());
+        std::fs::write(dir.join("state/run_registry.json"), "{}")?;
+        std::fs::write(dir.join("state/queue.json"), "[{half")?;
+        assert!(read_facts_from(&dir).is_none());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

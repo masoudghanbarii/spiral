@@ -2,16 +2,17 @@
 //! stream-health slot), the vertical tabs panel, the Fleet sidebar, the work
 //! items and Inspector zones, and the command palette.
 
-use std::collections::BTreeMap;
 use std::process::Command;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, list, px, rgb, FollowMode, ListAlignment, ListState, SharedString};
+use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
+use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{Card, Tone};
-use spiral_core::state::{ItemState, ItemView, RunChild};
+use spiral_core::span::ItemRef;
+use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::{
     block_card, compact_button, fleet_agent_row, mono_chip, session_tab, BlockCard, ButtonKind,
@@ -29,6 +30,72 @@ const MENUS: [&str; 9] = [
     "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
 ];
 
+/// What a click in the shell asks for. The painters only report it; the
+/// window turns it into a core message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellAction {
+    /// Type into a search field.
+    Edit(Field),
+    ToggleAgent(String),
+    Select(ItemRef),
+    /// Open or close a row's run drill-down (issue #1545).
+    ToggleExpanded(ItemRef),
+    CycleStage,
+    CycleSort,
+    CloseInspector,
+}
+
+/// The shell's text fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The title bar's search, over the work items.
+    Items,
+    /// The Fleet sidebar's search, over the agents.
+    Agents,
+}
+
+/// Where the painters send their [`ShellAction`]s.
+pub type OnAction = Rc<dyn Fn(ShellAction, &mut Window, &mut App)>;
+
+/// The snapshot subjects' handler: a picture does nothing.
+fn inert() -> OnAction {
+    Rc::new(|_, _, _| {})
+}
+
+/// Make an element send one action when clicked.
+fn acts(
+    id: impl Into<gpui::ElementId>,
+    on: &OnAction,
+    action: ShellAction,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let on = on.clone();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on(action.clone(), window, cx))
+        .child(content)
+}
+
+/// A search field's text and whether the keyboard types into it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchText {
+    pub text: String,
+    pub active: bool,
+}
+
+impl SearchText {
+    /// The text with a caret while typing, or the placeholder.
+    fn shown(&self, placeholder: &str) -> (String, u32) {
+        match (self.active, self.text.is_empty()) {
+            (true, _) => (format!("{}▏", self.text), TEXT),
+            (false, true) => (placeholder.to_string(), TEXT_MUTED),
+            (false, false) => (self.text.clone(), TEXT),
+        }
+    }
+}
+
 /// What the title bar's right-hand slot reports for the current screen.
 #[derive(Clone)]
 pub enum TitleBarStatus {
@@ -42,7 +109,12 @@ pub enum TitleBarStatus {
 }
 
 /// Window title bar: traffic lights, menus, centered global search, status.
-pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
+pub fn title_bar(
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    on: &OnAction,
+) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("Search sessions, agents, files…");
     div()
         .flex()
         .flex_row()
@@ -80,22 +152,27 @@ pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
                 .children(MENUS.into_iter().map(|menu| div().child(menu))),
         )
         .child(
-            div()
-                .ml_auto()
-                .mr_auto()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(340.0))
-                .h(px(28.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(SURFACE2))
-                .text_size(px(LABEL_SIZE))
-                .text_color(rgb(TEXT_MUTED))
-                .child("Search sessions, agents, files…"),
+            div().ml_auto().mr_auto().child(acts(
+                "search-items",
+                on,
+                ShellAction::Edit(Field::Items),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(340.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                    .bg(rgb(SURFACE2))
+                    .text_size(px(LABEL_SIZE))
+                    .text_color(rgb(search_color))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(search_text),
+            )),
         )
         .when_some(status, |bar, status| bar.child(status_slot(status)))
 }
@@ -219,13 +296,13 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
 /// and the two-line stream/stage footer from the Fleet frame.
 pub fn fleet_sidebar(
     agents: &[FleetAgent],
-    active: usize,
-    building: u32,
-    verifying: u32,
-    queued: u32,
+    (building, verifying, queued): (u32, u32, u32),
     healthy: Option<bool>,
     ingest_age: Option<u64>,
+    search: &SearchText,
+    on: &OnAction,
 ) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("⌕ Search agents…");
     let mut list = div()
         .flex()
         .flex_col()
@@ -270,28 +347,41 @@ pub fn fleet_sidebar(
                         .child(format!("{} agents", agents.len())),
                 ),
         )
-        .child(
+        .child(acts(
+            "search-agents",
+            on,
+            ShellAction::Edit(Field::Agents),
             div()
                 .mt(px(8.0))
                 .py(px(9.0))
                 .px(px(12.0))
                 .rounded(px(RADIUS_MD))
                 .border_1()
-                .border_color(rgb(BORDER_STRONG))
+                .border_color(rgb(if search.active {
+                    GOLD400
+                } else {
+                    BORDER_STRONG
+                }))
                 .bg(rgb(SURFACE2))
                 .font_family(FONT_MONO)
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(search_color))
                 .mb(px(8.0))
-                .child("⌕ Search agents…"),
-        );
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(search_text),
+        ));
     for (index, agent) in agents.iter().enumerate() {
-        let mut row = agent.clone();
-        row.active = index == active;
-        list = list.child(fleet_agent_row(&row));
+        list = list.child(acts(
+            ("agent", index),
+            on,
+            ShellAction::ToggleAgent(agent.name.to_string()),
+            fleet_agent_row(agent),
+        ));
     }
-    if !agents.is_empty() {
+    // A search that finds no agent must not hide the feed's health.
+    if healthy.is_some() || !agents.is_empty() {
         list = list.child(
             div()
                 .flex()
@@ -356,10 +446,14 @@ impl Render for TabsPanelPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Diff {
-                added: 996,
-                removed: 104,
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Diff {
+                    added: 996,
+                    removed: 104,
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
@@ -427,17 +521,28 @@ impl Render for FleetSidebarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Stream {
+                    healthy: true,
+                    last_ingest: Some(2),
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2))),
+                    .child(fleet_sidebar(
+                        &agents,
+                        (1, 1, 1),
+                        Some(true),
+                        Some(2),
+                        &SearchText::default(),
+                        &inert(),
+                    )),
             )
     }
 }
@@ -465,7 +570,11 @@ impl Render for TitleBarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(self.status.clone()))
+            .child(title_bar(
+                self.status.clone(),
+                &SearchText::default(),
+                &inert(),
+            ))
     }
 }
 
@@ -723,45 +832,6 @@ pub fn pane_panel(
         .child(body)
 }
 
-/// A work row: the core view plus the title the screen already has.
-/// `children` and `expanded` carry the run drill-down (issue #1545):
-/// the child entities the core derived from the span stream, and
-/// whether the row's chevron currently shows them.
-pub struct WorkItemRow {
-    pub view: ItemView,
-    pub title: SharedString,
-    pub elapsed: Option<SharedString>,
-    /// The newest command block; `None` until a source records one.
-    pub latest_block: Option<LatestBlock>,
-    /// The run's child entities (issue #1545): agent attempts, model
-    /// fallback steps, verification stages. Painted under the row only
-    /// while `expanded`; the row itself stays a direct affordance.
-    pub children: Vec<RunChild>,
-    /// Whether the row's drill-down is expanded.
-    pub expanded: bool,
-}
-
-impl WorkItemRow {
-    /// A row with the drill-down closed and no children painted — the
-    /// shape every test and preview builds. The ingest replaces
-    /// `children` with the derived ones.
-    pub fn new(
-        view: ItemView,
-        title: SharedString,
-        elapsed: Option<SharedString>,
-        latest_block: Option<LatestBlock>,
-    ) -> Self {
-        Self {
-            view,
-            title,
-            elapsed,
-            latest_block,
-            children: Vec::new(),
-            expanded: false,
-        }
-    }
-}
-
 /// The child's display line: kind, phase and attempt. The indeterminate
 /// marker (issue #1545, pitfall 2) is not a child — a run whose only
 /// trace is the parent's active state, with no child span to resolve it
@@ -811,23 +881,11 @@ pub struct LatestBlock {
     pub result: Option<(SharedString, SharedString)>,
 }
 
-/// The shared drill-down toggle (issue #1545): one callback per row,
-/// shared so every row's kit listener stays a plain `Fn`.
-pub type DrilldownToggle = std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>;
-
 /// The assign/stop actions (issue #3783): the shell builds each with
 /// `cx.listener` and the kit paints them read-only-shaped. Rc-shared so the
 /// kit's listeners stay plain `Fn`.
 pub type DeskAction = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
-/// One row's paint callback for the kit's chevron (issue #1545).
-type RowToggle = Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>;
-
-/// Work-items zone: header plus the kit row for each item. `on_toggle`
-/// flips the row at `index`'s drill-down (issue #1545); `None` paints
-/// the rows read-only (the gallery). The header's assign button (issue
-/// #3783) reads its words and its click from the caller: `on_assign` of
-/// `None` paints it dimmed and inert (a pending action, an offline agent).
 /// The header's assign button (issue #3783): dynamic words, one click.
 /// On `None` it paints dimmed and inert — a pending action never sends.
 fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<gpui::Div> {
@@ -850,12 +908,47 @@ fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<g
     }
 }
 
+/// The Work items zone's inputs: rows and words, already decided by the core.
+pub struct WorkItems<'a> {
+    pub rows: Rc<Vec<DeskRow>>,
+    pub selected: Option<&'a ItemRef>,
+    pub stage: &'a str,
+    pub sort: &'a str,
+    /// Said in place of the rows while there are none.
+    pub empty: &'a str,
+    /// Holds one entry per row; [`items_list`] and [`keep_place`] make it so.
+    pub scroll: &'a ListState,
+}
+
+/// A closed row's height: two 15px lines, 11px padding twice, one hairline.
+/// The list reckons with it for rows it has not measured yet.
+const ROW_HEIGHT: f32 = 53.0;
+
+/// The Work items list's scroll state for `count` rows.
+pub fn items_list(count: usize) -> ListState {
+    ListState::new(count, ListAlignment::Top, px(400.0)).with_uniform_item_height(px(ROW_HEIGHT))
+}
+
+/// New rows in the same list: measure them again, and stay where it was.
+pub fn keep_place(scroll: &ListState, count: usize) {
+    let mut top = scroll.logical_scroll_top();
+    scroll.reset_with_uniform_height(count, px(ROW_HEIGHT));
+    if top.item_ix >= count {
+        top.item_ix = count.saturating_sub(1);
+        top.offset_in_item = px(0.0);
+    }
+    scroll.scroll_to(top);
+}
+
+/// Work-items zone: header plus the kit row for each item. The header's
+/// assign button (issue #3783) reads its words and its click from the
+/// caller: `on_assign` of `None` paints it dimmed and inert (a pending
+/// action, nothing selected).
 pub fn work_items_panel(
-    rows: &[WorkItemRow],
-    active: usize,
-    on_toggle: Option<DrilldownToggle>,
+    view: WorkItems,
     assign_label: &str,
     on_assign: Option<DeskAction>,
+    on: &OnAction,
 ) -> impl IntoElement {
     let panel = div()
         .flex()
@@ -888,91 +981,61 @@ pub fn work_items_panel(
                         .flex_row()
                         .items_center()
                         .gap(px(SPACE_S2))
-                        .child(mono_chip("All stages ⌄".into()))
-                        .child(mono_chip("Sort: stage ⌄".into()))
+                        .child(acts(
+                            "stage",
+                            on,
+                            ShellAction::CycleStage,
+                            mono_chip(format!("{} ⌄", view.stage).into()),
+                        ))
+                        .child(acts(
+                            "sort",
+                            on,
+                            ShellAction::CycleSort,
+                            mono_chip(format!("Sort: {} ⌄", view.sort).into()),
+                        ))
                         .child(assign_button(assign_label, on_assign)),
                 ),
         );
-    // The rows scroll on their own, so a long list never hides the footer.
-    let mut list = div()
-        .id("work-items-list")
-        .flex()
-        .flex_col()
+    let count = view.rows.len();
+    // The rows scroll on their own, so a long list never hides the footer,
+    // and only those in view are built: a fleet holds thousands. One entry
+    // is an item with its open drill-down.
+    let items = if count == 0 {
+        div()
+            .flex_1()
+            .py(px(14.0))
+            .px(px(18.0))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(view.empty.to_string())
+            .into_any_element()
+    } else {
+        let rows = view.rows.clone();
+        let selected = view.selected.cloned();
+        let on = on.clone();
+        list(view.scroll.clone(), move |index, _, _| {
+            // The list can ask for a row that has just left.
+            let Some(row) = rows.get(index) else {
+                return div().into_any_element();
+            };
+            let click = on.clone();
+            let item = row.item.clone();
+            div()
+                .id(("work-item", index))
+                .flex()
+                .flex_col()
+                .w_full()
+                .cursor_pointer()
+                .child(work_row(row, selected.as_ref() == Some(&row.item), &on))
+                .children(child_rows(row))
+                .on_click(move |_, window, cx| click(ShellAction::Select(item.clone()), window, cx))
+                .into_any_element()
+        })
         .flex_1()
         .min_h(px(0.0))
-        .overflow_y_scroll();
-    for (index, row) in rows.iter().enumerate() {
-        let (glyph, label, color, dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| {
-                format!(
-                    "{}#{} · {}/{}",
-                    item.repo, item.issue, item.owner, item.repo
-                )
-            })
-            .unwrap_or_else(|| "—".into());
-        // Issue #1545: the expander is a direct row affordance (pitfall
-        // 3) — the chevron on the row itself, never an overflow menu.
-        // An indeterminate run (pitfall 2) carries no child spans, so
-        // the row resolves to one named marker row instead of a
-        // falsely-busy aggregate.
-        let expandable = !row.children.is_empty() || row.view.indeterminate;
-        // Each row captures the shared toggle and its own index, so the
-        // kit row's listener stays a plain `Fn` over a `'static` closure
-        // (the listener is stored as an `Rc<dyn Fn>`).
-        let on_toggle: RowToggle = match on_toggle.as_ref() {
-            Some(on_toggle) => {
-                let on_toggle = on_toggle.clone();
-                Box::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
-                    on_toggle(index, window, cx)
-                })
-            }
-            None => Box::new(|_window: &mut gpui::Window, _cx: &mut gpui::App| {}),
-        };
-        list = list
-            .child(crate::kit::work_item_row(
-                glyph.into(),
-                color,
-                row.title.clone(),
-                issue.into(),
-                label.into(),
-                row.elapsed.clone(),
-                index == active,
-                dim,
-                expandable,
-                row.expanded,
-                move |window: &mut gpui::Window, cx: &mut gpui::App| (on_toggle)(window, cx),
-            ))
-            .when(row.expanded && expandable, |mut list| {
-                if row.children.is_empty() && row.view.indeterminate {
-                    // The indeterminate marker (pitfall 2): a run with
-                    // no child spans still resolves to one named row,
-                    // never to an empty or falsely-busy expansion.
-                    let (_, state_label, _, _) = state_parts(row.view.state);
-                    list = list.child(crate::kit::work_item_child_row(
-                        "◌".into(),
-                        TEXT_MUTED,
-                        "Indeterminate · no child spans".into(),
-                        format!("run — · {state_label}").into(),
-                    ));
-                }
-                for child in &row.children {
-                    let (line, meta) = child_line(child);
-                    let glyph_color = child_glyph_color(child);
-                    list = list.child(crate::kit::work_item_child_row(
-                        "⌄".into(),
-                        glyph_color,
-                        line,
-                        meta,
-                    ));
-                }
-                list
-            });
-    }
-    panel.child(list).child(
+        .into_any_element()
+    };
+    panel.child(items).child(
         div()
             .flex_shrink_0()
             .py(px(12.0))
@@ -982,65 +1045,124 @@ pub fn work_items_panel(
             .text_size(px(CAPTION_SIZE))
             .text_color(rgb(TEXT_MUTED))
             .child(format!(
-                "{} items · queue → building → verifying → review → merged → released · ⌘P command palette",
-                rows.len()
+                "{count} {} · queue → building → verifying → review → merged → released · ⌘P command palette",
+                if count == 1 { "item" } else { "items" }
             )),
     )
 }
 
+/// The kit row for one item. Issue #1545: the expander is a direct row
+/// affordance (pitfall 3), the chevron on the row itself.
+fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
+    let (glyph, label, color, dim) = state_parts(row.state);
+    let item = row.item.clone();
+    let on = on.clone();
+    crate::kit::work_item_row(
+        glyph.into(),
+        color,
+        row.title.clone().into(),
+        format!(
+            "{}#{} · {}/{}",
+            item.repo, item.issue, item.owner, item.repo
+        )
+        .into(),
+        label.into(),
+        row.elapsed.clone().map(Into::into),
+        selected,
+        dim,
+        row.expandable(),
+        row.expanded,
+        move |window, cx| on(ShellAction::ToggleExpanded(item.clone()), window, cx),
+    )
+}
+
+/// The rows under an open drill-down (issue #1545); none while it is closed.
+fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
+    if !row.expanded || !row.expandable() {
+        return Vec::new();
+    }
+    if row.children.is_empty() {
+        // The indeterminate marker (pitfall 2): a run with no child spans
+        // still resolves to one named row, never to an empty or
+        // falsely-busy expansion.
+        let (_, label, _, _) = state_parts(row.state);
+        return vec![crate::kit::work_item_child_row(
+            "◌".into(),
+            TEXT_MUTED,
+            "Indeterminate · no child spans".into(),
+            format!("run — · {label}").into(),
+        )
+        .into_any_element()];
+    }
+    row.children
+        .iter()
+        .map(|child| {
+            let (line, meta) = child_line(child);
+            crate::kit::work_item_child_row("⌄".into(), child_glyph_color(child), line, meta)
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// What the Inspector's buttons say and do; `None` paints the button inert,
+/// or for `stop` leaves it out.
+#[derive(Default)]
+pub struct InspectorActions {
+    /// Opens the run-log pane in the Work items list's place.
+    pub conversation: Option<(SharedString, DeskAction)>,
+    /// Opens the change pane (issue #3787).
+    pub diff: Option<(SharedString, DeskAction)>,
+    /// Ends the live run (issue #3783).
+    pub stop: Option<(SharedString, DeskAction)>,
+}
+
+/// The core's Details rows with what was last read of the item's change
+/// (issue #3787) put in their places.
+fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'static str, String)> {
+    let mut details = view.details.clone();
+    let mut put = |name: &'static str, value: Option<String>| {
+        if value.is_none() {
+            return;
+        }
+        match details.iter_mut().find(|(known, _)| *known == name) {
+            Some(row) => row.1 = value,
+            None => details.push((name, value)),
+        }
+    };
+    put("Branch", change.and_then(|change| change.branch.clone()));
+    put("Diff", change.map(Change::summary));
+    put(
+        "Pull request",
+        change
+            .and_then(|change| change.pull.as_ref())
+            .map(|pull| format!("#{}", pull.number)),
+    );
+    details
+        .into_iter()
+        .map(|(name, value)| (name, value.unwrap_or_else(|| "—".into())))
+        .collect()
+}
+
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
-/// `stop` (issue #3783): the Inspector's stop affordance — `None` while
-/// nothing runs on the shown issue. `conversation` opens the run-log pane
-/// in the Work items list's place; `log_block` is the followed log's newest
-/// card, shown in its place of the row's recorded block. `diff` opens the
-/// change pane (issue #3787); `change` is what was last read of it.
+/// `log_block` is the followed log's newest card, shown in place of the
+/// recorded `block`; `change` is what was last read of the item's change.
 pub fn inspector(
-    row: &WorkItemRow,
-    stop: Option<(gpui::SharedString, DeskAction)>,
-    conversation: Option<(gpui::SharedString, DeskAction)>,
-    diff: Option<(gpui::SharedString, DeskAction)>,
-    change: Option<&Change>,
+    view: &InspectorView,
+    block: Option<&LatestBlock>,
     log_block: Option<&Card>,
+    change: Option<&Change>,
+    actions: InspectorActions,
+    on: &OnAction,
 ) -> impl IntoElement {
-    let view = &row.view;
+    let InspectorActions {
+        conversation,
+        diff,
+        stop,
+    } = actions;
     let (glyph, label, color, _dim) = state_parts(view.state);
-    let issue = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}#{}", item.repo, item.issue))
-        .unwrap_or_else(|| "—".into());
-    let repo = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}/{}", item.owner, item.repo))
-        .unwrap_or_else(|| "—".into());
-    // The frame's seven rows, `—` where the trace has no value yet. The real
-    // facts the frame does not draw follow only when the trace carries them.
-    let mut details: Vec<(&str, String)> = vec![
-        ("Issue", issue),
-        ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-        (
-            "Branch",
-            change
-                .and_then(|change| change.branch.clone())
-                .unwrap_or_else(|| "—".into()),
-        ),
-        ("Worktree", "—".into()),
-        (
-            "Diff",
-            change.map(Change::summary).unwrap_or_else(|| "—".into()),
-        ),
-        ("Stream", "—".into()),
-        ("Tokens", "—".into()),
-    ];
-    details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
-    let pull = change
-        .and_then(|change| change.pull.as_ref())
-        .map(|pull| pull.number)
-        .or(view.pr);
-    details.extend(pull.map(|pr| ("Pull request", format!("#{pr}"))));
-    details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
+    let item = &view.item;
+    let details = inspector_details(view, change);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -1081,7 +1203,7 @@ pub fn inspector(
                     )
                     .child(div().flex_1().child(stage.clone()))
                     .when_some(
-                        row.elapsed.clone().filter(|_| index == rank),
+                        view.elapsed.clone().filter(|_| index == rank),
                         |line, elapsed| {
                             line.child(
                                 div()
@@ -1142,12 +1264,15 @@ pub fn inspector(
                         .line_height(px(19.0))
                         .child("Inspector"),
                 )
-                .child(
+                .child(acts(
+                    "close-inspector",
+                    on,
+                    ShellAction::CloseInspector,
                     div()
                         .line_height(px(19.0))
                         .text_color(rgb(TEXT_MUTED))
                         .child("✕"),
-                ),
+                )),
         )
         .child(
             div()
@@ -1155,7 +1280,7 @@ pub fn inspector(
                 .text_size(px(BODY_SIZE))
                 .font_weight(gpui::FontWeight(crate::theme::HEADING_WEIGHT as f32))
                 .line_height(px(20.0))
-                .child(row.title.clone()),
+                .child(view.title.clone()),
         )
         .child(
             div()
@@ -1166,12 +1291,7 @@ pub fn inspector(
                 .text_size(px(CAPTION_SIZE))
                 .line_height(px(15.0))
                 .text_color(rgb(TEXT_MUTED))
-                .child(
-                    view.item
-                        .as_ref()
-                        .map(|item| format!("{repo}#{} · ", item.issue))
-                        .unwrap_or_else(|| format!("{repo} · ")),
-                )
+                .child(format!("{item} · "))
                 .child(
                     div()
                         .text_color(rgb(color))
@@ -1225,7 +1345,7 @@ pub fn inspector(
         )
         .child(match log_block {
             Some(card) => block_card(block_of(card)).into_any_element(),
-            None => latest_block(row.latest_block.as_ref()).into_any_element(),
+            None => latest_block(block).into_any_element(),
         })
         .child(
             div()
@@ -1346,100 +1466,84 @@ impl Render for ThreeZonePreview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        use spiral_core::span::ItemRef;
-        let make = |issue: u64, state: ItemState| ItemView {
-            item: ItemRef::parse(&format!("masoudghanbarii/spiral#{issue}")).ok(),
+        let row = |issue: u64, state: ItemState, title: &str, elapsed: Option<&str>| DeskRow {
+            item: ItemRef {
+                owner: "masoudghanbarii".into(),
+                repo: "spiral".into(),
+                issue,
+            },
+            title: title.into(),
             state: Some(state),
-            ..Default::default()
+            elapsed: elapsed.map(Into::into),
+            children: Vec::new(),
+            expanded: false,
+            indeterminate: false,
         };
-        let row =
-            |view: ItemView, title: &str, elapsed: Option<&str>, block: Option<LatestBlock>| {
-                let mut row = WorkItemRow::new(view, title.into(), elapsed.map(Into::into), block);
-                // Snapshot subject: show one expanded row with its derived
-                // children (issue #1545 drill-down).
-                if row.view.item.as_ref().is_some_and(|item| item.issue == 131) {
-                    row.expanded = true;
-                    row.children = vec![
-                        RunChild {
-                            id: "0a1b2c3d4e5f6071".into(),
-                            run: 3,
-                            phase: "build".into(),
-                            kind: "run_started".into(),
-                            attempt: 1,
-                            started_at: "2026-12-24T10:00:00Z".into(),
-                            ended_at: Some("2026-12-24T10:00:41Z".into()),
-                        },
-                        RunChild {
-                            id: "0a1b2c3d4e5f6072".into(),
-                            run: 3,
-                            phase: "build".into(),
-                            kind: "model_retry".into(),
-                            attempt: 2,
-                            started_at: "2026-12-24T10:00:42Z".into(),
-                            ended_at: None,
-                        },
-                    ];
-                }
-                row
-            };
-        let rows = vec![
+        use ItemState::*;
+        let mut rows = vec![
+            row(122, Queued, "Fix release gate token validator", None),
             row(
-                make(122, ItemState::Queued),
-                "Fix release gate token validator",
-                None,
-                None,
-            ),
-            row(
-                {
-                    let mut view = make(131, ItemState::Building);
-                    view.agent = Some("claude-opus".into());
-                    view
-                },
+                131,
+                Building,
                 "GPUI shell spike: window + tabs",
                 Some("03:12"),
-                Some(LatestBlock {
-                    command: "cargo build -p spiral-gpui".into(),
-                    output: vec![" Compiling gpui v0.3.0".into()],
-                    result: Some(("Finished".into(), "dev profile in 41.2s".into())),
-                }),
             ),
             row(
-                make(140, ItemState::Verifying),
+                140,
+                Verifying,
                 "Design token codegen from tokens.json",
                 Some("01:47"),
-                None,
             ),
-            row(
-                make(141, ItemState::ReviewPending),
-                "Component kit + gallery view",
-                None,
-                None,
-            ),
-            row(
-                make(118, ItemState::Merged),
-                "egui inspector parity checklist",
-                None,
-                None,
-            ),
-            row(
-                make(115, ItemState::Parked),
-                "SSH remote device-host transport",
-                None,
-                None,
-            ),
-            row(
-                make(132, ItemState::Failed),
-                "CI gate failure on pricing work",
-                None,
-                None,
-            ),
-            row(
-                make(109, ItemState::Released),
-                "Release v2026.12.21",
-                None,
-                None,
-            ),
+            row(141, ReviewPending, "Component kit + gallery view", None),
+            row(118, Merged, "egui inspector parity checklist", None),
+            row(115, Parked, "SSH remote device-host transport", None),
+            row(132, Failed, "CI gate failure on pricing work", None),
+            row(109, Released, "Release v2026.12.21", None),
         ];
+        // One expanded row with its derived children (issue #1545 drill-down).
+        rows[1].expanded = true;
+        rows[1].children = vec![
+            RunChild {
+                id: "0a1b2c3d4e5f6071".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "run_started".into(),
+                attempt: 1,
+                started_at: "2026-12-24T10:00:00Z".into(),
+                ended_at: Some("2026-12-24T10:00:41Z".into()),
+            },
+            RunChild {
+                id: "0a1b2c3d4e5f6072".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "model_retry".into(),
+                attempt: 2,
+                started_at: "2026-12-24T10:00:42Z".into(),
+                ended_at: None,
+            },
+        ];
+        let agent = Some("claude-opus".to_string());
+        let detail = InspectorView {
+            item: rows[1].item.clone(),
+            title: rows[1].title.clone(),
+            state: rows[1].state,
+            elapsed: rows[1].elapsed.clone(),
+            agent: agent.clone(),
+            details: vec![
+                ("Issue", Some("spiral#131".into())),
+                ("Agent", agent),
+                ("Branch", None),
+                ("Worktree", None),
+                ("Diff", None),
+                ("Stream", None),
+                ("Tokens", None),
+            ],
+        };
+        let block = LatestBlock {
+            command: "cargo build -p spiral-gpui".into(),
+            output: vec![" Compiling gpui v0.3.0".into()],
+            result: Some(("Finished".into(), "dev profile in 41.2s".into())),
+        };
         let agents = vec![
             FleetAgent {
                 name: "claude-opus".into(),
@@ -1488,19 +1592,49 @@ impl Render for ThreeZonePreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+            .child(title_bar(
+                Some(TitleBarStatus::Stream {
+                    healthy: true,
+                    last_ingest: Some(2),
+                }),
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
-                    .child(work_items_panel(&rows, 1, None, "+ Assign", None))
-                    .child(inspector(&rows[1], None, None, None, None, None)),
+                    .child(fleet_sidebar(
+                        &agents,
+                        (1, 1, 1),
+                        Some(true),
+                        Some(2),
+                        &SearchText::default(),
+                        &inert(),
+                    ))
+                    .child(work_items_panel(
+                        WorkItems {
+                            scroll: &items_list(rows.len()),
+                            rows: Rc::new(rows),
+                            selected: Some(&detail.item),
+                            stage: "All stages",
+                            sort: "stage",
+                            empty: "",
+                        },
+                        "+ Assign",
+                        None,
+                        &inert(),
+                    ))
+                    .child(inspector(
+                        &detail,
+                        Some(&block),
+                        None,
+                        None,
+                        InspectorActions::default(),
+                        &inert(),
+                    )),
             )
     }
 }
@@ -1566,7 +1700,7 @@ impl Render for ConversationPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None))
+            .child(title_bar(None, &SearchText::default(), &inert()))
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
@@ -1582,6 +1716,8 @@ pub enum PaletteAction {
     Fleet,
     Work,
     Inspector,
+    /// Type into the work items search.
+    Search,
     Close,
     /// Put `agent-ready` on the Inspector's issue (issue #3783).
     Assign,
@@ -1614,6 +1750,7 @@ pub fn palette_entries(
             entries.push(("Stop run", "⌘⏎", PaletteAction::StopRun));
         }
     }
+    entries.push(("Search work items", "⌘F", PaletteAction::Search));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries
 }
@@ -1744,87 +1881,37 @@ impl Render for PalettePreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None))
+            .child(title_bar(None, &SearchText::default(), &inert()))
             .child(command_palette("", 0, &commands))
     }
 }
 
-/// Fleet rows from the ingested work items, one per `ItemView.agent`. The
-/// row shows that agent's newest item by trace timestamp; extra items are
-/// counted in the detail. A missing agent stays "unassigned".
-pub fn fleet_agents(rows: &[WorkItemRow]) -> Vec<FleetAgent> {
-    fn agent_for(row: &WorkItemRow) -> FleetAgent {
-        let (glyph, label, color, _dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| format!("{}#{}", item.repo, item.issue))
-            .unwrap_or_else(|| "—".into());
-        FleetAgent {
-            name: row
-                .view
-                .agent
-                .clone()
-                .unwrap_or_else(|| "unassigned".into())
-                .into(),
-            shortcut: "".into(),
-            glyph: glyph.into(),
-            glyph_color: color,
-            detail: format!("{label} · {issue}").into(),
-            active: false,
-        }
-    }
-
-    type Key = Option<(u64, u64, u64, u64, u64, u64, u64)>;
-    let mut by_agent: BTreeMap<String, (FleetAgent, usize, Key)> = BTreeMap::new();
-    for row in rows {
-        let name = row
-            .view
-            .agent
-            .clone()
-            .unwrap_or_else(|| "unassigned".into());
-        let key = row
-            .view
-            .last_ts
-            .as_deref()
-            .and_then(spiral_core::span::ts_key);
-        by_agent
-            .entry(name)
-            .and_modify(|(agent, count, newest)| {
-                *count += 1;
-                if key > *newest {
-                    *agent = agent_for(row);
-                    *newest = key;
-                }
-            })
-            .or_insert_with(|| (agent_for(row), 1, key));
-    }
-    by_agent
-        .into_values()
-        .map(|(mut agent, count, _)| {
-            if count > 1 {
-                agent.detail = format!("{} · {count} items", agent.detail).into();
+/// The kit's sidebar rows for the core's agents. `active` is the agent the
+/// Work items are filtered to.
+pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgent> {
+    agents
+        .iter()
+        .map(|agent| {
+            let (glyph, label, color, _dim) = state_parts(agent.state);
+            let issue = agent
+                .item
+                .as_ref()
+                .map(|item| format!("{}#{}", item.repo, item.issue))
+                .unwrap_or_else(|| "—".into());
+            let mut detail = format!("{label} · {issue}");
+            if agent.count > 1 {
+                detail.push_str(&format!(" · {} items", agent.count));
             }
-            agent
+            FleetAgent {
+                name: agent.name.clone().into(),
+                shortcut: "".into(),
+                glyph: glyph.into(),
+                glyph_color: color,
+                detail: detail.into(),
+                active: active == Some(agent.name.as_str()),
+            }
         })
         .collect()
-}
-
-/// Building / verifying / queued counts for the Fleet footer.
-pub fn fleet_counts(rows: &[WorkItemRow]) -> (u32, u32, u32) {
-    let mut building = 0;
-    let mut verifying = 0;
-    let mut queued = 0;
-    for row in rows {
-        match row.view.state {
-            Some(ItemState::Building) => building += 1,
-            Some(ItemState::Verifying) => verifying += 1,
-            Some(ItemState::Queued) => queued += 1,
-            _ => {}
-        }
-    }
-    (building, verifying, queued)
 }
 
 #[cfg(test)]
@@ -1860,32 +1947,44 @@ mod tests {
     }
 
     #[test]
-    fn fleet_groups_by_agent_and_shows_the_newest_item() {
-        use spiral_core::span::ItemRef;
-        use spiral_core::state::{ItemState, ItemView};
-        let row = |issue: u64, state: ItemState, ts: &str| super::WorkItemRow {
-            view: ItemView {
-                item: ItemRef::parse(&format!("o/r#{issue}")).ok(),
-                state: Some(state),
-                agent: Some("claude-opus".into()),
-                last_ts: Some(ts.into()),
-                ..Default::default()
-            },
-            title: format!("item {issue}").into(),
+    fn fleet_rows_name_the_stage_the_issue_and_the_count() {
+        use spiral_core::desk::DeskAgent;
+        let agents = [DeskAgent {
+            name: "claude-opus".into(),
+            state: Some(spiral_core::state::ItemState::Building),
+            item: spiral_core::span::ItemRef::parse("o/r#11").ok(),
+            count: 2,
+        }];
+        let rows = super::fleet_agents(&agents, Some("claude-opus"));
+        assert_eq!(rows[0].glyph.as_ref(), "●");
+        assert_eq!(rows[0].detail.as_ref(), "building · r#11 · 2 items");
+        assert!(rows[0].active);
+        assert!(!super::fleet_agents(&agents, None)[0].active);
+    }
+
+    #[test]
+    fn a_read_change_fills_the_inspectors_dashes() -> Result<(), Box<dyn std::error::Error>> {
+        use spiral_core::desk::InspectorView;
+        use spiral_core::run_diff::Change;
+        let view = InspectorView {
+            item: spiral_core::span::ItemRef::parse("o/r#11")?,
+            title: "Fix".into(),
+            state: None,
             elapsed: None,
-            latest_block: None,
-            children: Vec::new(),
-            expanded: false,
+            agent: None,
+            details: vec![("Branch", None), ("Pull request", Some("#7".into()))],
         };
-        let rows = [
-            row(10, ItemState::Merged, "2026-12-23T01:00:00Z"),
-            row(11, ItemState::Building, "2026-12-23T02:00:00Z"),
-        ];
-        let agents = super::fleet_agents(&rows);
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0].glyph.as_ref(), "●");
-        assert!(agents[0].detail.contains("building"));
-        assert!(agents[0].detail.contains("2 items"));
+        let dashes = super::inspector_details(&view, None);
+        assert_eq!(dashes[0], ("Branch", "—".to_string()));
+        let change = Change {
+            branch: Some("fix/gate".into()),
+            ..Default::default()
+        };
+        let filled = super::inspector_details(&view, Some(&change));
+        assert_eq!(filled[0], ("Branch", "fix/gate".to_string()));
+        // The change names no pull request, so the trace's one stays.
+        assert_eq!(filled[1], ("Pull request", "#7".to_string()));
+        Ok(())
     }
 
     // ---- Issue #1579: sleep-state visuals for parked workspaces. ----
@@ -1983,10 +2082,14 @@ mod tests {
         // The ingest mapping: children ride the row directly — no menu,
         // no hop — and the row starts collapsed.
         let children = derive_children(&spans);
-        let row = super::WorkItemRow {
+        let mut row = super::DeskRow {
+            item: item.clone(),
+            title: "item 1545".into(),
+            state: view.state,
+            elapsed: None,
             children,
             expanded: false,
-            ..super::WorkItemRow::new(view.clone(), "item 1545".into(), None, None)
+            indeterminate: view.indeterminate,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
         // Every child names the span that carries it — the traceable
@@ -2016,11 +2119,11 @@ mod tests {
             crate::theme::TEXT_SOFT
         );
         // The row starts collapsed: the chevron is painted, the
-        // children are not (the toggle flips `expanded` on the row).
-        assert!(!row.expanded);
-        // The panel's `expandable` flag derives from exactly the row's
-        // own fields — a direct affordance needs no other input.
-        assert!(!row.children.is_empty() || row.view.indeterminate);
+        // children are not until `expanded` flips.
+        assert!(row.expandable());
+        assert!(super::child_rows(&row).is_empty());
+        row.expanded = true;
+        assert_eq!(super::child_rows(&row).len(), 3);
         assert!(!view.indeterminate, "a resolved run is not indeterminate");
     }
 }
