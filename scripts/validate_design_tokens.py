@@ -39,6 +39,8 @@ EXPECTED = {
         # muted success/warning/error values for glyphs and chips.
         "chromeClose": "#F87171", "chromeMinimize": "#FFC21A",
         "chromeZoom": "#4ADE80",
+        # The Settings toggle's knob, drawn plain white in every frame.
+        "knob": "#FFFFFF",
     },
     "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08},
     "font": {"display": "Space Grotesk", "ui": "Inter", "mono": "JetBrains Mono"},
@@ -53,9 +55,14 @@ EXPECTED = {
         "micro": {"size": 10, "line": 14, "weight": 400, "family": "mono"},
         "badge": {"size": 10, "line": 14, "weight": 700, "family": "ui"},
         "sidebarTitle": {"size": 15, "line": 20, "weight": 700, "family": "display"},
+        # Read from the Settings and Menus frames, which have no variable for
+        # them: control text, and a page's and a section's title.
+        "control": {"size": 13, "line": 16, "weight": 400, "family": "ui"},
+        "pageTitle": {"size": 26, "line": 34, "weight": 700, "family": "display"},
+        "sectionTitle": {"size": 17, "line": 22, "weight": 700, "family": "display"},
     },
     "space": {"s1": 4, "s2": 8, "s3": 12, "s4": 16, "s5": 24, "s6": 32, "s7": 48},
-    "radius": {"sm": 4, "md": 8, "lg": 12, "xl": 16},
+    "radius": {"sm": 4, "control": 6, "md": 8, "lg": 12, "xl": 16},
     "elevation": {
         "raised": "one surface step up plus a 1px border",
         "floating": {"offsetY": 12, "blur": 32, "color": "#000000", "alpha": 0.6},

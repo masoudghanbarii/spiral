@@ -1,157 +1,111 @@
-//! Renders a view headlessly at 1440×900 and writes a PNG.
+//! Renders views headlessly at 1440×900 and writes PNGs.
 //!
 //! Usage:
-//!   cargo run -p spiral-gpui --bin snapshot -- [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- title-bar [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- title-bar-stream [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- tabs-panel [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- fleet-sidebar [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- three-zone [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- fleet-frame [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- conversation [output.png]
-//!   cargo run -p spiral-gpui --bin snapshot -- command-palette [output.png]
+//!   cargo run --bin snapshot -- [output.png]            the component gallery
+//!   cargo run --bin snapshot -- <subject> [output.png]
+//!   cargo run --bin snapshot -- all <folder> [prefix]   every subject
 //!
-//! The default subject is the component gallery. `title-bar` renders the
-//! main-screen diff variant; `title-bar-stream` renders the Fleet stream
-//! variant as the Fleet frame draws it.
+//! A subject is a piece of the shell, such as `title-bar`, or a Kite frame
+//! by its file name, such as `settings-account` or `menu-edit`.
 
 use std::error::Error;
 use std::sync::Arc;
 
-use gpui::{px, size, AppContext as _, HeadlessAppContext};
+use gpui::{px, size, AnyWindowHandle, AppContext as _, HeadlessAppContext, Render};
 use gpui_platform::current_headless_renderer;
-use spiral_gpui::gallery::Gallery;
+use spiral_gpui::gallery::{FrameParts, Gallery};
+use spiral_gpui::menus::{self, MENUS};
+use spiral_gpui::screens::settings::{self, PAGES};
+use spiral_gpui::screens::{fleet, new_agent_conversation, terminal};
 use spiral_gpui::shell::{
     ConversationPreview, FleetSidebarPreview, PalettePreview, TabsPanelPreview, ThreeZonePreview,
     TitleBarPreview, TitleBarStatus,
 };
 
-fn default_out(name: &str) -> String {
-    std::env::temp_dir()
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
+const PIECES: [&str; 13] = [
+    "gallery",
+    "frame-parts",
+    "title-bar",
+    "title-bar-stream",
+    "tabs-panel",
+    "fleet-sidebar",
+    "three-zone",
+    "fleet-frame",
+    "inspector-detail",
+    "conversation",
+    "new-agent-conversation",
+    "command-palette",
+    "main-terminal-blocks",
+];
+
+fn subjects() -> Vec<String> {
+    PIECES
+        .iter()
+        .map(|name| name.to_string())
+        .chain(["fleet".to_string()])
+        .chain(PAGES.iter().map(|page| format!("settings-{}", page.name)))
+        .chain(
+            MENUS
+                .iter()
+                .map(|menu| format!("menu-{}", menu.name.to_lowercase())),
+        )
+        .collect()
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
-    let first = args.next();
-    let (subject, out) = match first.as_deref() {
-        Some("title-bar") => (
-            Subject::DiffBar,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-title-bar.actual.png")),
-        ),
-        Some("title-bar-stream") => (
-            Subject::StreamBar,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-title-bar-stream.actual.png")),
-        ),
-        Some("tabs-panel") => (
-            Subject::TabsPanel,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-tabs-panel.actual.png")),
-        ),
-        Some("fleet-sidebar") => (
-            Subject::FleetSidebar,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-fleet-sidebar.actual.png")),
-        ),
-        Some("three-zone") => (
-            Subject::ThreeZone { drilldown: true },
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-three-zone.actual.png")),
-        ),
-        Some("fleet-frame") => (
-            Subject::ThreeZone { drilldown: false },
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-fleet-frame.actual.png")),
-        ),
-        Some("conversation") => (
-            Subject::Conversation,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-conversation.actual.png")),
-        ),
-        Some("command-palette") => (
-            Subject::CommandPalette,
-            args.next()
-                .unwrap_or_else(|| default_out("spiral-command-palette.actual.png")),
-        ),
-        Some(path) => (Subject::Gallery, path.to_string()),
-        None => (Subject::Gallery, default_out("spiral-gallery.actual.png")),
-    };
-    if let Some(dir) = std::path::Path::new(&out).parent() {
-        std::fs::create_dir_all(dir)?;
-    }
+fn open<V: Render + 'static>(
+    cx: &mut HeadlessAppContext,
+    view: V,
+) -> Result<AnyWindowHandle, Box<dyn Error>> {
+    let window = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| cx.new(|_| view))?;
+    Ok(window.into())
+}
 
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        Arc::new(()),
-        current_headless_renderer,
-    );
-    cx.update(spiral_gpui::fonts::load);
-    let image = match subject {
-        Subject::Gallery => {
-            let handle =
-                cx.open_window(size(px(1440.0), px(900.0)), |_, cx| cx.new(|_| Gallery))?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
+fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle, Box<dyn Error>> {
+    let zones = |drilldown, sidebar| ThreeZonePreview { drilldown, sidebar };
+    match subject {
+        "gallery" => open(cx, Gallery),
+        "frame-parts" => open(cx, FrameParts),
+        "title-bar" => open(
+            cx,
+            TitleBarPreview::new(TitleBarStatus::Diff {
+                added: 996,
+                removed: 104,
+            }),
+        ),
+        "title-bar-stream" => open(
+            cx,
+            TitleBarPreview::new(TitleBarStatus::Stream { healthy: true }),
+        ),
+        "tabs-panel" => open(cx, TabsPanelPreview),
+        "fleet-sidebar" => open(cx, FleetSidebarPreview),
+        "three-zone" => open(cx, zones(true, true)),
+        "fleet-frame" => open(cx, zones(false, true)),
+        "inspector-detail" => open(cx, zones(false, false)),
+        "conversation" => open(cx, ConversationPreview),
+        "new-agent-conversation" => open(cx, new_agent_conversation::Preview),
+        "command-palette" => open(cx, PalettePreview),
+        "main-terminal-blocks" => open(cx, terminal::Preview),
+        "fleet" => open(cx, fleet::Preview),
+        _ => {
+            if let Some(page) = subject
+                .strip_prefix("settings-")
+                .and_then(|name| PAGES.iter().find(|page| page.name == name))
+            {
+                return open(cx, settings::Preview(page));
+            }
+            let menu = subject
+                .strip_prefix("menu-")
+                .and_then(|name| MENUS.iter().find(|menu| menu.name.to_lowercase() == name))
+                .ok_or_else(|| format!("no subject named {subject}"))?;
+            open(cx, menus::Preview(menu))
         }
-        Subject::DiffBar => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| {
-                    TitleBarPreview::new(TitleBarStatus::Diff {
-                        added: 996,
-                        removed: 104,
-                    })
-                })
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::StreamBar => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| TitleBarPreview::new(TitleBarStatus::Stream { healthy: true }))
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::TabsPanel => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| TabsPanelPreview)
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::FleetSidebar => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| FleetSidebarPreview)
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::Conversation => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| ConversationPreview)
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::ThreeZone { drilldown } => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| ThreeZonePreview { drilldown })
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-        Subject::CommandPalette => {
-            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| PalettePreview)
-            })?;
-            cx.run_until_parked();
-            cx.capture_screenshot(handle.into())?
-        }
-    };
+    }
+}
+
+fn save(cx: &mut HeadlessAppContext, subject: &str, out: &str) -> Result<(), Box<dyn Error>> {
+    let window = window(cx, subject)?;
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window)?;
     // The headless macOS renderer runs at the display scale (2x); the baseline
     // is defined at 1440x900 CSS pixels.
     let image = if (image.width(), image.height()) != (1440, 900) {
@@ -159,18 +113,43 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         image
     };
-    image.save(&out)?;
+    if let Some(dir) = std::path::Path::new(out).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    image.save(out)?;
     println!("wrote {out} ({}x{})", image.width(), image.height());
     Ok(())
 }
 
-enum Subject {
-    Gallery,
-    DiffBar,
-    StreamBar,
-    TabsPanel,
-    FleetSidebar,
-    ThreeZone { drilldown: bool },
-    Conversation,
-    CommandPalette,
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(()),
+        current_headless_renderer,
+    );
+    cx.update(spiral_gpui::fonts::load);
+    let known = subjects();
+    let default_out = |name: &str| {
+        std::env::temp_dir()
+            .join(format!("spiral-{name}.actual.png"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => save(&mut cx, "gallery", &default_out("gallery")),
+        ["all", dir, ref rest @ ..] => {
+            let prefix = rest.first().copied().unwrap_or("");
+            for subject in known.iter().filter(|name| name.starts_with(prefix)) {
+                save(&mut cx, subject, &format!("{dir}/{subject}.png"))?;
+            }
+            Ok(())
+        }
+        [subject] if known.iter().any(|name| name == subject) => {
+            save(&mut cx, subject, &default_out(subject))
+        }
+        [out] if out.contains(['/', '.']) => save(&mut cx, "gallery", out),
+        [subject, out] => save(&mut cx, subject, out),
+        _ => Err(format!("usage: snapshot [subject] [output.png]; subjects: {known:?}").into()),
+    }
 }

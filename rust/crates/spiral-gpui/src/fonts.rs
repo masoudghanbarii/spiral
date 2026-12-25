@@ -6,7 +6,21 @@
 
 use std::borrow::Cow;
 
+/// macOS thickens light text on a dark ground, up to a weight. The frames are
+/// drawn without that, so the app asks for its own text to be left as it is.
+/// Someone who has set the preference keeps what they set.
+fn draw_at_true_weight() {
+    use objc2_foundation::{NSString, NSUserDefaults};
+
+    let settings = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str("AppleFontSmoothing");
+    if settings.objectForKey(&key).is_none() {
+        settings.setInteger_forKey(0, &key);
+    }
+}
+
 pub fn load(cx: &mut gpui::App) {
+    draw_at_true_weight();
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
