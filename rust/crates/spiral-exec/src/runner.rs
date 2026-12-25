@@ -164,6 +164,15 @@ pub struct RunnerConfig {
     /// optional caller override. The default is the full default
     /// envelope, zero configuration.
     pub context: ContextPropagationConfig,
+    /// The image variant this run uses (issue #341): when set, every
+    /// `run_started` span is stamped with the variant's name and its
+    /// compressed size (when known). `None` means no variant is
+    /// configured — spans carry no image metadata.
+    pub image_variant_name: Option<String>,
+    /// The compressed size of the image variant, in bytes (issue #341):
+    /// stamped onto `run_started` spans when present. `None` means the
+    /// size is unknown (the image is not yet measured or not applicable).
+    pub image_compressed_size_bytes: Option<u64>,
     /// The skill and principle definitions (issue #153), loaded from
     /// the factory directories at startup: the router selects per
     /// attempt and the selected skill and the principles ride the
@@ -2024,6 +2033,78 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    if let Some(text) = material
+        .follow_up
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        started.attrs.insert(
+            spiral_core::retry::FOLLOW_UP_ATTR.into(),
+            Value::String(text.into()),
+        );
+    }
+    // The rotation turn (issue #210): the number the pinned dispatch
+    // rode, on the run's own record — the state fold, the scorecard
+    // and the API answer "which member, on which turn" off it, never
+    // by inference. Absent on an unpinned run — the same schema the
+    // pre-rotation fleet carried.
+    if let Some(pin) = pinned {
+        started.attrs.insert("turn".into(), json!(pin.turn));
+    }
+    // The image provenance (issue #197): when the run's fleet sandbox
+    // rides a pinned runner image, the run's own record names it —
+    // the exact SDK version, the base digest and the floating tag —
+    // so scorecards and failure signatures attribute a problem to the
+    // image provenance. Absent when no sandbox or no pin: the same
+    // schema the pin-less runner carries.
+    if let Some(lease) = &sandbox_lease {
+        if let Some(image) = &lease.image {
+            for (name, value) in image.run_attrs() {
+                started.attrs.insert(name.to_string(), value);
+            }
+        }
+        // The host's log scope (issue #194): when the run's host
+        // exports its system logs, the run's own record names the
+        // scope — the pointer an operator walks from a run to the
+        // host logs an unexpected stop is reconstructed from. Absent
+        // when no sandbox, no export, or a refused export: the same
+        // schema the pre-export runner carries.
+        if let Some(scope) = &lease.log_scope {
+            started
+                .attrs
+                .insert(spiral_core::runner_log::ATTR_LOG_SCOPE.into(), json!(scope));
+        }
+    }
+    // The identity source (issue #291): where the run's git identity
+    // came from — the resolution's provenance, the answer a
+    // misattributed commit's trail always carries. `ambient_global`
+    // when nothing configured one: the machine's own spelling.
+    started
+        .attrs
+        .insert("identity_source".into(), json!(identity_source));
+    // The credential source (issue #357): where the run's credential
+    // came from — the resolution's winning source kind, the same answer
+    // the `credential_resolved` span carries. `environment_default`
+    // when nothing named one: the ambient default, spelled out so a run
+    // that resolved implicitly reads no differently from one that
+    // resolved by name.
+    started
+        .attrs
+        .insert("credential_source".into(), json!(credential_source));
+    // The image variant metadata (issue #341): when a variant is
+    // configured, stamp the run-started span with its name and, when
+    // known, its compressed size — the fleet's image-efficiency
+    // signal. No variant, no stamp; the run carries no image metadata.
+    if let Some(ref name) = config.image_variant_name {
+        spiral_core::runner::stamp_image_variant(
+            &mut started,
+            name,
+            config.image_compressed_size_bytes,
+        );
+    }
+    append(store, &started);
+
     if let Some(text) = material
         .follow_up
         .as_deref()
