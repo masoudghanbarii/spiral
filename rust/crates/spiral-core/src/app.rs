@@ -4156,6 +4156,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             moved_selection(state, &before);
             effects
         }
+
         Msg::SelectNextTab => {
             // The MRU tab walk (issue #1707): forward through the
             // visited screens, skipping any that are no longer live.
@@ -4186,6 +4187,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
+
             // The Run tab's spinner keys off the latest turn's spans, not
             // the run's status (issue #349): a step that failed or was
             // rejected inside a still-`running` execution settles the
