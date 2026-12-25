@@ -219,6 +219,10 @@ pub struct Options {
     /// dist directory plus manifest the server verifies with the same
     /// rules as an embedded one. Env `SPIRAL_CLIENT_DIR` or `--client-dir`.
     pub client_dir: String,
+    /// Explicit user-requested port (issue #1496): when non-zero, the
+    /// server must bind this exact port or fail with a clear error.
+    /// Zero means ephemeral/automatic port selection.
+    pub requested_port: i64,
 }
 
 impl Options {
@@ -237,6 +241,7 @@ impl Options {
             auth_token: String::new(),
             factory_root: String::new(),
             client_dir: String::new(),
+            requested_port: 0,
         }
     }
 
@@ -287,6 +292,7 @@ pub fn load_options(
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
         client_dir: env_get(env, "SPIRAL_CLIENT_DIR").unwrap_or_default(),
+        requested_port: 0,
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -324,9 +330,11 @@ pub fn load_options(
         let val = &argv[i];
         match flag {
             "--port" => {
-                opts.port = val
+                let p = val
                     .parse()
-                    .map_err(|_| format!("spiral serve: error: invalid int value: {:?}\n", val))?
+                    .map_err(|_| format!("spiral serve: error: invalid int value: {:?}\n", val))?;
+                opts.port = p;
+                opts.requested_port = p; // explicit user request (issue #1496)
             }
             "--bind" => opts.bind = val.clone(),
             "--ledger" => opts.ledger = val.clone(),
@@ -1091,6 +1099,9 @@ pub enum StartError {
     ForeignBind(String),
     /// Python-OSError parity: exit code 1 with the message on stderr.
     OSError(String),
+    /// Port bind failure with a user-requested explicit port (issue #1496):
+    /// exits 1 with a clear error naming the port and the reason.
+    PortBindFailed { port: i64, reason: String },
 }
 
 /// The in-memory pending-event guard of the retry endpoint (issue #115):
@@ -1973,8 +1984,22 @@ impl AgentDashboard {
         for warning in &warnings {
             eprintln!("{warning}");
         }
-        let listener = TcpListener::bind((bind.as_str(), port as u16))
-            .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        let listener = match TcpListener::bind((bind.as_str(), port as u16)) {
+            Ok(l) => l,
+            Err(e) => {
+                // Issue #1496: when the user explicitly requested a port,
+                // a bind failure is a hard error naming the port and reason,
+                // never a silent fallback to ephemeral.
+                if bound_opts.requested_port != 0 {
+                    return Err(StartError::PortBindFailed {
+                        port: bound_opts.requested_port,
+                        reason: e.to_string(),
+                    });
+                }
+                // Ephemeral/default path: fall through to OSError as before.
+                return Err(StartError::OSError(format!("{}", e)));
+            }
+        };
         // The credential/session security layer (issue #296): the
         // vault is built whether or not the gate is armed (it stays
         // inert until a token is configured), and the legacy plaintext

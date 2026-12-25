@@ -56,6 +56,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         observability: String::new(),
         home: String::new(),
         factory_root: String::new(),
+        requested_port: 0,
     }
 }
 
