@@ -95,6 +95,8 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
         proxy: None,
         permissions: Default::default(),
         merge_manifest: table.map(|text: &str| {

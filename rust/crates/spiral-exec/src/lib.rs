@@ -15,6 +15,7 @@ pub mod backend;
 pub mod checkrun;
 pub mod credential_lifecycle;
 pub mod credproxy;
+pub mod deferred_install;
 pub mod deliveries;
 pub mod executor;
 pub mod format_check;
