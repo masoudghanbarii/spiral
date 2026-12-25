@@ -147,6 +147,25 @@ fn serve_cmd(flags: &[String]) {
     let port = options.port;
     let observability = options.observability.clone();
     let home = serve::resolve_home(&options).to_path_buf();
+    // The trace store's initialization (issue #3913): pending schema
+    // migrations run once, before the dashboard's first read. Fail-open:
+    // the reads tolerate legacy shapes (the serde defaults), so a store
+    // problem here is a loud line, never a hard stop — the next start
+    // retries.
+    match spiral_store::migrate::initialize(&home) {
+        Ok(report) => {
+            for step in &report.applied {
+                eprintln!(
+                    "spiral serve: trace store migrated {} -> {} ({}): {} span(s), \
+                     {} line(s) changed",
+                    step.from, step.to, step.name, step.report.spans, step.report.changed
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("spiral serve: trace store initialization failed (continuing): {e}");
+        }
+    }
     let httpd = match serve::AgentDashboard::new(&bind, port, options) {
         Ok(h) => h,
         Err(StartError::ForeignBind(host)) => {
