@@ -67,6 +67,9 @@ fn card(
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        desktop_id: None,
+        desktop_disk_bytes: 0,
+        desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
     }

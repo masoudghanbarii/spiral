@@ -89,6 +89,8 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         quota_retries: 3,
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
         proxy: None,
         permissions: toml::from_str(manifest_toml)
             .expect("the test manifest parses as the schema's table"),

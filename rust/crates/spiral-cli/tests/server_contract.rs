@@ -5481,6 +5481,148 @@ fn test_item_graph_route_caps_a_long_history_and_says_so() {
     );
 }
 
+// ------------------------------------------------- worktree diff (#1567)
+
+/// The fixture the diff route reads (issue #1567): a repo whose home
+/// `local.toml` names, with one worktree of item 4711 — a real `git
+/// worktree add` checkout with a modified tracked file and an untracked
+/// file on top, so `git diff HEAD` and `git status` both have something
+/// to report and the freshness scan has a tree to walk.
+fn diff_home(tag: &str) -> String {
+    let home = tmp_path(tag);
+    let repo = format!("{home}/repo");
+    std::fs::create_dir_all(format!("{repo}/wt")).unwrap();
+    let run = |dir: &str, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&repo, &["init", "-q", "-b", "master"]);
+    run(&repo, &["config", "user.email", "test@spiral.local"]);
+    run(&repo, &["config", "user.name", "spiral test"]);
+    std::fs::write(format!("{repo}/base.txt"), "base\n").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-q", "-m", "base"]);
+    // The worktree: a real checkout the diff route can read, with two
+    // dirty paths — a tracked file rewritten and an untracked file.
+    run(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "opencode/issue-4711-261221220000",
+            &format!("{repo}/wt/issue-4711-261221220000"),
+        ],
+    );
+    let worktree = format!("{repo}/wt/issue-4711-261221220000");
+    std::fs::write(format!("{worktree}/base.txt"), "rewritten\n").unwrap();
+    std::fs::write(format!("{worktree}/untracked.txt"), "new file\n").unwrap();
+    // The home: local.toml names the checkout.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{}\"\n", repo),
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn test_item_diff_route_reports_worktree_state() {
+    let home = diff_home("item-diff");
+    let port = serve_home(&home);
+    let (status, body, headers) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the diff of the fixture item: {body:?}");
+    assert!(headers["content-type"].starts_with("application/json"));
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["capability"].as_str(), Some("diff.v1"));
+    // The dirty tree shows: the tracked rewrite in the diff text and
+    // both paths in the status list.
+    let diff = payload["diff"].as_str().unwrap_or("");
+    assert!(
+        diff.contains("rewritten"),
+        "the diff text renders: {diff:?}"
+    );
+    let files = payload["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "base.txt"),
+        "the tracked rewrite lists: {files:?}"
+    );
+    assert!(
+        files.iter().any(|f| f["path"] == "untracked.txt"),
+        "the untracked file lists: {files:?}"
+    );
+    assert_eq!(
+        payload["files_count"].as_u64(),
+        Some(files.len() as u64),
+        "the count matches the list"
+    );
+    // The freshness stamp rides the response (issue #1567): the epoch
+    // seconds float the API's other timestamps use.
+    let freshness = &payload["freshness"];
+    assert!(
+        freshness["last_change"].as_f64().is_some(),
+        "a cold read stamps last_change: {freshness:?}"
+    );
+    assert!(freshness["revision"].is_number());
+    assert!(freshness["changed_files"].is_array());
+    assert_eq!(payload["truncated"].as_bool(), Some(false));
+    // The watcher's internal snapshot never leaks into the contract.
+    assert!(payload.get("snapshot").is_none());
+    // An item with no repo named in the home degrades to a 404.
+    let (status, _, _) = get(port, "/api/items/acme%2Fother%231/diff");
+    assert_eq!(status, 404);
+    // A well-formed item with no worktree either.
+    let (status, _, _) = get(port, "/api/items/acme%2Fwidget%239999/diff");
+    assert_eq!(status, 404);
+    // A malformed item is a 400, not a 404: the shape is wrong.
+    let (status, body, _) = get(port, "/api/items/%23notanitem/diff");
+    assert_eq!(status, 400, "a malformed item is a 400: {body:?}");
+    assert!(String::from_utf8_lossy(&body).contains("bad_item"));
+}
+
+#[test]
+fn test_item_diff_route_reflects_a_raw_write() {
+    // Pitfall 1 of the issue: the freshness stamp is driven by the raw
+    // worktree, not by trace events. A plain filesystem write between
+    // two reads moves the stamp — no run, no span, no trace.
+    let home = diff_home("item-diff-raw");
+    let port = serve_home(&home);
+    let worktree = format!("{home}/repo/wt/issue-4711-261221220000");
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the cold read: {body:?}");
+    let before: Value = serde_json::from_slice(&body).unwrap();
+    let before_change = before["freshness"]["last_change"].as_f64().unwrap();
+    // A raw write: the file the watcher's scan walks, no git involved.
+    std::fs::write(format!("{worktree}/raw.txt"), "raw\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 200, "the warm read: {body:?}");
+    let after: Value = serde_json::from_slice(&body).unwrap();
+    let after_change = after["freshness"]["last_change"].as_f64().unwrap();
+    assert!(
+        after_change > before_change,
+        "the raw write moved the stamp: {before_change} -> {after_change}"
+    );
+    let changed = after["freshness"]["changed_files"].as_array().unwrap();
+    assert!(
+        changed.iter().any(|p| p == "raw.txt"),
+        "the raw write is in the changed set: {changed:?}"
+    );
+    let files = after["files"].as_array().unwrap();
+    assert!(
+        files.iter().any(|f| f["path"] == "raw.txt"),
+        "the raw write lists in the status: {files:?}"
+    );
+}
+
 // ------------------------------------------------------ desktop control (#1695)
 
 /// The desktop-control route permissions (issue #1695): the commands
@@ -5981,5 +6123,179 @@ fn test_stop_control_cancel_round_trip() {
         cancel.map(|span| &span.attrs["run"]),
         Some(&serde_json::json!(7))
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// --------------------------------------------- run drill-down (#1545)
+
+/// The served work-items endpoint carries every active run's children
+/// (issue #1545): each child names the span that carries it, so the
+/// fleet UI's drill-down resolves a busy indicator to a named child
+/// through the API — the attempt and the model fallback step of one
+/// build phase both appear, no indeterminate flag while children
+/// resolve.
+#[test]
+fn test_workitems_serves_the_run_children() {
+    let home = tmp_path("workitems-children");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // A build phase with a failed attempt and a fallback step:
+        // the child tree the drill-down expands.
+        let spans = [
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:30:00Z",
+                "agent_exit",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:45:00Z",
+                "model_retry",
+                serde_json::json!({}),
+            ),
+        ];
+        for span in &spans {
+            store.append(span).unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the item with the run");
+
+    let children = item["children"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the children resolve over the API: {item}"));
+    assert_eq!(children.len(), 3, "the attempt and the fallback resolve");
+    for child in children {
+        // Every child names the span that carries it — the traceable
+        // anchor the drill-down hangs on.
+        assert!(child["id"].is_string(), "the child names its span");
+        assert_eq!(child["run"], serde_json::json!(7));
+        assert!(child["kind"].is_string());
+    }
+    let kinds: Vec<&str> = children
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["run_started", "agent_exit", "model_retry"]);
+    // The open child (the fallback) has no end; the closed ones do.
+    assert_eq!(children[2].get("ended_at"), None);
+    assert!(children[0]["ended_at"].is_string());
+    // Children resolving means the row is not indeterminate.
+    assert_eq!(item.get("indeterminate"), None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall 2 (issue #1545) over the API: an active item with no child
+/// span resolves `indeterminate: true` — never a false busy.
+#[test]
+fn test_workitems_flags_an_active_item_without_children() {
+    let home = tmp_path("workitems-indeterminate");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The fold reads Verifying from the PR's arrival, and no child
+        // kind carries a run: nothing to resolve.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#1545",
+                None,
+                "2026-12-16T09:00:00Z",
+                "pr_opened",
+                serde_json::json!({"pr": 123}),
+            ))
+            .unwrap();
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the active item");
+    assert_eq!(item["state"], serde_json::json!("verifying"));
+    assert_eq!(item["children"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        item["indeterminate"],
+        serde_json::json!(true),
+        "an active item with no children resolves indeterminate"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall 4 (issue #1545) over the API: an automation-only run's
+/// children stay visible until the terminal span — the fold never
+/// filters by source, so the served children are the full trail.
+#[test]
+fn test_workitems_keeps_automation_children_until_the_terminal_span() {
+    let home = tmp_path("workitems-automation-children");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let spans = [
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(9),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(9),
+                "2026-12-16T09:30:00Z",
+                "agent_exit",
+                serde_json::json!({}),
+            ),
+        ];
+        for span in &spans {
+            store.append(span).unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the automation run");
+    let children = item["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2, "the automation run's children ride");
+    // The open child stays open — the live end of its activity — until
+    // the terminal span lands.
+    assert_eq!(children[1].get("ended_at"), None);
     let _ = std::fs::remove_dir_all(&home);
 }

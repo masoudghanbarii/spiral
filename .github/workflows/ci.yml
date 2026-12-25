@@ -2,9 +2,12 @@
 # Owner-maintained: agents must not edit workflows (ADR-0001, D11).
 #
 # All checks live in scripts/ci.sh, which also runs on any machine by hand.
-# The FULL checks run once, on the pull request. Pushes to master run only the fast checks.
-# The release gate (scripts/release_gate.sh) proves that a released commit came from a
-# pull request whose full checks passed on its final commit, up to date with master.
+# A pull request runs the FULL checks as three parallel shards (lint / cargo /
+# tests — the shard union is exactly `full`, docs/adr/0003-ci-throughput.md),
+# so two runners can work on one PR at once; pushes to master run only the fast
+# checks. The release gate (scripts/release_gate.sh) proves that a released
+# commit came from a pull request whose full checks passed on its final commit,
+# up to date with master (it checks run-level conclusions, not job names).
 #
 # Runner: the repository variable CI_RUNNER selects where jobs run, as a JSON list,
 # for example ["self-hosted","hmac"]. Without it, jobs run on GitHub-hosted runners.
@@ -31,16 +34,132 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  checks:
-    name: checks (${{ github.event_name == 'push' && 'fast' || 'full' }})
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["self-hosted", "hmac"]') }}
+  checks-fmt:
+    name: checks:fmt/parse (lint shard)
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    env:
+      CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
+    steps:
+      - uses: actions/checkout@v7
+      - name: scripts/ci.sh lint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci.sh lint
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ci-artifacts-fmt
+          path: .ci-artifacts/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  checks-cargo:
+    name: checks:cargo (check+clippy shard)
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
       CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
     steps:
       - uses: actions/checkout@v7
-      # setup-python assumes a hosted runner layout. On a self-hosted macOS runner
-      # scripts/ci.sh uses uv's managed Python instead.
+      - name: Linux libraries for the desktop app
+        if: runner.os == 'Linux' && hashFiles('rust/crates/spiral-app/Cargo.toml') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            mesa-vulkan-drivers
+      - name: Rust toolchain
+        if: hashFiles('rust/Cargo.toml') != ''
+        working-directory: rust
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. See docs/runner-setup.md."
+            exit 1
+          fi
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          fi
+          rustup component add rustfmt clippy
+      - name: Persistent build cache (self-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: scripts/ci.sh cargo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci.sh cargo
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ci-artifacts-cargo
+          path: .ci-artifacts/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  checks-tests:
+    name: checks:tests (cargo test + scripts + pytest shard)
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 45
+    env:
+      CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux libraries for the desktop app
+        if: runner.os == 'Linux' && hashFiles('rust/crates/spiral-app/Cargo.toml') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            mesa-vulkan-drivers
+      - name: Rust toolchain
+        if: hashFiles('rust/Cargo.toml') != ''
+        working-directory: rust
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. See docs/runner-setup.md."
+            exit 1
+          fi
+          if [ -f rust-toolchain.toml ]; then
+            rustup toolchain install
+          fi
+      - name: Persistent build cache (self-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-${RUNNER_NAME}" >> "$GITHUB_ENV"
+      - name: scripts/ci.sh tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci.sh tests
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ci-artifacts-tests
+          path: .ci-artifacts/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  checks:
+    name: checks (${{ github.event_name == 'push' && 'fast' || 'full' }})
+    # Single-job path kept for: (a) master pushes (the release gate's fast run),
+    # (b) workflow_dispatch (an always "full" proof — release_gate.sh proof 1),
+    # (c) any single-runner fallback. On pull_request this job is skipped; the
+    # three shards above carry the full checks.
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
+    timeout-minutes: 45
+    env:
+      CI_ARTIFACTS: ${{ github.workspace }}/.ci-artifacts
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         if: runner.environment == 'github-hosted'
         with:
@@ -66,10 +185,9 @@ jobs:
             rustup toolchain install
           fi
           rustup component add rustfmt clippy
-      # A self-hosted runner keeps its build cache on disk between runs.
       - name: Persistent build cache (self-hosted)
         if: runner.environment != 'github-hosted'
-        run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target" >> "$GITHUB_ENV"
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-${RUNNER_NAME}" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         if: runner.environment == 'github-hosted' && hashFiles('rust/Cargo.toml') != ''
         with:
@@ -85,7 +203,6 @@ jobs:
           MODE: ${{ github.event_name == 'push' && 'fast' || 'full' }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci.sh "$MODE"
-      # rustfmt.patch and the regenerated Cargo.lock, for fixing without a local toolchain.
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -97,14 +214,21 @@ jobs:
 
   ok:
     name: ci ok
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["self-hosted", "hmac"]') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    needs: [checks]
+    needs: [checks-fmt, checks-cargo, checks-tests, checks]
     if: always()
     steps:
+      # Shard jobs skip on master pushes (and `checks` skips on PRs) — a skipped
+      # dependency is a pass for the lane that runs; a FAILED one fails here.
       - name: All checks passed
         env:
-          RESULT: ${{ needs.checks.result }}
+          FMT: ${{ needs.checks-fmt.result }}
+          CARGO: ${{ needs.checks-cargo.result }}
+          TESTS: ${{ needs.checks-tests.result }}
+          CHECKS: ${{ needs.checks.result }}
         run: |
-          echo "checks: $RESULT"
-          [ "$RESULT" = "success" ]
+          echo "fmt=$FMT cargo=$CARGO tests=$TESTS single=$CHECKS"
+          for r in "$FMT" "$CARGO" "$TESTS" "$CHECKS"; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done

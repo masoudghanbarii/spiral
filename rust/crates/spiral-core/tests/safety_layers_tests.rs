@@ -193,6 +193,7 @@ fn test_factory() -> Factory {
             intake: Mode::On,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
@@ -205,6 +206,9 @@ fn test_factory() -> Factory {
             cooldown_seconds: 420,
             max_pending: 12,
             max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: Models {
             chain: vec![],
@@ -256,6 +260,7 @@ fn test_factory() -> Factory {
             line_automation_id: None,
         }],
         quality_budget: None,
+        image_variants: vec![],
         // Issue #157: no manifest in the fixture — the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
