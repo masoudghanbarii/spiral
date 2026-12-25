@@ -380,6 +380,27 @@ pub struct Scorecard {
     /// or single-environment deployments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// The isolated desktop the run provisioned (issue #1561): the
+    /// run's own `desktop_provisioned` span's `attrs.desktop_id` — the
+    /// handle of the VM the run rode, recorded for cost tracking.
+    /// `None` for a run that never asked for a desktop and for cards
+    /// predating the field: a run's desktop is proven by its own span,
+    /// never a default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_id: Option<String>,
+    /// The disk bytes the run's desktops consumed (issue #1561): the
+    /// sum of the `attrs.disk_bytes` the run's `desktop_provisioned`
+    /// spans record — the run's own recorded figure, never re-derived
+    /// from the store. `0` for a run that never had a desktop: the
+    /// pre-#1561 shape, never an invented allocation.
+    #[serde(default)]
+    pub desktop_disk_bytes: u64,
+    /// The wall clock the run's desktop boots took (issue #1561): the
+    /// sum of the `attrs.duration_s` the run's `desktop_ready` spans
+    /// record — the provision-to-ready time the scorecards and cost
+    /// tracking carry. `0` for a run that never had a desktop.
+    #[serde(default)]
+    pub desktop_boot_seconds: f64,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -536,6 +557,9 @@ fn score_run(
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        desktop_id: None,
+        desktop_disk_bytes: 0,
+        desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
     };
@@ -717,6 +741,20 @@ fn score_run(
             // The batched wake digest (issue #1966): the count is the
             // run's emitted digests.
             "result_digest_delivered" => card.digest_count += 1,
+            // The run's desktop (issue #1561): the provisioned span
+            // records the handle and the disk it was created with, the
+            // ready span the boot's wall clock — the run's own recorded
+            // figures, never re-derived. The newest provisioned handle
+            // wins, matching the sandbox allocation's newest-event rule.
+            "desktop_provisioned" => {
+                if let Some(id) = attr_str(&span.attrs, "desktop_id") {
+                    card.desktop_id = Some(id);
+                }
+                card.desktop_disk_bytes += attr_u64(&span.attrs, "disk_bytes").unwrap_or(0);
+            }
+            "desktop_ready" => {
+                card.desktop_boot_seconds += attr_f64(&span.attrs, "duration_s").unwrap_or(0.0);
+            }
             "run_finished" => {
                 let status_success = attr_str(&span.attrs, "status").as_deref() == Some("success");
                 // The last `run_finished` of the run is its finish; its
@@ -915,6 +953,13 @@ pub(crate) fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
 /// reader never invents a figure from a malformed attr.
 fn attr_u64(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
     attrs.get(key).and_then(Value::as_u64)
+}
+
+/// An attribute as an `f64` (issue #1561): a duration reads, anything
+/// else (missing, wrong-typed) reads as none — a scorecard reader never
+/// invents a duration from a malformed attr.
+fn attr_f64(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
+    attrs.get(key).and_then(Value::as_f64)
 }
 
 /// The run's external `issue_url` attribute (issue #121): a trimmed,

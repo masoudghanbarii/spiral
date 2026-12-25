@@ -2897,7 +2897,7 @@ pub enum Msg {
     /// view, or the validation errors when the factory files could not
     /// be read or parsed — tagged with the request's token (issue
     /// #353).
-    FactoryLoaded(crate::supersession::Request<Result<FactoryView, String>>),
+    FactoryLoaded(Box<crate::supersession::Request<Result<FactoryView, String>>>),
     // -- Trigger rules (issue #131) ----------------------------------------
     /// `Effect::LoadTriggers` finished: the rules view, or the read
     /// error the screen shows — tagged with the request's token (issue
@@ -9302,6 +9302,9 @@ mod tests {
             delivered_payload_bytes: 0,
             wake_fold_count: 0,
             digest_count: 0,
+            desktop_id: None,
+            desktop_disk_bytes: 0,
+            desktop_boot_seconds: 0.0,
             principal: None,
             environment: None,
         }
@@ -9566,7 +9569,7 @@ mod tests {
         assert_eq!(
             update(
                 &mut state,
-                Msg::FactoryLoaded(Request::new(token, Ok(view.clone())))
+                Msg::FactoryLoaded(Box::new(Request::new(token, Ok(view.clone()))))
             ),
             Vec::<Effect>::new()
         );
@@ -9576,10 +9579,10 @@ mod tests {
         let token = state.loads.factory.begin();
         update(
             &mut state,
-            Msg::FactoryLoaded(Request::new(
+            Msg::FactoryLoaded(Box::new(Request::new(
                 token,
                 Err("factory.toml: unknown key `surprise`".into()),
-            )),
+            ))),
         );
         assert_eq!(state.factory, None);
         assert_eq!(
@@ -10679,7 +10682,7 @@ mod tests {
         assert!(fresh > stale, "the tick re-read the factory view");
 
         // Fresh answer first: installs, clears the error.
-        let ok = Msg::FactoryLoaded(Request::new(
+        let ok = Msg::FactoryLoaded(Box::new(Request::new(
             fresh,
             Ok(FactoryView {
                 version: String::new(),
@@ -10694,17 +10697,23 @@ mod tests {
                     script_operations: 0,
                     command_deadline_seconds: 0,
                     max_artifact_inflated_bytes: 0,
+                    max_desktops: 0,
+                    desktop_disk_bytes: 0,
+                    desktop_boot_seconds: 0,
                 },
                 metrics: fleet_metrics(&[]),
                 by_factory: Vec::new(),
                 experiments: Vec::new(),
                 signatures: Vec::new(),
             }),
-        ));
+        )));
         assert!(update(&mut state, ok).is_empty());
 
         // The stale error arrives late: the error flags stay clear.
-        let err = Msg::FactoryLoaded(Request::new(stale, Err("stale read failed".into())));
+        let err = Msg::FactoryLoaded(Box::new(Request::new(
+            stale,
+            Err("stale read failed".into()),
+        )));
         assert!(update(&mut state, err).is_empty());
         assert!(
             state.factory_errors.is_none(),

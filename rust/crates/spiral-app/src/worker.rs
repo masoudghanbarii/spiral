@@ -1231,13 +1231,15 @@ pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
     use spiral_core::supersession::Request;
     let factory = match load_factory(repo_root) {
         Ok((factory, _invariants, _version)) => factory,
-        Err(errors) => return Msg::FactoryLoaded(Request::new(token, Err(errors.to_string()))),
+        Err(errors) => {
+            return Msg::FactoryLoaded(Box::new(Request::new(token, Err(errors.to_string()))))
+        }
     };
     let (spans, cards) = read_all_spans(home);
-    Msg::FactoryLoaded(Request::new(
+    Msg::FactoryLoaded(Box::new(Request::new(
         token,
         Ok(factory_view(&factory, &spans, &cards)),
-    ))
+    )))
 }
 
 /// The merge-gate view read (issue #235), the worker side of

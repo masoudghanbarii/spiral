@@ -30,6 +30,10 @@ script = "off"
 # runners ask for through the MCP tool surface and `spiral stage`.
 # shadow appends the recorded decision without folding it; on moves.
 stage = "on"
+# issue #1561: the isolated Linux desktop provider. `off` refuses every
+# desktop request; `shadow` runs host detection and budget validation
+# but starts no VM; `on` provisions real workspaces.
+desktop = "off"
 # issue #1966: the compaction-safe result-delivery ladder. `off` is the
 # verbatim leak (child payloads ride into the parent context and across
 # every fold); `shadow` folds and records the digest decision while the
@@ -49,6 +53,12 @@ runs_per_hour = 10
 # script may take and the `spiral.*` operations it may attempt.
 script_seconds = 30
 script_operations = 200
+# issue #1561: the desktop provider's budgets — how many workspaces
+# may run at once, the disk each may consume, and the wall clock its
+# boot may take before it counts as a failure.
+max_desktops = 2
+desktop_disk_bytes = 21474836480
+desktop_boot_seconds = 120
 # issue #285: the fine-grained wall-clock deadline on one agent shell
 # command when the agent does not bound it itself — the prompt contract
 # names it, the builder environment carries it, and the command guard's
@@ -1076,6 +1086,11 @@ reviewers = []
 # lifecycle's tests — the unwrap-on-join and the fixture helpers of the
 # contract tests; every other limit is untouched.
 
+# Ratchet (#1561): panicking_calls 6500 -> 6525 for the desktop module's
+# lock expects and the serve-layer desktop wiring — the manager's
+# mutex locks, the backend invariant check and the JSON API's
+# fail-soft branches; every other limit is untouched.
+
 
 
 
@@ -1087,7 +1102,7 @@ limit = 70
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6500
+limit = 6525
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
