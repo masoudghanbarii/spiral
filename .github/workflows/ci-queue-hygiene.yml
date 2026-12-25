@@ -1,0 +1,28 @@
+name: ci-queue-hygiene
+# docs/adr/0003-ci-throughput.md #4 (2026-12-25): cancellation is a SCRIPTED policy, not
+# an ad-hoc manual sweep. scripts/ci_queue_hygiene.sh may cancel only QUEUED
+# runs of closed/merged PRs or deleted branches (zero work wasted), may rerun
+# cancelled runs of open PRs when nothing for that sha is in flight (bounded:
+# 6h age cap, self-limiting once a rerun goes in flight), and NEVER touches an
+# in-progress run of an open PR (a running proof is someone's release-gate
+# evidence — issue #35 wording kept).
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: ci-queue-hygiene
+  cancel-in-progress: false
+
+jobs:
+  hygiene:
+    runs-on: [self-hosted, hmac]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run hygiene sweep
+        run: bash scripts/ci_queue_hygiene.sh | tee -a "$GITHUB_STEP_SUMMARY"
