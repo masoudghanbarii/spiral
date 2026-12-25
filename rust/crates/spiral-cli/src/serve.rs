@@ -2657,6 +2657,52 @@ fn filter_status(payload: &mut Value, wanted: &[ItemState]) {
 /// pure `spiral-core::state::fold`. Response:
 /// `{"items": [...], "parse_errors": N}` — newer `last_ts` first, items
 /// without a `last_ts` last, ties by `item` for a stable order.
+/// The work-items fold cache (issue #1809): one entry per item naming
+/// the payload its last fold consumed (the spans' canonical bytes plus
+/// the trigger configuration, both inside the signature) and the encoded
+/// row that fold produced. A poll whose item's spans and rules are
+/// unchanged finds the same handle and re-uses the row; a changed item
+/// folds and re-encodes. Bounded: a cache larger than [`WORKITEMS_CACHE_CAP`]
+/// items is dropped wholesale (the next poll recolds everything).
+/// Chronological sort key of a span timestamp — the tuple
+/// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+struct WorkItemCacheEntry {
+    signature: spiral_core::payload::PayloadRef<Value>,
+    ts: Option<TsKey>,
+    label: String,
+    row: Value,
+}
+
+static WORKITEMS_CACHE: Mutex<BTreeMap<ItemRef, WorkItemCacheEntry>> = Mutex::new(BTreeMap::new());
+
+const WORKITEMS_CACHE_CAP: usize = 8_192;
+
+/// The issue #1809 regression counter: the fast-path hits since
+/// process start. The contract test counts the difference between
+/// polls; the production surface just folds faster.
+pub static WORKITEMS_CACHE_HITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// The item's payload signature (issue #1809): the spans' canonical
+/// bytes joined in store order, then the trigger rows the row's
+/// `manual_run`/`retry` fields read from. Both must be unchanged for
+/// the cached fold answer to stand.
+fn workitem_signature(
+    spans: &[Span],
+    trigger_rules: &[spiral_core::trigger_engine::TriggerRule],
+) -> String {
+    let mut sig = String::with_capacity(spans.len() * 160);
+    for span in spans {
+        sig.push_str(&spiral_core::span::to_line(span));
+        sig.push('\n');
+    }
+    for rule in trigger_rules {
+        sig.push_str(&format!("{:?}\n", rule));
+    }
+    sig
+}
+
 pub fn workitems_payload(home: &str) -> Value {
     let home = if home.is_empty() {
         spiral_home()
@@ -2709,15 +2755,70 @@ pub fn workitems_payload(home: &str) -> Value {
     let trigger_rules = trigger_state::list_rules(&home)
         .map(|read| read.rules)
         .unwrap_or_default();
-    /// Chronological sort key of a span timestamp — the tuple
-    /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
-    type TsKey = (u64, u64, u64, u64, u64, u64, u64);
-    // The batch fold (issue #179): every item's view from the one pass;
-    // the store file's item ref fills any view the fold left item-less.
-    let views = spiral_core::state::fold_batch(&spans_by_item);
+    // The issue #1809 per-item fold cache: an item whose spans and the
+    // trigger rows its answers read are unchanged from the last poll
+    // re-uses the encoded row (same handle — the fast path), so the
+    // fold + `serde_json::to_value` + the three status folds never run
+    // for it. The signature is the spans' canonical bytes and the
+    // trigger rows: either changing is a new payload, a recode.
+    let mut to_fold: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    let mut cached: BTreeMap<ItemRef, (Option<TsKey>, String, Value)> = BTreeMap::new();
+    {
+        let mut cache = WORKITEMS_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (item, spans) in &spans_by_item {
+            let signature = workitem_signature(spans, &trigger_rules);
+            let entry = cache.get_mut(item);
+            match entry {
+                Some(entry)
+                    if spiral_core::payload::same_payload(
+                        Some(&entry.signature),
+                        &spiral_core::payload::PayloadRef::new(signature.clone(), 0, Value::Null),
+                    ) =>
+                {
+                    WORKITEMS_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    cached.insert(
+                        item.clone(),
+                        (entry.ts, entry.label.clone(), entry.row.clone()),
+                    );
+                }
+                _ => {
+                    to_fold.insert(item.clone(), spans.clone());
+                }
+            }
+        }
+        // Gone items leave: a poll without an item's trace does not
+        // keep that item's row in the cache forever.
+        let gone: Vec<ItemRef> = cache
+            .keys()
+            .filter(|item| !spans_by_item.contains_key(item))
+            .cloned()
+            .collect();
+        for item in gone {
+            cache.remove(&item);
+        }
+    }
+    // The batch fold (issue #179): only the changed items' views from
+    // the one pass; the store file's item ref fills any view the fold
+    // left item-less.
+    let views = spiral_core::state::fold_batch(&to_fold);
     let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
     for (item, spans) in &spans_by_item {
-        let view = &views[item];
+        // A cached row's fold never ran: the store-backed fold only
+        // answers changed items, so an item-less view here is the
+        // cache's own — take the encoded row, never re-fold.
+        let Some(view) = views.get(item) else {
+            let (ts, label, row) = {
+                let mut cache = WORKITEMS_CACHE
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let entry = cache.get_mut(item).expect("the fold ran for a cached item");
+                (entry.ts, entry.label.clone(), entry.row.clone())
+            };
+            rows.push((ts, label, row));
+            continue;
+        };
         // The pipeline-board card context (issue #103): run count,
         // latest run status and the last finished run's outcome —
         // additive keys on the folded view.
@@ -2798,6 +2899,27 @@ pub fn workitems_payload(home: &str) -> Value {
                 "lifecycle".into(),
                 serde_json::to_value(lifecycle).unwrap_or(Value::Null),
             );
+        }
+        // The issue #1809 store: the row's payload handle — next poll
+        // the same spans re-use exactly this row.
+        {
+            let mut cache = WORKITEMS_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = WorkItemCacheEntry {
+                signature: spiral_core::payload::PayloadRef::new(
+                    workitem_signature(spans, &trigger_rules),
+                    0,
+                    row.clone(),
+                ),
+                ts: view.last_ts.as_deref().and_then(ts_key),
+                label: label.clone(),
+                row: row.clone(),
+            };
+            if cache.len() > WORKITEMS_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(item.clone(), entry);
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
