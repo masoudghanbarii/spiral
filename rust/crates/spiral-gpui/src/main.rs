@@ -6,6 +6,7 @@ use gpui::{
     SharedString, Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::state::fold_batch;
 use spiral_exec::github::GhCli;
@@ -28,6 +29,9 @@ use spiral_gpui::theme::{
 /// How far one arrow key moves an open pane.
 const SCROLL_STEP: f32 = 80.0;
 
+/// How often an open diff, or a live run's, is read again.
+const REVIEW_EVERY_SECONDS: u64 = 20;
+
 /// The run log the window follows (issue #3783): the Inspector item's
 /// newest log, read a chunk at a time.
 #[derive(Default)]
@@ -38,6 +42,21 @@ struct Follow {
     /// The first read ended: an empty log now means there is none.
     read: bool,
     log: RunLog,
+}
+
+/// What the Inspector item changed (issue #3787): its worktree while a run
+/// works there, else its pull request, read whole every so often.
+#[derive(Default)]
+struct Review {
+    item: Option<ItemRef>,
+    /// A read is on its way; the next one waits for it.
+    reading: bool,
+    /// When the last read ended, in unix seconds.
+    read: Option<u64>,
+    /// What was last read; a failed read keeps it.
+    change: Option<Change>,
+    /// Counts the reads that changed something: a new list to paint.
+    revision: u64,
 }
 
 struct Shell {
@@ -60,6 +79,8 @@ struct Shell {
     expanded: std::collections::BTreeSet<ItemRef>,
     /// The log the Inspector's item is followed through (issue #3783).
     follow: Follow,
+    /// What the Inspector's item changed (issue #3787).
+    review: Review,
     /// The pane shown in the Work items list's place, if any.
     open_pane: Option<Pane>,
     /// That pane, ready to paint.
@@ -120,6 +141,7 @@ impl Shell {
                 }
                 // Read on in the followed log, and repaint the pane it feeds.
                 this.follow(cx);
+                this.read_review(cx);
                 this.refresh_pane();
                 cx.notify();
             })
@@ -136,6 +158,7 @@ impl Shell {
             notice: None,
             expanded: std::collections::BTreeSet::new(),
             follow: Follow::default(),
+            review: Review::default(),
             open_pane: None,
             pane_view: None,
             pane_scroll: PaneScroll::default(),
@@ -209,6 +232,96 @@ impl Shell {
         let _: Task<()> = task;
     }
 
+    /// Read what the Inspector item changed when it is due (issue #3787): a
+    /// live run's worktree is on this computer, so the window always knows
+    /// it; GitHub is asked only for a diff that is open.
+    fn read_review(&mut self, cx: &mut Context<Self>) {
+        let target = self.desk_target();
+        if target != self.review.item {
+            self.review = Review {
+                item: target,
+                revision: self.review.revision.wrapping_add(1),
+                ..Review::default()
+            };
+        }
+        let Some(item) = self.review.item.clone() else {
+            return;
+        };
+        let worktree = self
+            .facts
+            .live_run(&item)
+            .and(self.follow.log.worktree.clone())
+            .filter(|_| self.follow.item.as_ref() == Some(&item));
+        let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
+        let now = self.now_secs();
+        let due = self
+            .review
+            .read
+            .is_none_or(|at| now.saturating_sub(at) >= REVIEW_EVERY_SECONDS);
+        if !wanted || !due || self.review.reading {
+            return;
+        }
+        let pull = self.pull_for(&item);
+        self.review.reading = true;
+        let read_item = item.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.review.item.as_ref() == Some(&item) {
+                    this.review.reading = false;
+                    this.review.read = Some(this.now_secs());
+                    match result {
+                        Ok(change) => {
+                            if this.review.change != change {
+                                this.review.change = change;
+                                this.review.revision = this.review.revision.wrapping_add(1);
+                            }
+                        }
+                        Err(text) => {
+                            this.notice = Some((false, format!("The change of {item}: {text}")));
+                        }
+                    }
+                }
+                this.refresh_pane();
+                cx.notify();
+            })
+            .ok();
+        });
+        let _: Task<()> = task;
+    }
+
+    /// Open the Inspector item's pull request on GitHub, or its issue.
+    fn open_on_github(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.desk_target() else {
+            return;
+        };
+        let (kind, number) = match self.pull_for(&item) {
+            Some(pull) => ("pull", pull),
+            None => ("issues", item.issue),
+        };
+        let repo = format!("{}/{}", item.owner, item.repo);
+        cx.open_url(&format!("https://github.com/{repo}/{kind}/{number}"));
+    }
+
+    /// The item's pull request: as just read, else as the trace has it.
+    fn pull_for(&self, item: &ItemRef) -> Option<u64> {
+        self.review
+            .change
+            .as_ref()
+            .filter(|_| self.review.item.as_ref() == Some(item))
+            .and_then(|change| change.pull.as_ref())
+            .map(|pull| pull.number)
+            .or_else(|| {
+                self.items
+                    .iter()
+                    .find(|row| row.view.item.as_ref() == Some(item))
+                    .and_then(|row| row.view.pr)
+            })
+    }
+
     /// Show or leave a pane over the Work items list.
     fn toggle_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.open_pane = if self.open_pane == Some(pane) || self.desk_target().is_none() {
@@ -217,6 +330,7 @@ impl Shell {
             Some(pane)
         };
         self.follow(cx);
+        self.read_review(cx);
         self.refresh_pane();
         cx.notify();
     }
@@ -227,8 +341,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// Rebuild the painted pane from the followed log. The Inspector item
-    /// is the one the pane is over, so the key tracks them together.
+    /// Rebuild the painted pane from the followed log or the read change.
+    /// The Inspector item is the one the pane is over, so the key tracks
+    /// them together.
     fn refresh_pane(&mut self) {
         let Some(pane) = self.open_pane else {
             self.pane_view = None;
@@ -242,32 +357,59 @@ impl Shell {
             self.pane_view = None;
             return;
         };
-        let live = self.facts.live_run(item).map(|_| "building".to_string());
-        let known = self.follow.item.as_ref() == Some(item);
-        let subtitle = match (&live, self.follow.log.cut || self.follow.log.dropped > 0) {
-            (Some(words), false) => words.clone(),
-            (Some(words), true) => format!("{words} · newest blocks"),
-            (None, false) => "last run".into(),
-            (None, true) => "last run · newest blocks".into(),
-        };
-        let cards = if known {
-            run_log::cards(&self.follow.log, live.as_deref())
-        } else {
-            Vec::new()
-        };
-        let empty = if known && self.follow.read {
-            "No run log for this item"
-        } else {
-            "Reading the run log…"
-        };
-        let view = PaneView {
-            pane,
-            title: row.title.to_string(),
-            subtitle,
-            cards,
-            key: format!("{item} {}", self.follow.log.file),
-            dropped: self.follow.log.dropped,
-            empty,
+        let view = match pane {
+            Pane::Diff => {
+                let change = self
+                    .review
+                    .change
+                    .as_ref()
+                    .filter(|_| self.review.item.as_ref() == Some(item));
+                let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                PaneView {
+                    pane,
+                    title: row.title.to_string(),
+                    subtitle: change.map(Change::summary).unwrap_or_default(),
+                    cards: change
+                        .map(|change| change.cards.clone())
+                        .unwrap_or_default(),
+                    key: format!("{item} diff {}", self.review.revision),
+                    dropped: 0,
+                    empty: match (read, change) {
+                        (false, _) => "Reading the change…",
+                        (true, Some(_)) => "Nothing changed yet",
+                        (true, None) => "No worktree or pull request for this item",
+                    },
+                }
+            }
+            Pane::Conversation => {
+                let live = self.facts.live_run(item).map(|_| "building".to_string());
+                let known = self.follow.item.as_ref() == Some(item);
+                let subtitle = match (&live, self.follow.log.cut || self.follow.log.dropped > 0) {
+                    (Some(words), false) => words.clone(),
+                    (Some(words), true) => format!("{words} · newest blocks"),
+                    (None, false) => "last run".into(),
+                    (None, true) => "last run · newest blocks".into(),
+                };
+                let cards = if known {
+                    run_log::cards(&self.follow.log, live.as_deref())
+                } else {
+                    Vec::new()
+                };
+                let empty = if known && self.follow.read {
+                    "No run log for this item"
+                } else {
+                    "Reading the run log…"
+                };
+                PaneView {
+                    pane,
+                    title: row.title.to_string(),
+                    subtitle,
+                    cards,
+                    key: format!("{item} {}", self.follow.log.file),
+                    dropped: self.follow.log.dropped,
+                    empty,
+                }
+            }
         };
         self.pane_scroll.sync(&view);
         self.pane_view = Some(std::rc::Rc::new(view));
@@ -462,6 +604,28 @@ impl Render for Shell {
             };
             (label, std::rc::Rc::new(listener) as DeskAction)
         });
+        // The diff pane (issue #3787): the Inspector opens what the item
+        // changed in the Work items list's place; "Open on GitHub" opens the
+        // pull request it was read from, or the issue.
+        let diff = desk_target.as_ref().map(|_| {
+            let listener =
+                cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_pane(Pane::Diff, cx));
+            let label: SharedString = if self.open_pane == Some(Pane::Diff) {
+                "Close diff".into()
+            } else {
+                "View diff".into()
+            };
+            (label, std::rc::Rc::new(listener) as DeskAction)
+        });
+        let open_on_github = desk_target.as_ref().map(|_| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.open_on_github(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
+        let change = self
+            .review
+            .change
+            .as_ref()
+            .filter(|_| self.review.item == desk_target);
         let log_block: Option<spiral_core::run_log::Card> = self
             .items
             .first()
@@ -558,10 +722,13 @@ impl Render for Shell {
                                 }),
                             )
                             .child(match &self.pane_view {
-                                Some(view) => {
-                                    pane_panel(view.clone(), &self.pane_scroll, close_pane)
-                                        .into_any_element()
-                                }
+                                Some(view) => pane_panel(
+                                    view.clone(),
+                                    &self.pane_scroll,
+                                    close_pane,
+                                    open_on_github,
+                                )
+                                .into_any_element(),
                                 None => work_items_panel(
                                     &self.items,
                                     0,
@@ -608,6 +775,9 @@ impl Render for Shell {
                                     conversation
                                         .as_ref()
                                         .map(|(label, on_open)| (label.clone(), on_open.clone())),
+                                    diff.as_ref()
+                                        .map(|(label, on_open)| (label.clone(), on_open.clone())),
+                                    change,
                                     log_block.as_ref(),
                                 ))
                                 .when(inspector_focused, |zone| zone.child(focus_ring())),

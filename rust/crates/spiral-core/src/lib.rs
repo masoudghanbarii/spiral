@@ -126,6 +126,7 @@ pub mod review;
 pub mod review_history;
 pub mod run_artifact;
 pub mod run_control;
+pub mod run_diff;
 pub mod run_events;
 pub mod run_lifecycle;
 /// The derived working/stalled/idle liveness state for runs (issue

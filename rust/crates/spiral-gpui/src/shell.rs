@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, list, px, rgb, FollowMode, ListAlignment, ListState, SharedString};
 
+use spiral_core::run_diff::Change;
 use spiral_core::run_log::{Card, Tone};
 use spiral_core::state::{ItemState, ItemView, RunChild};
 
@@ -523,6 +524,7 @@ fn stage_rank(state: Option<ItemState>) -> Option<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     Conversation,
+    Diff,
 }
 
 /// A pane, ready to paint (issue #3783): the run log folded into cards.
@@ -604,6 +606,7 @@ impl PaneScroll {
             self.list.reset(count);
             self.list.set_follow_mode(match view.pane {
                 Pane::Conversation => FollowMode::Tail,
+                Pane::Diff => FollowMode::Normal,
             });
         } else {
             self.list.splice(0..gone, 0);
@@ -621,12 +624,13 @@ impl PaneScroll {
     }
 }
 
-/// The conversation in the Work items list's place: a header that leads
+/// The conversation or the diff in the Work items list's place: a header that leads
 /// back, then the Terminal blocks frame's cards.
 pub fn pane_panel(
     view: Rc<PaneView>,
     scroll: &PaneScroll,
     on_close: Option<DeskAction>,
+    on_open_github: Option<DeskAction>,
 ) -> impl IntoElement {
     let body = if view.cards.is_empty() {
         div()
@@ -704,7 +708,17 @@ pub fn pane_panel(
                         .text_size(px(CAPTION_SIZE))
                         .text_color(rgb(TEXT_MUTED))
                         .child(view.subtitle.clone()),
-                ),
+                )
+                .children(on_open_github.map(|on_open| {
+                    let button =
+                        compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
+                    div()
+                        .id("open-github")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .on_click(move |event, window, cx| on_open(event, window, cx))
+                        .child(button)
+                })),
         )
         .child(body)
 }
@@ -979,11 +993,14 @@ pub fn work_items_panel(
 /// `stop` (issue #3783): the Inspector's stop affordance — `None` while
 /// nothing runs on the shown issue. `conversation` opens the run-log pane
 /// in the Work items list's place; `log_block` is the followed log's newest
-/// card, shown in its place of the row's recorded block.
+/// card, shown in its place of the row's recorded block. `diff` opens the
+/// change pane (issue #3787); `change` is what was last read of it.
 pub fn inspector(
     row: &WorkItemRow,
     stop: Option<(gpui::SharedString, DeskAction)>,
     conversation: Option<(gpui::SharedString, DeskAction)>,
+    diff: Option<(gpui::SharedString, DeskAction)>,
+    change: Option<&Change>,
     log_block: Option<&Card>,
 ) -> impl IntoElement {
     let view = &row.view;
@@ -1003,14 +1020,26 @@ pub fn inspector(
     let mut details: Vec<(&str, String)> = vec![
         ("Issue", issue),
         ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-        ("Branch", "—".into()),
+        (
+            "Branch",
+            change
+                .and_then(|change| change.branch.clone())
+                .unwrap_or_else(|| "—".into()),
+        ),
         ("Worktree", "—".into()),
-        ("Diff", "—".into()),
+        (
+            "Diff",
+            change.map(Change::summary).unwrap_or_else(|| "—".into()),
+        ),
         ("Stream", "—".into()),
         ("Tokens", "—".into()),
     ];
     details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
-    details.extend(view.pr.map(|pr| ("Pull request", format!("#{pr}"))));
+    let pull = change
+        .and_then(|change| change.pull.as_ref())
+        .map(|pull| pull.number)
+        .or(view.pr);
+    details.extend(pull.map(|pr| ("Pull request", format!("#{pr}"))));
     details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
@@ -1229,12 +1258,27 @@ pub fn inspector(
                             .into_any_element()
                     }
                 })
-                .child(compact_button(
-                    "View diff".into(),
-                    ButtonKind::Secondary,
-                    14.0,
-                    7.0,
-                ))
+                .child(match diff {
+                    Some((label, on_open)) => {
+                        let base = div()
+                            .flex_shrink_0()
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(RADIUS_MD))
+                            .font_family(FONT_UI)
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(15.0))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .text_color(rgb(TEXT))
+                            .child(label)
+                            .id("desk-diff");
+                        base.on_click(move |event, window, cx| on_open(event, window, cx))
+                            .into_any_element()
+                    }
+                    None => compact_button("View diff".into(), ButtonKind::Secondary, 14.0, 7.0)
+                        .into_any_element(),
+                })
                 .children(stop.map(|(label, on_stop)| {
                     let base = div()
                         .flex_shrink_0()
@@ -1456,7 +1500,7 @@ impl Render for ThreeZonePreview {
                     .min_h(px(0.0))
                     .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
                     .child(work_items_panel(&rows, 1, None, "+ Assign", None))
-                    .child(inspector(&rows[1], None, None, None)),
+                    .child(inspector(&rows[1], None, None, None, None, None)),
             )
     }
 }
@@ -1526,6 +1570,7 @@ impl Render for ConversationPreview {
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
+                None,
                 None,
             )))
     }
