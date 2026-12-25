@@ -129,10 +129,8 @@ pub mod run_artifact;
 pub mod run_control;
 pub mod run_events;
 pub mod run_lifecycle;
-/// The derived working/stalled/idle liveness state for runs (issue
-/// #1570): computed from span ingest freshness, not from an explicit
-/// daemon flag, so every view reads the same fold and cannot disagree.
 pub mod run_liveness;
+pub mod run_ownership;
 pub mod run_summary;
 pub mod run_type;
 pub mod run_view_merge;
