@@ -239,6 +239,17 @@ impl Options {
             client_dir: String::new(),
         }
     }
+
+    /// The factory root the declarations load from (issue #1561):
+    /// the explicit option, else the process' cwd — the same
+    /// resolution every factory-reading route uses.
+    pub fn factory_root_path(&self) -> PathBuf {
+        if self.factory_root.is_empty() {
+            PathBuf::from(".")
+        } else {
+            PathBuf::from(&self.factory_root)
+        }
+    }
 }
 
 fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
@@ -1855,6 +1866,11 @@ pub struct AgentDashboard {
     /// The desktop-control channel's host registry and command queue
     /// (issue #1695), shared with every connection.
     pub desktop_registry: Arc<DesktopRegistry>,
+    /// The isolated-desktop provider manager (issue #1561): the
+    /// startup detection, the factory's budgets, the live handles and
+    /// the persisted state behind `GET /api/desktop` — and the
+    /// reaper's owner across restarts.
+    pub desktop_manager: Arc<crate::desktop::DesktopManager>,
     /// The per-item row locks (issue #2115): the single serialization
     /// point between an archival's guard evaluation and a manual
     /// start's append — one mutex per item, grown on demand, held only
@@ -1967,6 +1983,13 @@ impl AgentDashboard {
         // request can read it.
         let sessions = Arc::new(SessionVault::new(&bound_opts.auth_token));
         migrate_legacy_credentials_once(&bound_opts);
+        // The isolated-desktop provider manager (issue #1561): the
+        // budgets come from the factory root's definitions (the
+        // fail-soft path — a factory that cannot load — falls back to
+        // the factory defaults), the startup detection runs once per
+        // daemon start and is logged verbatim, and every VM the store
+        // still remembers from a previous life is reaped.
+        let desktop_manager = desktop_manager_for(&bound_opts);
         // The guarded store initialization (issue #290): where a store
         // home already stands (an explicitly configured one — the
         // deployment exports SPIRAL_HOME; an empty option means the
@@ -2005,6 +2028,7 @@ impl AgentDashboard {
             options: Arc::new(bound_opts.clone()),
             retry_guard: Arc::new(RetryGuard::new()),
             desktop_registry: Arc::new(DesktopRegistry::new()),
+            desktop_manager,
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
@@ -2071,6 +2095,7 @@ impl AgentDashboard {
                     let pending_replies = Arc::clone(&self.pending_replies);
                     let operations = Arc::clone(&self.operations);
                     let adapters = Arc::clone(&self.adapters);
+                    let desktop_manager = Arc::clone(&self.desktop_manager);
                     std::thread::spawn(move || {
                         handle_conn(
                             s,
@@ -2084,6 +2109,7 @@ impl AgentDashboard {
                             &pending_replies,
                             &operations,
                             &adapters,
+                            &desktop_manager,
                         )
                     });
                 }
@@ -2631,6 +2657,52 @@ fn filter_status(payload: &mut Value, wanted: &[ItemState]) {
 /// pure `spiral-core::state::fold`. Response:
 /// `{"items": [...], "parse_errors": N}` — newer `last_ts` first, items
 /// without a `last_ts` last, ties by `item` for a stable order.
+/// The work-items fold cache (issue #1809): one entry per item naming
+/// the payload its last fold consumed (the spans' canonical bytes plus
+/// the trigger configuration, both inside the signature) and the encoded
+/// row that fold produced. A poll whose item's spans and rules are
+/// unchanged finds the same handle and re-uses the row; a changed item
+/// folds and re-encodes. Bounded: a cache larger than [`WORKITEMS_CACHE_CAP`]
+/// items is dropped wholesale (the next poll recolds everything).
+/// Chronological sort key of a span timestamp — the tuple
+/// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
+type TsKey = (u64, u64, u64, u64, u64, u64, u64);
+struct WorkItemCacheEntry {
+    signature: spiral_core::payload::PayloadRef<Value>,
+    ts: Option<TsKey>,
+    label: String,
+    row: Value,
+}
+
+static WORKITEMS_CACHE: Mutex<BTreeMap<ItemRef, WorkItemCacheEntry>> = Mutex::new(BTreeMap::new());
+
+const WORKITEMS_CACHE_CAP: usize = 8_192;
+
+/// The issue #1809 regression counter: the fast-path hits since
+/// process start. The contract test counts the difference between
+/// polls; the production surface just folds faster.
+pub static WORKITEMS_CACHE_HITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// The item's payload signature (issue #1809): the spans' canonical
+/// bytes joined in store order, then the trigger rows the row's
+/// `manual_run`/`retry` fields read from. Both must be unchanged for
+/// the cached fold answer to stand.
+fn workitem_signature(
+    spans: &[Span],
+    trigger_rules: &[spiral_core::trigger_engine::TriggerRule],
+) -> String {
+    let mut sig = String::with_capacity(spans.len() * 160);
+    for span in spans {
+        sig.push_str(&spiral_core::span::to_line(span));
+        sig.push('\n');
+    }
+    for rule in trigger_rules {
+        sig.push_str(&format!("{:?}\n", rule));
+    }
+    sig
+}
+
 pub fn workitems_payload(home: &str) -> Value {
     let home = if home.is_empty() {
         spiral_home()
@@ -2683,15 +2755,70 @@ pub fn workitems_payload(home: &str) -> Value {
     let trigger_rules = trigger_state::list_rules(&home)
         .map(|read| read.rules)
         .unwrap_or_default();
-    /// Chronological sort key of a span timestamp — the tuple
-    /// [`spiral_core::span::ts_key`] returns (an alias for bookkeeping).
-    type TsKey = (u64, u64, u64, u64, u64, u64, u64);
-    // The batch fold (issue #179): every item's view from the one pass;
-    // the store file's item ref fills any view the fold left item-less.
-    let views = spiral_core::state::fold_batch(&spans_by_item);
+    // The issue #1809 per-item fold cache: an item whose spans and the
+    // trigger rows its answers read are unchanged from the last poll
+    // re-uses the encoded row (same handle — the fast path), so the
+    // fold + `serde_json::to_value` + the three status folds never run
+    // for it. The signature is the spans' canonical bytes and the
+    // trigger rows: either changing is a new payload, a recode.
+    let mut to_fold: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
+    let mut cached: BTreeMap<ItemRef, (Option<TsKey>, String, Value)> = BTreeMap::new();
+    {
+        let mut cache = WORKITEMS_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (item, spans) in &spans_by_item {
+            let signature = workitem_signature(spans, &trigger_rules);
+            let entry = cache.get_mut(item);
+            match entry {
+                Some(entry)
+                    if spiral_core::payload::same_payload(
+                        Some(&entry.signature),
+                        &spiral_core::payload::PayloadRef::new(signature.clone(), 0, Value::Null),
+                    ) =>
+                {
+                    WORKITEMS_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    cached.insert(
+                        item.clone(),
+                        (entry.ts, entry.label.clone(), entry.row.clone()),
+                    );
+                }
+                _ => {
+                    to_fold.insert(item.clone(), spans.clone());
+                }
+            }
+        }
+        // Gone items leave: a poll without an item's trace does not
+        // keep that item's row in the cache forever.
+        let gone: Vec<ItemRef> = cache
+            .keys()
+            .filter(|item| !spans_by_item.contains_key(item))
+            .cloned()
+            .collect();
+        for item in gone {
+            cache.remove(&item);
+        }
+    }
+    // The batch fold (issue #179): only the changed items' views from
+    // the one pass; the store file's item ref fills any view the fold
+    // left item-less.
+    let views = spiral_core::state::fold_batch(&to_fold);
     let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
     for (item, spans) in &spans_by_item {
-        let view = &views[item];
+        // A cached row's fold never ran: the store-backed fold only
+        // answers changed items, so an item-less view here is the
+        // cache's own — take the encoded row, never re-fold.
+        let Some(view) = views.get(item) else {
+            let (ts, label, row) = {
+                let mut cache = WORKITEMS_CACHE
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let entry = cache.get_mut(item).expect("the fold ran for a cached item");
+                (entry.ts, entry.label.clone(), entry.row.clone())
+            };
+            rows.push((ts, label, row));
+            continue;
+        };
         // The pipeline-board card context (issue #103): run count,
         // latest run status and the last finished run's outcome —
         // additive keys on the folded view.
@@ -2772,6 +2899,27 @@ pub fn workitems_payload(home: &str) -> Value {
                 "lifecycle".into(),
                 serde_json::to_value(lifecycle).unwrap_or(Value::Null),
             );
+        }
+        // The issue #1809 store: the row's payload handle — next poll
+        // the same spans re-use exactly this row.
+        {
+            let mut cache = WORKITEMS_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = WorkItemCacheEntry {
+                signature: spiral_core::payload::PayloadRef::new(
+                    workitem_signature(spans, &trigger_rules),
+                    0,
+                    row.clone(),
+                ),
+                ts: view.last_ts.as_deref().and_then(ts_key),
+                label: label.clone(),
+                row: row.clone(),
+            };
+            if cache.len() > WORKITEMS_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(item.clone(), entry);
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
@@ -5330,6 +5478,72 @@ pub fn resolve_home(options: &Options) -> PathBuf {
     } else {
         PathBuf::from(&options.home)
     }
+}
+
+/// The isolated-desktop provider manager the daemon starts with
+/// (issue #1561): budgets from the factory root's definitions —
+/// fail-soft to the factory defaults when the factory cannot load —
+/// the trace store under the daemon's home, and the startup detection
+/// run once per start: its structured [`spiral_core::desktop::
+/// UnsupportedReason`] logged verbatim (never inferred again), and
+/// every VM the store still remembers reaped. Fail-soft all the way:
+/// a store that will not open degrades to no persistence, never a
+/// refusal to serve (the daemon serves where the bare open would
+/// leave it down, the same posture the guarded store init takes).
+pub fn desktop_manager_for(options: &Options) -> Arc<crate::desktop::DesktopManager> {
+    let home = resolve_home(options);
+    let (budgets, factory_version) =
+        match spiral_store::factory_files::load_factory(&options.factory_root_path()) {
+            Ok((factory, _invariants, version)) => (
+                crate::desktop::DesktopManager::budgets_from(&factory),
+                version,
+            ),
+            Err(_) => (
+                crate::desktop::DesktopManager::default_budgets(),
+                "unknown".to_string(),
+            ),
+        };
+    // The home failed and the temp fallback failed: log and degrade.
+    // The manager's record() is fail-soft, so spans that do not
+    // write are printed, never fatal.
+    let store = match spiral_store::trace::TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(_) => match spiral_store::trace::TraceStore::open(std::env::temp_dir()) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!(
+                    "spiral serve: desktop manager has no store ({error}); spans will not persist"
+                );
+                // The temp dir is a real directory and open() only
+                // creates subdirectories under it; if that failed too
+                // the process could not run at all. Try once more and
+                // degrade to an unusable store the appends fail on
+                // (the manager is fail-soft) if it somehow fails again.
+                spiral_store::trace::TraceStore::open(std::env::temp_dir()).unwrap_or_else(|_| {
+                    unreachable!("the temp dir opened above; the second open cannot fail")
+                })
+            }
+        },
+    };
+    let manager = Arc::new(crate::desktop::DesktopManager::new(
+        budgets,
+        home,
+        store,
+        factory_version,
+    ));
+    // The startup detection (pitfall b): run once, log verbatim.
+    if let spiral_core::desktop::HostSupport::Unsupported { reason } = manager.detect() {
+        eprintln!(
+            "spiral serve: desktop provider unsupported: [{}] {}",
+            reason.tag(),
+            reason
+        );
+    }
+    let reaped = manager.reap_orphans();
+    if reaped > 0 {
+        eprintln!("spiral serve: reaped {reaped} desktop(s) left by a previous run");
+    }
+    manager
 }
 
 // -------------------------------------------------------- switch API (#199)
@@ -11774,6 +11988,39 @@ fn api_desktop_commands(_options: &Options, registry: &DesktopRegistry) -> Vec<u
     )
 }
 
+/// The GET /api/desktop route (issue #1561): the isolated-desktop
+/// provider's state — the backend's name, the startup detection
+/// verbatim (the structured [`UnsupportedReason`] when the host is
+/// unsupported), the factory's budgets, the used and ceiling disk, and
+/// the live handles with their runs. The distinct sibling of the
+/// desktop-control channel's poll at `/api/desktop/commands`.
+fn api_desktop_state(_options: &Options, manager: &Arc<crate::desktop::DesktopManager>) -> Vec<u8> {
+    let handles = manager.handles();
+    let payload = serde_json::json!({
+        "ok": true,
+        "backend": manager.backend_name(),
+        "support": manager.support(),
+        "budgets": {
+            "max_desktops": manager.budgets().max_desktops,
+            "disk_ceiling_bytes": manager.budgets().disk_ceiling_bytes,
+            "boot_deadline_seconds": manager.budgets().boot_deadline_seconds,
+        },
+        "used_disk_bytes": manager.used_disk(),
+        "running": manager.running(),
+        "handles": handles.iter().map(|handle| serde_json::json!({
+            "id": handle.id,
+            "workspace_id": handle.workspace_id,
+            "run": handle.run,
+            "disk_bytes": handle.disk_bytes,
+        })).collect::<Vec<_>>(),
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// The POST /api/desktop/result route (issue #1695): a host reports
 /// the outcome of one claimed command. The delivery span records
 /// `delivered` (the host opened the folder) or `host_error` (the host
@@ -12255,6 +12502,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        ("GET", "/api/desktop") => resource_route("desktop"),
         ("GET", "/api/outbox") => resource_route("outbox"), // issue #1594
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
@@ -14001,6 +14251,7 @@ fn handle_conn(
     pending_replies: &PendingReplies,
     operations: &Arc<OperationRegistry>,
     adapters: &Arc<AdapterTable>,
+    desktop_manager: &Arc<crate::desktop::DesktopManager>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -14460,6 +14711,10 @@ fn handle_conn(
         api_automations(options) // issue #1650
     } else if path == "/api/desktop/commands" {
         api_desktop_commands(options, registry) // issue #1695
+    } else if path == "/api/desktop" {
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        api_desktop_state(options, desktop_manager)
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {

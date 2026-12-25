@@ -333,6 +333,25 @@ pub fn run(flags: &[String]) -> i32 {
         };
         let (mut done, mut shadow, mut failed) = (0u64, 0u64, 0u64);
         let scope = factory_scope(&factory);
+        // The desktop lifecycle (issue #1561): the daemon's provider is
+        // the only way a run gets an isolated Linux desktop, and the
+        // capability mode gates it — off provisions nothing, shadow runs
+        // the detection and the budget validation but starts no VM, and
+        // on provisions before the agent run that asks and tears down
+        // after it, whatever the outcome. The manager is per pass (the
+        // factory can change between passes); its detection ran at
+        // startup and its `desktop.json` reaping rides on first use.
+        let desktop_mode = factory.modes.desktop;
+        let desktop_manager = if desktop_mode == Mode::Off {
+            None
+        } else {
+            Some(build_desktop_manager(
+                &factory,
+                &factory_version,
+                &store,
+                &home,
+            ))
+        };
         for action in &actions {
             let capability = action.capability();
             let mode = effective_mode(&factory, capability, &evidence);
@@ -360,6 +379,23 @@ pub fn run(flags: &[String]) -> i32 {
             if lifecycle_command == Some(run_control::RunCommand::Cancel) {
                 run_ctx = run_ctx.cancelled();
             }
+            // The desktop lifecycle (issue #1561): the agent run that
+            // gets a desktop asks for one through the factory's desktop
+            // mode, before its dispatch — provision, boot, spans — and
+            // the desktop is torn down after the dispatch, whatever the
+            // outcome. Shadow runs the detection and the budget
+            // validation (the manager's `provision` refuses on both) but
+            // starts no VM; off never gets here. A refusal is reported
+            // and the action still dispatches — the desktop is a
+            // resource, never a gate.
+            let desktop_handle = if desktop_mode == Mode::Shadow {
+                shadow_desktop_check(&desktop_manager, action.item());
+                None
+            } else if matches!(action, Action::RunVerifier { .. }) {
+                provision_for_action(&desktop_manager, action.item())
+            } else {
+                None
+            };
             let outcome = executor::execute(
                 action,
                 &run_ctx,
@@ -373,6 +409,11 @@ pub fn run(flags: &[String]) -> i32 {
                 &factory_version,
                 None,
             );
+            if let Some(handle) = &desktop_handle {
+                if let Some(manager) = &desktop_manager {
+                    let _ = manager.teardown(handle);
+                }
+            }
             // The delivery playbook's review outcomes (issue #231): a
             // verifier pass that judged is the verify stage's fresh,
             // distinct-agent review the playbook's independent-review
@@ -605,6 +646,108 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
         }
     }
     (done_keys, spans)
+}
+
+// ------------------------------------------------- desktop lifecycle
+
+/// Build the pass's desktop manager (issue #1561): the daemon's
+/// backend through the same trait seam, the factory's budgets, the
+/// store and home the pass already holds. The detection is the
+/// provider's `host_support` — a fresh probe per process, the run
+/// loop's own daemon start — and the reaping of a prior pass's
+/// mid-provision VMs rides on the first `provision` (or the shadow
+/// check), which calls `reap_orphans` through the gate.
+fn build_desktop_manager(
+    factory: &Factory,
+    factory_version: &str,
+    store: &TraceStore,
+    home: &std::path::Path,
+) -> std::sync::Arc<crate::desktop::DesktopManager> {
+    std::sync::Arc::new(crate::desktop::DesktopManager::new(
+        crate::desktop::DesktopManager::budgets_from(factory),
+        home.to_path_buf(),
+        store.clone(),
+        factory_version.to_string(),
+    ))
+}
+
+/// The shadow-mode check (issue #1561): the detection and the budget
+/// validation, no VM. `Mode::Shadow` on the desktop capability runs
+/// `detect()` — the host_support probe, whose structured
+/// `UnsupportedReason` is what the daemon log and the JSON API carry
+/// verbatim — and validates the request against the budgets the
+/// factory asks for; `validate_request` refuses exactly what the real
+/// provision would refuse on, without a boot. A refusal here is
+/// reported, never fatal.
+fn shadow_desktop_check(
+    manager: &Option<std::sync::Arc<crate::desktop::DesktopManager>>,
+    item: Option<&ItemRef>,
+) {
+    let Some(manager) = manager else { return };
+    // The detection: the startup probe, read back. The reason is
+    // reported verbatim when the host has nothing.
+    let support = manager.detect();
+    if let spiral_core::desktop::HostSupport::Unsupported { reason } = &support {
+        eprintln!(
+            "spiral run: desktop shadow: host unsupported: [{}] {reason}",
+            reason.tag()
+        );
+    }
+    // The budget validation: the same refusal the real provision hits,
+    // without the boot. A refusal is a factory misconfiguration or a
+    // busy host; it is reported, never fatal.
+    let spec = spiral_core::desktop::DesktopSpec {
+        workspace_id: format!(
+            "shadow-{}",
+            item.map(ToString::to_string)
+                .unwrap_or_else(|| "none".to_string())
+        ),
+        cpu: 0,
+        memory_mib: 0,
+        disk_bytes: 0,
+        image: None,
+        idempotency_key: format!(
+            "shadow-{}-{}",
+            item.map(ToString::to_string)
+                .unwrap_or_else(|| "none".to_string()),
+            now_utc()
+        ),
+        boot_deadline: std::time::Duration::from_secs(manager.budgets().boot_deadline_seconds),
+    };
+    if let Err(refusal) = manager.validate_request(&spec) {
+        eprintln!("spiral run: desktop shadow: refused: {refusal}");
+    }
+}
+
+/// Provision the desktop an agent run asks for (issue #1561): the
+/// spec the run's own budgets shape, the factory's boot deadline as
+/// the ceiling. The handle is returned for the caller to tear down
+/// after the dispatch — every desktop this pass started is torn down,
+/// whatever the outcome. A refusal (unsupported host, over-ceiling
+/// budget, provider failure) is reported and the action proceeds
+/// without a desktop: the desktop is a resource, never a gate.
+fn provision_for_action(
+    manager: &Option<std::sync::Arc<crate::desktop::DesktopManager>>,
+    item: Option<&ItemRef>,
+) -> Option<spiral_core::desktop::DesktopHandle> {
+    let manager = manager.as_ref()?;
+    let item = item?;
+    let spec = spiral_core::desktop::DesktopSpec {
+        workspace_id: item.to_string(),
+        cpu: 2,
+        memory_mib: 4096,
+        disk_bytes: manager.budgets().disk_ceiling_bytes,
+        image: None,
+        idempotency_key: format!("desktop:{item}:{}", now_utc()),
+        boot_deadline: std::time::Duration::from_secs(manager.budgets().boot_deadline_seconds),
+    };
+    match manager.provision(&spec, Some(spiral_exec::runner::next_run_id())) {
+        Ok(handle) => Some(handle),
+        Err(refusal) => {
+            eprintln!("spiral run: desktop: refused for {item}: {refusal}");
+            None
+        }
+    }
 }
 
 /// The delivery playbook's review outcomes (issue #231): read the

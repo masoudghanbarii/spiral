@@ -42,6 +42,7 @@ use spiral_cli::owner;
 use spiral_cli::pr;
 use spiral_cli::release_check;
 use spiral_cli::report;
+use spiral_cli::retry as retry_mod;
 use spiral_cli::run;
 use spiral_cli::scanner;
 use spiral_cli::score;
@@ -71,6 +72,9 @@ fn main() {
         Some("governance") => std::process::exit(governance::run(&argv[1..])),
         Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
+        Some("retry") => {
+            std::process::exit(retry_mod::run_with(std::path::Path::new("."), &argv[1..]))
+        }
         Some("analyze") => std::process::exit(analyze::run(&argv[1..])),
         Some("experiment") => std::process::exit(experiment::run(&argv[1..])),
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),

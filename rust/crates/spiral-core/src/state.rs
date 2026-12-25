@@ -19,7 +19,7 @@
 //! Pure: takes data and returns data — no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
-use crate::span::{ItemRef, Span};
+use crate::span::{ItemRef, Span, Stage};
 use crate::verify::{verdict_from_span, Overall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -191,6 +191,117 @@ impl ItemState {
     }
 }
 
+/// One child entity of an item's run resource tree (issue #1545): an
+/// agent attempt, a model fallback step, or a verification stage —
+/// derived from the span stream, never stored. Each child names the
+/// span that carries it (`id`), so every aggregate indicator is
+/// traceable to a named child through the API (acceptance criterion 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunChild {
+    /// The span id that names this child — the traceable anchor.
+    pub id: String,
+    /// The run this child belongs to.
+    pub run: u64,
+    /// The pipeline stage word of the carrying span: build, verify, …
+    pub phase: String,
+    /// The open kind string of the carrying span: `run_started`,
+    /// `agent_exit`, `model_retry`, `verdict`, `ci_completed`,
+    /// `run_finished`.
+    pub kind: String,
+    /// 1-based attempt index within the run, counted over
+    /// attempt-carrying kinds (`run_started`, `agent_exit`,
+    /// `model_retry`); `0` for children that carry no attempt.
+    pub attempt: usize,
+    /// The carrying span's timestamp.
+    pub started_at: String,
+    /// The timestamp of the next child of the same run, `None` while
+    /// the child is still open — the live end of the child's activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+}
+
+/// The lowercase wire word of a stage (issue #1545): mirrors the
+/// `#[serde(rename_all = "lowercase")]` spelling of [`Stage`] so the
+/// child descriptor's `phase` matches the span's serialised stage.
+fn stage_word(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Intake => "intake",
+        Stage::Plan => "plan",
+        Stage::Build => "build",
+        Stage::Verify => "verify",
+        Stage::Merge => "merge",
+        Stage::Release => "release",
+        Stage::Deploy => "deploy",
+        Stage::Run => "run",
+        Stage::Improve => "improve",
+    }
+}
+
+/// The kinds of span that carry a child entity of a run (issue #1545):
+/// the agent attempt lifecycle, the model fallback step, and the
+/// verification stages. A child of any other kind is noise, not a
+/// resource-tree entity.
+fn is_child_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "run_started" | "agent_exit" | "model_retry" | "verdict" | "ci_completed" | "run_finished"
+    )
+}
+
+/// The kinds that count as an attempt within a run (issue #1545).
+fn is_attempt_kind(kind: &str) -> bool {
+    matches!(kind, "run_started" | "agent_exit" | "model_retry")
+}
+
+/// Derive the child entities of one item's runs from its span stream
+/// (issue #1545): each span of a child-carrying kind, in stream order,
+/// becomes one child descriptor — `id` (the span that names it), `phase`
+/// (its stage), `attempt` (the 1-based attempt index within the run),
+/// and the open/end timestamps.
+///
+/// The derivation is a pure fold over the existing span stream: it
+/// filters and groups, never re-orders, and it reads no other state.
+/// Automation- and background-sourced spans carry children exactly like
+/// human-triggered ones (pitfall 4): a child stays visible — open,
+/// `ended_at == None` — until a later child of the same run closes it or
+/// the run reaches its terminal span.
+pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
+    let mut carriers: Vec<&Span> = spans
+        .iter()
+        .filter(|span| span.run.is_some() && is_child_kind(&span.kind))
+        .collect();
+    // Stream order is first-appearance order; equal timestamps keep
+    // arrival order, which is the fold's own order.
+    carriers.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.id.cmp(&b.id)));
+
+    let mut attempts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut out: Vec<RunChild> = Vec::with_capacity(carriers.len());
+    for (i, span) in carriers.iter().enumerate() {
+        let run = span.run.expect("filtered to Some");
+        let attempt = if is_attempt_kind(&span.kind) {
+            let entry = attempts.entry(run).or_insert(0);
+            *entry += 1;
+            *entry
+        } else {
+            *attempts.get(&run).unwrap_or(&0)
+        };
+        let ended_at = carriers
+            .get(i + 1)
+            .filter(|next| next.run == Some(run))
+            .map(|next| next.ts.clone());
+        out.push(RunChild {
+            id: span.id.clone(),
+            run,
+            phase: stage_word(span.stage).to_string(),
+            kind: span.kind.clone(),
+            attempt,
+            started_at: span.ts.clone(),
+            ended_at,
+        });
+    }
+    out
+}
+
 /// The computed view of one work item (ADR-0001 D5): everything a decision
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -203,6 +314,19 @@ pub struct ItemView {
     pub state: Option<ItemState>,
     /// Distinct run numbers, in first-appearance order.
     pub runs: Vec<u64>,
+    /// The item's run resource tree (issue #1545): child entities —
+    /// agent attempts, model fallback steps, verification stages —
+    /// derived from the span stream by [`derive_children`]. Every
+    /// active parent row must resolve to at least one child; an active
+    /// item with none resolves as indeterminate, never busy.
+    #[serde(default)]
+    pub children: Vec<RunChild>,
+    /// Whether the item's active state is unresolvable (issue #1545,
+    /// pitfall 2): the item's folded state is active (Building or
+    /// Verifying) but no child span resolved — the row renders
+    /// indeterminate rather than falsely busy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub indeterminate: bool,
     /// The timestamp of the newest span (the item's last activity).
     pub last_ts: Option<String>,
     /// Count of `verdict` spans with `attrs.overall == "fail"`.
@@ -1585,6 +1709,16 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // dashboard's archived board and the restore plan.
     view.archived = archived;
     view.state = state;
+    // The run resource tree (issue #1545): children derived from the
+    // same span stream, in one pass — the derivation never feeds back
+    // into the state fold above. An active item (Building or Verifying)
+    // with no child span resolves as indeterminate (pitfall 2), never
+    // falsely busy.
+    view.children = derive_children(spans);
+    view.indeterminate = matches!(
+        state,
+        Some(ItemState::Building) | Some(ItemState::Verifying)
+    ) && view.children.is_empty();
     view
 }
 

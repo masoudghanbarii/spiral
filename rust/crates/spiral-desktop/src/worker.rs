@@ -21,9 +21,11 @@
 //! panic: the app shows "No traces yet. Run `spiral ingest`." and
 //! nothing fails.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::SystemTime;
 
 use spiral_core::app::{
     detail, factory_view, AutomationsView, DiffFile, Effect, FailureSlice, ItemDetail,
@@ -34,7 +36,7 @@ use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
-use spiral_core::state::fold;
+use spiral_core::state::{fold, ItemView};
 use spiral_core::trigger_engine::TriggerRule;
 use spiral_core::user_state::{self, RemoteEntry, Upsert, UpsertAnswer, WriteOutcome};
 use spiral_exec::github::{GhCli, GhError, GitHub};
@@ -65,6 +67,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     // `gh`'s own, found on PATH (ADR-0001 D12).
     let gh = GhCli::default();
     let mut next_poll = std::time::Instant::now();
+    let mut folds = FoldCache::default();
     loop {
         // The wait gives way to the desktop-control poll (issue #1695):
         // an idle worker polls every two seconds so a desktop-control
@@ -91,7 +94,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // Each load effect carries the request's supersession token
             // (issue #353); every answer echoes it back so the fold can
             // tell a stale answer from the latest one.
-            Effect::LoadItems(token) => match load_items(&home) {
+            Effect::LoadItems(token) => match folds.views(&home) {
                 // A read that answers (an empty fleet included)
                 // refreshes the fold; a failed read keeps the cached
                 // list and warns (issue #192) — and a failed read never
@@ -107,7 +110,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadHealth(token) => match load_health(&home) {
+            Effect::LoadHealth(token) => match load_health(&home, &mut folds) {
                 Some(health) => {
                     let _ = out.send(Msg::HealthLoaded(spiral_core::supersession::Request::new(
                         token, health,
@@ -131,7 +134,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // not request-driven, so there is no supersession to check; the
             // fold keeps the newest answer wholesale.
             Effect::LoadRunning => {
-                let _ = out.send(Msg::RunningLoaded(load_running(&home)));
+                let _ = out.send(Msg::RunningLoaded(load_running(&home, &mut folds)));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
@@ -1186,26 +1189,44 @@ fn load_aliases(home: &Path) -> Result<std::collections::BTreeMap<String, String
         .map_err(|e| format!("the alias table could not be read: {e}"))
 }
 
-/// Fold every item the store holds, in the store's order (owner, repo,
-/// issue). Items whose fold lost their identity (an empty or vanished
-/// file) are dropped: the list only shows items it can name. `None`
-/// (issue #192) is the failed refresh — the store is present and could
-/// not be read — so the fold keeps the cached list, never the emptied
-/// one. A missing `traces/` directory is the documented empty fleet,
-/// a successful read, not a failure.
-fn load_items(home: &Path) -> Option<Vec<spiral_core::state::ItemView>> {
-    if !home.join("traces").exists() {
-        return Some(Vec::new());
+/// Every item's fold, kept while its trace file is unchanged. The app asks
+/// every two seconds and the store holds thousands of items; only the few
+/// files that moved are read again.
+#[derive(Default)]
+struct FoldCache(HashMap<ItemRef, ((SystemTime, u64), ItemView)>);
+
+impl FoldCache {
+    /// The fleet for `Effect::LoadItems`: one fold per item in the store's
+    /// order. `None` when the store cannot be read; an absent store is an
+    /// empty fleet.
+    fn views(&mut self, home: &Path) -> Option<Vec<ItemView>> {
+        if !home.join("traces").exists() {
+            return Some(Vec::new());
+        }
+        let store = open_if_present(home)?;
+        let items = store.list_items().ok()?;
+        let mut kept = HashMap::with_capacity(items.len());
+        let mut views = Vec::with_capacity(items.len());
+        for item in items {
+            // Stamped before the read: a write in between is read again.
+            let stamp = std::fs::metadata(store.item_file_path(&item))
+                .and_then(|meta| Ok((meta.modified()?, meta.len())))
+                .ok();
+            let held = self.0.remove(&item);
+            let view = match (held, stamp) {
+                (Some((at, view)), Some(stamp)) if at == stamp => view,
+                _ => fold(&store.read_item(&item).spans),
+            };
+            if view.item.is_some() {
+                views.push(view.clone());
+            }
+            if let Some(stamp) = stamp {
+                kept.insert(item, (stamp, view));
+            }
+        }
+        self.0 = kept;
+        Some(views)
     }
-    let store = open_if_present(home)?;
-    let items = store.list_items().ok()?;
-    Some(
-        items
-            .iter()
-            .map(|item| fold(&store.read_item(item).spans))
-            .filter(|view| view.item.is_some())
-            .collect(),
-    )
 }
 
 /// One item's detail (ADR-0001 A3, issue #28): the item's spans read
@@ -1231,13 +1252,15 @@ pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
     use spiral_core::supersession::Request;
     let factory = match load_factory(repo_root) {
         Ok((factory, _invariants, _version)) => factory,
-        Err(errors) => return Msg::FactoryLoaded(Request::new(token, Err(errors.to_string()))),
+        Err(errors) => {
+            return Msg::FactoryLoaded(Box::new(Request::new(token, Err(errors.to_string()))))
+        }
     };
     let (spans, cards) = read_all_spans(home);
-    Msg::FactoryLoaded(Request::new(
+    Msg::FactoryLoaded(Box::new(Request::new(
         token,
         Ok(factory_view(&factory, &spans, &cards)),
-    ))
+    )))
 }
 
 /// The merge-gate view read (issue #235), the worker side of
@@ -1595,11 +1618,15 @@ fn read_all_spans(home: &Path) -> (Vec<Span>, Vec<Scorecard>) {
 /// issue #30): find the log under the store home — `spiral ingest`
 /// mirrors the daemon's `logs/runs/` files there (issue #82), so the
 /// app reads only its own area and never the daemon's home — then read
-/// at most [`TAIL_MAX_BYTES`] of complete lines from `offset`. Every
-/// failure — no mirror yet, no log, an unreadable file — becomes the
-/// honest answer (`found: false` for a missing log; an empty read with
-/// the offset held, never a move backwards, for an unreadable one),
-/// never a panic.
+/// at most [`TAIL_MAX_BYTES`] of complete lines from `offset`. When
+/// that read yields nothing and the offset did not move — the line at
+/// `offset` is longer than the whole read budget (issue #1565) — one
+/// bounded chunk of the over-long line is read instead, so a
+/// multi-megabyte single-line reply surfaces incrementally instead of
+/// being skipped whole. Every failure — no mirror yet, no log, an
+/// unreadable file — becomes the honest answer (`found: false` for a
+/// missing log; an empty read with the offset held, never a move
+/// backwards, for an unreadable one), never a panic.
 fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
     let mut answer = RunTail {
         item: item.clone(),
@@ -1633,12 +1660,56 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
             answer.offset = offset;
         }
     }
-    // A single line longer than one read's budget can never surface in
-    // the bounded read: skip past it whole, so the tail keeps up with
-    // the log rather than stalling on it.
+    // A single line longer than one read's budget (issue #1565) never
+    // surfaces in the bounded read: it used to be skipped whole, and
+    // the log's biggest span — a multi-megabyte agent reply on one
+    // line — never reached the view at all. Now a bounded chunk of the
+    // over-long line surfaces instead (redacted, never past the read
+    // budget), so the fold turns it into one windowed block per read
+    // and the tail keeps up with the log rather than stalling on it.
     if answer.lines.is_empty() && answer.offset == offset {
-        answer.offset = skip_oversized_line(&log, offset, TAIL_MAX_BYTES);
+        answer = read_oversized_chunk(&log, answer);
     }
+    answer
+}
+
+/// Read one bounded chunk of the over-long line the whole-lines read
+/// could not surface (issue #1565): the first `max_bytes` bytes from
+/// `offset`, snapped back to a UTF-8 code-point start so the chunk can
+/// never cut a multi-byte character, redacted like every other line
+/// here, and the offset advanced past the chunk. A chunk is returned
+/// only when the byte past it is not a line break — the line's first
+/// `max_bytes` bytes *are* a complete line and the whole-lines read
+/// simply ran out of budget; the offset still moves and the line is
+/// skipped whole, so the tail keeps up with the log.
+fn read_oversized_chunk(log: &Path, mut answer: RunTail) -> RunTail {
+    let mut file = match std::fs::File::open(log) {
+        Ok(file) => file,
+        Err(_) => return answer,
+    };
+    if file.seek(SeekFrom::Start(answer.offset)).is_err() {
+        return answer;
+    }
+    let mut buffer = vec![0u8; TAIL_MAX_BYTES as usize];
+    let read = match file.read(&mut buffer) {
+        Ok(bytes) if bytes > 0 => bytes,
+        _ => return answer,
+    };
+    // Snap the chunk end back to a code-point start: never mid-character.
+    let mut end = read;
+    while end > 0 && buffer[end - 1] & 0xC0 == 0x80 {
+        end -= 1;
+    }
+    let chunk = &buffer[..end];
+    if chunk.last() == Some(&b'\n') {
+        // The budget ran out exactly on a line boundary: no partial line
+        // to read — skip past the line the chunk ended, whole.
+        answer.offset = answer.offset.saturating_add(end as u64);
+        return answer;
+    }
+    let line = spiral_core::redact::redact(&String::from_utf8_lossy(chunk));
+    answer.lines = vec![line];
+    answer.offset = answer.offset.saturating_add(end as u64);
     answer
 }
 
@@ -1806,60 +1877,21 @@ fn read_failure_slice(home: &Path, item: &ItemRef, name: &str, end: Option<u64>)
     slice
 }
 
-/// The offset of the first line break past `offset + max_bytes`
-/// ([`TAIL_MAX_BYTES`]), so an over-long single line is skipped whole;
-/// an incomplete *tail* line (the writer is mid-line) and a line with no
-/// break inside the scan horizon leave the offset where it was. The
-/// scan is bounded at 16 MiB per call.
-fn skip_oversized_line(log: &Path, offset: u64, max_bytes: u64) -> u64 {
-    const SCAN_LIMIT: u64 = 16 * 1024 * 1024;
-    let start = offset.saturating_add(max_bytes);
-    let Ok(mut file) = std::fs::File::open(log) else {
-        return offset;
-    };
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return offset;
-    }
-    let mut buffer = [0u8; 8192];
-    let mut scanned = 0u64;
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => return offset,
-            Err(_) => return offset,
-            Ok(bytes) => {
-                if let Some(break_at) = buffer[..bytes].iter().position(|&byte| byte == b'\n') {
-                    return start + scanned + break_at as u64 + 1;
-                }
-                scanned += bytes as u64;
-                if scanned >= SCAN_LIMIT {
-                    return offset;
-                }
-            }
-        }
-    }
-}
-
 /// The reactor health (ADR-0001 A1): the newest span timestamp across the
 /// fleet, and the stream health. The trace store holds no stream spans
 /// yet — the daemon's stream kinds arrive with [F3] — so the stream word
 /// stays the honest `no-data` until then.
-fn load_health(home: &Path) -> Option<ReactorHealth> {
-    if !home.join("traces").exists() {
-        return Some(ReactorHealth::default());
-    }
-    let store = open_if_present(home)?;
-    let items = store.list_items().ok()?;
-
+fn load_health(home: &Path, folds: &mut FoldCache) -> Option<ReactorHealth> {
     let mut last_ingest_ts: Option<String> = None;
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
-        if let Some(ts) = view.last_ts {
-            if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
-                last_ingest_ts = Some(ts);
-            }
+    for ts in folds
+        .views(home)?
+        .into_iter()
+        .filter_map(|view| view.last_ts)
+    {
+        if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
+            last_ingest_ts = Some(ts);
         }
     }
-
     Some(ReactorHealth {
         last_ingest_ts,
         stream: StreamHealth::NoData,
@@ -1873,16 +1905,12 @@ fn load_health(home: &Path) -> Option<ReactorHealth> {
 /// call (the revision still advances: consecutive snapshots of the same
 /// data are valid "nothing changed" answers), and the app's tick drives
 /// the refresh.
-fn load_running(home: &Path) -> RunningSnapshot {
-    let Some(store) = open_if_present(home) else {
-        return RunningSnapshot::default();
-    };
-    let Ok(items) = store.list_items() else {
+fn load_running(home: &Path, folds: &mut FoldCache) -> RunningSnapshot {
+    let Some(views) = folds.views(home) else {
         return RunningSnapshot::default();
     };
     let mut states: Vec<(String, String)> = Vec::new();
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
+    for view in views {
         let Some(state) = view.state else { continue };
         let Some(phase) = spiral_core::running::phase_of_state(state) else {
             continue;
@@ -2211,14 +2239,25 @@ mod tests {
     #[test]
     fn a_missing_store_refreshes_and_an_unreadable_one_fails() {
         let empty = gate_home("refresh-empty");
-        assert_eq!(load_items(&empty), Some(Vec::new()));
-        assert_eq!(load_health(&empty), Some(ReactorHealth::default()));
+        assert_eq!(FoldCache::default().views(&empty), Some(Vec::new()));
+        assert_eq!(
+            load_health(&empty, &mut FoldCache::default()),
+            Some(ReactorHealth::default())
+        );
 
         let broken = gate_home("refresh-broken");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("traces"), "not a directory").unwrap();
-        assert_eq!(load_items(&broken), None, "the failed fleet refresh");
-        assert_eq!(load_health(&broken), None, "the failed health refresh");
+        assert_eq!(
+            FoldCache::default().views(&broken),
+            None,
+            "the failed fleet refresh"
+        );
+        assert_eq!(
+            load_health(&broken, &mut FoldCache::default()),
+            None,
+            "the failed health refresh"
+        );
     }
 
     /// A readable store: the refresh answers the folded items.
@@ -2238,7 +2277,9 @@ mod tests {
                 ))
                 .unwrap();
         }
-        let items = load_items(&home).expect("a readable store refreshes");
+        let items = FoldCache::default()
+            .views(&home)
+            .expect("a readable store refreshes");
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0]
@@ -2249,7 +2290,7 @@ mod tests {
             Some("masoudghanbarii/spiral#192"),
             "the folded item keeps its name"
         );
-        assert!(load_health(&home).is_some());
+        assert!(load_health(&home, &mut FoldCache::default()).is_some());
     }
 
     /// The base URL: the loopback default, the variable's non-blank
@@ -2299,6 +2340,128 @@ mod tests {
         );
         assert_eq!(tail.lines[0], "stepping up", "the clean neighbour passes");
         assert!(!tail.lines.iter().any(|line| line.contains("Q1w2E3r4T5y6")));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue #1565: an over-long single line (longer than one read's
+    /// whole-lines budget) surfaces as a bounded chunk instead of being
+    /// skipped whole — the redaction still applies, and the offset
+    /// advances past the chunk so the next read picks up the rest.
+    #[test]
+    fn an_over_long_line_surfaces_a_bounded_chunk() {
+        use spiral_core::redact::REDACTED;
+
+        let home = std::env::temp_dir().join(format!("spiral-tail-chunk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("logs/runs");
+        // One line of 200 KiB with a secret-shaped token at its head:
+        // the first read (64 KiB budget) must surface a redacted chunk
+        // of the line, not skip the whole line.
+        let huge = format!(
+            "auth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6 {}",
+            "y".repeat(200 * 1024)
+        );
+        let fixture = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(
+                dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
+                &huge,
+            )
+            .is_ok();
+        assert!(fixture, "the fixture log writes");
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let tail = tail_run_log(&home, &item, 7, 0);
+        assert!(tail.found, "the fixture log is found");
+        assert_eq!(tail.lines.len(), 1, "one chunk of the over-long line");
+        assert!(
+            tail.lines[0].starts_with(&format!("auth refused for {REDACTED}")),
+            "the chunk carries the redacted head: {:?}",
+            tail.lines[0].chars().take(40).collect::<String>()
+        );
+        assert!(
+            !tail.lines[0].contains("Q1w2E3r4T5y6"),
+            "the chunk is scrubbed"
+        );
+        assert!(
+            tail.lines[0].len() <= TAIL_MAX_BYTES as usize,
+            "the chunk stays within the read budget"
+        );
+        assert_eq!(
+            tail.offset, TAIL_MAX_BYTES,
+            "the offset advances past the chunk"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue #1565: the chunked read resumes — a second read at the new
+    /// offset surfaces the line's remainder, and once the line ends the
+    /// whole-lines read takes over again.
+    #[test]
+    fn chunked_reads_resume_until_the_line_ends() {
+        let home = std::env::temp_dir().join(format!("spiral-tail-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dir = home.join("logs/runs");
+        // A 100 KiB line followed by a normal line: two chunk reads
+        // cover the over-long line, then the whole-lines read picks up
+        // the tail.
+        let log = format!("{}\nline after\n", "x".repeat(100 * 1024));
+        let fixture = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(
+                dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
+                &log,
+            )
+            .is_ok();
+        assert!(fixture, "the fixture log writes");
+        let item = match ItemRef::parse("octo/widget#304") {
+            Ok(item) => item,
+            Err(e) => panic!("the item parses: {e}"),
+        };
+        let mut offset = 0u64;
+        let mut chunks = 0;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let tail = tail_run_log(&home, &item, 7, offset);
+            assert!(tail.found);
+            if tail.lines.is_empty() {
+                break;
+            }
+            chunks += 1;
+            seen.extend(tail.lines.clone());
+            assert!(
+                tail.offset >= offset && tail.offset - offset <= TAIL_MAX_BYTES,
+                "the chunk advances the offset by at most the read budget"
+            );
+            offset = tail.offset;
+        }
+        // One bounded chunk read, then the whole-lines read picks up the
+        // rest of the over-long line and the line after it in one go.
+        assert_eq!(chunks, 2, "a chunk read plus the whole-lines resume");
+        assert_eq!(
+            seen[0].len(),
+            TAIL_MAX_BYTES as usize,
+            "the first chunk fills the read budget"
+        );
+        assert_eq!(
+            seen.len(),
+            3,
+            "the chunk, the line's tail, and the following line"
+        );
+        assert!(
+            seen[1].starts_with('x') && !seen[1].ends_with('\n'),
+            "the second chunk is the over-long line's tail"
+        );
+        assert_eq!(seen[2], "line after", "the resume returns the next line");
+        // The chunk and the resumed lines together cover the whole
+        // fixture exactly once: every line's bytes plus the file's two
+        // line breaks.
+        let covered: usize = seen.iter().map(|line| line.len()).sum::<usize>() + 2;
+        assert_eq!(
+            covered,
+            100 * 1024 + 1 + "line after".len() + 1,
+            "the reads cover the whole fixture, once each"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2506,5 +2669,44 @@ mod tests {
             desktop_open_answer(502, "<html>bad gateway</html>"),
             Err("the folder-open request failed (HTTP 502)".into()),
         );
+    }
+
+    /// The fold cache answers like a fresh read: a written item is folded
+    /// again, a removed one leaves the list.
+    #[test]
+    fn the_fold_cache_follows_the_store() -> Result<(), Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!("spiral-folds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let store = TraceStore::open(&home)?;
+        let write =
+            |issue: u64, id: &str, kind: &str| -> Result<ItemRef, Box<dyn std::error::Error>> {
+                let item = ItemRef::parse(&format!("o/r#{issue}"))?;
+                let span = Span::new(
+                    spiral_core::span::span_id("test", id),
+                    "2026-12-24T00:00:00Z".to_string(),
+                    Some(item.clone()),
+                    Some(1),
+                    spiral_core::span::Stage::Run,
+                    kind.to_string(),
+                    "spiral".to_string(),
+                    "1e2f3a4b5c6d".to_string(),
+                    Default::default(),
+                );
+                store.append(&span)?;
+                Ok(item)
+            };
+        let first = write(1, "a", "run_started")?;
+        write(2, "b", "run_started")?;
+        let mut folds = FoldCache::default();
+        let before = folds.views(&home).ok_or("no views")?;
+        assert_eq!(before.len(), 2);
+        write(1, "c", "run_finished")?;
+        let after = folds.views(&home).ok_or("no views")?;
+        assert_eq!(after, FoldCache::default().views(&home).ok_or("no views")?);
+        assert_ne!(after[0], before[0]);
+        std::fs::remove_file(store.item_file_path(&first))?;
+        assert_eq!(folds.views(&home).map(|v| v.len()), Some(1));
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
     }
 }

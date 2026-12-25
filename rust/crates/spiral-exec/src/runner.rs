@@ -166,6 +166,15 @@ pub struct RunnerConfig {
     /// optional caller override. The default is the full default
     /// envelope, zero configuration.
     pub context: ContextPropagationConfig,
+    /// The image variant this run uses (issue #341): when set, every
+    /// `run_started` span is stamped with the variant's name and its
+    /// compressed size (when known). `None` means no variant is
+    /// configured — spans carry no image metadata.
+    pub image_variant_name: Option<String>,
+    /// The compressed size of the image variant, in bytes (issue #341):
+    /// stamped onto `run_started` spans when present. `None` means the
+    /// size is unknown (the image is not yet measured or not applicable).
+    pub image_compressed_size_bytes: Option<u64>,
     /// The skill and principle definitions (issue #153), loaded from
     /// the factory directories at startup: the router selects per
     /// attempt and the selected skill and the principles ride the
@@ -2086,6 +2095,17 @@ pub fn run_one(
     started
         .attrs
         .insert("credential_source".into(), json!(credential_source));
+    // The image variant metadata (issue #341): when a variant is
+    // configured, stamp the run-started span with its name and, when
+    // known, its compressed size — the fleet's image-efficiency
+    // signal. No variant, no stamp; the run carries no image metadata.
+    if let Some(ref name) = config.image_variant_name {
+        spiral_core::runner::stamp_image_variant(
+            &mut started,
+            name,
+            config.image_compressed_size_bytes,
+        );
+    }
     // The run's ownership claim (issue #2030): the durable record is
     // persisted BEFORE any execution starts. A run that starts while
     // another is on record is the takeover — the epoch advances
@@ -2126,7 +2146,7 @@ pub fn run_one(
             reason: None,
             at: now_unix(),
         };
-        if let Ok(span) = takeover_span(item, &event, None, "runner") {
+        if let Ok(span) = takeover_span(item, &event, Some(t0 + 1.0), "runner") {
             append(store, &span);
         }
     }
@@ -2168,7 +2188,6 @@ pub fn run_one(
             }
         }
     }
-
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
     if !config.home.login.is_empty() {

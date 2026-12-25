@@ -219,6 +219,7 @@ fn factory() -> Factory {
             intake: Mode::Off,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
@@ -231,6 +232,9 @@ fn factory() -> Factory {
             cooldown_seconds: 420,
             max_pending: 12,
             max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: spiral_core::factory::Models {
             chain: vec!["model/one".into(), "model/two".into()],
@@ -265,6 +269,7 @@ fn factory() -> Factory {
         target: Vec::new(),
         outbox: None,
         quality_budget: None,
+        image_variants: vec![],
         backend: Default::default(),
         tracker: Default::default(),
         permissions: spiral_core::permissions::Permissions::default(),
