@@ -29,6 +29,9 @@ description instead:
 no-feature-record: <reason>
 ```
 
+`scripts/ci.sh fast` checks this before you push, against `origin/master`. It cannot
+see the description yet, so put the opt-out line in a commit message as well.
+
 `scripts/check_feature_record.py` enforces both routes; `docs/features/README.md`
 has the field table and examples.
 

@@ -96,7 +96,16 @@ This runs the full CI on master's tip (unless a green dispatched run already exi
 
 ## Safety notes
 
-- A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
+- A self-hosted runner executes the code of the pull requests it picks up as your user. The repository is public, so pull requests from forks must never reach it. Three layers keep them out:
+  1. **Approval for everyone outside.** Settings, Actions, General, "Approval for running fork pull request workflows": require approval for all external contributors. Nothing runs until you approve it. Read the workflow changes before you do.
+  2. **`ci.yml`** sends every fork's jobs to GitHub-hosted runners, whoever opened the pull request.
+  3. **`scripts/runner-job-guard.sh`** on the machine. A fork can edit `ci.yml` in its own pull request, but not this. GitHub runs it before each job and it refuses outside pull requests. Install a copy outside any checkout, once per runner, while the runner is idle:
+
+     ```bash
+     install -m 0755 scripts/runner-job-guard.sh ~/.spiral-runner-job-guard.sh
+     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/.spiral-runner-job-guard.sh" >> ~/actions-runner-spiral/.env
+     cd ~/actions-runner-spiral && ./svc.sh stop && ./svc.sh start
+     ```
 - `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.
 

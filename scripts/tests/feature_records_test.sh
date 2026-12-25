@@ -81,6 +81,26 @@ else
   fail "a docs-only change should pass"
 fi
 
+# 5b. By hand, before a push: the branch is read from git.
+git_tmp() { git -C "$tmp" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null "$@"; }
+local_check() { env -u GITHUB_ACTIONS -u GITHUB_EVENT_PATH python3 "$CHECK" --root "$tmp" --skip-index >/dev/null 2>&1; }
+rm -f "$tmp/changed" "$tmp/body" "$tmp/docs/features/1-thing.md"
+git_tmp init -q && git_tmp add -A && git_tmp commit -qm base
+git_tmp update-ref refs/remotes/origin/master HEAD
+if local_check; then ok "an unchanged branch passes locally"; else fail "an unchanged branch should pass locally"; fi
+echo 'x = 1' > "$tmp/src/app.py"
+if local_check; then fail "a local product change without a record must fail"; else ok "a missing record fails locally"; fi
+git_tmp add -A && git_tmp commit -qm 'change
+
+no-feature-record: internal refactor'
+if local_check; then ok "the opt-out in a commit message passes locally"; else fail "the local opt-out should pass"; fi
+
+# 5c. The index carries no totals: two branches that each add a record would
+# write the same number, and the merged index would be stale.
+if grep -qE '[0-9]+ features|^## .*\([0-9]+\)$' "$ROOT/docs/capabilities.md"; then
+  fail "docs/capabilities.md must not carry totals"
+fi
+
 # 6. The real index is current.
 python3 "$GEN" --check >/dev/null || fail "docs/capabilities.md is stale"
 
