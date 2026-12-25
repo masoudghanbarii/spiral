@@ -1134,8 +1134,11 @@ since = "2026-12-25T11:57:18Z"
 # ratchet moves 6615 -> 6621; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6621
+limit = 6640
 since = "2026-12-25T15:30:00Z"
+# Ratchet (#3913): panicking_calls 6621 -> 6640 for the schema
+# initialization's regression verdicts (the migrate contract's fixture
+# and outcome unwraps); every other limit is untouched.
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
