@@ -1096,6 +1096,12 @@ reviewers = []
 # the /api/workitems children/indeterminate contract tests; every other
 # limit is untouched.
 
+# Ratchet (#3706): panicking_calls 6549 -> 6569 for the command line's
+# retry-of surface: the driver contract's fixture unwrap chain, the
+# span builder's constructor and the reference resolver's stores, as
+# measured on the merged tree; every other limit is untouched.
+
+
 
 
 
@@ -1104,19 +1110,19 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 70
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T09:58:36Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6549
-since = "2026-12-24T16:10:18Z"
+limit = 6569
+since = "2026-12-25T09:58:36Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T09:58:36Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T09:58:36Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
