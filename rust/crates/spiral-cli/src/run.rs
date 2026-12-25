@@ -304,6 +304,7 @@ pub fn run(flags: &[String]) -> i32 {
                             .unwrap_or(""),
                     ),
                     Ok(AppendStatus::Duplicate) => {}
+                    Ok(AppendStatus::Superseded) => {}
                     Err(e) => eprintln!("spiral run: runbook gate span: {e}"),
                 }
             }
@@ -525,7 +526,7 @@ pub fn run(flags: &[String]) -> i32 {
                         Ok(AppendStatus::Appended) => {
                             eprintln!("spiral run: rsi loop parked: {reason}")
                         }
-                        Ok(AppendStatus::Duplicate) => {}
+                        Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {}
                         Err(e) => eprintln!("spiral run: rsi parked span: {e}"),
                     }
                 }
@@ -803,7 +804,9 @@ fn record_review_outcomes(
         factory_version,
     ) {
         match store.append(&span) {
-            Ok(AppendStatus::Appended) | Ok(AppendStatus::Duplicate) => {}
+            Ok(AppendStatus::Appended)
+            | Ok(AppendStatus::Duplicate)
+            | Ok(AppendStatus::Superseded) => {}
             Err(e) => eprintln!("spiral run: runbook review outcome span: {e}"),
         }
     }
@@ -890,7 +893,7 @@ fn link_defect_pass(
         let span = escaped_defect_span(&link, now, factory_version);
         match store.append(&span) {
             Ok(AppendStatus::Appended) => linked += 1,
-            Ok(AppendStatus::Duplicate) => {} // linked on an earlier pass
+            Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {} // linked on an earlier pass
             Err(e) => {
                 eprintln!("spiral run: escaped-defect linking: {}: {e}", link.cause);
                 continue; // the ledger rides on the trace; no span, no line
@@ -999,7 +1002,7 @@ fn experiment_pass(
                     "spiral run: experiment {} started (baseline runs_per_shipped_item {:?})",
                     starting.id, starting.baseline.runs_per_shipped_item
                 ),
-                Ok(AppendStatus::Duplicate) => {} // started on an earlier pass
+                Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {} // started on an earlier pass
                 Err(e) => eprintln!("spiral run: experiment start for {}: {e}", starting.id),
             }
         }
@@ -1025,7 +1028,7 @@ fn experiment_pass(
                         "spiral run: experiment {} kept (delta {:?})",
                         entry.id, delta
                     ),
-                    Ok(AppendStatus::Duplicate) => {} // the verdict landed already
+                    Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {} // the verdict landed already
                     Err(e) => eprintln!("spiral run: experiment keep for {}: {e}", entry.id),
                 }
             }
@@ -1047,7 +1050,7 @@ fn experiment_pass(
                         entry.id,
                         reasons.join("; ")
                     ),
-                    Ok(AppendStatus::Duplicate) => {} // the verdict landed already
+                    Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {} // the verdict landed already
                     Err(e) => eprintln!("spiral run: experiment revert for {}: {e}", entry.id),
                 }
                 // The revert issue: one per experiment — a key settled
