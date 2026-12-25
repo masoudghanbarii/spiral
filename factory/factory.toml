@@ -1114,10 +1114,17 @@ reviewers = []
 
 
 
+# Ratchet (#3916): lint_suppressions 70 -> 71 for the shared teardown
+# helper: the run's four release sites funnel into one signature made
+# of run_one's own locals (the allow shape run_one already carries);
+# every other limit is untouched.
+
+
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 70
+limit = 71
 since = "2026-12-25T11:57:18Z"
 # issue #2012: the intake-source config tests add one panicking call, so the
 # ratchet moves 6613 -> 6614; every other limit is untouched.

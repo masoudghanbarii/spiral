@@ -25,6 +25,7 @@ use crate::github::GitHub;
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
+use spiral_core::cleanup::{CleanupPhase, CleanupRunner};
 use spiral_core::context::ContextPropagationConfig;
 use spiral_core::credential_resolution::{
     resolve as resolve_credential, CredentialCandidate, CredentialSourceKind,
@@ -2395,26 +2396,22 @@ pub fn run_one(
                     append(store, &finished);
                 }
             }
-            // The cleanup, in every outcome: the sandbox (the worktree
-            // went to work for nothing — the fleet takes it back), the
-            // in-flight visibility, the in-flight slot, the credential
-            // lease and the scoped token.
-            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
-                runtime.teardown(lease, "failed", t_end);
-            }
-            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
-            if !config.home.login.is_empty() {
-                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
-            }
-            if let Some(queue) = queue {
-                queue.set_current(None);
-            }
-            if let Some(ticket) = lease.take() {
-                ticket.finish(t_end);
-            }
-            if let Some(ticket) = rotation.as_ref() {
-                ticket.finish();
-            }
+            // The teardown on the cleanup runner (issue #3916): every
+            // step registered with its name, every step runs whatever
+            // the earlier ones did, the transport releases last.
+            finish_run_teardown(
+                sandbox,
+                &mut sandbox_lease,
+                github,
+                item,
+                &repo_full,
+                config,
+                queue,
+                &mut lease,
+                rotation.as_ref(),
+                "failed",
+                t_end,
+            );
             eprintln!(
                 "spiral runner: permission denied for {repo_full}#{issue}: {}",
                 diagnostic,
@@ -2535,26 +2532,22 @@ pub fn run_one(
                     append(store, &finished);
                 }
             }
-            // The cleanup, in every outcome: the sandbox (the worktree
-            // went to work for nothing — the fleet takes it back), the
-            // in-flight visibility, the in-flight slot, the credential
-            // lease and the scoped token.
-            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
-                runtime.teardown(lease, "failed", t_end);
-            }
-            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
-            if !config.home.login.is_empty() {
-                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
-            }
-            if let Some(queue) = queue {
-                queue.set_current(None);
-            }
-            if let Some(ticket) = lease.take() {
-                ticket.finish(t_end);
-            }
-            if let Some(ticket) = rotation.as_ref() {
-                ticket.finish();
-            }
+            // The teardown on the cleanup runner (issue #3916): every
+            // step registered with its name, every step runs whatever
+            // the earlier ones did, the transport releases last.
+            finish_run_teardown(
+                sandbox,
+                &mut sandbox_lease,
+                github,
+                item,
+                &repo_full,
+                config,
+                queue,
+                &mut lease,
+                rotation.as_ref(),
+                "failed",
+                t_end,
+            );
             eprintln!(
                 "spiral runner: merge permission denied for {repo_full}#{issue}: {}",
                 diagnostic,
@@ -2833,27 +2826,22 @@ pub fn run_one(
                     append(store, &finished);
                 }
             }
-            // The cleanup, in every outcome — the same line the
-            // permission gate's deny takes: the sandbox (the worktree
-            // went to work for nothing — the fleet takes it back), the
-            // in-flight visibility, the in-flight slot, the credential
-            // lease and the scoped token.
-            if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
-                runtime.teardown(lease, "failed", t_end);
-            }
-            let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
-            if !config.home.login.is_empty() {
-                let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
-            }
-            if let Some(queue) = queue {
-                queue.set_current(None);
-            }
-            if let Some(ticket) = lease.take() {
-                ticket.finish(t_end);
-            }
-            if let Some(ticket) = rotation.as_ref() {
-                ticket.finish();
-            }
+            // The teardown on the cleanup runner (issue #3916): every
+            // step registered with its name, every step runs whatever
+            // the earlier ones did, the transport releases last.
+            finish_run_teardown(
+                sandbox,
+                &mut sandbox_lease,
+                github,
+                item,
+                &repo_full,
+                config,
+                queue,
+                &mut lease,
+                rotation.as_ref(),
+                "failed",
+                t_end,
+            );
             eprintln!(
                 "spiral runner: run {run}'s context envelope is over the \
                  delivery bound ({envelope_bytes} > {delivery_limit} bytes) \
@@ -4097,44 +4085,24 @@ pub fn run_one(
         }
     }
 
-    // The sandbox's reclaim (issue #122): in every outcome — success,
-    // failure or timeout — the lease is torn down and the sandbox goes
-    // back to the fleet. Without a lease there is nothing to reclaim.
-    if let (Some(runtime), Some(lease)) = (sandbox, sandbox_lease.take()) {
-        runtime.teardown(lease, &status, t_end);
-    }
-
-    // The cleanup, in every outcome (the daemon's `finally`), and the
-    // in-flight slot off. A paused checkpoint (issue #160) keeps its
-    // label and assignee — the work pauses claimed, waiting on the
-    // human's answer, never re-dispatched from under the pause — and
-    // frees its runner slot all the same: the queue's next job runs
-    // while this one waits.
-    let paused = status == "checkpoint";
-    if !paused {
-        let _ = github.remove_label(&repo_full, item.issue, &config.home.label);
-        if !config.home.login.is_empty() {
-            let _ = github.remove_assignee(&repo_full, item.issue, &config.home.login);
-        }
-    }
-    if let Some(queue) = queue {
-        queue.set_current(None);
-    }
-
-    // The lease release (issue #102): the run is over either way — the
-    // lease is reclaimed before the outcome returns, never orphaned.
-    if let Some(ticket) = lease.take() {
-        ticket.finish(t_end);
-    }
-
-    // The token's finish (issue #114): the scheduler is stopped and
-    // joined, the run state is marked finished (no renewal binds after
-    // this), the token file and the receipt are removed and the
-    // in-memory token cleared — nothing long-lived outlives the run,
-    // whatever the run's status was.
-    if let Some(ticket) = rotation.as_ref() {
-        ticket.finish();
-    }
+    // The teardown, in every outcome (the daemon's `finally`, on the
+    // cleanup runner of issue #3916): the run's release steps are
+    // registered names the walk runs in phase order — the transport
+    // releases last, whatever failed before — and each step's failure
+    // is one log record, never a skipped step or a changed outcome.
+    finish_run_teardown(
+        sandbox,
+        &mut sandbox_lease,
+        github,
+        item,
+        &repo_full,
+        config,
+        queue,
+        &mut lease,
+        rotation.as_ref(),
+        &status,
+        t_end,
+    );
 
     // The quota pause's outcome (issue #158): the serve loop parks the
     // job until the retry-at instant and requeues it with the resume
@@ -4333,6 +4301,80 @@ fn round1(seconds: f64) -> (String, f64) {
     // decimals through str() of round(...) — 185.0 prints as "185.0" in
     // Python str, actually; match that: one decimal always.
     (format!("{rounded:.1}"), rounded)
+}
+
+/// The run's teardown, on the issue-#3916 cleanup runner: every early
+/// exit and the finished run's own release site register the same
+/// named steps — the sandbox lease (a cache entry, back to the fleet),
+/// the in-flight label and assignee plus the queue's in-flight slot
+/// (the run's stream keys), and the transport releases, the credential
+/// lease and the scoped-token scheduler, always the LAST phase. The
+/// walk runs every step whatever the earlier ones did, catches a step
+/// that panics, and one failed step is one log record — the release
+/// path can abort nothing and never turns a cleanup failure into run
+/// state. The paused checkpoint (issue #160) keeps its label and
+/// assignee — the work pauses claimed, waiting on the human's answer —
+/// and frees its slot all the same.
+// The sites share one signature made of the run's own locals — the
+// shape run_one's allow carries.
+#[allow(clippy::too_many_arguments)]
+fn finish_run_teardown(
+    runtime: Option<&dyn SandboxRuntime>,
+    sandbox_lease: &mut Option<SandboxLease>,
+    github: &dyn GitHub,
+    item: &ItemRef,
+    repo_full: &str,
+    config: &RunnerConfig,
+    queue: Option<&JobQueue>,
+    lease: &mut Option<crate::credproxy::LeaseTicket>,
+    rotation: Option<&crate::rotation::RotationTicket>,
+    status: &str,
+    t_end: f64,
+) {
+    let mut teardown = CleanupRunner::new();
+    if let (Some(runtime), Some(lease)) = (runtime, sandbox_lease.take()) {
+        teardown.named(CleanupPhase::Cache, "fleet sandbox lease", move || {
+            runtime.teardown(lease, status, t_end);
+            Ok(())
+        });
+    }
+    if status != "checkpoint" {
+        teardown.named(CleanupPhase::Stream, "in-flight label", || {
+            let _ = github.remove_label(repo_full, item.issue, &config.home.label);
+            Ok(())
+        });
+        if !config.home.login.is_empty() {
+            teardown.named(CleanupPhase::Stream, "assignee", || {
+                let _ = github.remove_assignee(repo_full, item.issue, &config.home.login);
+                Ok(())
+            });
+        }
+    }
+    if let Some(queue) = queue {
+        teardown.named(CleanupPhase::Stream, "queue in-flight slot", || {
+            queue.set_current(None);
+            Ok(())
+        });
+    }
+    if let Some(ticket) = lease.take() {
+        teardown.named(CleanupPhase::Transport, "credential lease", move || {
+            ticket.finish(t_end);
+            Ok(())
+        });
+    }
+    if let Some(rotation) = rotation {
+        teardown.named(CleanupPhase::Transport, "token rotation", || {
+            rotation.finish();
+            Ok(())
+        });
+    }
+    // The steps' outcomes are advisory (issue #3916): the walk already
+    // logged one record per failed step; nothing here propagates into
+    // run state.
+    let mut log = |name: &str, text: &str| {
+        eprintln!("spiral runner: cleanup step '{name}' failed: {text}");
+    };
+    let _ = teardown.run(&mut log);
 }
 
 /// Whether the agent posted its `· summary` comment for this run (the

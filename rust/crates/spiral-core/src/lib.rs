@@ -24,6 +24,7 @@ pub mod checkpoint;
 pub mod ci;
 pub mod ci_feedback;
 pub mod ci_poll;
+pub mod cleanup;
 pub mod cmd_safety;
 pub mod commit_attribution;
 pub mod confidence;
