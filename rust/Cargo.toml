@@ -11,6 +11,7 @@ members = [
     "crates/spiral-activity",
     "crates/spiral-cli",
     "crates/spiral-app",
+    "crates/spiral-desktop",
     "crates/spiral-test-timing",
     "crates/spiral-script",
 ]
