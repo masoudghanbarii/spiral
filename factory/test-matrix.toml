@@ -57,6 +57,7 @@ script_tests = [
   "scripts/tests/install_test.sh",
   "scripts/tests/log_export_test.sh",
   "scripts/tests/make_icons_test.sh",
+  "scripts/tests/release_test.sh",
   "scripts/tests/runner_image_test.sh",
   "scripts/tests/runner_job_guard_test.sh",
   "scripts/tests/workflow_pins_test.sh",

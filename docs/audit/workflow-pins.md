@@ -16,7 +16,7 @@ Resolved with `gh api repos/<repo>/commits/<tag> --jq .sha` on
 
 | Ref | Resolved commit SHA | Used in |
 | --- | --- | --- |
-| `actions/checkout@v7` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | ci.yml, docs.yml, guard.yml, release.yml |
+| `actions/checkout@v7` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | ci.yml, docs.yml, guard.yml, release.yml, stable.yml |
 | `actions/setup-python@v7` | `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` | ci.yml |
 | `actions/cache@v6` | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` | ci.yml |
 | `actions/upload-artifact@v7` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | ci.yml |

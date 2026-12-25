@@ -84,20 +84,35 @@ While `CI_RUNNER` is unset, CI and the release build run on GitHub-hosted runner
 | `ci.yml` | `checks`, `ci ok` | builds and tests the pull request's code. The build cache lives in `~/.cache/spiral-ci/target`. |
 | `guard.yml` | `frozen paths` | reads the list of changed files through the API. Never checks out pull-request code. |
 | `release.yml` | `release gate`, `build and publish` | builds the release binaries and uploads them to the GitHub Release. |
-| `release.yml` | `deliver to this machine` | runs `scripts/install.sh`, checks `spiral --version`, moves the `deployed` tag, and runs `scripts/rollback.sh` if the check fails. |
+| `release.yml` | `deliver to this machine` | a preview: `scripts/deliver.sh` installs it, checks it, moves the `deployed` tag, and rolls back if the check fails. A stable release: a test install into a temporary folder. |
 
 ## Releasing
 
+| | Preview | Stable |
+|---|---|---|
+| Tag | `vX.Y.Z-preview.N` | `vX.Y.Z` |
+| For | this machine, and anyone who runs `scripts/install.sh --preview` | users: the latest release, `spiral update` |
+| When | after any merge, as often as you like | Wednesdays at 09:00 UTC, when there is something new |
+| What | master's tip | the newest preview that is at least two days old |
+
 ```bash
-scripts/release.sh v0.2.0
+scripts/release.sh preview
 ```
 
-This runs the full CI on master's tip (unless a green dispatched run already exists for it), checks the release gate, and creates the GitHub Release. `release.yml` then builds the macOS archives, attaches them with `SHA256SUMS`, and delivers to this machine once `scripts/install.sh` exists.
+This makes sure the full CI passed on master's tip, picks the next number and creates the GitHub pre-release. `release.yml` builds the macOS archives, attaches them with `SHA256SUMS`, and `scripts/deliver.sh` makes the preview live here. It never replaces a newer version with an older one. Previews build one at a time; when several are waiting only the newest is built, and the skipped ones stay on GitHub without files.
 
-A preview goes out the same way, and is never delivered to this machine or offered by `spiral update`. Install one with `scripts/install.sh --preview`:
+`stable.yml` makes the weekly release. An urgent fix does not wait for it: ship a preview, check it, then promote it by name:
 
 ```bash
-scripts/release.sh v0.2.0-preview.1
+gh workflow run stable.yml -f preview=v2026.12.165-preview.3
+```
+
+If GitHub refuses to let the workflow create the release (it may, when workflow files changed on `master` after that preview), run `scripts/release.sh stable <preview tag>` on this machine instead.
+
+To pause the weekly release, for example while a known bug is in the previews:
+
+```bash
+gh variable set STABLE_HOLD --body true
 ```
 
 ### Signing and notarization

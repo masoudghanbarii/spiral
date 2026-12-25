@@ -324,13 +324,15 @@ On the self-hosted runner the build cache persists in `~/.cache/spiral-ci/target
 1. it is the merge commit of a pull request whose final head commit has a green `ci` run with a successful `ci ok` job, and that head already contained `master`'s tip when it was merged, so the tested tree is the tree that landed, or
 2. a manually dispatched (full) `ci` run is green on the commit itself.
 
-A fast run on `master` is never accepted as proof. Agent pull requests are often merged slightly behind `master`, so the usual route to a release is `scripts/release.sh <tag>`: it dispatches the full CI on `master`'s tip, waits for green, runs the gate, and creates the release.
+A fast run on `master` is never accepted as proof. Agent pull requests are often merged slightly behind `master`, so the usual route to a release is `scripts/release.sh preview`: it dispatches the full CI on `master`'s tip, waits for green, runs the gate, and creates the release.
 
-**`release.yml`**, on a published GitHub Release. Pre-releases never build. Releases run one at a time.
+**Two channels.** A preview (`vX.Y.Z-preview.N`, a pre-release) ships after any merge, any number of times a day, and goes live on the owner's machine. A stable release (`vX.Y.Z`) is for users: `stable.yml` promotes, every Wednesday, the newest preview that is at least two days old. Agents ship previews only.
 
-1. **Gate:** the tag has the form `vMAJOR.MINOR.PATCH`, its commit is on `master`, and `release_gate.sh` passes. The gate script is read from `master`, not from the tag.
+**`release.yml`**, on a published GitHub Release. `stable.yml` starts it by hand for the release it makes. Previews build one at a time and only the newest one waits.
+
+1. **Gate:** the tag has the form `vX.Y.Z` or `vX.Y.Z-preview.N`, a stable release is the commit of a preview, the commit is on `master`, and `release_gate.sh` passes. The gate script is read from `master`, not from the tag.
 2. **Build and publish:** universal macOS binaries for the CLI and, once it exists, the desktop app bundle. The tag is injected at build time as `SPIRAL_VERSION`, so no version file has to be edited to release. The archives and `SHA256SUMS` are attached to the release.
-3. **Deliver** (self-hosted runner only, once `scripts/install.sh` exists): install the release, check that `spiral --version` matches the tag, and move the `deployed` marker tag to the released commit. If the check fails, `scripts/rollback.sh` runs and the job fails. `git log deployed..origin/master` lists what is merged and not yet delivered.
+3. **Deliver** (self-hosted runner only, once `scripts/install.sh` exists): `scripts/deliver.sh` installs a preview, checks that `spiral --version` matches the tag, and moves the `deployed` marker tag to the released commit; it never replaces a newer version with an older one. If the check fails, `scripts/rollback.sh` runs and the job fails. A stable release is only test-installed into a temporary folder. `git log deployed..origin/master` lists what is merged and not yet delivered.
 
 | Asset | Content |
 |---|---|
