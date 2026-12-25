@@ -58,6 +58,8 @@ pub struct LogChunk {
 enum Kind {
     /// The agent's own words.
     Said,
+    /// What the person asked.
+    Asked,
     /// The issue agent's plain lines.
     Note,
     Ran {
@@ -89,9 +91,66 @@ pub struct RunLog {
     /// Unix seconds of the newest event.
     pub last_event: Option<u64>,
     blocks: Vec<Block>,
+    /// Keep the agent's words whole: a reply is read, a run is skimmed.
+    whole_replies: bool,
+}
+
+/// A log line that is one of the agent's events.
+pub(crate) fn event(line: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .filter(Value::is_object)
 }
 
 impl RunLog {
+    /// An empty log for a conversation, which keeps every word.
+    pub(crate) fn whole_replies() -> Self {
+        RunLog {
+            whole_replies: true,
+            ..RunLog::default()
+        }
+    }
+
+    /// The person's own words, as they typed them.
+    pub(crate) fn push_asked(&mut self, text: &str) {
+        self.blocks.push(Block {
+            kind: Kind::Asked,
+            title: "you".into(),
+            lines: text.lines().map(str::to_string).collect(),
+        });
+        self.trim();
+    }
+
+    pub(crate) fn push_error(&mut self, text: &str) {
+        let lines = self.body(text);
+        self.blocks.push(Block {
+            kind: Kind::Ran {
+                failed: true,
+                exit: None,
+                seconds: None,
+            },
+            title: "error".into(),
+            lines,
+        });
+        self.trim();
+    }
+
+    /// A line of the shell's own, in a card called `title`.
+    pub(crate) fn push_note(&mut self, title: &str, text: &str) {
+        self.blocks.push(Block {
+            kind: Kind::Note,
+            title: title.into(),
+            lines: vec![text.to_string()],
+        });
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let extra = self.blocks.len().saturating_sub(MAX_BLOCKS);
+        self.blocks.drain(..extra);
+        self.dropped += extra as u64;
+    }
+
     /// Fold a chunk in. One that does not continue this log is left out:
     /// it answers a read that was already answered.
     pub fn apply(&mut self, chunk: LogChunk) {
@@ -108,16 +167,14 @@ impl RunLog {
         for line in &chunk.lines {
             self.push(line);
         }
-        let extra = self.blocks.len().saturating_sub(MAX_BLOCKS);
-        self.blocks.drain(..extra);
-        self.dropped += extra as u64;
     }
 
-    fn push(&mut self, line: &str) {
-        match serde_json::from_str::<Value>(line) {
-            Ok(event) if event.is_object() => self.push_event(&event),
-            _ => self.push_plain(&strip_ansi(line)),
+    pub(crate) fn push(&mut self, line: &str) {
+        match event(line) {
+            Some(event) => self.push_event(&event),
+            None => self.push_plain(&strip_ansi(line)),
         }
+        self.trim();
     }
 
     fn push_plain(&mut self, line: &str) {
@@ -151,16 +208,9 @@ impl RunLog {
             if let Some(error) = event.get("error") {
                 let text = error
                     .as_str()
+                    .or_else(|| error.get("message")?.as_str())
                     .map_or_else(|| error.to_string(), str::to_string);
-                self.blocks.push(Block {
-                    kind: Kind::Ran {
-                        failed: true,
-                        exit: None,
-                        seconds: None,
-                    },
-                    title: "error".into(),
-                    lines: self.body(&text),
-                });
+                self.push_error(&text);
             }
             return;
         };
@@ -168,7 +218,12 @@ impl RunLog {
             Some("text") => {
                 let text = part.get("text").and_then(Value::as_str).unwrap_or("");
                 if !text.trim().is_empty() {
-                    let lines = self.body(text);
+                    let lines = if self.whole_replies {
+                        let text = redact(&strip_ansi(text));
+                        text.trim_end().lines().map(str::to_string).collect()
+                    } else {
+                        self.body(text)
+                    };
                     self.blocks.push(Block {
                         kind: Kind::Said,
                         title: "agent".into(),
@@ -277,7 +332,7 @@ impl RunLog {
 }
 
 /// `12s`, `4m`, `3h`, `2d`.
-fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     match seconds {
         0..=59 => format!("{seconds}s"),
         60..=3599 => format!("{}m", seconds / 60),
@@ -326,7 +381,7 @@ pub fn latest(log: &RunLog, live: Option<&str>) -> Option<Card> {
 
 fn card(block: &Block, live: Option<&str>) -> Card {
     let (tone, mut meta) = match &block.kind {
-        Kind::Said => (Tone::Plain, String::new()),
+        Kind::Said | Kind::Asked => (Tone::Plain, String::new()),
         Kind::Note => (Tone::Muted, String::new()),
         Kind::Ran {
             failed,
