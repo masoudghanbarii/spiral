@@ -31,6 +31,9 @@ path = "src/main.rs"
 spiral-core = { path = "../spiral-core" }
 spiral-exec = { path = "../spiral-exec" }
 spiral-store = { path = "../spiral-store" }
+# The deep-link payload's serde derives (issue #1517); the same pinned
+# serde the core crates use.
+serde = { version = "1", features = ["derive"] }
 # ADR-0002: the UI framework, pinned to one exact published version.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["test-support", "font-kit"] }
