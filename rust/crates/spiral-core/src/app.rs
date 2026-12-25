@@ -60,6 +60,7 @@ use crate::span::{ts_key, ItemRef, Span, Stage};
 use crate::stage_history::parse_stage;
 use crate::state::{fold, ItemState, ItemView};
 use crate::supersession::Request;
+use crate::transcript::BODY_LIMIT;
 use crate::trigger_engine::{EventKind, HandoffPointer, TriggerAction, TriggerRule};
 use crate::verify::CriterionResult;
 use serde::{Deserialize, Serialize};
@@ -5813,7 +5814,7 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
             offset: 0,
         }];
     }
-    let mut blocks = crate::transcript::blocks(&tail.lines);
+    let mut blocks = fold_lines(&tail.lines);
     state.run.blocks.append(&mut blocks);
     if state.run.blocks.len() > MAX_TRANSCRIPT_BLOCKS {
         let drop = state.run.blocks.len() - MAX_TRANSCRIPT_BLOCKS;
@@ -5822,6 +5823,55 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     }
     state.run.tail_offset = tail.offset;
     Vec::new()
+}
+
+/// One tail batch's [`Block`]s with the over-long lines chunked
+/// (issue #1565): the worker's bounded read can answer one partial
+/// chunk of a multi-megabyte line (no line break inside it), and a
+/// chunk the worker hands over is a plain-text fragment, not a typed
+/// JSON object — so an over-long plain-text line splits into
+/// [`crate::transcript::chunk_span_text`] chunks at [`BODY_LIMIT`]
+/// boundaries and folds to one text block per chunk, each chunk's body
+/// capped to [`BODY_LIMIT`] like any other body. Each chunk is its own
+/// block with its own Show-more, so a paint is bounded by the preview
+/// lines, not by the line's length. Lines that parse as typed JSON
+/// objects keep [`crate::transcript::blocks`]' parse path untouched (a
+/// partial chunk of a JSON line is not parseable JSON — the chunking is
+/// for plain text only). The chunks are *not* collapsed with the
+/// batch's other plain text: collapsing would re-merge them into one
+/// unbounded block, undoing the chunking. The batch's non-chunked
+/// lines collapse as usual around the chunk runs.
+fn fold_lines(lines: &[String]) -> Vec<crate::transcript::Block> {
+    let mut out: Vec<crate::transcript::Block> = Vec::with_capacity(lines.len());
+    // Collapse the batch's non-chunked lines in runs, keeping chunk
+    // runs separate so each chunk stays its own bounded block.
+    let mut run: Vec<crate::transcript::Block> = Vec::new();
+    let flush = |run: &mut Vec<crate::transcript::Block>,
+                 out: &mut Vec<crate::transcript::Block>| {
+        if !run.is_empty() {
+            out.append(&mut crate::transcript::collapse(std::mem::take(run)));
+        }
+    };
+    for line in lines {
+        if line.len() > BODY_LIMIT && !line.starts_with('{') {
+            // Flush the pending non-chunked run before the chunks.
+            flush(&mut run, &mut out);
+            let chunks = crate::transcript::chunk_span_text(line, BODY_LIMIT);
+            for chunk in chunks {
+                let text = &line[chunk.start..chunk.end];
+                out.push(crate::transcript::Block {
+                    kind: "text".to_string(),
+                    title: String::new(),
+                    body: crate::transcript::cap_body(text.to_string()),
+                    raw: text.to_string(),
+                });
+            }
+        } else {
+            run.push(crate::transcript::parse_transcript_line(line));
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 /// The Diff tab's fold (issue #1567): install the answered diff behind
@@ -8200,6 +8250,98 @@ mod tests {
                 revision: 1,
             })
         );
+    }
+
+    /// Issue #1565: an over-long plain-text line (multi-megabyte agent
+    /// reply on one line) folds to one text block per chunk, each chunk
+    /// capped to `BODY_LIMIT` like any other body, so the tail keeps up
+    /// with the log instead of stalling on the line.
+    #[test]
+    fn an_oversized_plain_text_line_folds_to_one_block_per_chunk() {
+        let (mut state, subject) = run_state();
+
+        // A line longer than BODY_LIMIT with no line break inside: the
+        // fold splits it at BODY_LIMIT boundaries, one text block per
+        // chunk. The fixture is 3 chunks + 1 byte over 3*BODY_LIMIT:
+        // BODY_LIMIT, BODY_LIMIT, BODY_LIMIT, 1 byte.
+        let line = "x".repeat(BODY_LIMIT * 3 + 1);
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &[&line], 9000);
+        update(&mut state, msg);
+        assert_eq!(
+            state.run.blocks.len(),
+            4,
+            "the over-long line folds to one block per chunk"
+        );
+        // The chunks cover the whole line exactly.
+        let covered: usize = state.run.blocks.iter().map(|b| b.raw.len()).sum();
+        assert_eq!(covered, line.len(), "the chunks cover the line once");
+        for (i, block) in state.run.blocks.iter().enumerate() {
+            assert_eq!(block.kind, "text");
+            assert!(
+                block.body.len() <= BODY_LIMIT + 64,
+                "chunk {} stays within the body cap (with the omission note)",
+                i
+            );
+        }
+        assert_eq!(state.run.tail_offset, 9000, "the offset advances");
+    }
+
+    /// Issue #1565: a typed JSON line that is also over-long stays on
+    /// the parse path — a partial chunk of a JSON line is not parseable
+    /// JSON, so the chunking is for plain text only.
+    #[test]
+    fn an_oversized_typed_json_line_stays_unchunked() {
+        let (mut state, subject) = run_state();
+
+        // A JSON object whose text field is longer than BODY_LIMIT: the
+        // fold parses it as one typed block (the parse path caps the
+        // body itself), never splits it into chunk blocks.
+        let payload = "y".repeat(BODY_LIMIT);
+        let line = format!(r#"{{"type":"text","text":"{payload}"}}"#);
+        let msg = run_tail_msg(&mut state, &subject, 11, true, &[&line], 100);
+        update(&mut state, msg);
+        assert_eq!(
+            state.run.blocks.len(),
+            1,
+            "the typed JSON line parses as one block, unchunked"
+        );
+        assert_eq!(state.run.blocks[0].kind, "text");
+        assert!(
+            state.run.blocks[0].body.len() <= BODY_LIMIT + 64,
+            "the parse path caps the oversized body"
+        );
+    }
+
+    /// Issue #1565: a mixed batch — an over-long plain-text line
+    /// followed by a normal line — folds the over-long line to chunk
+    /// blocks and the normal line to its own block. The chunks are not
+    /// collapsed with the normal line, so each chunk stays its own
+    /// bounded block.
+    #[test]
+    fn a_chunked_line_and_a_normal_line_fold_together() {
+        let (mut state, subject) = run_state();
+
+        let long = "z".repeat(BODY_LIMIT + 100);
+        let msg = run_tail_msg(
+            &mut state,
+            &subject,
+            11,
+            true,
+            &[&long, "a normal line"],
+            500,
+        );
+        update(&mut state, msg);
+        // The over-long line is one chunk block (BODY_LIMIT+100 bytes,
+        // over BODY_LIMIT so two chunks: BODY_LIMIT and 100 bytes),
+        // and the normal line is its own block.
+        assert_eq!(
+            state.run.blocks.len(),
+            3,
+            "two chunk blocks and the normal line's block"
+        );
+        assert!(state.run.blocks[0].body.starts_with('z'));
+        assert!(state.run.blocks[1].body.starts_with('z'));
+        assert_eq!(state.run.blocks[2].body, "a normal line");
     }
 
     #[test]
