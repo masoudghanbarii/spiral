@@ -343,18 +343,53 @@ impl Span {
     /// the id 16 lowercase hex characters, the timestamp RFC 3339 UTC. The
     /// serde layer already covers the shapes (stage is an enum, item a
     /// parsed [`ItemRef`], attrs a map).
+    ///
+    /// The checks live once, in [`crate::schema::span_shape`] (issue
+    /// #3914): the declaration is the single authority, the direct check
+    /// and the derived JSON Schema document are the same rules, and the
+    /// reason texts below are today's, verbatim — the declaration's
+    /// matchers delegate to the very validators this method used to
+    /// carry.
     pub fn validate(&self) -> Result<(), SpanError> {
-        if self.v != SCHEMA_VERSION {
-            return Err(SpanError::UnknownVersion(self.v));
+        let value = serde_json::json!({
+            "v": self.v,
+            "id": self.id,
+            "ts": self.ts,
+            "item": self.item.as_ref().map(|item| item.to_string()),
+            "run": self.run,
+            "stage": &self.stage,
+            "kind": self.kind,
+            "source": self.source,
+            "factory": self.factory,
+            "attrs": self.attrs,
+        });
+        let shape = crate::schema::span_shape();
+        match shape.validate(&value) {
+            Ok(()) => Ok(()),
+            Err(crate::schema::SchemaError::Mismatch { field, reason, .. }) => {
+                match field.as_str() {
+                    // The first-failure order and the error texts of the
+                    // former hand-written checks, exactly.
+                    "v" => Err(SpanError::UnknownVersion(self.v)),
+                    "id" => Err(SpanError::BadId {
+                        text: self.id.clone(),
+                        reason,
+                    }),
+                    "ts" => Err(SpanError::BadTs {
+                        text: self.ts.clone(),
+                        reason,
+                    }),
+                    other => Err(SpanError::Line(format!(
+                        "the span shape refused its {other:?} field: {reason}"
+                    ))),
+                }
+            }
+            Err(crate::schema::SchemaError::Unrepresentable { field, rule, .. }) => {
+                Err(SpanError::Line(format!(
+                    "the span shape refused to derive ({rule:?} on {field:?})"
+                )))
+            }
         }
-        if !is_hex_id(&self.id) {
-            return Err(SpanError::BadId {
-                text: self.id.clone(),
-                reason: "16 lowercase hex characters required".into(),
-            });
-        }
-        validate_ts(&self.ts)?;
-        Ok(())
     }
 
     /// Chronological sort key of the span's `ts` — see [`ts_key`], the
