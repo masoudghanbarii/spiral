@@ -386,6 +386,9 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     // text field, and it belongs to the thing it filters. Only the
     // work-items screen paints it, as before.
     if state.screen == Screen::WorkItems {
+        // The search field: every keystroke is forwarded as a message and
+        // comes back folded into `state.filter.query` for the next frame.
+        // The field announces itself with "Search" (issue #1563).
         let mut query = state.filter.query.clone();
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
