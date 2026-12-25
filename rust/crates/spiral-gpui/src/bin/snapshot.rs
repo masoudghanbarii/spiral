@@ -9,6 +9,7 @@
 //!   cargo run -p spiral-gpui --bin snapshot -- three-zone [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- fleet-frame [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- conversation [output.png]
+//!   cargo run -p spiral-gpui --bin snapshot -- new-agent-conversation [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- command-palette [output.png]
 //!
 //! The default subject is the component gallery. `title-bar` renders the
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use gpui::{px, size, AppContext as _, HeadlessAppContext};
 use gpui_platform::current_headless_renderer;
 use spiral_gpui::gallery::Gallery;
+use spiral_gpui::screens::new_agent_conversation;
 use spiral_gpui::shell::{
     ConversationPreview, FleetSidebarPreview, PalettePreview, TabsPanelPreview, ThreeZonePreview,
     TitleBarPreview, TitleBarStatus,
@@ -71,6 +73,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             Subject::Conversation,
             args.next()
                 .unwrap_or_else(|| default_out("spiral-conversation.actual.png")),
+        ),
+        Some("new-agent-conversation") => (
+            Subject::NewAgentConversation,
+            args.next()
+                .unwrap_or_else(|| default_out("spiral-new-agent-conversation.actual.png")),
         ),
         Some("command-palette") => (
             Subject::CommandPalette,
@@ -144,6 +151,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             cx.run_until_parked();
             cx.capture_screenshot(handle.into())?
         }
+        Subject::NewAgentConversation => {
+            let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
+                cx.new(|_| new_agent_conversation::Preview)
+            })?;
+            cx.run_until_parked();
+            cx.capture_screenshot(handle.into())?
+        }
         Subject::CommandPalette => {
             let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
                 cx.new(|_| PalettePreview)
@@ -172,5 +186,6 @@ enum Subject {
     FleetSidebar,
     ThreeZone { drilldown: bool },
     Conversation,
+    NewAgentConversation,
     CommandPalette,
 }

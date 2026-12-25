@@ -1,0 +1,264 @@
+//! Runs the Spiral Agent for one prompt and hands its output over as it
+//! comes.
+//!
+//! The agent is the issue agent's own `opencode`, with the model the
+//! person set there. It runs without `--auto`: what opencode would ask a
+//! person about is refused, not approved.
+
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use spiral_core::agent_conversation::Ask;
+use spiral_core::redact::redact;
+use spiral_core::serde_json::{self, Value};
+
+use crate::desk::signal;
+
+/// How long a stopped agent gets to end its own commands.
+const GRACE: Duration = Duration::from_secs(5);
+/// How much of the agent's error output is kept.
+const ERROR_BYTES: usize = 64 * 1024;
+const ERROR_LINES: usize = 8;
+
+/// What a running reply sends.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Heard {
+    Line(String),
+    Ended(Result<(), String>),
+}
+
+/// A reply under way. Dropping it stops the agent.
+pub struct Reply {
+    child: Arc<Mutex<Child>>,
+    pub heard: Receiver<Heard>,
+}
+
+/// The issue agent's `opencode`, else the one in its usual place, else the
+/// one on `PATH`.
+pub fn program(daemon: Option<&Path>) -> PathBuf {
+    let configured = daemon
+        .and_then(|dir| std::fs::read(dir.join("config.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|config| Some(PathBuf::from(config.get("opencode_path")?.as_str()?)));
+    let usual =
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".opencode/bin/opencode"));
+    [configured, usual]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| "opencode".into())
+}
+
+/// Start the agent on `ask` in `dir`.
+pub fn start(program: &Path, dir: &Path, ask: &Ask) -> Result<Reply, String> {
+    let mut command = Command::new(program);
+    // Its own server, so that stopping the process stops the work.
+    command.args(["run", "--standalone", "--format", "json"]);
+    if let Some(session) = &ask.session {
+        command.args(["--session", session]);
+    }
+    let mut child = command
+        .args(["--", &ask.prompt])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("The agent could not start ({}): {e}", program.display()))?;
+    let (output, errors) = (child.stdout.take(), child.stderr.take());
+    let child = Arc::new(Mutex::new(child));
+    let (tell, heard) = channel();
+    let running = child.clone();
+    thread::spawn(move || {
+        // Read beside the output, so that neither pipe fills up.
+        let errors = thread::spawn(move || errors.map(newest).unwrap_or_default());
+        if let Some(output) = output {
+            pass_on(output, &tell);
+        }
+        let errors = errors.join().unwrap_or_default();
+        // The window may have let go of the reply.
+        let _ = tell.send(Heard::Ended(outcome(&running, &errors)));
+    });
+    Ok(Reply { child, heard })
+}
+
+fn pass_on(output: impl Read, tell: &Sender<Heard>) {
+    for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line).into_owned();
+        // Read on when nobody listens: a full pipe would hold the agent up.
+        let _ = tell.send(Heard::Line(line));
+    }
+}
+
+/// The last of what `source` says.
+fn newest(source: impl Read) -> String {
+    let mut kept = Vec::new();
+    for line in BufReader::new(source).split(b'\n').map_while(Result::ok) {
+        kept.extend(line);
+        kept.push(b'\n');
+        let extra = kept.len().saturating_sub(ERROR_BYTES);
+        kept.drain(..extra);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+fn outcome(child: &Mutex<Child>, errors: &str) -> Result<(), String> {
+    let status = loop {
+        // Not held while waiting: a stop needs it.
+        let ended = child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait()
+            .map_err(|e| format!("The agent was lost: {e}"))?;
+        match ended {
+            Some(status) => break status,
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let lines: Vec<&str> = errors.lines().filter(|l| !l.trim().is_empty()).collect();
+    let shown = lines[lines.len().saturating_sub(ERROR_LINES)..].join("\n");
+    Err(if shown.is_empty() {
+        format!("The agent ended without an answer ({status})")
+    } else {
+        redact(&shown)
+    })
+}
+
+impl Reply {
+    /// End the agent and what it runs. It is asked first: it ends its own
+    /// commands, which run in groups of their own.
+    pub fn stop(&self) {
+        if !signal_running(&self.child, "-TERM") {
+            return;
+        }
+        let child = self.child.clone();
+        thread::spawn(move || {
+            let asked = Instant::now();
+            while asked.elapsed() < GRACE {
+                thread::sleep(Duration::from_millis(100));
+                if !matches!(lock(&child).try_wait(), Ok(None)) {
+                    return;
+                }
+            }
+            signal_running(&child, "-KILL");
+        });
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Signal the agent's group. The lock is held meanwhile: until the child is
+/// waited for, its number cannot name another process.
+fn signal_running(child: &Mutex<Child>, name: &str) -> bool {
+    let mut child = lock(child);
+    matches!(child.try_wait(), Ok(None)) && signal(name, child.id()).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    type Tested = Result<(), Box<dyn std::error::Error>>;
+
+    /// A stand-in agent: a shell script.
+    fn agent(name: &str, script: &str) -> Result<(PathBuf, PathBuf), std::io::Error> {
+        let dir = std::env::temp_dir().join(format!("spiral-agent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let program = dir.join("agent");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        Ok((dir, program))
+    }
+
+    fn ask(session: Option<&str>) -> Ask {
+        Ask {
+            turn: 1,
+            prompt: "--auto is not a flag here".into(),
+            session: session.map(str::to_string),
+        }
+    }
+
+    fn all(reply: &Reply) -> Vec<Heard> {
+        let mut heard = Vec::new();
+        while let Ok(next) = reply.heard.recv_timeout(Duration::from_secs(20)) {
+            let ended = matches!(next, Heard::Ended(_));
+            heard.push(next);
+            if ended {
+                break;
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn the_prompt_is_never_read_as_a_flag() -> Tested {
+        let (dir, program) = agent("args", r#"for a in "$@"; do echo "$a"; done; pwd -P"#)?;
+        let reply = start(&program, &dir, &ask(Some("ses_1")))?;
+        let folder = dir.canonicalize()?.to_string_lossy().into_owned();
+        let lines = [
+            "run",
+            "--standalone",
+            "--format",
+            "json",
+            "--session",
+            "ses_1",
+            "--",
+            "--auto is not a flag here",
+            &folder,
+        ];
+        let mut wanted: Vec<Heard> = lines.iter().map(|l| Heard::Line(l.to_string())).collect();
+        wanted.push(Heard::Ended(Ok(())));
+        assert_eq!(all(&reply), wanted);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_says_why() -> Tested {
+        let (dir, program) = agent("fails", "echo no route >&2; exit 3")?;
+        let reply = start(&program, &dir, &ask(None))?;
+        assert_eq!(all(&reply), [Heard::Ended(Err("no route".into()))]);
+        assert!(start(&dir.join("missing"), &dir, &ask(None)).is_err());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_ends_the_agent_and_its_commands() -> Tested {
+        let (dir, program) = agent("stops", "echo up; sleep 60 & wait")?;
+        let reply = start(&program, &dir, &ask(None))?;
+        assert_eq!(
+            reply.heard.recv_timeout(Duration::from_secs(20))?,
+            Heard::Line("up".into())
+        );
+        let asked = Instant::now();
+        reply.stop();
+        assert!(matches!(all(&reply)[..], [Heard::Ended(Err(_))]));
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "it was waited out"
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

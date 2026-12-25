@@ -10,6 +10,7 @@ use gpui::{
     ListState, MouseButton, SharedString, Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use spiral_core::agent_conversation::AgentConversation;
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
@@ -17,12 +18,14 @@ use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::state::fold_batch;
 use spiral_exec::github::GhCli;
 
+use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
+use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
 use spiral_gpui::shell::{
     command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
-    palette_entries, pane_panel, title_bar, work_items_panel, DeskAction, Field, InspectorActions,
-    OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView, SearchText, ShellAction,
-    TitleBarStatus, WorkItems,
+    palette_entries, pane_panel, title_bar, work_items_panel, working_tree, DeskAction, Field,
+    InspectorActions, OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView,
+    SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +39,14 @@ use spiral_gpui::theme::{
 
 /// How far one arrow key moves an open pane.
 const SCROLL_STEP: f32 = 80.0;
+
+/// How often the agent's reply is taken in.
+const LISTEN_EVERY: Duration = Duration::from_millis(100);
+
+/// How often the conversation's folder is read again.
+const TREE_EVERY: Duration = Duration::from_secs(10);
+
+const CHANGELOG_URL: &str = "https://github.com/masoudghanbarii/spiral/releases";
 
 /// How often an open diff, or a live run's, is read again.
 const REVIEW_EVERY_SECONDS: u64 = 20;
@@ -67,7 +78,30 @@ struct Review {
     revision: u64,
 }
 
+/// Which screen fills the window below the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    NewConversation,
+    Fleet,
+}
+
 struct Shell {
+    screen: Screen,
+    /// The New agent conversation's prompt, kept while another screen shows.
+    prompt: String,
+    /// The folder a new conversation works in.
+    tree: Option<WorkingTree>,
+    /// What the New agent conversation screen has to say.
+    conversation_notice: Option<(&'static str, &'static str)>,
+    talk: AgentConversation,
+    /// The agent at work on the conversation's newest prompt.
+    reply: Option<Reply>,
+    talk_view: Option<std::rc::Rc<PaneView>>,
+    talk_scroll: PaneScroll,
+    /// Counts the conversations: each has a scroll position of its own.
+    talks: u64,
+    _reply_task: Option<Task<()>>,
+    _tree_task: Option<Task<()>>,
     healthy: Option<bool>,
     last_ingest: Option<String>,
     /// The core's state: the ingested items, the filters, the searches, the
@@ -156,9 +190,32 @@ impl Shell {
             .ok();
             cx.background_executor().timer(Duration::from_secs(2)).await;
         });
+        // Without a window to say so, nothing goes on working.
+        cx.on_app_quit(|this, _| {
+            this.reply = None;
+            async {}
+        })
+        .detach();
+        let tree_task = cx.spawn(async move |this, cx| loop {
+            let tree = cx
+                .background_executor()
+                .spawn(async { working_tree(desk::daemon_dir()?.parent()?) })
+                .await;
+            let updated = this.update(cx, |this, cx| {
+                if this.tree != tree {
+                    this.tree = tree;
+                    cx.notify();
+                }
+            });
+            if updated.is_err() {
+                return;
+            }
+            cx.background_executor().timer(TREE_EVERY).await;
+        });
         Self {
             pending_payload: payload,
             _ingest_task: Some(task),
+            _tree_task: Some(tree_task),
             ..Self::idle(cx)
         }
     }
@@ -166,12 +223,23 @@ impl Shell {
     /// The shell before its first ingest, reading nothing.
     fn idle(cx: &mut Context<Self>) -> Self {
         Self {
+            screen: Screen::NewConversation,
+            prompt: String::new(),
+            tree: None,
+            conversation_notice: None,
+            talk: AgentConversation::default(),
+            reply: None,
+            talk_view: None,
+            talk_scroll: PaneScroll::default(),
+            talks: 0,
+            _reply_task: None,
+            _tree_task: None,
             healthy: None,
             last_ingest: None,
             state: AppState::default(),
             rows: std::rc::Rc::default(),
             picked_first: false,
-            field: None,
+            field: Some(Field::Prompt),
             list_scroll: items_list(0),
             facts: DeskFacts::default(),
             pending: std::collections::BTreeSet::new(),
@@ -235,6 +303,7 @@ impl Shell {
             ShellAction::Edit(field) => {
                 if field == Field::Items {
                     // The search is over the list, so the list must show.
+                    self.screen = Screen::Fleet;
                     self.close_pane(cx);
                 }
                 self.field = Some(field);
@@ -251,12 +320,225 @@ impl Shell {
             ShellAction::ToggleExpanded(item) => {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
+            ShellAction::LeaveConversation => self.show(Screen::Fleet, window, cx),
+            ShellAction::OpenSettings => {
+                self.conversation_notice = Some((
+                    "Settings isn't built yet",
+                    "The Settings screens come after the menus.",
+                ));
+                cx.notify();
+            }
+            ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
+            ShellAction::StopReply => self.stop_reply(cx),
+            ShellAction::CloseNotice => {
+                self.conversation_notice = None;
+                cx.notify();
+            }
             ShellAction::CloseInspector => {
                 // A pane shows the selected item; without one it has nothing.
                 self.open_pane = None;
                 self.send(Msg::ClearSelection, cx);
             }
         }
+    }
+
+    fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = screen;
+        self.field = (screen == Screen::NewConversation).then_some(Field::Prompt);
+        self.conversation_notice = None;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Send the prompt to the agent; `fresh` starts a new conversation with
+    /// it. A prompt that cannot be sent keeps its words.
+    fn send_prompt(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        if self.prompt.trim().is_empty() {
+            return;
+        }
+        let daemon = desk::daemon_dir();
+        let Some(dir) = daemon.as_deref().and_then(std::path::Path::parent) else {
+            self.say(
+                "No folder to work in",
+                "Spiral works in the folder that holds the issue agent, and found none.",
+                cx,
+            );
+            return;
+        };
+        let program = agent::program(daemon.as_deref());
+        self.ask(&program, dir, fresh, cx);
+    }
+
+    fn ask(
+        &mut self,
+        program: &std::path::Path,
+        dir: &std::path::Path,
+        fresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ask) = self.talk.ask(&self.prompt, fresh, self.now_secs()) else {
+            self.say(
+                "The agent is still replying",
+                "Send this when it is done, or stop it with ⌘. first.",
+                cx,
+            );
+            return;
+        };
+        if fresh {
+            self.talks += 1;
+        }
+        self.prompt.clear();
+        self.conversation_notice = None;
+        match agent::start(program, dir, &ask) {
+            Ok(reply) => {
+                self.reply = Some(reply);
+                self.listen(ask.turn, cx);
+            }
+            Err(reason) => self.talk.end(ask.turn, Err(reason)),
+        }
+        self.refresh_talk(cx);
+    }
+
+    /// Take in what the agent says until its reply ends.
+    fn listen(&mut self, turn: u64, cx: &mut Context<Self>) {
+        self._reply_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(LISTEN_EVERY).await;
+            let going = this.update(cx, |this, cx| {
+                let Some(reply) = &this.reply else {
+                    return false;
+                };
+                let (mut lines, mut ended) = (Vec::new(), None);
+                for heard in reply.heard.try_iter() {
+                    match heard {
+                        Heard::Line(line) => lines.push(line),
+                        Heard::Ended(result) => ended = Some(result),
+                    }
+                }
+                this.talk.hear(turn, &lines);
+                let going = ended.is_none();
+                if let Some(result) = ended {
+                    this.talk.end(turn, result);
+                    this.reply = None;
+                }
+                this.refresh_talk(cx);
+                going
+            });
+            if !matches!(going, Ok(true)) {
+                return;
+            }
+        }));
+    }
+
+    fn stop_reply(&mut self, cx: &mut Context<Self>) {
+        // Dropping the reply stops the agent.
+        self.reply = None;
+        self.talk.stop();
+        self.refresh_talk(cx);
+    }
+
+    /// Rebuild the conversation's cards, if they changed.
+    fn refresh_talk(&mut self, cx: &mut Context<Self>) {
+        let view = self.talk.title().map(|title| PaneView {
+            pane: Pane::Conversation,
+            title: title.to_string(),
+            subtitle: String::new(),
+            cards: self.talk.cards(self.now_secs()),
+            key: self.talks.to_string(),
+            dropped: self.talk.dropped(),
+            empty: "",
+        });
+        if self.talk_view.as_deref() != view.as_ref() {
+            if let Some(view) = &view {
+                self.talk_scroll.sync(view);
+            }
+            self.talk_view = view.map(std::rc::Rc::new);
+            cx.notify();
+        }
+    }
+
+    fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // From another screen, come back to the conversation first.
+        if self.screen != Screen::NewConversation {
+            self.show(Screen::NewConversation, window, cx);
+        } else if self.talk.clear() {
+            self.talks += 1;
+            self.conversation_notice = None;
+            self.refresh_talk(cx);
+        } else {
+            self.say(
+                "The agent is still replying",
+                "Stop it with ⌘. before you start a new conversation.",
+                cx,
+            );
+        }
+    }
+
+    fn say(&mut self, title: &'static str, body: &'static str, cx: &mut Context<Self>) {
+        self.conversation_notice = Some((title, body));
+        cx.notify();
+    }
+
+    /// The New agent conversation screen's own keys. `false` leaves the key
+    /// to the prompt and the window's shortcuts.
+    fn conversation_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keys = &event.keystroke;
+        let command = keys.modifiers.platform;
+        match keys.key.as_str() {
+            "escape" => self.show(Screen::Fleet, window, cx),
+            "enter" if (command && keys.modifiers.shift) || self.prompt.starts_with('&') => self
+                .say(
+                    "Cloud agents aren't available",
+                    "Nothing was sent. Your prompt is still here.",
+                    cx,
+                ),
+            "enter" => self.send_prompt(command, cx),
+            "." if command => self.stop_reply(cx),
+            "n" if command => self.new_conversation(window, cx),
+            "up" if !command => self.talk_scroll.scroll_by(-SCROLL_STEP),
+            "down" if !command => self.talk_scroll.scroll_by(SCROLL_STEP),
+            "y" if command => {
+                self.show(Screen::Fleet, window, cx);
+                if self.open_pane != Some(Pane::Conversation) {
+                    self.toggle_pane(Pane::Conversation, cx);
+                }
+            }
+            "1" if command => self.show(Screen::NewConversation, window, cx),
+            "2" if command => self.act(ShellAction::OpenSettings, window, cx),
+            "3" if command => {}
+            _ if self.prompt.is_empty()
+                && !command
+                && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
+            {
+                self.open_palette(window, cx)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = true;
+        self.field = None;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Close the palette; the prompt takes the keyboard back.
+    fn close_palette(&mut self) {
+        self.palette_open = false;
+        self.field = (self.screen == Screen::NewConversation).then_some(Field::Prompt);
+    }
+
+    /// The palette acts on the Inspector's item only where it shows.
+    fn has_inspector(&self) -> bool {
+        self.screen == Screen::Fleet && self.state.selected.is_some()
     }
 
     /// Send a message that changes which rows show, and show them from the top.
@@ -269,6 +551,7 @@ impl Shell {
         match field {
             Field::Items => &self.state.filter.query,
             Field::Agents => &self.state.desk.agent_query,
+            Field::Prompt => &self.prompt,
         }
     }
 
@@ -276,6 +559,11 @@ impl Shell {
         let msg = match field {
             Field::Items => Msg::SetQuery(text),
             Field::Agents => Msg::Desk(core_desk::DeskMsg::SetAgentQuery(text)),
+            Field::Prompt => {
+                self.prompt = text;
+                cx.notify();
+                return;
+            }
         };
         self.narrow(msg, cx);
     }
@@ -380,6 +668,8 @@ impl Shell {
             Route::Item(item) => (ItemRef::parse(&item).ok(), false),
             Route::LiveRun(item) => (ItemRef::parse(&item).ok(), true),
         };
+        self.screen = Screen::Fleet;
+        self.field = None;
         self.picked_first = true;
         self.open_pane = None;
         self.pane_view = None;
@@ -776,6 +1066,19 @@ impl Render for Shell {
             text: self.field_text(field).to_string(),
             active: self.field == Some(field),
         };
+        let conversation = conversation::View {
+            tree: self.tree.clone(),
+            prompt: search(Field::Prompt),
+            // The frame's terminal is not built; this is where ESC leads.
+            back: "Fleet".into(),
+            updates: None,
+            top_up: None,
+            talk: self.talk_view.clone(),
+            replying: self.talk.replying(),
+            notice: self
+                .conversation_notice
+                .map(|(title, body)| (title.into(), body.into())),
+        };
         let detail = core_desk::inspector(&self.state);
         // Desk actions (issue #3783): the header button, the palette and
         // the Inspector's stop all land on the same `cx.listener` handlers.
@@ -816,7 +1119,7 @@ impl Render for Shell {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.close_pane(cx));
             std::rc::Rc::new(listener) as DeskAction
         });
-        let conversation = desk_target.is_some().then(|| {
+        let run_conversation = desk_target.is_some().then(|| {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                 this.toggle_pane(Pane::Conversation, cx)
             });
@@ -880,13 +1183,25 @@ impl Render for Shell {
             .track_focus(&self.root_focus)
             .child(title_bar(
                 spiral_gpui::shell::Chrome::Native,
-                self.healthy
-                    .map(|healthy| TitleBarStatus::Stream { healthy }),
+                match self.screen {
+                    Screen::NewConversation => {
+                        self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
+                            added: tree.added,
+                            removed: tree.removed,
+                        })
+                    }
+                    Screen::Fleet => self
+                        .healthy
+                        .map(|healthy| TitleBarStatus::Stream { healthy }),
+                },
                 &search(Field::Items),
                 &on,
             ))
-            .child(
-                div()
+            .child(match self.screen {
+                Screen::NewConversation => {
+                    new_agent_conversation(&conversation, &self.talk_scroll, &on).into_any_element()
+                }
+                Screen::Fleet => div()
                     .flex()
                     .flex_row()
                     .flex_1()
@@ -990,7 +1305,7 @@ impl Render for Shell {
                                     log_block.as_ref(),
                                     change,
                                     InspectorActions {
-                                        conversation,
+                                        conversation: run_conversation,
                                         diff,
                                         stop,
                                     },
@@ -998,19 +1313,20 @@ impl Render for Shell {
                                 ))
                                 .when(inspector_focused, |zone| zone.child(focus_ring())),
                         )
-                    }),
-            )
+                    })
+                    .into_any_element(),
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if this.palette_open {
                     match key {
-                        "escape" => this.palette_open = false,
+                        "escape" => this.close_palette(),
                         "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1).min(
                                 palette_actions(
                                     &this.palette_query,
-                                    this.state.selected.is_some(),
+                                    this.has_inspector(),
                                     this.queue_any(),
                                     this.live_any(),
                                 )
@@ -1021,7 +1337,7 @@ impl Render for Shell {
                         "enter" => {
                             let action = palette_actions(
                                 &this.palette_query,
-                                this.state.selected.is_some(),
+                                this.has_inspector(),
                                 this.queue_any(),
                                 this.live_any(),
                             )
@@ -1029,28 +1345,35 @@ impl Render for Shell {
                             .copied();
                             match action {
                                 Some(PaletteAction::Fleet) => {
+                                    this.show(Screen::Fleet, window, cx);
                                     window.focus(&this.fleet_focus, cx);
-                                    this.palette_open = false;
+                                    this.close_palette();
                                 }
                                 Some(PaletteAction::Work) => {
+                                    this.show(Screen::Fleet, window, cx);
                                     window.focus(&this.work_focus, cx);
-                                    this.palette_open = false;
+                                    this.close_palette();
                                 }
                                 Some(PaletteAction::Inspector) => {
+                                    this.show(Screen::Fleet, window, cx);
                                     window.focus(&this.inspector_focus, cx);
-                                    this.palette_open = false;
+                                    this.close_palette();
+                                }
+                                Some(PaletteAction::NewConversation) => {
+                                    this.close_palette();
+                                    this.show(Screen::NewConversation, window, cx);
                                 }
                                 Some(PaletteAction::Search) => {
-                                    this.palette_open = false;
+                                    this.close_palette();
                                     this.act(ShellAction::Edit(Field::Items), window, cx);
                                 }
-                                Some(PaletteAction::Close) => this.palette_open = false,
+                                Some(PaletteAction::Close) => this.close_palette(),
                                 Some(PaletteAction::Assign) | Some(PaletteAction::RunNext) => {
-                                    this.palette_open = false;
+                                    this.close_palette();
                                     this.assign(cx);
                                 }
                                 Some(PaletteAction::StopRun) => {
-                                    this.palette_open = false;
+                                    this.close_palette();
                                     this.stop(cx);
                                 }
                                 None => {}
@@ -1065,7 +1388,7 @@ impl Render for Shell {
                             && !event.keystroke.modifiers.alt
                             && !event.keystroke.modifiers.control =>
                         {
-                            this.palette_open = false
+                            this.close_palette()
                         }
                         _ => {
                             if event.keystroke.modifiers.platform {
@@ -1081,6 +1404,12 @@ impl Render for Shell {
                             }
                         }
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.screen == Screen::NewConversation
+                    && this.conversation_key(event, window, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -1114,11 +1443,19 @@ impl Render for Shell {
                     }
                 }
                 if !event.keystroke.modifiers.platform {
+                    if this.screen != Screen::Fleet {
+                        return;
+                    }
                     match key {
                         "up" => this.step(-1, cx),
                         "down" => this.step(1, cx),
                         _ => return,
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "n" {
+                    this.show(Screen::NewConversation, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1132,11 +1469,7 @@ impl Render for Shell {
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.control
                 {
-                    this.palette_open = true;
-                    this.field = None;
-                    this.palette_query.clear();
-                    this.palette_selected = 0;
-                    window.focus(&this.root_focus, cx);
+                    this.open_palette(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1151,17 +1484,14 @@ impl Render for Shell {
                 cx.stop_propagation();
             }))
             .when(self.palette_open, |root| {
-                let commands: Vec<PaletteCommand> = palette_entries(
-                    self.state.selected.is_some(),
-                    self.queue_any(),
-                    self.live_any(),
-                )
-                .into_iter()
-                .map(|(label, shortcut, _)| PaletteCommand {
-                    label: label.into(),
-                    shortcut: shortcut.into(),
-                })
-                .collect();
+                let commands: Vec<PaletteCommand> =
+                    palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
+                        .into_iter()
+                        .map(|(label, shortcut, _)| PaletteCommand {
+                            label: label.into(),
+                            shortcut: shortcut.into(),
+                        })
+                        .collect();
                 root.child(command_palette(
                     &self.palette_query,
                     self.palette_selected,
@@ -1255,7 +1585,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_ingest_from, Shell};
+    use super::{read_ingest_from, Field, Screen, Shell};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
     use spiral_core::state::{ItemState, ItemView};
@@ -1267,6 +1597,8 @@ mod tests {
         cx.update(gpui_component::init);
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
         shell.update(cx, |shell, cx| {
+            shell.screen = Screen::Fleet;
+            shell.field = None;
             let states = [ItemState::Merged, ItemState::Building, ItemState::Queued];
             shell.state.items = (1..)
                 .zip(states)
@@ -1300,6 +1632,85 @@ mod tests {
     /// The one item that every action, the Inspector and the panes read.
     fn target(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Option<u64> {
         shell.read_with(cx, |shell, _| shell.desk_target().map(|item| item.issue))
+    }
+
+    fn screen(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Screen {
+        shell.read_with(cx, |shell, _| shell.screen)
+    }
+
+    #[gpui::test]
+    fn the_window_opens_on_a_new_conversation_and_keeps_its_prompt(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        cx.simulate_keystrokes("f i x");
+        cx.simulate_keystrokes("cmd-shift-enter");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "fix");
+            assert!(shell.conversation_notice.is_some(), "it says nothing ran");
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Fleet);
+        cx.simulate_keystrokes("cmd-n");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "fix");
+            assert_eq!(shell.field, Some(Field::Prompt));
+        });
+    }
+
+    #[gpui::test]
+    fn a_prompt_gets_the_agents_reply(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-talk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("agent");
+        let reply = r#"{"sessionID":"ses_1","part":{"type":"text","text":"four"}}"#;
+        std::fs::write(&program, format!("#!/bin/sh\necho '{reply}'\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cx.simulate_keystrokes("2 + 2");
+        shell.update(cx, |shell, cx| shell.ask(&program, &dir, false, cx));
+        for _ in 0..200 {
+            if !shell.read_with(cx, |shell, _| shell.talk.replying()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.executor().advance_clock(super::LISTEN_EVERY);
+            cx.run_until_parked();
+        }
+        shell.read_with(cx, |shell, _| {
+            let titles: Vec<_> = shell
+                .talk_view
+                .iter()
+                .flat_map(|view| view.cards.iter().map(|card| card.title.as_str()))
+                .collect();
+            assert_eq!(titles, ["you", "agent"]);
+            assert_eq!(shell.prompt, "");
+            assert!(shell.reply.is_none());
+        });
+        cx.simulate_keystrokes("cmd-n");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.talk.is_empty());
+            assert!(shell.talk_view.is_none());
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_palette_offers_no_item_actions_over_a_conversation(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("cmd-n / escape");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.state.selected.is_some(), "an item is still selected");
+            assert!(!shell.has_inspector());
+            assert!(!shell.palette_open);
+            assert_eq!(shell.prompt, "");
+            assert_eq!(shell.field, Some(Field::Prompt));
+        });
     }
 
     #[gpui::test]

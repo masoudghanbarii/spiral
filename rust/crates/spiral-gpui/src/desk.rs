@@ -358,7 +358,7 @@ fn is_run(pid: u32, item: &ItemRef) -> bool {
         && line.contains(&format!("issue-{}-", item.issue))
 }
 
-fn signal(name: &str, group: u32) -> Result<(), String> {
+pub(crate) fn signal(name: &str, group: u32) -> Result<(), String> {
     // A group that ended in between is what was asked for, so the exit code
     // says nothing; the caller looks again.
     Command::new("/bin/kill")

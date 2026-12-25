@@ -2,6 +2,7 @@
 //! stream-health slot), the vertical tabs panel, the Fleet sidebar, the work
 //! items and Inspector zones, and the command palette.
 
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 
@@ -43,6 +44,13 @@ pub enum ShellAction {
     CycleStage,
     CycleSort,
     CloseInspector,
+    /// Leave the New agent conversation screen (← ESC).
+    LeaveConversation,
+    OpenSettings,
+    OpenChangelog,
+    CloseNotice,
+    /// Stop the agent's reply.
+    StopReply,
 }
 
 /// The shell's text fields.
@@ -52,18 +60,20 @@ pub enum Field {
     Items,
     /// The Fleet sidebar's search, over the agents.
     Agents,
+    /// The New agent conversation screen's prompt.
+    Prompt,
 }
 
 /// Where the painters send their [`ShellAction`]s.
 pub type OnAction = Rc<dyn Fn(ShellAction, &mut Window, &mut App)>;
 
 /// The snapshot subjects' handler: a picture does nothing.
-fn inert() -> OnAction {
+pub(crate) fn inert() -> OnAction {
     Rc::new(|_, _, _| {})
 }
 
 /// Make an element send one action when clicked.
-fn acts(
+pub(crate) fn acts(
     id: impl Into<gpui::ElementId>,
     on: &OnAction,
     action: ShellAction,
@@ -227,33 +237,54 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
     }
 }
 
-/// The current repository's working-tree diff, read once at startup with
-/// `git diff --numstat HEAD`. Returns `None` outside a repository or when
-/// git cannot report; the bar then leaves the slot empty rather than invent
-/// a count.
-pub fn working_tree_diff() -> Option<TitleBarStatus> {
-    let output = Command::new("git")
-        .args(["diff", "--numstat", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let (added, removed) = parse_numstat(&String::from_utf8_lossy(&output.stdout));
-    Some(TitleBarStatus::Diff { added, removed })
+/// The folder a new conversation works in, as git sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkingTree {
+    /// The folder, with the home folder as `~`.
+    pub path: SharedString,
+    /// `None` on a detached head.
+    pub branch: Option<SharedString>,
+    pub files: usize,
+    pub added: u32,
+    pub removed: u32,
 }
 
-/// The current branch, shown under the active session tab.
-pub fn current_branch() -> Option<SharedString> {
-    let output = Command::new("git")
-        .args(["branch", "--show-current"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!branch.is_empty()).then(|| branch.into())
+/// Read `dir`'s branch and its changes since the last commit. `None` when
+/// git cannot report; the screen then leaves them out rather than invent a
+/// count.
+pub fn working_tree(dir: &Path) -> Option<WorkingTree> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let changes = git(&["diff", "--numstat", "HEAD"])?;
+    let branch = git(&["branch", "--show-current"])?;
+    let (added, removed) = parse_numstat(&changes);
+    let path = std::env::var_os("HOME")
+        .and_then(|home| {
+            dir.strip_prefix(home)
+                .ok()
+                .map(|rest| Path::new("~").join(rest))
+        })
+        .unwrap_or_else(|| dir.to_path_buf());
+    Some(WorkingTree {
+        path: path.display().to_string().into(),
+        branch: Some(branch.trim())
+            .filter(|branch| !branch.is_empty())
+            .map(|branch| branch.to_string().into()),
+        files: changes.lines().count(),
+        added,
+        removed,
+    })
 }
 
 /// Sum `--numstat` rows. Binary rows use `-`, which counts as zero lines.
@@ -274,7 +305,7 @@ fn parse_numstat(text: &str) -> (u32, u32) {
 /// Vertical session tabs panel (SPR-2592): 240px, 12px padding, 8px gap.
 /// `session` is the active conversation; `settings` is the Settings card
 /// under its own quiet group label.
-pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoElement {
+pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -291,6 +322,7 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
                 .py(px(4.0))
                 .px(px(2.0))
                 .text_size(px(LABEL_SIZE))
+                .line_height(px(17.0))
                 .text_color(rgb(TEXT_MUTED))
                 .child("Search tabs… ＋"),
         )
@@ -303,7 +335,12 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
                 .text_color(rgb(TEXT_MUTED))
                 .child("Settings"),
         )
-        .child(session_tab(settings))
+        .child(acts(
+            "settings-tab",
+            on,
+            ShellAction::OpenSettings,
+            session_tab(settings),
+        ))
 }
 
 /// Fleet sidebar (SPR-2592): 260px, agent rows with glyph + label status,
@@ -475,7 +512,7 @@ impl Render for TabsPanelPreview {
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(tabs_panel(&session, &settings)),
+                    .child(tabs_panel(&session, &settings, &inert())),
             )
     }
 }
@@ -741,6 +778,25 @@ impl PaneScroll {
     }
 }
 
+/// A pane's cards, `pad` from both sides. It fills what is left of a column.
+pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> impl IntoElement {
+    list(scroll.list.clone(), move |index, _, _| {
+        // The list can ask for a row that has just left.
+        match view.cards.get(index) {
+            Some(card) => div()
+                .w_full()
+                .px(px(pad))
+                .pt(px(if index == 0 { 24.0 } else { 0.0 }))
+                .pb(px(14.0))
+                .child(block_card(block_of(card)))
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    })
+    .flex_1()
+    .min_h(px(0.0))
+}
+
 /// The conversation or the diff in the Work items list's place: a header that leads
 /// back, then the Terminal blocks frame's cards.
 pub fn pane_panel(
@@ -759,23 +815,7 @@ pub fn pane_panel(
             .child(view.empty)
             .into_any_element()
     } else {
-        let cards = view.clone();
-        list(scroll.list.clone(), move |index, _, _| {
-            // The list can ask for a row that has just left.
-            match cards.cards.get(index) {
-                Some(card) => div()
-                    .w_full()
-                    .px(px(32.0))
-                    .pt(px(if index == 0 { 24.0 } else { 0.0 }))
-                    .pb(px(14.0))
-                    .child(block_card(block_of(card)))
-                    .into_any_element(),
-                None => div().into_any_element(),
-            }
-        })
-        .flex_1()
-        .min_h(px(0.0))
-        .into_any_element()
+        card_list(view.clone(), scroll, 32.0).into_any_element()
     };
     let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
     let back = match on_close {
@@ -1729,6 +1769,8 @@ pub enum PaletteAction {
     Fleet,
     Work,
     Inspector,
+    /// Open the New agent conversation screen.
+    NewConversation,
     /// Type into the work items search.
     Search,
     Close,
@@ -1763,6 +1805,11 @@ pub fn palette_entries(
             entries.push(("Stop run", "⌘⏎", PaletteAction::StopRun));
         }
     }
+    entries.push((
+        "New agent conversation",
+        "⌘N",
+        PaletteAction::NewConversation,
+    ));
     entries.push(("Search work items", "⌘F", PaletteAction::Search));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries

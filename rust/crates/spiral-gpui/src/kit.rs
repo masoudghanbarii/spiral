@@ -279,6 +279,11 @@ pub fn work_item_child_row(
 
 /// The Fleet frame's compact mono chip: work-row state and toolbar filters.
 pub fn mono_chip(label: SharedString) -> impl IntoElement {
+    mono_chip_with(label)
+}
+
+/// [`mono_chip`] around content of its own, such as a two-color diff count.
+pub fn mono_chip_with(content: impl IntoElement) -> impl IntoElement {
     div()
         .flex_shrink_0()
         .px(px(SPACE_S2))
@@ -290,7 +295,7 @@ pub fn mono_chip(label: SharedString) -> impl IntoElement {
         .text_size(px(CAPTION_SIZE))
         .line_height(px(15.0))
         .text_color(rgb(TEXT_SOFT))
-        .child(label)
+        .child(content)
 }
 
 /// The Fleet frame's compact text button, sized by its padding. `Primary`
@@ -575,6 +580,7 @@ pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
                 .flex_row()
                 .justify_between()
                 .text_size(px(CODE_SIZE))
+                .line_height(px(17.0))
                 .font_weight(gpui::FontWeight(600.0))
                 .text_color(rgb(TEXT))
                 .child(tab.title.clone())
@@ -591,6 +597,7 @@ pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
                 div()
                     .mt(px(2.0))
                     .text_size(px(CAPTION_SIZE))
+                    .line_height(px(14.0))
                     .font_weight(gpui::FontWeight(400.0))
                     .text_color(rgb(TEXT_MUTED))
                     .child(detail),
