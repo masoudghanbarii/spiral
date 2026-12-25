@@ -400,6 +400,13 @@ impl StageActor {
                 item: item_text,
                 to: plan.to.as_str().to_string(),
             }),
+            // The ownership fence (issue #2030): the work item moved on
+            // under another execution's epoch; the stage pass reports
+            // the fence, never a fake move.
+            Ok(AppendStatus::Superseded) => Ok(StageOutcome::Duplicate {
+                item: item_text,
+                to: plan.to.as_str().to_string(),
+            }),
             Err(e) => Err(StageActionError::Io(e.to_string())),
         }
     }

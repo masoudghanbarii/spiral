@@ -22,6 +22,7 @@
 //! happen under the lock, so two threads never interleave partial lines
 //! and never both miss the same span id.
 
+use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
 use std::fs;
@@ -72,6 +73,9 @@ pub enum AppendStatus {
     Appended,
     /// The target file already holds a span with this id; not written.
     Duplicate,
+    /// The span's `ownership_epoch` is not the work item's current one
+    /// (issue #2030): a superseded execution's span, never written.
+    Superseded,
 }
 
 /// Everything about one work item (or one fleet day) read back from the
@@ -170,13 +174,24 @@ impl TraceStore {
     /// as [`AppendStatus::Duplicate`] and nothing is written. The file is
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
-    ///
     /// The per-store append mutex (issue #220) is held for the dedup scan
     /// and the write — never for validation, path resolution or line
     /// formatting, which all run before it — so two threads appending the
     /// same span or racing two `Appended` writes cannot interleave partial
     /// lines in the JSONL file.
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // The ownership fence (issue #2030): a span whose producer
+        // stamped its execution's ownership epoch (`attrs.ownership_epoch`)
+        // is admitted only while that epoch is the work item's current
+        // one — a superseded execution's spans are never persisted, and
+        // the append never blocks or writes on the fence's read (the
+        // ledger lives beside the store; an unreadable or absent
+        // ledger admits the span, exactly the store's graceful
+        // fallback). Unstamped spans (the ingest's GitHub-derived
+        // dialects, the daemon's ledger mirrors) are unaffected.
+        if !self.epoch_current(span)? {
+            return Ok(AppendStatus::Superseded);
+        }
         // Issue #304: every span producer passes through this one write,
         // so the free-form fields are redacted here, before validation
         // and dedup — nothing the store writes can carry a
@@ -225,6 +240,40 @@ impl TraceStore {
             })?;
         file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
+    }
+
+    /// The ownership fence's admission check (issue #2030): `Ok(true)`
+    /// admits the span. A span without the epoch stamp always passes; a
+    /// stamped span passes when its epoch is the item's current one. A
+    /// missing or unreadable ledger is a graceful fallback: admit.
+    fn epoch_current(&self, span: &Span) -> io::Result<bool> {
+        let Some(stamped) = span
+            .attrs
+            .get(spiral_core::run_ownership::EPOCH_ATTR)
+            .and_then(serde_json::Value::as_u64)
+        else {
+            return Ok(true);
+        };
+        let Some(item) = &span.item else {
+            // No item, no work item to fence against: admit.
+            return Ok(true);
+        };
+        let ledger = self.home.join(OWNERSHIP_DIR);
+        let path = ledger.join(ITEMS_FILE);
+        let Ok(text) = fs::read_to_string(&path) else {
+            return Ok(true);
+        };
+        let Ok(map) = serde_json::from_str::<OwnershipLedger>(&text) else {
+            return Ok(true);
+        };
+        match map
+            .items
+            .get(&item.to_string())
+            .and_then(|entry| entry.record.as_ref())
+        {
+            Some(ownership) => Ok(ownership.epoch == stamped),
+            None => Ok(true),
+        }
     }
 
     /// Whether a parsed span in the file already carries this id. Lines
