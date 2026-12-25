@@ -1098,6 +1098,11 @@ reviewers = []
 # mutex locks, the backend invariant check and the JSON API's
 # fail-soft branches; every other limit is untouched.
 
+# Ratchet (#1545): panicking_calls 6525 -> 6549 for the run drill-down:
+# the state fold's child derivation, the pitfall regression tests and
+# the /api/workitems children/indeterminate contract tests; every other
+# limit is untouched.
+
 
 
 
@@ -1109,7 +1114,7 @@ limit = 70
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6525
+limit = 6549
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
