@@ -111,6 +111,7 @@ pub mod platform;
 /// #293): the reference type, the classed errors and the two-layer
 /// validation the issue asks for (definition load and run queue).
 pub mod plugins;
+pub mod plural;
 pub mod pr_import;
 pub mod profiles;
 pub mod provenance;
