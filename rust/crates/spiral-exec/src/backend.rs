@@ -888,6 +888,8 @@ impl AgentBackend for ResumableBackend<'_> {
             // The same report replayed: the span is already there,
             // nothing adds, nothing lands.
             Ok(AppendStatus::Duplicate) => return 0,
+            // The ownership fence (issue #2030): superseded spans write nothing.
+            Ok(AppendStatus::Superseded) => return 0,
             Err(_) => return 0,
         }
         self.options.ledger.record(item, session, cumulative)
