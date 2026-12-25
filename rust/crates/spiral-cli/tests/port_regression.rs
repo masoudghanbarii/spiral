@@ -17,12 +17,7 @@ fn repo_root() -> PathBuf {
 fn tmp_path(tag: &str) -> String {
     let n = TMP_N.fetch_add(1, Ordering::SeqCst);
     std::env::temp_dir()
-        .join(format!(
-            "spiral-1496-{}-{}-{}",
-            std::process::id(),
-            tag,
-            n
-        ))
+        .join(format!("spiral-1496-{}-{}-{}", std::process::id(), tag, n))
         .to_string_lossy()
         .to_string()
 }

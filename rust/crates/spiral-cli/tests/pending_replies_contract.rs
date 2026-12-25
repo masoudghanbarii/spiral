@@ -162,6 +162,7 @@ fn contract_06_http_routes_serve_pending_table() {
         observability: String::new(),
         home: home.to_string_lossy().to_string(),
         factory_root: String::new(),
+        requested_port: 0,
     };
     options.home = home.to_string_lossy().to_string();
 

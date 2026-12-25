@@ -112,6 +112,7 @@ fn api_options(home: &Path) -> Options {
         observability: String::new(),
         home: home.to_string_lossy().to_string(),
         factory_root: String::new(),
+        requested_port: 0,
     }
 }
 
