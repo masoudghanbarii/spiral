@@ -156,6 +156,8 @@ pub fn work_item_row(
                 // that gains children never shifts its content.
                 .child(
                     div()
+                        // GPUI delivers clicks only to elements with an id.
+                        .id("expander")
                         .w(px(SPACE_S4))
                         .flex_shrink_0()
                         .text_center()
@@ -164,15 +166,14 @@ pub fn work_item_row(
                         .line_height(px(17.0))
                         .text_color(rgb(if expandable { TEXT_SOFT } else { TEXT_MUTED }))
                         .when(expandable, |chevron| {
-                            let mut chevron = chevron.cursor_pointer().child(if expanded {
-                                "⌄"
-                            } else {
-                                "⌃"
-                            });
                             chevron
-                                .interactivity()
-                                .on_click(move |_event, window, cx| on_toggle(window, cx));
-                            chevron
+                                .cursor_pointer()
+                                .child(if expanded { "⌄" } else { "⌃" })
+                                .on_click(move |_event, window, cx| {
+                                    // The row under it selects on a click.
+                                    cx.stop_propagation();
+                                    on_toggle(window, cx)
+                                })
                         }),
                 )
                 .child(
