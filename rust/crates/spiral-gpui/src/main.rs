@@ -6,14 +6,16 @@ use gpui::{
     SharedString, Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use spiral_core::run_diff::Change;
+use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::state::fold_batch;
 use spiral_exec::github::GhCli;
 
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
 use spiral_gpui::shell::{
     command_palette, fleet_agents, fleet_counts, fleet_sidebar, inspector, palette_entries,
-    title_bar, work_items_panel, DeskAction, DrilldownToggle, PaletteAction, PaletteCommand,
-    TitleBarStatus, WorkItemRow,
+    pane_panel, title_bar, work_items_panel, DeskAction, DrilldownToggle, PaletteAction,
+    PaletteCommand, Pane, PaneScroll, PaneView, TitleBarStatus, WorkItemRow,
 };
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +25,39 @@ use spiral_store::trace::spiral_home;
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
 };
+
+/// How far one arrow key moves an open pane.
+const SCROLL_STEP: f32 = 80.0;
+
+/// How often an open diff, or a live run's, is read again.
+const REVIEW_EVERY_SECONDS: u64 = 20;
+
+/// The run log the window follows (issue #3783): the Inspector item's
+/// newest log, read a chunk at a time.
+#[derive(Default)]
+struct Follow {
+    item: Option<ItemRef>,
+    /// A read is on its way; the next one waits for it.
+    reading: bool,
+    /// The first read ended: an empty log now means there is none.
+    read: bool,
+    log: RunLog,
+}
+
+/// What the Inspector item changed (issue #3787): its worktree while a run
+/// works there, else its pull request, read whole every so often.
+#[derive(Default)]
+struct Review {
+    item: Option<ItemRef>,
+    /// A read is on its way; the next one waits for it.
+    reading: bool,
+    /// When the last read ended, in unix seconds.
+    read: Option<u64>,
+    /// What was last read; a failed read keeps it.
+    change: Option<Change>,
+    /// Counts the reads that changed something: a new list to paint.
+    revision: u64,
+}
 
 struct Shell {
     healthy: Option<bool>,
@@ -42,6 +77,15 @@ struct Shell {
     /// and the ref keeps two repos' equal issue numbers apart. A key
     /// with no row falls back to collapsed.
     expanded: std::collections::BTreeSet<ItemRef>,
+    /// The log the Inspector's item is followed through (issue #3783).
+    follow: Follow,
+    /// What the Inspector's item changed (issue #3787).
+    review: Review,
+    /// The pane shown in the Work items list's place, if any.
+    open_pane: Option<Pane>,
+    /// That pane, ready to paint.
+    pane_view: Option<std::rc::Rc<PaneView>>,
+    pane_scroll: PaneScroll,
     _ingest_task: Option<Task<()>>,
     fleet_focus: FocusHandle,
     work_focus: FocusHandle,
@@ -95,6 +139,10 @@ impl Shell {
                     }
                     None => this.healthy = Some(false),
                 }
+                // Read on in the followed log, and repaint the pane it feeds.
+                this.follow(cx);
+                this.read_review(cx);
+                this.refresh_pane();
                 cx.notify();
             })
             .ok();
@@ -109,6 +157,11 @@ impl Shell {
             stop_armed: None,
             notice: None,
             expanded: std::collections::BTreeSet::new(),
+            follow: Follow::default(),
+            review: Review::default(),
+            open_pane: None,
+            pane_view: None,
+            pane_scroll: PaneScroll::default(),
             _ingest_task: Some(task),
             fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
@@ -138,6 +191,228 @@ impl Shell {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0)
+    }
+
+    /// Read on in the Inspector item's log, one chunk at a time. A new
+    /// selection starts the log over; a read already in flight wins until
+    /// it lands (issue #3783).
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let target = self.desk_target();
+        if target != self.follow.item {
+            self.follow = Follow {
+                item: target,
+                ..Follow::default()
+            };
+        }
+        let Some(item) = self.follow.item.clone().filter(|_| !self.follow.reading) else {
+            return;
+        };
+        self.follow.reading = true;
+        let file = self.follow.log.file.clone();
+        let next = self.follow.log.next;
+        let read_item = item.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let chunk: Option<LogChunk> = cx
+                .background_executor()
+                .spawn(async move { desk::read_log(&read_item, &file, next) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.follow.item.as_ref() == Some(&item) {
+                    this.follow.reading = false;
+                    this.follow.read = true;
+                    if let Some(chunk) = chunk {
+                        this.follow.log.apply(chunk);
+                    }
+                }
+                this.refresh_pane();
+                cx.notify();
+            })
+            .ok();
+        });
+        let _: Task<()> = task;
+    }
+
+    /// Read what the Inspector item changed when it is due (issue #3787): a
+    /// live run's worktree is on this computer, so the window always knows
+    /// it; GitHub is asked only for a diff that is open.
+    fn read_review(&mut self, cx: &mut Context<Self>) {
+        let target = self.desk_target();
+        if target != self.review.item {
+            self.review = Review {
+                item: target,
+                revision: self.review.revision.wrapping_add(1),
+                ..Review::default()
+            };
+        }
+        let Some(item) = self.review.item.clone() else {
+            return;
+        };
+        let worktree = self
+            .facts
+            .live_run(&item)
+            .and(self.follow.log.worktree.clone())
+            .filter(|_| self.follow.item.as_ref() == Some(&item));
+        let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
+        let now = self.now_secs();
+        let due = self
+            .review
+            .read
+            .is_none_or(|at| now.saturating_sub(at) >= REVIEW_EVERY_SECONDS);
+        if !wanted || !due || self.review.reading {
+            return;
+        }
+        let pull = self.pull_for(&item);
+        self.review.reading = true;
+        let read_item = item.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.review.item.as_ref() == Some(&item) {
+                    this.review.reading = false;
+                    this.review.read = Some(this.now_secs());
+                    match result {
+                        Ok(change) => {
+                            if this.review.change != change {
+                                this.review.change = change;
+                                this.review.revision = this.review.revision.wrapping_add(1);
+                            }
+                        }
+                        Err(text) => {
+                            this.notice = Some((false, format!("The change of {item}: {text}")));
+                        }
+                    }
+                }
+                this.refresh_pane();
+                cx.notify();
+            })
+            .ok();
+        });
+        let _: Task<()> = task;
+    }
+
+    /// Open the Inspector item's pull request on GitHub, or its issue.
+    fn open_on_github(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.desk_target() else {
+            return;
+        };
+        let (kind, number) = match self.pull_for(&item) {
+            Some(pull) => ("pull", pull),
+            None => ("issues", item.issue),
+        };
+        let repo = format!("{}/{}", item.owner, item.repo);
+        cx.open_url(&format!("https://github.com/{repo}/{kind}/{number}"));
+    }
+
+    /// The item's pull request: as just read, else as the trace has it.
+    fn pull_for(&self, item: &ItemRef) -> Option<u64> {
+        self.review
+            .change
+            .as_ref()
+            .filter(|_| self.review.item.as_ref() == Some(item))
+            .and_then(|change| change.pull.as_ref())
+            .map(|pull| pull.number)
+            .or_else(|| {
+                self.items
+                    .iter()
+                    .find(|row| row.view.item.as_ref() == Some(item))
+                    .and_then(|row| row.view.pr)
+            })
+    }
+
+    /// Show or leave a pane over the Work items list.
+    fn toggle_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.open_pane = if self.open_pane == Some(pane) || self.desk_target().is_none() {
+            None
+        } else {
+            Some(pane)
+        };
+        self.follow(cx);
+        self.read_review(cx);
+        self.refresh_pane();
+        cx.notify();
+    }
+
+    fn close_pane(&mut self, cx: &mut Context<Self>) {
+        self.open_pane = None;
+        self.refresh_pane();
+        cx.notify();
+    }
+
+    /// Rebuild the painted pane from the followed log or the read change.
+    /// The Inspector item is the one the pane is over, so the key tracks
+    /// them together.
+    fn refresh_pane(&mut self) {
+        let Some(pane) = self.open_pane else {
+            self.pane_view = None;
+            return;
+        };
+        let Some(row) = self.items.first() else {
+            self.pane_view = None;
+            return;
+        };
+        let Some(item) = row.view.item.as_ref() else {
+            self.pane_view = None;
+            return;
+        };
+        let view = match pane {
+            Pane::Diff => {
+                let change = self
+                    .review
+                    .change
+                    .as_ref()
+                    .filter(|_| self.review.item.as_ref() == Some(item));
+                let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                PaneView {
+                    pane,
+                    title: row.title.to_string(),
+                    subtitle: change.map(Change::summary).unwrap_or_default(),
+                    cards: change
+                        .map(|change| change.cards.clone())
+                        .unwrap_or_default(),
+                    key: format!("{item} diff {}", self.review.revision),
+                    dropped: 0,
+                    empty: match (read, change) {
+                        (false, _) => "Reading the change…",
+                        (true, Some(_)) => "Nothing changed yet",
+                        (true, None) => "No worktree or pull request for this item",
+                    },
+                }
+            }
+            Pane::Conversation => {
+                let live = self.facts.live_run(item).map(|_| "building".to_string());
+                let known = self.follow.item.as_ref() == Some(item);
+                let subtitle = match (&live, self.follow.log.cut || self.follow.log.dropped > 0) {
+                    (Some(words), false) => words.clone(),
+                    (Some(words), true) => format!("{words} · newest blocks"),
+                    (None, false) => "last run".into(),
+                    (None, true) => "last run · newest blocks".into(),
+                };
+                let cards = if known {
+                    run_log::cards(&self.follow.log, live.as_deref())
+                } else {
+                    Vec::new()
+                };
+                let empty = if known && self.follow.read {
+                    "No run log for this item"
+                } else {
+                    "Reading the run log…"
+                };
+                PaneView {
+                    pane,
+                    title: row.title.to_string(),
+                    subtitle,
+                    cards,
+                    key: format!("{item} {}", self.follow.log.file),
+                    dropped: self.follow.log.dropped,
+                    empty,
+                }
+            }
+        };
+        self.pane_scroll.sync(&view);
+        self.pane_view = Some(std::rc::Rc::new(view));
     }
 
     fn assign(&mut self, cx: &mut Context<Self>) {
@@ -312,6 +587,54 @@ impl Render for Shell {
                 };
                 (label, std::rc::Rc::new(listener) as DeskAction)
             });
+        // The conversation pane (issue #3783): the Inspector opens the
+        // followed run log in the Work items list's place.
+        let close_pane = self.pane_view.as_ref().map(|_| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.close_pane(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
+        let conversation = desk_target.is_some().then(|| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.toggle_pane(Pane::Conversation, cx)
+            });
+            let label: SharedString = if self.open_pane == Some(Pane::Conversation) {
+                "Close conversation".into()
+            } else {
+                "Open conversation".into()
+            };
+            (label, std::rc::Rc::new(listener) as DeskAction)
+        });
+        // The diff pane (issue #3787): the Inspector opens what the item
+        // changed in the Work items list's place; "Open on GitHub" opens the
+        // pull request it was read from, or the issue.
+        let diff = desk_target.as_ref().map(|_| {
+            let listener =
+                cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_pane(Pane::Diff, cx));
+            let label: SharedString = if self.open_pane == Some(Pane::Diff) {
+                "Close diff".into()
+            } else {
+                "View diff".into()
+            };
+            (label, std::rc::Rc::new(listener) as DeskAction)
+        });
+        let open_on_github = desk_target.as_ref().map(|_| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.open_on_github(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
+        let change = self
+            .review
+            .change
+            .as_ref()
+            .filter(|_| self.review.item == desk_target);
+        let log_block: Option<spiral_core::run_log::Card> = self
+            .items
+            .first()
+            .and_then(|row| row.view.item.as_ref())
+            .filter(|item| self.follow.item.as_ref() == Some(*item))
+            .and_then(|item| {
+                let live = self.facts.live_run(item).map(|_| "building");
+                run_log::latest(&self.follow.log, live)
+            });
         let _ = queued; // the fleet chips stay trace-derived; the desk facts gate actions.
         let fleet_focused = self.fleet_focus.is_focused(window);
         let work_focused = self.work_focus.is_focused(window);
@@ -398,13 +721,23 @@ impl Render for Shell {
                                     window.focus(&this.work_focus, cx)
                                 }),
                             )
-                            .child(work_items_panel(
-                                &self.items,
-                                0,
-                                toggle,
-                                assign_label,
-                                on_assign,
-                            ))
+                            .child(match &self.pane_view {
+                                Some(view) => pane_panel(
+                                    view.clone(),
+                                    &self.pane_scroll,
+                                    close_pane,
+                                    open_on_github,
+                                )
+                                .into_any_element(),
+                                None => work_items_panel(
+                                    &self.items,
+                                    0,
+                                    toggle,
+                                    assign_label,
+                                    on_assign,
+                                )
+                                .into_any_element(),
+                            })
                             .when(work_focused, |zone| zone.child(focus_ring())),
                     )
                     .when_some(
@@ -439,6 +772,13 @@ impl Render for Shell {
                                     row,
                                     stop.as_ref()
                                         .map(|(label, on_stop)| (label.clone(), on_stop.clone())),
+                                    conversation
+                                        .as_ref()
+                                        .map(|(label, on_open)| (label.clone(), on_open.clone())),
+                                    diff.as_ref()
+                                        .map(|(label, on_open)| (label.clone(), on_open.clone())),
+                                    change,
+                                    log_block.as_ref(),
                                 ))
                                 .when(inspector_focused, |zone| zone.child(focus_ring())),
                         )
@@ -523,6 +863,29 @@ impl Render for Shell {
                     }
                     cx.stop_propagation();
                     return;
+                }
+                // An open pane owns the arrows and escape (issue #3783).
+                if this.open_pane.is_some() {
+                    match key {
+                        "escape" => {
+                            this.close_pane(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "up" => {
+                            this.pane_scroll.scroll_by(-SCROLL_STEP);
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "down" => {
+                            this.pane_scroll.scroll_by(SCROLL_STEP);
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 if !event.keystroke.modifiers.platform {
                     return;

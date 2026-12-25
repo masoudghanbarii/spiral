@@ -5,8 +5,8 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::{
-    button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
-    state_badge, tab_card, toggle, work_item_child_row, work_item_row, ButtonKind,
+    block_card, button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
+    state_badge, tab_card, toggle, work_item_child_row, work_item_row, BlockCard, ButtonKind,
 };
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, GOLD400, GROUND, HEADING_SIZE, INFO, LABEL_SIZE,
@@ -96,6 +96,18 @@ impl Render for Gallery {
                         7.0,
                     ))
                     .child(mono_chip("All stages ⌄".into())),
+            ))
+            .child(Self::section(
+                "BLOCKS",
+                block_card(BlockCard {
+                    glyph: "●".into(),
+                    title: "cargo test -p spiral-core".into(),
+                    title_color: GOLD400,
+                    meta: "2.4s · exit 0".into(),
+                    meta_color: TEXT_MUTED,
+                    border: BORDER,
+                    lines: vec![("test result: ok.".into(), SUCCESS)],
+                }),
             ))
             .child(Self::section(
                 "STATUS — GLYPH + LABEL",
