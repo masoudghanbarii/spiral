@@ -2723,6 +2723,9 @@ pub struct AppState {
     /// longer live is dropped on the walk. Reset when a deep link or
     /// fresh load opens a screen outside the tab-switch path.
     pub mru: crate::keybindings::MruHistory<Screen>,
+    /// The Fleet desk ([`crate::desk`]): the live feed, the issue
+    /// agent's registry and queue, and the desk's filters.
+    pub desk: crate::desk::Desk,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -2730,6 +2733,8 @@ pub struct AppState {
 /// the load effects with the loaded messages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    /// One message for the Fleet desk, folded by [`crate::desk::fold`].
+    Desk(crate::desk::DeskMsg),
     /// `Effect::LoadItems` finished: the folded work items, in store
     /// order — tagged with the token the request went out with, so a
     /// stale answer (issue #353) never overwrites a newer one.
@@ -3911,6 +3916,7 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
 /// health untouched and raises the warning toast.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::Desk(msg) => crate::desk::fold(state, msg),
         Msg::ItemsLoaded(request) => {
             // The token check (issue #353): an answer whose request has
             // been superseded by a newer one writes nothing — not the

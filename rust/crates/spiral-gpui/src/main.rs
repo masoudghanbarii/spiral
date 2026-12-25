@@ -1,34 +1,47 @@
-//! The Spiral GPUI shell: title bar, Fleet / Work items / Inspector, the
-//! command palette, and a read-only background ingest of the trace store.
+//! The Spiral GPUI shell: title bar, Fleet / Work items / Inspector and the
+//! command palette over the core's app state.
+//!
+//! The window paints [`spiral_core::desk`]'s view models and turns input
+//! into messages. The worker thread runs the effects those return; the feed
+//! threads keep the trace store fresh (both in `spiral-desktop`).
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
-    Task, Window, WindowBounds, WindowOptions,
+    ScrollStrategy, Task, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use spiral_core::state::fold_batch;
+
+use spiral_core::app::{update, AppState, Effect, Msg};
+use spiral_core::desk::{self, DeskMsg, DeskRow};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_counts, fleet_sidebar, inspector, palette_entries,
-    title_bar, work_items_panel, DrilldownToggle, PaletteAction, PaletteCommand, TitleBarStatus,
-    WorkItemRow,
+    command_palette, fleet_agents, fleet_sidebar, inspector, palette_entries, title_bar,
+    work_items_panel, Field, OnAction, PaletteAction, PaletteCommand, SearchText, ShellAction,
+    TitleBarStatus, WorkItems,
 };
-use std::time::{Duration, SystemTime};
-
-use spiral_store::trace::spiral_home;
-
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
 };
 
+/// How often the window collects what the threads sent.
+const DRAIN_EVERY: Duration = Duration::from_millis(100);
+
 struct Shell {
-    healthy: Option<bool>,
-    last_ingest: Option<String>,
-    items: Vec<WorkItemRow>,
-    /// Drill-down expanded state (issue #1545), keyed by the work
-    /// item's issue number — the list re-orders between ingests, so
-    /// indices are no key. A key with no row falls back to collapsed.
-    expanded: std::collections::BTreeSet<u64>,
-    _ingest_task: Option<Task<()>>,
+    state: AppState,
+    effects: Sender<Effect>,
+    msgs: Receiver<Msg>,
+    /// [`desk::rows`] of the current state, shared with the list.
+    rows: Rc<Vec<DeskRow>>,
+    /// The first list to arrive picks its first row, once.
+    picked_first: bool,
+    /// The text field the keyboard types into.
+    field: Option<Field>,
+    list_scroll: UniformListScrollHandle,
+    _pump: Task<()>,
     fleet_focus: FocusHandle,
     work_focus: FocusHandle,
     inspector_focus: FocusHandle,
@@ -41,53 +54,32 @@ struct Shell {
 
 impl Shell {
     fn new(cx: &mut Context<Self>) -> Self {
-        // The trace store is read-only here: the engine is the only writer.
-        let task = cx.spawn(async move |this, cx| loop {
-            let read = cx
-                .background_executor()
-                .spawn(async { read_ingest() })
-                .await;
-            this.update(cx, |this, cx| {
-                match read {
-                    Some((views, last)) => {
-                        this.healthy = Some(true);
-                        this.last_ingest = last;
-                        this.items = views
-                            .into_iter()
-                            .map(|view| {
-                                let issue = view.item.as_ref().map(|item| item.issue);
-                                let expanded =
-                                    issue.is_some_and(|issue| this.expanded.contains(&issue));
-                                let children = view.children.clone();
-                                WorkItemRow {
-                                    title: view
-                                        .item
-                                        .as_ref()
-                                        .map(|item| format!("Work item #{}", item.issue))
-                                        .unwrap_or_else(|| "Work item".into())
-                                        .into(),
-                                    view,
-                                    elapsed: None,
-                                    latest_block: None,
-                                    children,
-                                    expanded,
-                                }
-                            })
-                            .collect();
-                    }
-                    None => this.healthy = Some(false),
-                }
-                cx.notify();
-            })
-            .ok();
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+        let (effects, effects_rx) = mpsc::channel();
+        let (msgs_tx, msgs) = mpsc::channel();
+        let home = spiral_store::trace::spiral_home();
+        spiral_desktop::feed::spawn(home.clone(), msgs_tx.clone());
+        std::thread::spawn(move || spiral_desktop::worker::run(home, effects_rx, msgs_tx));
+
+        let pump = cx.spawn(async move |this, cx| loop {
+            if this.update(cx, |this, cx| this.pump(cx)).is_err() {
+                return;
+            }
+            cx.background_executor().timer(DRAIN_EVERY).await;
         });
         Self {
-            healthy: None,
-            last_ingest: None,
-            items: Vec::new(),
-            expanded: std::collections::BTreeSet::new(),
-            _ingest_task: Some(task),
+            // Watching runs is the point of the window, so it keeps
+            // refreshing while another app has the keyboard.
+            state: AppState {
+                focused: true,
+                ..AppState::default()
+            },
+            effects,
+            msgs,
+            rows: Rc::default(),
+            picked_first: false,
+            field: None,
+            list_scroll: UniformListScrollHandle::new(),
+            _pump: pump,
             fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
             inspector_focus: cx.focus_handle().tab_stop(true).tab_index(2),
@@ -97,6 +89,219 @@ impl Shell {
             palette_query: String::new(),
             palette_selected: 0,
         }
+    }
+
+    /// Fold everything the threads sent, plus one tick per second.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut msgs: Vec<Msg> = self.msgs.try_iter().collect();
+        if now != self.state.now {
+            msgs.push(Msg::Tick(now));
+        }
+        if !msgs.is_empty() {
+            self.send(msgs, cx);
+        }
+    }
+
+    /// Fold messages, run what they ask for and refresh the painted rows.
+    fn send(&mut self, msgs: impl IntoIterator<Item = Msg>, cx: &mut Context<Self>) {
+        for msg in msgs {
+            for effect in update(&mut self.state, msg) {
+                self.carry(effect, cx);
+            }
+        }
+        self.rows = Rc::new(desk::rows(&self.state));
+        if !self.picked_first {
+            if let Some(row) = self.rows.first() {
+                self.picked_first = true;
+                for effect in update(&mut self.state, Msg::Select(row.item.clone())) {
+                    self.carry(effect, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn carry(&self, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::OpenUrl(url) => cx.open_url(&url),
+            // A worker that is gone has nothing to run; the window stays.
+            effect => drop(self.effects.send(effect)),
+        }
+    }
+
+    fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            ShellAction::Edit(field) => {
+                self.field = Some(field);
+                window.focus(&self.root_focus, cx);
+                cx.notify();
+            }
+            ShellAction::ToggleAgent(name) => {
+                self.send([Msg::Desk(DeskMsg::ToggleAgent(name))], cx);
+                self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            ShellAction::Select(item) => self.send([Msg::Select(item)], cx),
+            ShellAction::CycleStage => {
+                self.send([Msg::Desk(DeskMsg::CycleStage)], cx);
+                self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            ShellAction::CycleSort => {
+                self.send([Msg::Desk(DeskMsg::CycleSort)], cx);
+                self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            ShellAction::CloseInspector => self.send([Msg::ClearSelection], cx),
+            // The run drill-down (issue #1545): the row's own chevron
+            // flips its children. The expanded set lives in the desk so
+            // it survives the row re-ordering between ingests.
+            ShellAction::ToggleExpanded(item) => {
+                self.send([Msg::Desk(DeskMsg::ToggleExpanded(item))], cx)
+            }
+        }
+    }
+
+    fn field_text(&self, field: Field) -> &str {
+        match field {
+            Field::Items => &self.state.filter.query,
+            Field::Agents => &self.state.desk.agent_query,
+        }
+    }
+
+    fn set_field(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        let msg = match field {
+            Field::Items => Msg::SetQuery(text),
+            Field::Agents => Msg::Desk(DeskMsg::SetAgentQuery(text)),
+        };
+        self.send([msg], cx);
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// One key while a text field is open. `false` leaves the key to the
+    /// window's shortcuts.
+    fn type_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keys = &event.keystroke;
+        let mut text = self.field_text(field).to_string();
+        match keys.key.as_str() {
+            "escape" => {
+                self.field = None;
+                text.clear();
+            }
+            "enter" => {
+                self.field = None;
+                cx.notify();
+                return true;
+            }
+            "backspace" if keys.modifiers.platform => text.clear(),
+            "backspace" => drop(text.pop()),
+            "v" if keys.modifiers.platform => {
+                let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return true;
+                };
+                text.push_str(&pasted.replace(['\n', '\r'], " "));
+            }
+            _ if keys.modifiers.platform || keys.modifiers.control => return false,
+            _ => match &keys.key_char {
+                Some(typed) => text.push_str(typed),
+                None => return false,
+            },
+        }
+        self.set_field(field, text, cx);
+        true
+    }
+
+    /// Move the selection by `step` rows and keep it in view.
+    fn step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let at = self
+            .rows
+            .iter()
+            .position(|row| Some(&row.item) == self.state.selected.as_ref());
+        let to = match at {
+            Some(at) => at.saturating_add_signed(step),
+            None => 0,
+        };
+        let to = to.min(self.rows.len().saturating_sub(1));
+        if let Some(row) = self.rows.get(to) {
+            let item = row.item.clone();
+            self.list_scroll.scroll_to_item(to, ScrollStrategy::Center);
+            self.send([Msg::Select(item)], cx);
+        }
+    }
+
+    fn run_palette(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        match action {
+            PaletteAction::Fleet => window.focus(&self.fleet_focus, cx),
+            PaletteAction::Work => window.focus(&self.work_focus, cx),
+            PaletteAction::Inspector => window.focus(&self.inspector_focus, cx),
+            PaletteAction::Search => self.act(ShellAction::Edit(Field::Items), window, cx),
+            PaletteAction::Close => {}
+        }
+    }
+
+    fn palette_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        let actions = palette_actions(&self.palette_query, self.state.selected.is_some());
+        match keys.key.as_str() {
+            "escape" => self.palette_open = false,
+            "up" => self.palette_selected = self.palette_selected.saturating_sub(1),
+            "down" => {
+                self.palette_selected =
+                    (self.palette_selected + 1).min(actions.len().saturating_sub(1))
+            }
+            "enter" => {
+                if let Some(action) = actions.get(self.palette_selected) {
+                    self.run_palette(*action, window, cx);
+                }
+            }
+            "backspace" => {
+                self.palette_query.pop();
+                self.palette_selected = 0;
+            }
+            "p" if keys.modifiers.platform => self.palette_open = false,
+            _ if keys.modifiers.platform => return,
+            _ => {
+                if let Some(text) = &keys.key_char {
+                    self.palette_query.push_str(text);
+                    self.palette_selected = 0;
+                }
+            }
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            return self.palette_key(event, window, cx);
+        }
+        if let Some(field) = self.field {
+            if self.type_key(field, event, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        let keys = &event.keystroke;
+        match (keys.modifiers.platform, keys.key.as_str()) {
+            (false, "up") => self.step(-1, cx),
+            (false, "down") => self.step(1, cx),
+            (true, "p") => {
+                self.palette_open = true;
+                self.palette_query.clear();
+                self.palette_selected = 0;
+                window.focus(&self.root_focus, cx);
+            }
+            (true, "f") => self.act(ShellAction::Edit(Field::Items), window, cx),
+            (true, "1") => window.focus(&self.fleet_focus, cx),
+            (true, "2") => window.focus(&self.work_focus, cx),
+            // No Inspector node exists while no item is selected.
+            (true, "3") if self.state.selected.is_some() => window.focus(&self.inspector_focus, cx),
+            _ => return,
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 }
 
@@ -109,71 +314,62 @@ fn palette_actions(query: &str, has_inspector: bool) -> Vec<PaletteAction> {
         .collect()
 }
 
-/// One read-only snapshot of the trace store, folded into item views.
-/// The reader creates nothing; a missing store is offline, not an empty
-/// healthy stream. The newest span timestamp is the last ingest time.
-fn read_ingest_from(
-    home: std::path::PathBuf,
-) -> Option<(Vec<spiral_core::state::ItemView>, Option<String>)> {
-    if !home.join("traces").is_dir() {
-        return None;
-    }
-    let reader = spiral_store::trace::TraceStoreReader::open(home);
-    let batch = reader.read_all_items().ok()?;
-    let (spans, _) = batch.into_spans();
-    let views: Vec<_> = fold_batch(&spans).into_values().collect();
-    let last = views
-        .iter()
-        .filter_map(|view| view.last_ts.clone())
-        .max_by_key(|ts| spiral_core::span::ts_key(ts));
-    Some((views, last))
-}
-
-fn read_ingest() -> Option<(Vec<spiral_core::state::ItemView>, Option<String>)> {
-    read_ingest_from(spiral_home())
-}
-
-/// Age in seconds of an RFC 3339 UTC timestamp, including fractional
-/// seconds and numeric offsets.
-fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
-    let stamp = spiral_core::scorecard::rfc3339_utc_to_epoch(ts)?;
-    let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as f64;
-    Some((now - stamp).max(0.0) as u64)
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused_once {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
         }
-        let agents = fleet_agents(&self.items);
-        let (building, verifying, queued) = fleet_counts(&self.items);
-        let fleet_focused = self.fleet_focus.is_focused(window);
-        let work_focused = self.work_focus.is_focused(window);
-        let inspector_focused = self.inspector_focus.is_focused(window);
-        // Drill-down toggle for the work items zone (issue #1545): keyed
-        // by issue number so re-ordered ingests keep the expanded rows.
-        // `cx.listener` downgrades the entity and re-acquires it inside the
-        // click, so the closure is a plain `Fn` that can be shared across
-        // every row (the same pattern the focus handlers above use).
-        let toggle: Option<DrilldownToggle> = {
-            let on_click = cx.listener(|this, index: &usize, _, cx| {
-                if let Some(issue) = this
-                    .items
-                    .get(*index)
-                    .and_then(|row| row.view.item.as_ref())
-                    .map(|item| item.issue)
-                {
-                    if !this.expanded.insert(issue) {
-                        this.expanded.remove(&issue);
-                    }
-                    cx.notify();
-                }
-            });
-            Some(std::rc::Rc::new(move |index: usize, window, cx| {
-                on_click(&index, window, cx)
-            }))
+        let weak = cx.weak_entity();
+        let on: OnAction = Rc::new(move |action, window, cx| {
+            // The window may close between the click and its handling.
+            let _ = weak.update(cx, |this, cx| this.act(action, window, cx));
+        });
+        let state = &self.state;
+        let search = |field| SearchText {
+            text: self.field_text(field).to_string(),
+            active: self.field == Some(field),
+        };
+        let feed = desk::feed_status(state);
+        let status = feed.healthy.map(|healthy| TitleBarStatus::Stream {
+            healthy,
+            last_ingest: feed.age,
+        });
+        let sidebar = fleet_sidebar(
+            &fleet_agents(&desk::agents(state), state.desk.agent.as_deref()),
+            desk::counts(state),
+            feed.healthy,
+            feed.age,
+            &search(Field::Agents),
+            &on,
+        );
+        let items = work_items_panel(
+            WorkItems {
+                rows: self.rows.clone(),
+                selected: state.selected.as_ref(),
+                stage: state.desk.stage.label(),
+                sort: state.desk.sort.label(),
+                empty: if state.items.is_empty() {
+                    "Reading the trace store…"
+                } else {
+                    "No work items match"
+                },
+                notice: state.toast.as_ref().map(|t| (t.ok, t.text.clone())),
+                scroll: self.list_scroll.clone(),
+            },
+            &on,
+        );
+        let detail = desk::inspector(state).map(|view| inspector(&view, None, &on));
+        let title = title_bar(status, &search(Field::Items), &on);
+        let zone = |focus: &FocusHandle, cx: &mut Context<Self>| {
+            let handle = focus.clone();
+            div().relative().h_full().track_focus(focus).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.field = None;
+                    window.focus(&handle, cx)
+                }),
+            )
         };
         div()
             .flex()
@@ -182,15 +378,7 @@ impl Render for Shell {
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
             .track_focus(&self.root_focus)
-            .child(title_bar(self.healthy.map(|healthy| {
-                TitleBarStatus::Stream {
-                    healthy,
-                    last_ingest: self
-                        .last_ingest
-                        .as_deref()
-                        .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
-                }
-            })))
+            .child(title)
             .child(
                 div()
                     .flex()
@@ -198,152 +386,36 @@ impl Render for Shell {
                     .flex_1()
                     .min_h(px(0.0))
                     .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .track_focus(&self.fleet_focus)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    window.focus(&this.fleet_focus, cx)
-                                }),
-                            )
-                            .child(fleet_sidebar(
-                                &agents,
-                                0,
-                                building,
-                                verifying,
-                                queued,
-                                self.healthy,
-                                self.last_ingest
-                                    .as_deref()
-                                    .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
-                            ))
-                            .when(fleet_focused, |zone| zone.child(focus_ring())),
+                        zone(&self.fleet_focus, cx)
+                            .child(sidebar)
+                            .when(self.fleet_focus.is_focused(window), |zone| {
+                                zone.child(focus_ring())
+                            }),
                     )
                     .child(
-                        div()
-                            .relative()
+                        zone(&self.work_focus, cx)
                             .flex_1()
                             .min_w(px(0.0))
-                            .h_full()
-                            .track_focus(&self.work_focus)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    window.focus(&this.work_focus, cx)
-                                }),
-                            )
-                            .child(work_items_panel(&self.items, 0, toggle))
-                            .when(work_focused, |zone| zone.child(focus_ring())),
+                            .child(items)
+                            .when(self.work_focus.is_focused(window), |zone| {
+                                zone.child(focus_ring())
+                            }),
                     )
-                    .when_some(self.items.first(), |body, row| {
+                    .when_some(detail, |body, detail| {
                         body.child(
-                            div()
-                                .relative()
-                                .h_full()
-                                .track_focus(&self.inspector_focus)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        window.focus(&this.inspector_focus, cx)
-                                    }),
-                                )
-                                .child(inspector(row))
-                                .when(inspector_focused, |zone| zone.child(focus_ring())),
+                            zone(&self.inspector_focus, cx)
+                                .child(detail)
+                                .when(self.inspector_focus.is_focused(window), |zone| {
+                                    zone.child(focus_ring())
+                                }),
                         )
                     }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if this.palette_open {
-                    match key {
-                        "escape" => this.palette_open = false,
-                        "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
-                        "down" => {
-                            this.palette_selected = (this.palette_selected + 1).min(
-                                palette_actions(&this.palette_query, !this.items.is_empty())
-                                    .len()
-                                    .saturating_sub(1),
-                            )
-                        }
-                        "enter" => {
-                            let action =
-                                palette_actions(&this.palette_query, !this.items.is_empty())
-                                    .get(this.palette_selected)
-                                    .copied();
-                            match action {
-                                Some(PaletteAction::Fleet) => {
-                                    window.focus(&this.fleet_focus, cx);
-                                    this.palette_open = false;
-                                }
-                                Some(PaletteAction::Work) => {
-                                    window.focus(&this.work_focus, cx);
-                                    this.palette_open = false;
-                                }
-                                Some(PaletteAction::Inspector) => {
-                                    window.focus(&this.inspector_focus, cx);
-                                    this.palette_open = false;
-                                }
-                                Some(PaletteAction::Close) => this.palette_open = false,
-                                None => {}
-                            }
-                        }
-                        "backspace" => {
-                            this.palette_query.pop();
-                            this.palette_selected = 0;
-                        }
-                        "p" if event.keystroke.modifiers.platform
-                            && !event.keystroke.modifiers.shift
-                            && !event.keystroke.modifiers.alt
-                            && !event.keystroke.modifiers.control =>
-                        {
-                            this.palette_open = false
-                        }
-                        _ => {
-                            if event.keystroke.modifiers.platform {
-                                return;
-                            }
-                            if let Some(text) = &event.keystroke.key_char {
-                                if key != "space" {
-                                    this.palette_query.push_str(text);
-                                } else {
-                                    this.palette_query.push(' ');
-                                }
-                                this.palette_selected = 0;
-                            }
-                        }
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if !event.keystroke.modifiers.platform {
-                    return;
-                }
-                if key == "p"
-                    && !event.keystroke.modifiers.shift
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.control
-                {
-                    this.palette_open = true;
-                    this.palette_query.clear();
-                    this.palette_selected = 0;
-                    window.focus(&this.root_focus, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                let handle = match key {
-                    "1" => &this.fleet_focus,
-                    "2" => &this.work_focus,
-                    // No Inspector node exists while no item is selected.
-                    "3" if !this.items.is_empty() => &this.inspector_focus,
-                    _ => return,
-                };
-                window.focus(handle, cx);
-                cx.stop_propagation();
-            }))
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, window, cx| this.key(event, window, cx)),
+            )
             .when(self.palette_open, |root| {
-                let commands: Vec<PaletteCommand> = palette_entries(!self.items.is_empty())
+                let commands: Vec<PaletteCommand> = palette_entries(self.state.selected.is_some())
                     .into_iter()
                     .map(|(label, shortcut, _)| PaletteCommand {
                         label: label.into(),
@@ -367,9 +439,31 @@ fn focus_ring() -> impl IntoElement {
         .border_color(rgb(GOLD400).opacity(ALPHA_GOLD_FOCUS_RING))
 }
 
+/// `path` plus the folders `gh` and `spiral` are installed in. An app opened
+/// from the Dock gets the system's bare `PATH`, which has neither.
+fn tool_path(path: &str, home: &Path) -> String {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    for dir in [
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".local/bin"),
+        home.join(".spiral/current/bin"),
+    ] {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs)
+        .map(|joined| joined.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+}
+
 fn main() {
-    // Read the working tree before the window opens: the bar shows this
-    // repository's real counts, and the UI thread never runs git.
+    // Before any thread starts: the environment is process-wide.
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", tool_path(&path, Path::new(&home)));
+
     application().run(move |cx: &mut App| {
         spiral_gpui::fonts::load(cx);
         gpui_component::init(cx);
@@ -399,55 +493,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::read_ingest_from;
-    use spiral_core::span::{span_id, ItemRef, Span, Stage};
-    use spiral_store::trace::TraceStore;
+    use super::tool_path;
+    use std::path::Path;
 
     #[test]
-    fn ingest_reads_the_store_and_folds_an_item() {
-        let dir = std::env::temp_dir().join(format!("spiral-ingest-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = TraceStore::open(&dir);
-        assert!(store.is_ok(), "store opens: {store:?}");
-        let Ok(store) = store else { return };
-        let item = ItemRef::parse("masoudghanbarii/spiral#1");
-        assert!(item.is_ok(), "item parses: {item:?}");
-        let Ok(item) = item else { return };
-        let span = Span::new(
-            span_id("test", "ingest"),
-            "2026-12-23T00:00:00Z".to_string(),
-            Some(item),
-            Some(1),
-            Stage::Run,
-            "run_started".to_string(),
-            "spiral".to_string(),
-            "1e2f3a4b5c6d".to_string(),
-            Default::default(),
-        );
-        assert!(store.append(&span).is_ok(), "span appends");
-        let read = read_ingest_from(dir.clone());
-        assert!(read.is_some(), "ingest reads");
-        let Some((views, _)) = read else { return };
-        assert_eq!(views.len(), 1);
-        assert_eq!(views[0].item.as_ref().map(|item| item.issue), Some(1));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_missing_store_is_offline_not_empty_healthy() {
-        let dir =
-            std::env::temp_dir().join(format!("spiral-ingest-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(read_ingest_from(dir).is_none());
-    }
-
-    #[test]
-    fn ingest_age_reads_rfc3339_utc() {
-        let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20);
-        assert_eq!(
-            super::ingest_age_secs("1970-01-01T00:00:10Z", now),
-            Some(10)
-        );
-        assert_eq!(super::ingest_age_secs("not a timestamp", now), None);
+    fn a_dock_launch_still_finds_the_tools() {
+        let path = tool_path("/usr/bin:/bin", Path::new("/Users/me"));
+        assert!(path.starts_with("/usr/bin:/bin:/opt/homebrew/bin"));
+        assert!(path.ends_with("/Users/me/.spiral/current/bin"));
+        assert_eq!(tool_path(&path, Path::new("/Users/me")), path);
     }
 }
