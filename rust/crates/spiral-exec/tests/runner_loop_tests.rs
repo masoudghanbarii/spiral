@@ -15,7 +15,7 @@ use spiral_core::runner::{
 use spiral_core::scheduler::SchedulingConfig;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, StepTuning};
-use spiral_exec::github::{FakeGitHub, Issue};
+use spiral_exec::github::{FakeGitHub, GitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
     serve, sweep_expired_checkpoints, sweep_quota_retries, Current, JobQueue, RunOutcome,
@@ -348,6 +348,67 @@ const EPOCH: f64 = 1000.0;
 
 fn ts0() -> String {
     iso(Some(EPOCH)).expect("the epoch stamps")
+}
+
+/// The teardown walk's caught-throw proof at its real seam (issue
+/// #3916): the run's `remove_label` step panics mid-teardown, and the
+/// walk still clears the queue's in-flight slot and leaves the run's
+/// outcome exactly what it would have been — one step's throw skips
+/// nothing and changes nothing.
+#[test]
+fn a_panicking_teardown_step_skips_nothing_of_the_release() {
+    let gh = FakeGitHub::new().with_remove_label_panic();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("teardown-panic");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+    // The in-flight slot the walk must free: taken before the run, so
+    // its `None` after proves the step after the broken one ran.
+    let queue = JobQueue::new();
+    queue.set_current(Some(Current {
+        run: 7,
+        repo: REPO.into(),
+        issue: 41,
+        started_epoch: 900.0,
+        agent: None,
+    }));
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(queue.current().is_none());
+    // The label step did reach the fake and did throw there: the only
+    // recorded label call is the run's start-side `add_label`, and the
+    // in-flight label lives on — the observable debris the acceptance
+    // names — while every later step ran.
+    let labels = gh.labels();
+    assert_eq!(labels.len(), 1);
+    assert!(labels[0].added);
+    assert_eq!(labels[0].label, "agent-run");
+    let live = gh
+        .issue_labels(REPO, 41)
+        .map_err(|error| format!("the fake's label state is unreadable: {error:?}"));
+    match live {
+        Ok(state) => assert!(state.contains(&"agent-run".to_string())),
+        Err(report) => panic!("{report}"),
+    }
 }
 
 #[test]
