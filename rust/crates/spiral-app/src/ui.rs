@@ -490,6 +490,41 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
     }
 
+    // The live runs section (issue #1516): the fleet sidebar's live-run
+    // rows — the lifecycle fold's in-flight runs, gated by the session's
+    // ownership read. The section appears when the window is focused and
+    // the read has been answered (even if the answer is empty); each row
+    // is clickable and forwards [`Msg::OpenRun`], which resolves the
+    // open through the fallback chain (live pane first, run record when
+    // stale, routing when owned by another window).
+    if state.focused {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.strong("Live runs");
+
+        match &state.live_runs {
+            Some(rows) if rows.is_empty() => {
+                ui.label("No live runs.");
+            }
+            Some(rows) => {
+                ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    for row in rows {
+                        let label = format!("{} ({}s)", row.item, row.elapsed_s.unwrap_or(0));
+                        if ui.selectable_label(false, &label).clicked() {
+                            msgs.push(Msg::OpenRun(row.item.clone()));
+                        }
+                    }
+                });
+            }
+            None => {
+                // The ownership read is pending: no rows render (issue
+                // #1516 acceptance criteria). Show a placeholder.
+                ui.label("Loading…");
+            }
+        }
+    }
+
     // The screens ([A6], issue #39): the Factory and Triggers entries
     // sit at the bottom of the Fleet sidebar and switch the central
     // panel; the lit one names the panel that shows. Returning to the

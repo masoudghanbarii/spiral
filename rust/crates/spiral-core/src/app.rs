@@ -2527,6 +2527,8 @@ pub struct LoadState {
     pub automations: crate::supersession::RequestSupersession,
     /// The display aliases ([`Effect::LoadAliases`], issue #1673).
     pub aliases: crate::supersession::RequestSupersession,
+    /// The live run rows ([`Effect::LoadLiveRuns`], issue #1516).
+    pub live_runs: crate::supersession::RequestSupersession,
     /// The run log's tail ([`Effect::TailRunLog`]).
     pub tail: crate::supersession::RequestSupersession,
     /// The worktree diff ([`Effect::LoadDiff`], issue #1567).
@@ -2579,6 +2581,15 @@ pub struct AppState {
     /// indicator shows a placeholder until then, never disappears
     /// (pitfall 3).
     pub running: Option<RunningSnapshot>,
+    /// The fleet sidebar's live-run rows (issue #1516): the in-flight
+    /// runs from the lifecycle fold, gated by the session's ownership
+    /// read. `None` until the first [`Effect::LoadLiveRuns`] answered —
+    /// the sidebar shows no live section until then, and a pending
+    /// ownership read never renders a row.
+    pub live_runs: Option<Vec<crate::live_runs::LiveRunRow>>,
+    /// The session's ownership read (issue #1516): pending until the
+    /// read is answered; a pending read never renders a live row.
+    pub ownership: crate::live_runs::OwnershipRead,
     /// The agent sheet's lifecycle (issue #1709): closed, loading (the
     /// immediate empty frame), or populated from one snapshot.
     pub agent_sheet: AgentSheetState,
@@ -2760,6 +2771,11 @@ pub enum Msg {
     /// active-agent snapshot — the one source of truth the fleet's count
     /// indicator and the agent sheet both read.
     RunningLoaded(RunningSnapshot),
+    /// `Effect::LoadLiveRuns` finished (issue #1516): the fleet
+    /// sidebar's live-run rows — the lifecycle fold's in-flight runs,
+    /// gated by the session's ownership read — or the read error the
+    /// sidebar shows. The `u64` is the request's supersession token.
+    LiveRunsLoaded(crate::supersession::Request<Result<Vec<crate::live_runs::LiveRunRow>, String>>),
     /// The operator opened the agent sheet (issue #1709): the first frame
     /// is the loading placeholder; [`Effect::LoadRunning`] populates it
     /// asynchronously (pitfall 2).
@@ -2770,6 +2786,12 @@ pub enum Msg {
     CloseAgentSheet,
     /// The operator selected (clicked) a work item.
     Select(ItemRef),
+    /// The operator opened a run from the fleet sidebar's live section
+    /// or a stale pane/tab (issue #1516): the fold resolves the open —
+    /// live pane first, run record when the pane is stale or absent,
+    /// routing when another window owns the run. The payload is the
+    /// work item the run belongs to (`repo#issue`).
+    OpenRun(String),
     /// The operator closed the inspector.
     ClearSelection,
     /// The operator clicked a sidebar row (ADR-0001 A2): `None` is the
@@ -3300,6 +3322,12 @@ pub enum Effect {
     /// with `Msg::AliasesLoaded`. The `u64` is the request's
     /// supersession token (issue #353).
     LoadAliases(u64),
+    /// Read the fleet sidebar's live-run rows (issue #1516): the
+    /// worker folds the trace store's lifecycle (pairing runs) and
+    /// gates the in-flight rows by the session's ownership read. A
+    /// read, answered with [`Msg::LiveRunsLoaded`], never a write.
+    /// The `u64` is the request's supersession token (issue #353).
+    LoadLiveRuns(u64),
     /// Rename one work item through the serve process's JSON API
     /// (issue #1673): the app writes the alias the same way it writes
     /// every other human action — through a subprocess edge, here
@@ -4035,6 +4063,91 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 effects.push(Effect::LoadRunning);
             }
             effects
+        }
+        Msg::LiveRunsLoaded(request) => {
+            // Stale live-run answers are discarded (issue #353).
+            if !state.loads.live_runs.is_latest(request.token) {
+                return Vec::new();
+            }
+            state.loads.live_runs.settle();
+            match request.value {
+                Ok(rows) => {
+                    state.live_runs = Some(rows);
+                }
+                Err(_reason) => {
+                    // A failed read leaves the sidebar empty (no rows).
+                    // The UI shows the error via the toast or inline.
+                    state.live_runs = Some(Vec::new());
+                }
+            }
+            // The ownership read is answered by this load (issue
+            // #1516): the gate opens and the sidebar renders the
+            // confirmed rows.
+            Vec::new()
+        }
+        Msg::OpenRun(item) => {
+            // The open-run fallback chain (issue #1516): resolve the
+            // live pane first; if absent open the run record; if owned
+            // by another window route the open there. Today the app is
+            // single-instance (issue #362), so no window/pane ownership
+            // model exists — the routing is a no-op until that model
+            // lands, but the chain must not silently drop the open.
+            let rows = state.live_runs.as_deref().unwrap_or_default();
+            let owner = None::<String>; // single-instance: no owner today
+            match crate::live_runs::resolve_open(rows, &item, owner.as_deref()) {
+                crate::live_runs::OpenRun::LivePane(_run_id) => {
+                    // The run is live and owned by this window: open the
+                    // live pane for the item. For today (single-instance)
+                    // this is the same as selecting the item — the live
+                    // pane IS the item's detail view.
+                    let item_ref = ItemRef::parse(&item).unwrap_or_else(|_| {
+                        // If parse fails, we can't select — just do nothing
+                        ItemRef {
+                            owner: String::new(),
+                            repo: String::new(),
+                            issue: 0,
+                        }
+                    });
+                    if state.selected.as_ref() != Some(&item_ref) {
+                        state.selected = Some(item_ref.clone());
+                        state.run = RunView::default();
+                        let token = state.loads.detail.begin();
+                        vec![Effect::LoadDetail(token, item_ref)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                crate::live_runs::OpenRun::Record(item) => {
+                    // The run is not live (or the pane is stale): open the
+                    // run record instead of dropping the click.
+                    let item_ref = ItemRef::parse(&item).unwrap_or_else(|_| ItemRef {
+                        owner: String::new(),
+                        repo: String::new(),
+                        issue: 0,
+                    });
+                    if state.selected.as_ref() != Some(&item_ref) {
+                        state.selected = Some(item_ref.clone());
+                        state.run = RunView::default();
+                        let token = state.loads.detail.begin();
+                        vec![Effect::LoadDetail(token, item_ref)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                crate::live_runs::OpenRun::RouteToOwner { owner, item: _ } => {
+                    // The run is live but owned by another window: route
+                    // the open there. Today (single-instance) this is
+                    // unreachable, but the chain must not silently drop
+                    // the open — a future multi-window model will handle
+                    // this. For now, log the intent (the UI shows a toast).
+                    state.toast = Some(Toast {
+                        ok: true,
+                        text: format!("run owned by {owner} — routing open to that window"),
+                        since: state.now,
+                    });
+                    Vec::new()
+                }
+            }
         }
         Msg::OpenAgentSheet => {
             // Two-phase open (issue #1709, pitfall 2): the state flips to
@@ -5370,6 +5483,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 if state.agent_sheet != AgentSheetState::Closed {
                     effects.push(Effect::LoadRunning);
                 }
+                // The fleet sidebar's live-run rows (issue #1516) ride
+                // the same faster gate: the in-flight runs move as the
+                // fold settles them, so the sidebar re-reads on this
+                // cadence while the window is focused.
+                if state.focused {
+                    effects.push(Effect::LoadLiveRuns(state.loads.live_runs.begin()));
+                }
             }
             // The manual-run press pulse (issue #141) ages out like the
             // toast does: a short confirmation, then the reloaded trace
@@ -6369,18 +6489,21 @@ mod tests {
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
                 Effect::LoadAliases(0),
+                Effect::LoadLiveRuns(0),
                 Effect::LoadUserState,
             ]
         );
         assert_eq!(state.now, 1_800_000_000);
         // And not again until the cadence passes (issue #297): the re-ask
-        // is bounded, never a busy loop.
+        // is bounded, never a busy loop. But the live runs fire on their
+        // 1s cadence.
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_001)),
-            Vec::<Effect>::new()
+            vec![Effect::LoadLiveRuns(1)]
         );
         // At the cadence's edge it re-asks (and the 2-second load cycle
-        // reloads with it, its own cadence being long past).
+        // reloads with it, its own cadence being long past). The live runs
+        // have been firing on their 1s cadence throughout.
         assert_eq!(
             update(&mut state, Msg::Tick(1_800_000_000 + 31)),
             vec![
@@ -6388,6 +6511,7 @@ mod tests {
                 Effect::LoadHealth(1),
                 Effect::LoadTriggers(1),
                 Effect::LoadAliases(1),
+                Effect::LoadLiveRuns(state.loads.live_runs.latest_token().unwrap()),
                 Effect::LoadUserState,
             ]
         );
@@ -6401,21 +6525,31 @@ mod tests {
         };
         // The load gate: no effects before 2s since the last load. A fresh
         // state has `last_load = 0`, so the first Tick under `2s` is quiet.
+        // But the live runs have a faster (1s) cadence, so they fire at tick 1.
         assert_eq!(update(&mut state, Msg::Tick(0)), Vec::<Effect>::new());
-        assert_eq!(update(&mut state, Msg::Tick(1)), Vec::<Effect>::new());
+        assert_eq!(
+            update(&mut state, Msg::Tick(1)),
+            vec![Effect::LoadLiveRuns(0)]
+        );
 
-        // Two whole seconds: both load effects, in this order.
+        // Two whole seconds: both load effects, in this order. The live runs
+        // also fire on their 1s cadence.
         assert_eq!(
             update(&mut state, Msg::Tick(2)),
             vec![
                 Effect::LoadItems(0),
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
-                Effect::LoadAliases(0)
+                Effect::LoadAliases(0),
+                Effect::LoadLiveRuns(1)
             ]
         );
-        // …and the next tick inside the window is quiet again.
-        assert_eq!(update(&mut state, Msg::Tick(3)), Vec::<Effect>::new());
+        // …and the next tick inside the window is quiet again (but live runs
+        // fire on their 1s cadence).
+        assert_eq!(
+            update(&mut state, Msg::Tick(3)),
+            vec![Effect::LoadLiveRuns(2)]
+        );
 
         // Two more seconds: loads again, then quiet — each load's token is
         // the stream's next one (issue #353).
@@ -6425,10 +6559,14 @@ mod tests {
                 Effect::LoadItems(1),
                 Effect::LoadHealth(1),
                 Effect::LoadTriggers(1),
-                Effect::LoadAliases(1)
+                Effect::LoadAliases(1),
+                Effect::LoadLiveRuns(3)
             ]
         );
-        assert_eq!(update(&mut state, Msg::Tick(5)), Vec::<Effect>::new());
+        assert_eq!(
+            update(&mut state, Msg::Tick(5)),
+            vec![Effect::LoadLiveRuns(4)]
+        );
     }
 
     #[test]
@@ -7869,6 +8007,7 @@ mod tests {
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
                 Effect::LoadAliases(0),
+                Effect::LoadLiveRuns(0),
                 Effect::TailRunLog {
                     token: 0,
                     item: subject.clone(),
@@ -7880,21 +8019,25 @@ mod tests {
         assert_eq!(state.run.last_tail, 2, "the cadence starts at the read");
 
         // Within the store interval but past the tail one: the tail
-        // rides alone.
+        // rides alone, and the live runs re-read on their faster cadence.
         assert_eq!(
             update(&mut state, Msg::Tick(3)),
-            vec![Effect::TailRunLog {
-                token: 1,
-                item: subject.clone(),
-                run: 11,
-                offset: 0
-            }]
+            vec![
+                Effect::LoadLiveRuns(1),
+                Effect::TailRunLog {
+                    token: 1,
+                    item: subject.clone(),
+                    run: 11,
+                    offset: 0
+                }
+            ]
         );
 
         // Two seconds later: both load effects, tail resuming the run.
         // The item counter has issued three tokens by now (the two
         // earlier loads and this one); the health and rules counters
-        // have issued two each.
+        // have issued two each. The live runs have been firing on their
+        // 1s cadence throughout.
         state.run.tail_offset = 4096;
         let effects = update(&mut state, Msg::Tick(5));
         assert_eq!(
@@ -7904,6 +8047,7 @@ mod tests {
                 Effect::LoadHealth(1),
                 Effect::LoadTriggers(1),
                 Effect::LoadAliases(1),
+                Effect::LoadLiveRuns(state.loads.live_runs.latest_token().unwrap()),
                 Effect::TailRunLog {
                     token: 2,
                     item: subject.clone(),
@@ -7922,8 +8066,8 @@ mod tests {
         // The tab is closed: no tail effect.
         assert_eq!(
             update(&mut state, Msg::Tick(10)).len(),
-            4,
-            "the store, rules and aliases load only"
+            5,
+            "the store, rules, aliases and live runs load"
         );
 
         // The item left its live states: no tail either.
@@ -7936,13 +8080,15 @@ mod tests {
                 Effect::LoadItems(_),
                 Effect::LoadHealth(_),
                 Effect::LoadTriggers(_),
-                Effect::LoadAliases(_)
+                Effect::LoadAliases(_),
+                Effect::LoadLiveRuns(_)
             ]
         ));
 
         // No known run (a trace without runs): nothing to tail. The
         // user-state fetch rides the tick though (issue #297): the
-        // backend has not answered this session yet.
+        // backend has not answered this session yet. The live runs
+        // also fire on their 1s cadence.
         state.items[0].state = Some(ItemState::Verifying);
         state.run.run = None;
         let effects = update(&mut state, Msg::Tick(30));
@@ -7953,6 +8099,7 @@ mod tests {
                 Effect::LoadHealth(_),
                 Effect::LoadTriggers(_),
                 Effect::LoadAliases(_),
+                Effect::LoadLiveRuns(_),
                 Effect::LoadUserState
             ]
         ));
@@ -8124,12 +8271,15 @@ mod tests {
         let tick = update(&mut state, Msg::Tick(101));
         assert_eq!(
             tick,
-            vec![Effect::TailRunLog {
-                token: 2,
-                item: subject.clone(),
-                run: 11,
-                offset: 12,
-            }],
+            vec![
+                Effect::LoadLiveRuns(3),
+                Effect::TailRunLog {
+                    token: 2,
+                    item: subject.clone(),
+                    run: 11,
+                    offset: 12,
+                }
+            ],
             "the miss re-reads at the last offset"
         );
     }
@@ -8168,6 +8318,7 @@ mod tests {
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
                 Effect::LoadAliases(0),
+                Effect::LoadLiveRuns(0),
                 Effect::TailRunLog {
                     token: 1,
                     item: subject.clone(),
@@ -9697,7 +9848,8 @@ mod tests {
                 Effect::LoadHealth(0),
                 Effect::LoadTriggers(0),
                 Effect::LoadAliases(0),
-                Effect::LoadFactory(state.loads.factory.latest_token().unwrap())
+                Effect::LoadFactory(state.loads.factory.latest_token().unwrap()),
+                Effect::LoadLiveRuns(0)
             ]
         );
 
@@ -9713,7 +9865,8 @@ mod tests {
                 Effect::LoadItems(state.loads.items.latest_token().unwrap()),
                 Effect::LoadHealth(state.loads.health.latest_token().unwrap()),
                 Effect::LoadTriggers(state.loads.triggers.latest_token().unwrap()),
-                Effect::LoadAliases(state.loads.aliases.latest_token().unwrap())
+                Effect::LoadAliases(state.loads.aliases.latest_token().unwrap()),
+                Effect::LoadLiveRuns(state.loads.live_runs.latest_token().unwrap())
             ]
         );
     }

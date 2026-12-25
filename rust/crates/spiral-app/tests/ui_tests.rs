@@ -165,6 +165,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         last_live: 0,
         mru: Default::default(),
         desk: Default::default(),
+        live_runs: None,
+        ownership: Default::default(),
     }
 }
 

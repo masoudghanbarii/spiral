@@ -136,6 +136,16 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             Effect::LoadRunning => {
                 let _ = out.send(Msg::RunningLoaded(load_running(&home, &mut folds)));
             }
+            // The fleet sidebar's live-run rows (issue #1516): the
+            // lifecycle fold's in-flight runs, gated by the session's
+            // ownership read. Today the app runs without the daemon, so
+            // the lifecycle is empty and the rows are empty — but the
+            // wiring is in place for when the daemon's lifecycle arrives.
+            Effect::LoadLiveRuns(token) => {
+                let _ = out.send(Msg::LiveRunsLoaded(
+                    spiral_core::supersession::Request::new(token, Ok(load_live_runs(&home))),
+                ));
+            }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
             // whole trace store beside them.
@@ -1929,6 +1939,17 @@ fn load_running(home: &Path, folds: &mut FoldCache) -> RunningSnapshot {
     // count — the honest local view of the fleet.
     let lifecycle = spiral_core::running::empty_lifecycle();
     spiral_core::running::RunningAgentSource::new().snapshot(now, &lifecycle, &states)
+}
+
+/// Load the fleet sidebar's live-run rows (issue #1516): the
+/// lifecycle fold's in-flight runs. Today the app runs without the
+/// daemon, so the lifecycle is empty and the rows are empty — but the
+/// wiring is in place for when the daemon's lifecycle arrives.
+fn load_live_runs(_home: &Path) -> Vec<spiral_core::live_runs::LiveRunRow> {
+    // TODO: When the daemon's lifecycle arrives, read the trace store's
+    // lifecycle, call pair_runs + assignment_map, and gate by the
+    // session's ownership read. For now, return an empty vec.
+    Vec::new()
 }
 
 /// Open the store only where it already exists. `TraceStore::open` would
