@@ -37,10 +37,11 @@ struct Shell {
     stop_armed: Option<(u64, u64, u64)>,
     /// The newest outcome of a desk action, said beside the Inspector.
     notice: Option<(bool, String)>,
-    /// Drill-down expanded state (issue #1545), keyed by the work
-    /// item's issue number — the list re-orders between ingests, so
-    /// indices are no key. A key with no row falls back to collapsed.
-    expanded: std::collections::BTreeSet<u64>,
+    /// Drill-down expanded state (issue #1545), keyed by the full item
+    /// ref — the list re-orders between ingests, so indices are no key,
+    /// and the ref keeps two repos' equal issue numbers apart. A key
+    /// with no row falls back to collapsed.
+    expanded: std::collections::BTreeSet<ItemRef>,
     _ingest_task: Option<Task<()>>,
     fleet_focus: FocusHandle,
     work_focus: FocusHandle,
@@ -71,9 +72,10 @@ impl Shell {
                         this.items = views
                             .into_iter()
                             .map(|view| {
-                                let issue = view.item.as_ref().map(|item| item.issue);
-                                let expanded =
-                                    issue.is_some_and(|issue| this.expanded.contains(&issue));
+                                let expanded = view
+                                    .item
+                                    .as_ref()
+                                    .is_some_and(|item| this.expanded.contains(item));
                                 let children = view.children.clone();
                                 WorkItemRow {
                                     title: view
@@ -315,20 +317,20 @@ impl Render for Shell {
         let work_focused = self.work_focus.is_focused(window);
         let inspector_focused = self.inspector_focus.is_focused(window);
         // Drill-down toggle for the work items zone (issue #1545): keyed
-        // by issue number so re-ordered ingests keep the expanded rows.
+        // by the full item ref so re-ordered ingests keep the expanded
+        // rows and two repos' equal issue numbers stay apart.
         // `cx.listener` downgrades the entity and re-acquires it inside the
         // click, so the closure is a plain `Fn` that can be shared across
         // every row (the same pattern the focus handlers above use).
         let toggle: Option<DrilldownToggle> = {
             let on_click = cx.listener(|this, index: &usize, _, cx| {
-                if let Some(issue) = this
+                if let Some(item) = this
                     .items
                     .get(*index)
-                    .and_then(|row| row.view.item.as_ref())
-                    .map(|item| item.issue)
+                    .and_then(|row| row.view.item.as_ref().cloned())
                 {
-                    if !this.expanded.insert(issue) {
-                        this.expanded.remove(&issue);
+                    if !this.expanded.insert(item.clone()) {
+                        this.expanded.remove(&item);
                     }
                     cx.notify();
                 }
