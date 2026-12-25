@@ -1132,18 +1132,23 @@ since = "2026-12-25T11:57:18Z"
 # issue #1517: the notification deep-linking tests add six panicking
 # calls (six `.expect(` in the handoff/resolver test modules), so the
 # ratchet moves 6615 -> 6621; every other limit is untouched.
+#
+# issue #3944: the crash-relaunch handoff adds ten panicking calls (the
+# marker-liveness and focus-request tests' `.expect` sites), so the
+# ratchet moves 6621 -> 6631; unsafe_blocks moves 16 -> 17 for the
+# signal-0 liveness probe; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6621
-since = "2026-12-25T15:30:00Z"
+limit = 6631
+since = "2026-12-25T21:50:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
 since = "2026-12-25T11:57:18Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
-limit = 16
-since = "2026-12-25T11:57:18Z"
+limit = 17
+since = "2026-12-25T21:50:00Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
