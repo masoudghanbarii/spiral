@@ -635,11 +635,21 @@ impl Shell {
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
-            // Ask the agent what stands on the command line.
+            // Ask the agent what stands on the command line. A command
+            // line with nothing on it must keep the draft (issue #3948):
+            // the conversation opens on it, and nothing is sent.
             "enter" if command => {
-                self.prompt = std::mem::take(&mut self.command_line);
+                let line = std::mem::take(&mut self.command_line);
+                let taking = !line.trim().is_empty();
+                if taking {
+                    self.prompt = line;
+                } else {
+                    self.command_line = line;
+                }
                 self.show(Screen::NewConversation, window, cx);
-                self.send_prompt(false, cx);
+                if taking {
+                    self.send_prompt(false, cx);
+                }
             }
             "enter" => self.run_command(cx),
             "escape" => {
@@ -2102,6 +2112,28 @@ mod tests {
         shell.read_with(cx, |shell, _| {
             assert_eq!(shell.prompt, "fix");
             assert_eq!(shell.field, Some(Field::Prompt));
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_command_line_keeps_the_unsent_prompt(cx: &mut TestAppContext) {
+        // Issue #3948: a draft in the agent prompt, the Terminal's
+        // command line empty, one ⌘↵ — the draft must be where the
+        // conversation opens, and nothing may be sent.
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        cx.simulate_input("read the factory notes and summarize");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "read the factory notes and summarize");
+            assert!(
+                shell.conversation_notice.is_none(),
+                "an empty command line sent nothing"
+            );
         });
     }
 
