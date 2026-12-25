@@ -1,11 +1,17 @@
 //! The Spiral GPUI shell: title bar, Fleet / Work items / Inspector, the
 //! command palette, and a read-only background ingest of the trace store.
+//!
+//! The window paints [`spiral_core::desk`]'s view models and turns input
+//! into messages: which rows show, their order and what is selected are the
+//! core's to decide.
 
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton,
-    SharedString, Task, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
+    ListState, MouseButton, SharedString, Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use spiral_core::app::{update, AppState, Msg};
+use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::state::fold_batch;
@@ -13,9 +19,10 @@ use spiral_exec::github::GhCli;
 
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_counts, fleet_sidebar, inspector, palette_entries,
-    pane_panel, title_bar, work_items_panel, DeskAction, DrilldownToggle, PaletteAction,
-    PaletteCommand, Pane, PaneScroll, PaneView, TitleBarStatus, WorkItemRow,
+    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
+    palette_entries, pane_panel, title_bar, work_items_panel, DeskAction, Field, InspectorActions,
+    OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView, SearchText, ShellAction,
+    TitleBarStatus, WorkItems,
 };
 use std::time::{Duration, SystemTime};
 
@@ -63,7 +70,18 @@ struct Review {
 struct Shell {
     healthy: Option<bool>,
     last_ingest: Option<String>,
-    items: Vec<WorkItemRow>,
+    /// The core's state: the ingested items, the filters, the searches, the
+    /// open drill-downs and the one selection. The Inspector, every desk
+    /// action and the panes all read that selection.
+    state: AppState,
+    /// [`core_desk::rows`] of the current state.
+    rows: std::rc::Rc<Vec<DeskRow>>,
+    /// The first list to arrive picks its first row, once; so does a
+    /// notification, which picks its own.
+    picked_first: bool,
+    /// The text field the keyboard types into.
+    field: Option<Field>,
+    list_scroll: ListState,
     /// What runs and what waits in the issue agent's own folder (issue
     /// #3783), read beside every trace ingest.
     facts: DeskFacts,
@@ -73,16 +91,6 @@ struct Shell {
     stop_armed: Option<(u64, u64, u64)>,
     /// The newest outcome of a desk action, said beside the Inspector.
     notice: Option<(bool, String)>,
-    /// Drill-down expanded state (issue #1545), keyed by the full item
-    /// ref — the list re-orders between ingests, so indices are no key,
-    /// and the ref keeps two repos' equal issue numbers apart. A key
-    /// with no row falls back to collapsed.
-    expanded: std::collections::BTreeSet<ItemRef>,
-    /// The row the Work items list highlights (issue #1517): the
-    /// notification deep-link target, keyed by ref for the same reason
-    /// as `expanded` — the list re-orders between ingests. `None` shows
-    /// the first row, the pre-#1517 behaviour.
-    selected: Option<ItemRef>,
     /// The payload this process was launched with (issue #1517), held
     /// until the first ingest lands — navigation needs the row list —
     /// then applied.
@@ -124,6 +132,7 @@ impl Shell {
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(facts) = facts {
+                    this.state.desk.daemon = Some(facts.snapshot());
                     this.facts = facts;
                 }
                 // The notification deep-link (issue #1517): the payload
@@ -138,58 +147,43 @@ impl Shell {
                     Some((views, last)) => {
                         this.healthy = Some(true);
                         this.last_ingest = last;
-                        this.items = views
-                            .into_iter()
-                            .map(|view| {
-                                let expanded = view
-                                    .item
-                                    .as_ref()
-                                    .is_some_and(|item| this.expanded.contains(item));
-                                let children = view.children.clone();
-                                WorkItemRow {
-                                    title: view
-                                        .item
-                                        .as_ref()
-                                        .map(|item| format!("Work item #{}", item.issue))
-                                        .unwrap_or_else(|| "Work item".into())
-                                        .into(),
-                                    view,
-                                    elapsed: None,
-                                    latest_block: None,
-                                    children,
-                                    expanded,
-                                }
-                            })
-                            .collect();
+                        this.state.items = views;
                     }
                     None => this.healthy = Some(false),
                 }
-                // Read on in the followed log, and repaint the pane it feeds.
-                this.follow(cx);
-                this.read_review(cx);
-                this.refresh_pane();
-                cx.notify();
+                this.refresh(cx);
             })
             .ok();
             cx.background_executor().timer(Duration::from_secs(2)).await;
         });
         Self {
+            pending_payload: payload,
+            _ingest_task: Some(task),
+            ..Self::idle(cx)
+        }
+    }
+
+    /// The shell before its first ingest, reading nothing.
+    fn idle(cx: &mut Context<Self>) -> Self {
+        Self {
             healthy: None,
             last_ingest: None,
-            items: Vec::new(),
+            state: AppState::default(),
+            rows: std::rc::Rc::default(),
+            picked_first: false,
+            field: None,
+            list_scroll: items_list(0),
             facts: DeskFacts::default(),
             pending: std::collections::BTreeSet::new(),
             stop_armed: None,
             notice: None,
-            expanded: std::collections::BTreeSet::new(),
-            selected: None,
-            pending_payload: payload,
+            pending_payload: None,
             follow: Follow::default(),
             review: Review::default(),
             open_pane: None,
             pane_view: None,
             pane_scroll: PaneScroll::default(),
-            _ingest_task: Some(task),
+            _ingest_task: None,
             fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
             inspector_focus: cx.focus_handle().tab_stop(true).tab_index(2),
@@ -202,27 +196,152 @@ impl Shell {
     }
 }
 
+/// Input to the core's state, and the state back to what is painted.
+impl Shell {
+    /// Fold one message. The effects are requests to the egui app's worker;
+    /// this shell has none and reads the trace on its own ingest tick.
+    fn fold(&mut self, msg: Msg) {
+        drop(update(&mut self.state, msg));
+    }
+
+    fn send(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        self.fold(msg);
+        self.refresh(cx);
+    }
+
+    /// Rebuild the rows, then move the followed log, the read change and the
+    /// pane along with the selection.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.state.now = self.now_secs();
+        let rows = core_desk::rows(&self.state);
+        if rows != *self.rows {
+            keep_place(&self.list_scroll, rows.len());
+            self.rows = std::rc::Rc::new(rows);
+        }
+        if !self.picked_first {
+            if let Some(first) = self.rows.first().map(|row| row.item.clone()) {
+                self.picked_first = true;
+                self.fold(Msg::Select(first));
+            }
+        }
+        self.follow(cx);
+        self.read_review(cx);
+        self.refresh_pane();
+        cx.notify();
+    }
+
+    fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            ShellAction::Edit(field) => {
+                if field == Field::Items {
+                    // The search is over the list, so the list must show.
+                    self.close_pane(cx);
+                }
+                self.field = Some(field);
+                window.focus(&self.root_focus, cx);
+                cx.notify();
+            }
+            ShellAction::ToggleAgent(name) => {
+                self.close_pane(cx);
+                self.narrow(Msg::Desk(core_desk::DeskMsg::ToggleAgent(name)), cx);
+            }
+            ShellAction::CycleStage => self.narrow(Msg::Desk(core_desk::DeskMsg::CycleStage), cx),
+            ShellAction::CycleSort => self.narrow(Msg::Desk(core_desk::DeskMsg::CycleSort), cx),
+            ShellAction::Select(item) => self.send(Msg::Select(item), cx),
+            ShellAction::ToggleExpanded(item) => {
+                self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
+            }
+            ShellAction::CloseInspector => {
+                // A pane shows the selected item; without one it has nothing.
+                self.open_pane = None;
+                self.send(Msg::ClearSelection, cx);
+            }
+        }
+    }
+
+    /// Send a message that changes which rows show, and show them from the top.
+    fn narrow(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        self.send(msg, cx);
+        self.list_scroll.scroll_to(ListOffset::default());
+    }
+
+    fn field_text(&self, field: Field) -> &str {
+        match field {
+            Field::Items => &self.state.filter.query,
+            Field::Agents => &self.state.desk.agent_query,
+        }
+    }
+
+    fn set_field(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        let msg = match field {
+            Field::Items => Msg::SetQuery(text),
+            Field::Agents => Msg::Desk(core_desk::DeskMsg::SetAgentQuery(text)),
+        };
+        self.narrow(msg, cx);
+    }
+
+    /// One key while a text field is open. `false` leaves the key to the
+    /// window's shortcuts.
+    fn type_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keys = &event.keystroke;
+        let mut text = self.field_text(field).to_string();
+        match keys.key.as_str() {
+            "escape" => {
+                self.field = None;
+                text.clear();
+            }
+            "enter" => {
+                self.field = None;
+                cx.notify();
+                return true;
+            }
+            "tab" => {
+                self.field = None;
+                cx.notify();
+                return false;
+            }
+            "backspace" if keys.modifiers.platform => text.clear(),
+            "backspace" => drop(text.pop()),
+            "v" if keys.modifiers.platform => {
+                let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return true;
+                };
+                text.push_str(&pasted.replace(['\n', '\r'], " "));
+            }
+            _ if keys.modifiers.platform || keys.modifiers.control => return false,
+            _ => match &keys.key_char {
+                Some(typed) => text.push_str(typed),
+                None => return false,
+            },
+        }
+        self.set_field(field, text, cx);
+        true
+    }
+
+    /// Move the selection by `step` rows and keep it in view.
+    fn step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let at = self
+            .rows
+            .iter()
+            .position(|row| Some(&row.item) == self.state.selected.as_ref());
+        let to = at.map_or(0, |at| at.saturating_add_signed(step));
+        let to = to.min(self.rows.len().saturating_sub(1));
+        if let Some(row) = self.rows.get(to) {
+            let item = row.item.clone();
+            self.list_scroll.scroll_to_reveal_item(to);
+            self.send(Msg::Select(item), cx);
+        }
+    }
+}
+
 /// The assign/run-next/stop state machine (issue #3783). One target only —
-/// the Inspector's row; one action in flight at a time; a second click on
+/// the Inspector's item; one action in flight at a time; a second click on
 /// an in-flight action is inert.
 impl Shell {
-    /// The item every desk action acts on: the Inspector's row — the
-    /// highlighted row (issue #1517: the notification deep-link target)
-    /// when one is set, else the first.
+    /// The item every desk action acts on: the one the Inspector shows, and
+    /// none while it is closed.
     fn desk_target(&self) -> Option<ItemRef> {
-        self.selected
-            .as_ref()
-            .and_then(|want| {
-                self.items
-                    .iter()
-                    .find(|row| row.view.item.as_ref() == Some(want))
-                    .and_then(|row| row.view.item.as_ref().cloned())
-            })
-            .or_else(|| {
-                self.items
-                    .first()
-                    .and_then(|row| row.view.item.as_ref().cloned())
-            })
+        self.state.selected.clone()
     }
 
     fn now_secs(&self) -> u64 {
@@ -253,41 +372,25 @@ impl Shell {
             },
             || false,
         );
-        match outcome.route {
-            Route::Fleet => {
-                self.selected = None;
-                self.open_pane = None;
-                self.pane_view = None;
+        // The live-run view is the item's own timeline with its drill-down
+        // open. An unparseable target still lands on the list, the fallback
+        // of last resort (issue #1517).
+        let (target, expand) = match outcome.route {
+            Route::Fleet => (None, false),
+            Route::Item(item) => (ItemRef::parse(&item).ok(), false),
+            Route::LiveRun(item) => (ItemRef::parse(&item).ok(), true),
+        };
+        self.picked_first = true;
+        self.open_pane = None;
+        self.pane_view = None;
+        match target {
+            Some(item) => {
+                if expand {
+                    self.state.desk.expanded.insert(item.clone());
+                }
+                self.fold(Msg::Select(item));
             }
-            Route::Item(item) => match ItemRef::parse(&item) {
-                Ok(item) => {
-                    self.selected = Some(item);
-                    self.open_pane = None;
-                    self.pane_view = None;
-                }
-                // An unparseable target still lands on the list, the
-                // fallback of last resort (issue #1517).
-                Err(_) => {
-                    self.selected = None;
-                    self.open_pane = None;
-                    self.pane_view = None;
-                }
-            },
-            // The live-run view is the item's own timeline with its
-            // drill-down open: the row is the target, expanded.
-            Route::LiveRun(item) => match ItemRef::parse(&item) {
-                Ok(item) => {
-                    self.selected = Some(item.clone());
-                    self.expanded.insert(item);
-                    self.open_pane = None;
-                    self.pane_view = None;
-                }
-                Err(_) => {
-                    self.selected = None;
-                    self.open_pane = None;
-                    self.pane_view = None;
-                }
-            },
+            None => self.fold(Msg::ClearSelection),
         }
         cx.notify();
     }
@@ -414,10 +517,11 @@ impl Shell {
             .and_then(|change| change.pull.as_ref())
             .map(|pull| pull.number)
             .or_else(|| {
-                self.items
+                self.state
+                    .items
                     .iter()
-                    .find(|row| row.view.item.as_ref() == Some(item))
-                    .and_then(|row| row.view.pr)
+                    .find(|view| view.item.as_ref() == Some(item))
+                    .and_then(|view| view.pr)
             })
     }
 
@@ -448,14 +552,11 @@ impl Shell {
             self.pane_view = None;
             return;
         };
-        let Some(row) = self.items.first() else {
+        let Some(InspectorView { item, title, .. }) = core_desk::inspector(&self.state) else {
             self.pane_view = None;
             return;
         };
-        let Some(item) = row.view.item.as_ref() else {
-            self.pane_view = None;
-            return;
-        };
+        let item = &item;
         let view = match pane {
             Pane::Diff => {
                 let change = self
@@ -466,7 +567,7 @@ impl Shell {
                 let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
                 PaneView {
                     pane,
-                    title: row.title.to_string(),
+                    title: title.clone(),
                     subtitle: change.map(Change::summary).unwrap_or_default(),
                     cards: change
                         .map(|change| change.cards.clone())
@@ -501,7 +602,7 @@ impl Shell {
                 };
                 PaneView {
                     pane,
-                    title: row.title.to_string(),
+                    title: title.clone(),
                     subtitle,
                     cards,
                     key: format!("{item} {}", self.follow.log.file),
@@ -666,29 +767,24 @@ impl Render for Shell {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
         }
-        let agents = fleet_agents(&self.items);
-        let (building, verifying, queued) = fleet_counts(&self.items);
-        // The highlighted row (issue #1517): the notification
-        // deep-link target when one is set, else the first — the
-        // pre-#1517 behaviour.
-        let active = self
-            .selected
-            .as_ref()
-            .and_then(|want| {
-                self.items
-                    .iter()
-                    .position(|row| row.view.item.as_ref() == Some(want))
-            })
-            .unwrap_or(0);
+        let weak = cx.weak_entity();
+        let on: OnAction = std::rc::Rc::new(move |action, window, cx| {
+            // The window may close between the click and its handling.
+            let _ = weak.update(cx, |this, cx| this.act(action, window, cx));
+        });
+        let search = |field| SearchText {
+            text: self.field_text(field).to_string(),
+            active: self.field == Some(field),
+        };
+        let detail = core_desk::inspector(&self.state);
         // Desk actions (issue #3783): the header button, the palette and
         // the Inspector's stop all land on the same `cx.listener` handlers.
         let desk_target = self.desk_target();
         let assign_label = desk::assign_label(desk_target.as_ref(), &self.facts, &self.pending);
-        let on_assign = (!self
-            .pending
-            .iter()
-            .any(|item| Some(item) == desk_target.as_ref()))
-        .then(|| {
+        let ready = desk_target
+            .as_ref()
+            .is_some_and(|item| !self.pending.contains(item));
+        let on_assign = ready.then(|| {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.assign(cx));
             std::rc::Rc::new(listener) as DeskAction
         });
@@ -754,40 +850,26 @@ impl Render for Shell {
             .as_ref()
             .filter(|_| self.review.item == desk_target);
         let log_block: Option<spiral_core::run_log::Card> = self
-            .items
-            .first()
-            .and_then(|row| row.view.item.as_ref())
+            .state
+            .selected
+            .as_ref()
             .filter(|item| self.follow.item.as_ref() == Some(*item))
             .and_then(|item| {
                 let live = self.facts.live_run(item).map(|_| "building");
                 run_log::latest(&self.follow.log, live)
             });
-        let _ = queued; // the fleet chips stay trace-derived; the desk facts gate actions.
         let fleet_focused = self.fleet_focus.is_focused(window);
         let work_focused = self.work_focus.is_focused(window);
         let inspector_focused = self.inspector_focus.is_focused(window);
-        // Drill-down toggle for the work items zone (issue #1545): keyed
-        // by the full item ref so re-ordered ingests keep the expanded
-        // rows and two repos' equal issue numbers stay apart.
-        // `cx.listener` downgrades the entity and re-acquires it inside the
-        // click, so the closure is a plain `Fn` that can be shared across
-        // every row (the same pattern the focus handlers above use).
-        let toggle: Option<DrilldownToggle> = {
-            let on_click = cx.listener(|this, index: &usize, _, cx| {
-                if let Some(item) = this
-                    .items
-                    .get(*index)
-                    .and_then(|row| row.view.item.as_ref().cloned())
-                {
-                    if !this.expanded.insert(item.clone()) {
-                        this.expanded.remove(&item);
-                    }
-                    cx.notify();
-                }
-            });
-            Some(std::rc::Rc::new(move |index: usize, window, cx| {
-                on_click(&index, window, cx)
-            }))
+        let ingest_age = self
+            .last_ingest
+            .as_deref()
+            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+        let empty = match (self.state.items.is_empty(), self.healthy) {
+            (false, _) => "No work items match",
+            (true, None) => "Reading the trace store…",
+            (true, Some(true)) => "No work items yet",
+            (true, Some(false)) => "The trace store cannot be read",
         };
         div()
             .flex()
@@ -796,15 +878,14 @@ impl Render for Shell {
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
             .track_focus(&self.root_focus)
-            .child(title_bar(self.healthy.map(|healthy| {
-                TitleBarStatus::Stream {
+            .child(title_bar(
+                self.healthy.map(|healthy| TitleBarStatus::Stream {
                     healthy,
-                    last_ingest: self
-                        .last_ingest
-                        .as_deref()
-                        .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
-                }
-            })))
+                    last_ingest: ingest_age,
+                }),
+                &search(Field::Items),
+                &on,
+            ))
             .child(
                 div()
                     .flex()
@@ -819,19 +900,20 @@ impl Render for Shell {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
+                                    this.field = None;
                                     window.focus(&this.fleet_focus, cx)
                                 }),
                             )
                             .child(fleet_sidebar(
-                                &agents,
-                                0,
-                                building,
-                                verifying,
-                                queued,
+                                &fleet_agents(
+                                    &core_desk::agents(&self.state),
+                                    self.state.desk.agent.as_deref(),
+                                ),
+                                core_desk::counts(&self.state),
                                 self.healthy,
-                                self.last_ingest
-                                    .as_deref()
-                                    .and_then(|ts| ingest_age_secs(ts, SystemTime::now())),
+                                ingest_age,
+                                &search(Field::Agents),
+                                &on,
                             ))
                             .when(fleet_focused, |zone| zone.child(focus_ring())),
                     )
@@ -845,6 +927,7 @@ impl Render for Shell {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
+                                    this.field = None;
                                     window.focus(&this.work_focus, cx)
                                 }),
                             )
@@ -857,11 +940,17 @@ impl Render for Shell {
                                 )
                                 .into_any_element(),
                                 None => work_items_panel(
-                                    &self.items,
-                                    active,
-                                    toggle,
+                                    WorkItems {
+                                        rows: self.rows.clone(),
+                                        selected: self.state.selected.as_ref(),
+                                        stage: self.state.desk.stage.label(),
+                                        sort: self.state.desk.sort.label(),
+                                        empty,
+                                        scroll: &self.list_scroll,
+                                    },
                                     assign_label,
                                     on_assign,
+                                    &on,
                                 )
                                 .into_any_element(),
                             })
@@ -883,7 +972,7 @@ impl Render for Shell {
                             )
                         },
                     )
-                    .when_some(self.items.first(), |body, row| {
+                    .when_some(detail, |body, view| {
                         body.child(
                             div()
                                 .relative()
@@ -892,20 +981,21 @@ impl Render for Shell {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
+                                        this.field = None;
                                         window.focus(&this.inspector_focus, cx)
                                     }),
                                 )
                                 .child(inspector(
-                                    row,
-                                    stop.as_ref()
-                                        .map(|(label, on_stop)| (label.clone(), on_stop.clone())),
-                                    conversation
-                                        .as_ref()
-                                        .map(|(label, on_open)| (label.clone(), on_open.clone())),
-                                    diff.as_ref()
-                                        .map(|(label, on_open)| (label.clone(), on_open.clone())),
-                                    change,
+                                    &view,
+                                    None,
                                     log_block.as_ref(),
+                                    change,
+                                    InspectorActions {
+                                        conversation,
+                                        diff,
+                                        stop,
+                                    },
+                                    &on,
                                 ))
                                 .when(inspector_focused, |zone| zone.child(focus_ring())),
                         )
@@ -921,7 +1011,7 @@ impl Render for Shell {
                             this.palette_selected = (this.palette_selected + 1).min(
                                 palette_actions(
                                     &this.palette_query,
-                                    !this.items.is_empty(),
+                                    this.state.selected.is_some(),
                                     this.queue_any(),
                                     this.live_any(),
                                 )
@@ -932,7 +1022,7 @@ impl Render for Shell {
                         "enter" => {
                             let action = palette_actions(
                                 &this.palette_query,
-                                !this.items.is_empty(),
+                                this.state.selected.is_some(),
                                 this.queue_any(),
                                 this.live_any(),
                             )
@@ -950,6 +1040,10 @@ impl Render for Shell {
                                 Some(PaletteAction::Inspector) => {
                                     window.focus(&this.inspector_focus, cx);
                                     this.palette_open = false;
+                                }
+                                Some(PaletteAction::Search) => {
+                                    this.palette_open = false;
+                                    this.act(ShellAction::Edit(Field::Items), window, cx);
                                 }
                                 Some(PaletteAction::Close) => this.palette_open = false,
                                 Some(PaletteAction::Assign) | Some(PaletteAction::RunNext) => {
@@ -991,6 +1085,12 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                if let Some(field) = this.field {
+                    if this.type_key(field, event, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 // An open pane owns the arrows and escape (issue #3783).
                 if this.open_pane.is_some() {
                     match key {
@@ -1015,6 +1115,17 @@ impl Render for Shell {
                     }
                 }
                 if !event.keystroke.modifiers.platform {
+                    match key {
+                        "up" => this.step(-1, cx),
+                        "down" => this.step(1, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "f" {
+                    this.act(ShellAction::Edit(Field::Items), window, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 if key == "p"
@@ -1023,6 +1134,7 @@ impl Render for Shell {
                     && !event.keystroke.modifiers.control
                 {
                     this.palette_open = true;
+                    this.field = None;
                     this.palette_query.clear();
                     this.palette_selected = 0;
                     window.focus(&this.root_focus, cx);
@@ -1033,21 +1145,24 @@ impl Render for Shell {
                     "1" => &this.fleet_focus,
                     "2" => &this.work_focus,
                     // No Inspector node exists while no item is selected.
-                    "3" if !this.items.is_empty() => &this.inspector_focus,
+                    "3" if this.state.selected.is_some() => &this.inspector_focus,
                     _ => return,
                 };
                 window.focus(handle, cx);
                 cx.stop_propagation();
             }))
             .when(self.palette_open, |root| {
-                let commands: Vec<PaletteCommand> =
-                    palette_entries(!self.items.is_empty(), self.queue_any(), self.live_any())
-                        .into_iter()
-                        .map(|(label, shortcut, _)| PaletteCommand {
-                            label: label.into(),
-                            shortcut: shortcut.into(),
-                        })
-                        .collect();
+                let commands: Vec<PaletteCommand> = palette_entries(
+                    self.state.selected.is_some(),
+                    self.queue_any(),
+                    self.live_any(),
+                )
+                .into_iter()
+                .map(|(label, shortcut, _)| PaletteCommand {
+                    label: label.into(),
+                    shortcut: shortcut.into(),
+                })
+                .collect();
                 root.child(command_palette(
                     &self.palette_query,
                     self.palette_selected,
@@ -1133,9 +1248,175 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::read_ingest_from;
+    use super::{read_ingest_from, Shell};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
+    use spiral_core::state::{ItemState, ItemView};
     use spiral_store::trace::TraceStore;
+
+    /// A window over three items of a repository no issue agent knows. The
+    /// rows sort by stage: #2 building, #3 queued, #1 merged.
+    fn window(cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update(cx, |shell, cx| {
+            let states = [ItemState::Merged, ItemState::Building, ItemState::Queued];
+            shell.state.items = (1..)
+                .zip(states)
+                .map(|(issue, state)| ItemView {
+                    item: Some(item(issue)),
+                    state: Some(state),
+                    agent: Some(format!("agent-{issue}")),
+                    ..Default::default()
+                })
+                .collect();
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn item(issue: u64) -> ItemRef {
+        ItemRef {
+            owner: "no-such-owner".into(),
+            repo: "r".into(),
+            issue,
+        }
+    }
+
+    fn shown(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
+        shell.read_with(cx, |shell, _| {
+            shell.rows.iter().map(|row| row.item.issue).collect()
+        })
+    }
+
+    /// The one item that every action, the Inspector and the panes read.
+    fn target(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Option<u64> {
+        shell.read_with(cx, |shell, _| shell.desk_target().map(|item| item.issue))
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_row_selects_it(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        assert_eq!(shown(&shell, cx), vec![2, 3, 1]);
+        assert_eq!(target(&shell, cx), Some(2), "the first list picks its top");
+        let row = shell.read_with(cx, |shell, _| shell.list_scroll.bounds_for_item(2));
+        assert!(row.is_some(), "the third row is laid out");
+        let Some(row) = row else { return };
+        cx.simulate_click(row.center(), Modifiers::default());
+        assert_eq!(target(&shell, cx), Some(1));
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_expander_opens_the_row_and_selects_nothing(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.items[2].indeterminate = true;
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        let row = shell.read_with(cx, |shell, _| shell.list_scroll.bounds_for_item(1));
+        assert!(row.is_some(), "the second row is laid out");
+        let Some(row) = row else { return };
+        // The 3px edge and the 14px padding, then the 16px expander.
+        let expander = gpui::point(row.left() + gpui::px(25.0), row.center().y);
+        cx.simulate_click(expander, Modifiers::default());
+        let open = shell.read_with(cx, |shell, _| shell.rows[1].expanded);
+        assert!(open, "the drill-down opened");
+        assert_eq!(target(&shell, cx), Some(2), "the selection stayed");
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_move_the_selection(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("down down down");
+        assert_eq!(target(&shell, cx), Some(1), "it stops at the last row");
+        cx.simulate_keystrokes("up");
+        assert_eq!(target(&shell, cx), Some(3));
+    }
+
+    #[gpui::test]
+    fn a_long_list_follows_the_keys_and_stays_put_on_new_data(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let fill = |shell: &mut Shell, state: ItemState| {
+            shell.state.items = (1..=2000)
+                .map(|issue| ItemView {
+                    item: Some(item(issue)),
+                    state: Some(state),
+                    ..Default::default()
+                })
+                .collect();
+        };
+        shell.update(cx, |shell, cx| {
+            fill(shell, ItemState::Building);
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        for _ in 0..60 {
+            cx.simulate_keystrokes("down");
+        }
+        let at = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                let index = shell
+                    .rows
+                    .iter()
+                    .position(|row| Some(&row.item) == shell.state.selected.as_ref())?;
+                let row = shell.list_scroll.bounds_for_item(index)?;
+                let view = shell.list_scroll.viewport_bounds();
+                Some((
+                    row.top(),
+                    row.top() >= view.top() && row.bottom() <= view.bottom(),
+                ))
+            })
+        };
+        let before = at(cx);
+        assert!(before.is_some_and(|(_, inside)| inside), "{before:?}");
+        // Every row changes its words, none its place.
+        shell.update(cx, |shell, cx| {
+            fill(shell, ItemState::Verifying);
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(at(cx), before);
+    }
+
+    #[gpui::test]
+    fn the_search_narrows_the_rows_and_keeps_the_selection(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("merged");
+        assert_eq!(shown(&shell, cx), vec![1]);
+        assert_eq!(target(&shell, cx), Some(2));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&shell, cx).len(), 3);
+    }
+
+    #[gpui::test]
+    fn an_agent_and_a_stage_filter_the_rows(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        let mut act = |action: ShellAction| {
+            shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
+            shown(&shell, cx)
+        };
+        assert_eq!(act(ShellAction::ToggleAgent("agent-3".into())), vec![3]);
+        assert_eq!(act(ShellAction::ToggleAgent("agent-3".into())).len(), 3);
+        // All stages, not started, queued.
+        assert!(act(ShellAction::CycleStage).is_empty());
+        assert_eq!(act(ShellAction::CycleStage), vec![3]);
+    }
+
+    #[gpui::test]
+    fn a_closed_inspector_leaves_nothing_to_act_on(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::CloseInspector, window, cx);
+            // The next ingest must not pick a row again.
+            shell.refresh(cx);
+        });
+        assert_eq!(target(&shell, cx), None);
+    }
 
     #[test]
     fn ingest_reads_the_store_and_folds_an_item() {
