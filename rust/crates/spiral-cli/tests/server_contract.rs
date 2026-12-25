@@ -6125,3 +6125,177 @@ fn test_stop_control_cancel_round_trip() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// --------------------------------------------- run drill-down (#1545)
+
+/// The served work-items endpoint carries every active run's children
+/// (issue #1545): each child names the span that carries it, so the
+/// fleet UI's drill-down resolves a busy indicator to a named child
+/// through the API — the attempt and the model fallback step of one
+/// build phase both appear, no indeterminate flag while children
+/// resolve.
+#[test]
+fn test_workitems_serves_the_run_children() {
+    let home = tmp_path("workitems-children");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // A build phase with a failed attempt and a fallback step:
+        // the child tree the drill-down expands.
+        let spans = [
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:30:00Z",
+                "agent_exit",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(7),
+                "2026-12-16T09:45:00Z",
+                "model_retry",
+                serde_json::json!({}),
+            ),
+        ];
+        for span in &spans {
+            store.append(span).unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the item with the run");
+
+    let children = item["children"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the children resolve over the API: {item}"));
+    assert_eq!(children.len(), 3, "the attempt and the fallback resolve");
+    for child in children {
+        // Every child names the span that carries it — the traceable
+        // anchor the drill-down hangs on.
+        assert!(child["id"].is_string(), "the child names its span");
+        assert_eq!(child["run"], serde_json::json!(7));
+        assert!(child["kind"].is_string());
+    }
+    let kinds: Vec<&str> = children
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["run_started", "agent_exit", "model_retry"]);
+    // The open child (the fallback) has no end; the closed ones do.
+    assert_eq!(children[2].get("ended_at"), None);
+    assert!(children[0]["ended_at"].is_string());
+    // Children resolving means the row is not indeterminate.
+    assert_eq!(item.get("indeterminate"), None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall 2 (issue #1545) over the API: an active item with no child
+/// span resolves `indeterminate: true` — never a false busy.
+#[test]
+fn test_workitems_flags_an_active_item_without_children() {
+    let home = tmp_path("workitems-indeterminate");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        // The fold reads Verifying from the PR's arrival, and no child
+        // kind carries a run: nothing to resolve.
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#1545",
+                None,
+                "2026-12-16T09:00:00Z",
+                "pr_opened",
+                serde_json::json!({"pr": 123}),
+            ))
+            .unwrap();
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the active item");
+    assert_eq!(item["state"], serde_json::json!("verifying"));
+    assert_eq!(item["children"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        item["indeterminate"],
+        serde_json::json!(true),
+        "an active item with no children resolves indeterminate"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pitfall 4 (issue #1545) over the API: an automation-only run's
+/// children stay visible until the terminal span — the fold never
+/// filters by source, so the served children are the full trail.
+#[test]
+fn test_workitems_keeps_automation_children_until_the_terminal_span() {
+    let home = tmp_path("workitems-automation-children");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        let spans = [
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(9),
+                "2026-12-16T09:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            work_span(
+                "masoudghanbarii/spiral#1545",
+                Some(9),
+                "2026-12-16T09:30:00Z",
+                "agent_exit",
+                serde_json::json!({}),
+            ),
+        ];
+        for span in &spans {
+            store.append(span).unwrap();
+        }
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|it| it["item"] == serde_json::json!("masoudghanbarii/spiral#1545"))
+        .expect("the automation run");
+    let children = item["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2, "the automation run's children ride");
+    // The open child stays open — the live end of its activity — until
+    // the terminal span lands.
+    assert_eq!(children[1].get("ended_at"), None);
+    let _ = std::fs::remove_dir_all(&home);
+}
