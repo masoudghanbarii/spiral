@@ -21,11 +21,11 @@ use crate::kit::{
 };
 use crate::menus;
 use crate::theme::{
-    ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
-    BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
-    FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD, RADIUS_LG,
-    RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT,
-    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
+    ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT,
+    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM,
+    CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE,
+    ON_GOLD, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1,
+    SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 use spiral_core::settings_tabs::SettingsTab;
 
@@ -73,7 +73,7 @@ pub enum ShellAction {
 }
 
 /// The shell's text fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     /// The title bar's search, over the work items.
     Items,
@@ -85,6 +85,8 @@ pub enum Field {
     Command,
     /// The Settings side list's search.
     Settings,
+    /// The command palette's query line.
+    Palette,
 }
 
 /// Where the painters send their [`ShellAction`]s.
@@ -124,22 +126,90 @@ pub(crate) fn acts(
         .child(content)
 }
 
-/// A search field's text and whether the keyboard types into it.
+/// A search field's line (issue #3947): what it holds, whether the
+/// keyboard types into it, and where its caret stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchText {
     pub text: String,
     pub active: bool,
+    /// The caret, in characters into the text.
+    pub caret: usize,
+    /// The selection's other end, in characters; equals `caret` while
+    /// nothing is selected.
+    pub anchor: usize,
 }
 
+/// The caret the keys stand for, standing in the line.
+const CARET: &str = "▏";
+
 impl SearchText {
-    /// The text with a caret while typing, or the placeholder.
-    pub(crate) fn shown(&self, placeholder: &str) -> (String, u32) {
-        match (self.active, self.text.is_empty()) {
-            (true, _) => (format!("{}▏", self.text), TEXT),
-            (false, true) => (placeholder.to_string(), TEXT_MUTED),
-            (false, false) => (self.text.clone(), TEXT),
+    /// The field's line as an element. With `caret_in_empty`, an active
+    /// empty field shows the caret mark alone — the way the title bar
+    /// and the sidebars say *type here* — without it, the placeholder,
+    /// the way the prompt bar keeps its frame.
+    pub(crate) fn element(
+        &self,
+        placeholder: &'static str,
+        caret_in_empty: bool,
+    ) -> gpui::AnyElement {
+        if !self.active || self.text.is_empty() && !caret_in_empty {
+            return div()
+                .text_color(rgb(if self.text.is_empty() {
+                    TEXT_MUTED
+                } else {
+                    TEXT
+                }))
+                .child(if self.text.is_empty() {
+                    placeholder.to_string()
+                } else {
+                    self.text.clone()
+                })
+                .into_any_element();
         }
+        if self.selected() {
+            // The selection carries the wash; the caret mark only stands
+            // in the line while the keys may move it.
+            let wash = gpui::HighlightStyle {
+                background_color: Some(gpui::Hsla::from(
+                    gpui::rgb(GOLD400).opacity(ALPHA_GOLD_SELECTION),
+                )),
+                ..Default::default()
+            };
+            return gpui::StyledText::new(self.text.clone())
+                .with_highlights([selection_span(&self.text, self.caret, self.anchor, wash)])
+                .into_any_element();
+        }
+        let at = byte_of(&self.text, self.caret);
+        let (before, after) = self.text.split_at(at);
+        gpui::StyledText::new(format!("{before}{CARET}{after}"))
+            .with_highlights(std::iter::empty())
+            .into_any_element()
     }
+
+    /// Whether a span of the line is selected.
+    fn selected(&self) -> bool {
+        self.caret != self.anchor
+    }
+}
+
+/// The byte span of the selection, to wash on the text as it stands.
+fn selection_span(
+    text: &str,
+    caret: usize,
+    anchor: usize,
+    wash: gpui::HighlightStyle,
+) -> (std::ops::Range<usize>, gpui::HighlightStyle) {
+    let from = byte_of(text, caret.min(anchor));
+    let to = byte_of(text, caret.max(anchor));
+    (from..to, wash)
+}
+
+/// The byte offset of the character at `chars` into a string.
+fn byte_of(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map(|(at, _)| at)
+        .unwrap_or(text.len())
 }
 
 /// What the title bar's right-hand slot reports for the current screen.
@@ -171,7 +241,6 @@ pub fn title_bar(
     menu: Option<&'static str>,
     on: &OnAction,
 ) -> impl IntoElement {
-    let (search_text, search_color) = search.shown("Search sessions, agents, files…");
     div()
         .flex()
         .flex_row()
@@ -235,10 +304,10 @@ pub fn title_bar(
                         .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
                         .bg(rgb(SURFACE2))
                         .text_size(px(LABEL_SIZE))
-                        .text_color(rgb(search_color))
+                        .text_color(rgb(TEXT))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(search_text),
+                        .child(search.element("Search sessions, agents, files…", true)),
                 )),
         )
         // Empty, the slot still keeps its gap from the search.
@@ -458,7 +527,6 @@ pub fn fleet_sidebar(
     search: &SearchText,
     on: &OnAction,
 ) -> impl IntoElement {
-    let (search_text, search_color) = search.shown("⌕ Search agents…");
     let mut list = div()
         .flex()
         .flex_col()
@@ -525,11 +593,11 @@ pub fn fleet_sidebar(
                 .font_family(FONT_MONO)
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
-                .text_color(rgb(search_color))
+                .text_color(rgb(TEXT))
                 .mb(px(8.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(search_text),
+                .child(search.element("⌕ Search agents…", true)),
         ));
     for (index, agent) in agents.iter().enumerate() {
         list = list.child(acts(
@@ -2036,11 +2104,11 @@ pub fn matching_commands<'a>(
 }
 
 pub fn command_palette(
-    query: &str,
+    query: &SearchText,
     selected: usize,
     commands: &[PaletteCommand],
 ) -> impl IntoElement {
-    let filtered = matching_commands(commands, query);
+    let filtered = matching_commands(commands, &query.text);
     let selected = selected.min(filtered.len().saturating_sub(1));
     let mut list = div().flex().flex_col().py(px(4.0));
     if filtered.is_empty() {
@@ -2107,12 +2175,8 @@ pub fn command_palette(
                         .border_b_1()
                         .border_color(rgb(BORDER))
                         .text_size(px(BODY_SIZE))
-                        .text_color(rgb(if query.is_empty() { TEXT_MUTED } else { TEXT }))
-                        .child(if query.is_empty() {
-                            "Type a command…".to_string()
-                        } else {
-                            query.to_string()
-                        }),
+                        .text_color(rgb(TEXT))
+                        .child(query.element("Type a command…", true)),
                 )
                 .child(list),
         )
@@ -2147,7 +2211,7 @@ impl Render for PalettePreview {
                 None,
                 &inert(),
             ))
-            .child(command_palette("", 0, &commands))
+            .child(command_palette(&SearchText::default(), 0, &commands))
     }
 }
 
