@@ -10,12 +10,15 @@ use spiral_core::state::{ItemState, ItemView};
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
-use crate::kit::{fleet_agent_row, session_tab, FleetAgent, SessionTab};
+use crate::kit::{
+    compact_button, fleet_agent_row, mono_chip, session_tab, ButtonKind, FleetAgent, SessionTab,
+};
 use crate::theme::{
     ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
     BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
-    FONT_MONO, FONT_UI, GOLD400, GROUND, LABEL_SIZE, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2,
-    SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    FONT_MONO, FONT_UI, GOLD400, GROUND, LABEL_SIZE, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE,
+    SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT,
+    TITLE_WEIGHT,
 };
 
 const MENUS: [&str; 9] = [
@@ -245,6 +248,8 @@ pub fn fleet_sidebar(
                         .font_family(crate::theme::FONT_DISPLAY)
                         .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                         .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .line_height(px(19.0))
+                        .text_color(rgb(TEXT))
                         .child("Fleet"),
                 )
                 .child(
@@ -272,7 +277,9 @@ pub fn fleet_sidebar(
                 .bg(rgb(SURFACE2))
                 .font_family(FONT_MONO)
                 .text_size(px(LABEL_SIZE))
+                .line_height(px(16.0))
                 .text_color(rgb(TEXT_MUTED))
+                .mb(px(8.0))
                 .child("⌕ Search agents…"),
         );
     for (index, agent) in agents.iter().enumerate() {
@@ -514,11 +521,22 @@ pub struct WorkItemRow {
     pub view: ItemView,
     pub title: SharedString,
     pub elapsed: Option<SharedString>,
+    /// The newest command block; `None` until a source records one.
+    pub latest_block: Option<LatestBlock>,
+}
+
+/// The Inspector's latest command block: the command, its output lines, and
+/// the closing line with its highlighted first word.
+#[derive(Clone)]
+pub struct LatestBlock {
+    pub command: SharedString,
+    pub output: Vec<SharedString>,
+    pub result: Option<(SharedString, SharedString)>,
 }
 
 /// Work-items zone: header plus the kit row for each item.
 pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement {
-    let mut panel = div()
+    let panel = div()
         .flex()
         .flex_col()
         .flex_1()
@@ -543,21 +561,30 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                         .text_size(px(SIDEBAR_TITLE_SIZE))
                         .child("Work items"),
                 )
-                .child(div().flex().flex_row().gap(px(8.0)).children(
-                    ["All stages ⌄", "Sort: stage ⌄", "+ Assign"].map(|label| {
-                        div()
-                            .py(px(4.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .font_family(FONT_MONO)
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_SOFT))
-                            .child(label)
-                    }),
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_S2))
+                        .child(mono_chip("All stages ⌄".into()))
+                        .child(mono_chip("Sort: stage ⌄".into()))
+                        .child(compact_button(
+                            "+ Assign".into(),
+                            ButtonKind::Primary,
+                            12.0,
+                            5.0,
+                        )),
+                ),
         );
+    // The rows scroll on their own, so a long list never hides the footer.
+    let mut list = div()
+        .id("work-items-list")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_y_scroll();
     for (index, row) in rows.iter().enumerate() {
         let (glyph, label, color, dim) = state_parts(row.view.state);
         let issue = row
@@ -571,7 +598,7 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                 )
             })
             .unwrap_or_else(|| "—".into());
-        panel = panel.child(crate::kit::work_item_row(
+        list = list.child(crate::kit::work_item_row(
             glyph.into(),
             color,
             row.title.clone(),
@@ -582,9 +609,9 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
             dim,
         ));
     }
-    panel.child(
+    panel.child(list).child(
         div()
-            .mt_auto()
+            .flex_shrink_0()
             .py(px(12.0))
             .px(px(18.0))
             .border_t_1()
@@ -613,6 +640,20 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
         .as_ref()
         .map(|item| format!("{}/{}", item.owner, item.repo))
         .unwrap_or_else(|| "—".into());
+    // The frame's seven rows, `—` where the trace has no value yet. The real
+    // facts the frame does not draw follow only when the trace carries them.
+    let mut details: Vec<(&str, String)> = vec![
+        ("Issue", issue),
+        ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
+        ("Branch", "—".into()),
+        ("Worktree", "—".into()),
+        ("Diff", "—".into()),
+        ("Stream", "—".into()),
+        ("Tokens", "—".into()),
+    ];
+    details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
+    details.extend(view.pr.map(|pr| ("Pull request", format!("#{pr}"))));
+    details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -642,6 +683,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                     .flex_row()
                     .gap(px(10.0))
                     .py(px(5.0))
+                    .line_height(px(15.0))
                     .text_size(px(LABEL_SIZE))
                     .child(
                         div()
@@ -650,7 +692,19 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                             .text_color(rgb(stage_color))
                             .child(stage_glyph),
                     )
-                    .child(div().flex_1().child(stage.clone())),
+                    .child(div().flex_1().child(stage.clone()))
+                    .when_some(
+                        row.elapsed.clone().filter(|_| index == rank),
+                        |line, elapsed| {
+                            line.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(CAPTION_SIZE))
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!("{elapsed} elapsed")),
+                            )
+                        },
+                    ),
             );
         }
     } else {
@@ -660,6 +714,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .flex_row()
                 .gap(px(10.0))
                 .py(px(5.0))
+                .line_height(px(15.0))
                 .text_size(px(LABEL_SIZE))
                 .child(
                     div()
@@ -673,13 +728,15 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
     }
 
     div()
+        .id("inspector")
         .flex()
         .flex_col()
         .w(px(340.0))
         .h_full()
         .p(px(16.0))
         .flex_shrink_0()
-        .overflow_hidden()
+        .overflow_x_hidden()
+        .overflow_y_scroll()
         .border_l_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
@@ -695,9 +752,15 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                         .font_family(crate::theme::FONT_DISPLAY)
                         .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                         .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .line_height(px(19.0))
                         .child("Inspector"),
                 )
-                .child(div().text_color(rgb(TEXT_MUTED)).child("✕")),
+                .child(
+                    div()
+                        .line_height(px(19.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("✕"),
+                ),
         )
         .child(
             div()
@@ -714,6 +777,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .mt(px(4.0))
                 .font_family(FONT_MONO)
                 .text_size(px(CAPTION_SIZE))
+                .line_height(px(15.0))
                 .text_color(rgb(TEXT_MUTED))
                 .child(
                     view.item
@@ -734,6 +798,7 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .font_family(crate::theme::FONT_DISPLAY)
                 .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                 .text_size(px(CODE_SIZE))
+                .line_height(px(17.0))
                 .child("Lifecycle"),
         )
         .child(lifecycle)
@@ -744,44 +809,92 @@ pub fn inspector(row: &WorkItemRow) -> impl IntoElement {
                 .font_family(crate::theme::FONT_DISPLAY)
                 .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                 .text_size(px(CODE_SIZE))
+                .line_height(px(17.0))
                 .child("Details"),
         )
-        .children(
-            [
-                ("Issue", issue),
-                ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-                ("State", label.to_string()),
-                ("Branch", "—".to_string()),
-                ("Worktree", "—".to_string()),
-                ("Diff", "—".to_string()),
-                ("Stream", "—".to_string()),
-                ("Tokens", "—".to_string()),
-                (
-                    "Last activity",
-                    view.last_ts.clone().unwrap_or_else(|| "—".into()),
-                ),
-                (
-                    "Pull request",
-                    view.pr
-                        .map(|pr| format!("#{pr}"))
-                        .unwrap_or_else(|| "—".into()),
-                ),
-                ("Head", view.head_sha.clone().unwrap_or_else(|| "—".into())),
-            ]
-            .into_iter()
-            .map(|(name, value)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .py(px(7.0))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(LABEL_SIZE))
-                    .child(div().text_color(rgb(TEXT_MUTED)).child(name))
-                    .child(div().font_family(FONT_MONO).child(value))
-            }),
+        .children(details.into_iter().map(|(name, value)| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .justify_between()
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .text_size(px(LABEL_SIZE))
+                .line_height(px(16.0))
+                .child(div().text_color(rgb(TEXT_MUTED)).child(name))
+                .child(div().font_family(FONT_MONO).child(value))
+        }))
+        .child(
+            div()
+                .mt(px(16.0))
+                .mb(px(8.0))
+                .font_family(crate::theme::FONT_DISPLAY)
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(CODE_SIZE))
+                .line_height(px(17.0))
+                .child("Latest block"),
         )
+        .child(latest_block(row.latest_block.as_ref()))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .gap(px(SPACE_S2))
+                .mt(px(16.0))
+                .child(compact_button(
+                    "Open conversation".into(),
+                    ButtonKind::Primary,
+                    14.0,
+                    8.0,
+                ))
+                .child(compact_button(
+                    "View diff".into(),
+                    ButtonKind::Secondary,
+                    14.0,
+                    7.0,
+                )),
+        )
+}
+
+/// The Inspector's block card. Without a recorded block it says so; it never
+/// shows invented output.
+fn latest_block(block: Option<&LatestBlock>) -> impl IntoElement {
+    let card = div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .mt(px(8.0))
+        .py(px(14.0))
+        .px(px(16.0))
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .font_family(FONT_MONO)
+        .text_size(px(CAPTION_SIZE))
+        .line_height(px(18.0))
+        .text_color(rgb(TEXT_SOFT));
+    let Some(block) = block else {
+        return card.child(div().text_color(rgb(TEXT_MUTED)).child("No block recorded"));
+    };
+    card.child(
+        div()
+            .text_color(rgb(GOLD400))
+            .child(format!("● {}", block.command)),
+    )
+    .children(block.output.iter().map(|line| div().child(line.clone())))
+    .when_some(block.result.clone(), |card, (word, rest)| {
+        card.child(
+            div()
+                .flex()
+                .flex_row()
+                .child(div().text_color(rgb(SUCCESS)).child(word))
+                .child(format!(" {rest}")),
+        )
+    })
 }
 
 /// Snapshot subject: the Fleet / Work items / Inspector layout with the
@@ -805,6 +918,7 @@ impl Render for ThreeZonePreview {
                 view: make(122, ItemState::Queued),
                 title: "Fix release gate token validator".into(),
                 elapsed: None,
+                latest_block: None,
             },
             WorkItemRow {
                 view: {
@@ -814,36 +928,47 @@ impl Render for ThreeZonePreview {
                 },
                 title: "GPUI shell spike: window + tabs".into(),
                 elapsed: Some("03:12".into()),
+                latest_block: Some(LatestBlock {
+                    command: "cargo build -p spiral-gpui".into(),
+                    output: vec![" Compiling gpui v0.3.0".into()],
+                    result: Some(("Finished".into(), "dev profile in 41.2s".into())),
+                }),
             },
             WorkItemRow {
                 view: make(140, ItemState::Verifying),
                 title: "Design token codegen from tokens.json".into(),
                 elapsed: Some("01:47".into()),
+                latest_block: None,
             },
             WorkItemRow {
                 view: make(141, ItemState::ReviewPending),
                 title: "Component kit + gallery view".into(),
                 elapsed: None,
+                latest_block: None,
             },
             WorkItemRow {
                 view: make(118, ItemState::Merged),
                 title: "egui inspector parity checklist".into(),
                 elapsed: None,
+                latest_block: None,
             },
             WorkItemRow {
                 view: make(115, ItemState::Parked),
                 title: "SSH remote device-host transport".into(),
                 elapsed: None,
+                latest_block: None,
             },
             WorkItemRow {
                 view: make(132, ItemState::Failed),
                 title: "CI gate failure on pricing work".into(),
                 elapsed: None,
+                latest_block: None,
             },
             WorkItemRow {
                 view: make(109, ItemState::Released),
                 title: "Release v2026.12.21".into(),
                 elapsed: None,
+                latest_block: None,
             },
         ];
         let agents = vec![
@@ -1188,6 +1313,7 @@ mod tests {
             },
             title: format!("item {issue}").into(),
             elapsed: None,
+            latest_block: None,
         };
         let rows = [
             row(10, ItemState::Merged, "2026-12-23T01:00:00Z"),
