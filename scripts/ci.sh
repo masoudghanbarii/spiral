@@ -128,25 +128,31 @@ check_snapshot() {
     echo "snapshot diff skipped: needs macOS/Metal"
     return 0
   fi
-  ( cd rust/crates/spiral-gpui \
-      && cargo run -q --bin snapshot -- /tmp/spiral-gallery.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-gallery.actual.png ../../../docs/design/kite/snapshots/gallery.png 0.5 \
-      && cargo run -q --bin snapshot -- title-bar /tmp/spiral-title-bar.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-title-bar.actual.png ../../../docs/design/kite/snapshots/title-bar.png 0.5 \
-      && cargo run -q --bin snapshot -- title-bar-stream /tmp/spiral-title-bar-stream.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-title-bar-stream.actual.png ../../../docs/design/kite/snapshots/title-bar-stream.png 0.5 \
-      && cargo run -q --bin snapshot -- tabs-panel /tmp/spiral-tabs-panel.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-tabs-panel.actual.png ../../../docs/design/kite/snapshots/tabs-panel.png 0.5 \
-      && cargo run -q --bin snapshot -- fleet-sidebar /tmp/spiral-fleet-sidebar.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-fleet-sidebar.actual.png ../../../docs/design/kite/snapshots/fleet-sidebar.png 0.5 \
-      && cargo run -q --bin snapshot -- three-zone /tmp/spiral-three-zone.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-three-zone.actual.png ../../../docs/design/kite/snapshots/three-zone.png 0.5 \
-      && cargo run -q --bin snapshot -- command-palette /tmp/spiral-command-palette.actual.png \
-      && cargo run -q --bin snapshot_diff -- /tmp/spiral-command-palette.actual.png ../../../docs/design/kite/snapshots/command-palette.png 0.5 )
+  # Every settings page and menu is generated from its frame, which the token
+  # check holds in step; a few of them stand here for how they are painted.
+  local dir names name rc=0
+  names="gallery frame-parts title-bar title-bar-stream tabs-panel fleet-sidebar
+    three-zone inspector-detail command-palette new-agent-conversation
+    main-terminal-blocks fleet settings-account settings-appearance-tabs
+    settings-billing-and-usage settings-profiles menu-view"
+  dir="$(mktemp -d)"
+  ( cd rust/crates/spiral-gpui && cargo build -q --bin snapshot --bin snapshot_diff ) || return 1
+  local bin=rust/crates/spiral-gpui/target/debug
+  # shellcheck disable=SC2086
+  printf '%s\n' $names | xargs -P 4 -I{} "$bin/snapshot" {} "$dir/{}.png" || rc=1
+  for name in $names; do
+    "$bin/snapshot_diff" "$dir/$name.png" "docs/design/kite/snapshots/$name.png" 0.5 || {
+      echo "changed: $name"
+      rc=1
+    }
+  done
+  rm -rf "$dir"
+  return $rc
 }
 check_tokens() {
   python3 scripts/gen_tokens.py --check || return 1
   python3 scripts/gen_tokens.py --audit-hex || return 1
+  python3 scripts/gen_settings.py --check || return 1
   ( cd rust/crates/spiral-gpui && cargo fmt --all --check )
 }
 check_gpui() { ( cd rust/crates/spiral-gpui && cargo check --all-targets ); }

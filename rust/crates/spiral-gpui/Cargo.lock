@@ -5499,6 +5499,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "image",
+ "objc2-foundation 0.3.2",
  "serde",
  "spiral-core",
  "spiral-exec",

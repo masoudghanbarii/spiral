@@ -15,16 +15,22 @@ use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
+use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::state::fold_batch;
+use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::github::GhCli;
 
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
+use spiral_gpui::menus::Command;
+use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
+use spiral_gpui::screens::settings::{self, settings};
+use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
-    palette_entries, pane_panel, title_bar, work_items_panel, working_tree, DeskAction, Field,
-    InspectorActions, OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView,
+    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place, menu_backdrop,
+    palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, DeskAction,
+    Field, InspectorActions, OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView,
     SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use std::time::{Duration, SystemTime};
@@ -82,11 +88,38 @@ struct Review {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     NewConversation,
+    Terminal,
+    Settings,
+    /// Every agent at a glance.
+    Overview,
+    /// The work items and their Inspector.
     Fleet,
 }
 
 struct Shell {
     screen: Screen,
+    /// The session the tabs panel's first card names: the conversation or
+    /// the Terminal, whichever showed last.
+    session: Screen,
+    /// The menu that is open in the title bar.
+    menu: Option<&'static str>,
+    /// What the last click has to say.
+    toast: Option<(String, &'static str)>,
+    /// The panel at the left of the Work items shows.
+    left_panel: bool,
+    settings_tab: SettingsTab,
+    settings_query: String,
+    /// The Settings toggles that are not as they began.
+    flipped: std::collections::BTreeSet<&'static str>,
+    blocks: TerminalBlocks,
+    /// The Terminal's command under way.
+    command: Option<Reply>,
+    command_line: String,
+    blocks_view: Option<std::rc::Rc<PaneView>>,
+    blocks_scroll: PaneScroll,
+    /// The Terminal's folder, once a command has moved it.
+    folder_tree: Option<WorkingTree>,
+    _command_task: Option<Task<()>>,
     /// The New agent conversation's prompt, kept while another screen shows.
     prompt: String,
     /// The folder a new conversation works in.
@@ -193,6 +226,7 @@ impl Shell {
         // Without a window to say so, nothing goes on working.
         cx.on_app_quit(|this, _| {
             this.reply = None;
+            this.command = None;
             async {}
         })
         .detach();
@@ -224,6 +258,20 @@ impl Shell {
     fn idle(cx: &mut Context<Self>) -> Self {
         Self {
             screen: Screen::NewConversation,
+            session: Screen::NewConversation,
+            menu: None,
+            toast: None,
+            left_panel: true,
+            settings_tab: SettingsTab::default(),
+            settings_query: String::new(),
+            flipped: std::collections::BTreeSet::new(),
+            blocks: TerminalBlocks::default(),
+            command: None,
+            command_line: String::new(),
+            blocks_view: None,
+            blocks_scroll: PaneScroll::default(),
+            folder_tree: None,
+            _command_task: None,
             prompt: String::new(),
             tree: None,
             conversation_notice: None,
@@ -299,7 +347,32 @@ impl Shell {
     }
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.menu = None;
+        cx.notify();
         match action {
+            ShellAction::OpenMenu(name) => self.menu = name,
+            ShellAction::Menu(command) => self.run_menu(command, window, cx),
+            ShellAction::OpenSession => self.show(self.session, window, cx),
+            ShellAction::OpenFleet => self.show(Screen::Overview, window, cx),
+            ShellAction::OpenAgent(name) => {
+                self.show(Screen::Fleet, window, cx);
+                if self.state.desk.agent.as_ref() != Some(&name) {
+                    self.narrow(Msg::Desk(core_desk::DeskMsg::ToggleAgent(name)), cx);
+                }
+            }
+            ShellAction::OpenTab(tab) => self.settings_tab = tab,
+            ShellAction::Flip(id) => {
+                if !self.flipped.remove(id) {
+                    self.flipped.insert(id);
+                }
+            }
+            ShellAction::OpenSettingsFile => self.open_settings_file(cx),
+            ShellAction::NotBuilt(what) => {
+                let what = what.trim_start_matches(['✓', '⚙', '◉', '+', '＋', ' ']);
+                self.toast = Some((format!("“{what}” isn't built yet"), "Nothing was changed."));
+            }
+            ShellAction::StopCommand => self.stop_command(cx),
             ShellAction::Edit(field) => {
                 if field == Field::Items {
                     // The search is over the list, so the list must show.
@@ -309,6 +382,9 @@ impl Shell {
                 self.field = Some(field);
                 window.focus(&self.root_focus, cx);
                 cx.notify();
+            }
+            ShellAction::ToggleAgent(name) if self.screen == Screen::Overview => {
+                self.act(ShellAction::OpenAgent(name), window, cx)
             }
             ShellAction::ToggleAgent(name) => {
                 self.close_pane(cx);
@@ -320,20 +396,11 @@ impl Shell {
             ShellAction::ToggleExpanded(item) => {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
-            ShellAction::LeaveConversation => self.show(Screen::Fleet, window, cx),
-            ShellAction::OpenSettings => {
-                self.conversation_notice = Some((
-                    "Settings isn't built yet",
-                    "The Settings screens come after the menus.",
-                ));
-                cx.notify();
-            }
+            ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
+            ShellAction::OpenSettings => self.show(Screen::Settings, window, cx),
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
-            ShellAction::CloseNotice => {
-                self.conversation_notice = None;
-                cx.notify();
-            }
+            ShellAction::CloseNotice => self.conversation_notice = None,
             ShellAction::CloseInspector => {
                 // A pane shows the selected item; without one it has nothing.
                 self.open_pane = None;
@@ -344,10 +411,281 @@ impl Shell {
 
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
-        self.field = (screen == Screen::NewConversation).then_some(Field::Prompt);
+        if matches!(screen, Screen::NewConversation | Screen::Terminal) {
+            self.session = screen;
+        }
+        self.field = self.own_field();
         self.conversation_notice = None;
         window.focus(&self.root_focus, cx);
         cx.notify();
+    }
+
+    /// The field the keyboard types into when nothing else asked for it.
+    fn own_field(&self) -> Option<Field> {
+        match self.screen {
+            Screen::NewConversation => Some(Field::Prompt),
+            Screen::Terminal => Some(Field::Command),
+            _ => None,
+        }
+    }
+
+    fn run_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Settings(tab) => {
+                self.settings_tab = tab;
+                self.settings_query.clear();
+                self.show(Screen::Settings, window, cx);
+            }
+            Command::Changelog => cx.open_url(CHANGELOG_URL),
+            Command::Hide => cx.hide(),
+            Command::HideOthers => cx.hide_other_apps(),
+            Command::ShowAll => cx.unhide_other_apps(),
+            Command::Quit => cx.quit(),
+            Command::Paste => {
+                if let Some(field) = self.field {
+                    self.paste(field, cx);
+                }
+            }
+            Command::ClearField => {
+                if let Some(field) = self.field {
+                    self.set_field(field, String::new(), cx);
+                }
+            }
+            Command::FocusTerminal => self.show(Screen::Terminal, window, cx),
+            Command::Find => self.act(ShellAction::Edit(Field::Items), window, cx),
+            Command::TogglePanel => self.left_panel = !self.left_panel,
+            Command::Palette => self.open_palette(window, cx),
+            Command::NewConversation => self.new_conversation(window, cx),
+            Command::Conversation => self.show(Screen::NewConversation, window, cx),
+            // There are two tabs: the session and Settings.
+            Command::NextTab | Command::PreviousTab => {
+                let to = match self.screen {
+                    Screen::Settings => self.session,
+                    _ => Screen::Settings,
+                };
+                self.show(to, window, cx);
+            }
+            Command::ClearBlocks => {
+                self.blocks.clear();
+                self.refresh_blocks(cx);
+            }
+            Command::CopyBlock | Command::CopyCommand | Command::CopyOutput => {
+                let text = self.blocks.latest().map(|(line, output)| match command {
+                    Command::CopyCommand => line.to_string(),
+                    Command::CopyOutput => output,
+                    _ => format!("{line}\n{output}"),
+                });
+                match text {
+                    Some(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+                    None => {
+                        self.toast = Some((
+                            "No block to copy".into(),
+                            "Run a command in the Terminal first.",
+                        ))
+                    }
+                }
+            }
+            Command::Minimize => window.minimize_window(),
+            Command::Zoom => window.zoom_window(),
+            Command::FullScreen => window.toggle_fullscreen(),
+            Command::Front => cx.activate(true),
+        }
+    }
+
+    fn open_settings_file(&mut self, cx: &mut Context<Self>) {
+        let file = spiral_home().join("settings.json");
+        if file.is_file() {
+            cx.open_with_system(&file);
+        } else {
+            self.toast = Some((
+                "There is no settings file yet".into(),
+                "Spiral keeps it in its home folder, as settings.json.",
+            ));
+        }
+    }
+
+    /// The folder the Terminal's next command runs in.
+    fn terminal_folder(&self) -> Option<std::path::PathBuf> {
+        match self.blocks.folder() {
+            Some(folder) => Some(folder.into()),
+            None => Some(desk::daemon_dir()?.parent()?.to_path_buf())
+                .or_else(|| std::env::var_os("HOME").map(Into::into)),
+        }
+    }
+
+    fn terminal_tree(&self) -> Option<&WorkingTree> {
+        self.folder_tree.as_ref().or(self.tree.as_ref())
+    }
+
+    fn run_command(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.terminal_folder() else {
+            return;
+        };
+        self.run_in(&dir, cx);
+    }
+
+    /// Run the command line in `dir`. One that cannot start keeps its words.
+    fn run_in(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
+        let branch = self
+            .terminal_tree()
+            .and_then(|tree| Some(tree.branch.as_ref()?.to_string()));
+        let line = self.command_line.trim().to_string();
+        let Some(turn) = self.blocks.start(&line, branch, now_millis()) else {
+            if self.blocks.running() {
+                self.toast = Some((
+                    "A command is still running".into(),
+                    "Run this when it is done, or stop it with ⌘. first.",
+                ));
+                cx.notify();
+            }
+            return;
+        };
+        self.command_line.clear();
+        match agent::run(&line, dir) {
+            Ok(command) => {
+                self.command = Some(command);
+                self.listen_to_command(turn, cx);
+            }
+            Err(reason) => self.blocks.end(turn, Err(reason), now_millis()),
+        }
+        self.refresh_blocks(cx);
+    }
+
+    /// Take in what the command prints until it ends, then read the folder
+    /// it left the Terminal in.
+    fn listen_to_command(&mut self, turn: u64, cx: &mut Context<Self>) {
+        self._command_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LISTEN_EVERY).await;
+                let going = this.update(cx, |this, cx| {
+                    let Some(command) = &this.command else {
+                        return false;
+                    };
+                    let (mut lines, mut ended) = (Vec::new(), None);
+                    for heard in command.heard.try_iter() {
+                        match heard {
+                            Heard::Line(line) => lines.push(line),
+                            Heard::Ended(result) => ended = Some(result),
+                        }
+                    }
+                    this.blocks.hear(turn, &lines, now_millis());
+                    if let Some(result) = ended {
+                        this.blocks.end(turn, result, now_millis());
+                        this.command = None;
+                    }
+                    this.refresh_blocks(cx);
+                    this.command.is_some()
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+            let Ok(Some(folder)) = this.update(cx, |this, _| this.terminal_folder()) else {
+                return;
+            };
+            let tree = cx
+                .background_executor()
+                .spawn(async move { working_tree(&folder) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.folder_tree = tree;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn stop_command(&mut self, cx: &mut Context<Self>) {
+        // Dropping the command stops it.
+        self.command = None;
+        self.blocks.stop(now_millis());
+        self.refresh_blocks(cx);
+    }
+
+    /// Rebuild the Terminal's cards, if they changed.
+    fn refresh_blocks(&mut self, cx: &mut Context<Self>) {
+        let view = (!self.blocks.is_empty()).then(|| PaneView {
+            pane: Pane::Conversation,
+            title: String::new(),
+            subtitle: String::new(),
+            cards: self.blocks.cards(now_millis()),
+            key: "terminal".into(),
+            dropped: self.blocks.dropped(),
+            empty: "",
+        });
+        if self.blocks_view.as_deref() != view.as_ref() {
+            if let Some(view) = &view {
+                self.blocks_scroll.sync(view);
+            }
+            self.blocks_view = view.map(std::rc::Rc::new);
+        }
+        cx.notify();
+    }
+
+    /// The Terminal's own keys. `false` leaves the key to the command line
+    /// and the window's shortcuts.
+    fn terminal_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.field != Some(Field::Command) {
+            return false;
+        }
+        let keys = &event.keystroke;
+        let command = keys.modifiers.platform;
+        match keys.key.as_str() {
+            // Ask the agent what stands on the command line.
+            "enter" if command => {
+                self.prompt = std::mem::take(&mut self.command_line);
+                self.show(Screen::NewConversation, window, cx);
+                self.send_prompt(false, cx);
+            }
+            "enter" => self.run_command(cx),
+            "escape" => {
+                self.command_line.clear();
+                cx.notify();
+            }
+            "." if command => self.stop_command(cx),
+            "c" if keys.modifiers.control => self.stop_command(cx),
+            "k" if command => self.run_menu(Command::ClearBlocks, window, cx),
+            "up" if !command => self.blocks_scroll.scroll_by(-SCROLL_STEP),
+            "down" if !command => self.blocks_scroll.scroll_by(SCROLL_STEP),
+            _ if self.command_line.is_empty()
+                && !command
+                && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
+            {
+                self.open_palette(window, cx)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The keys of Settings and the Fleet overview.
+    fn page_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let step = match event.keystroke.key.as_str() {
+            "escape" if self.field.is_none() => {
+                self.show(self.session, window, cx);
+                return true;
+            }
+            "up" => -1,
+            "down" => 1,
+            _ => return false,
+        };
+        if self.screen != Screen::Settings {
+            return false;
+        }
+        if let Some(tab) = settings_tabs::step(&self.settings_query, self.settings_tab, step) {
+            self.settings_tab = tab;
+            cx.notify();
+        }
+        true
     }
 
     /// Send the prompt to the agent; `fresh` starts a new conversation with
@@ -489,7 +827,7 @@ impl Shell {
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
-            "escape" => self.show(Screen::Fleet, window, cx),
+            "escape" => self.show(Screen::Terminal, window, cx),
             "enter" if (command && keys.modifiers.shift) || self.prompt.starts_with('&') => self
                 .say(
                     "Cloud agents aren't available",
@@ -507,9 +845,6 @@ impl Shell {
                     self.toggle_pane(Pane::Conversation, cx);
                 }
             }
-            "1" if command => self.show(Screen::NewConversation, window, cx),
-            "2" if command => self.act(ShellAction::OpenSettings, window, cx),
-            "3" if command => {}
             _ if self.prompt.is_empty()
                 && !command
                 && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
@@ -533,7 +868,7 @@ impl Shell {
     /// Close the palette; the prompt takes the keyboard back.
     fn close_palette(&mut self) {
         self.palette_open = false;
-        self.field = (self.screen == Screen::NewConversation).then_some(Field::Prompt);
+        self.field = self.own_field();
     }
 
     /// The palette acts on the Inspector's item only where it shows.
@@ -552,6 +887,8 @@ impl Shell {
             Field::Items => &self.state.filter.query,
             Field::Agents => &self.state.desk.agent_query,
             Field::Prompt => &self.prompt,
+            Field::Command => &self.command_line,
+            Field::Settings => &self.settings_query,
         }
     }
 
@@ -559,13 +896,24 @@ impl Shell {
         let msg = match field {
             Field::Items => Msg::SetQuery(text),
             Field::Agents => Msg::Desk(core_desk::DeskMsg::SetAgentQuery(text)),
-            Field::Prompt => {
-                self.prompt = text;
+            Field::Prompt | Field::Command | Field::Settings => {
+                match field {
+                    Field::Prompt => self.prompt = text,
+                    Field::Command => self.command_line = text,
+                    _ => self.settings_query = text,
+                }
                 cx.notify();
                 return;
             }
         };
         self.narrow(msg, cx);
+    }
+
+    fn paste(&mut self, field: Field, cx: &mut Context<Self>) {
+        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let text = self.field_text(field).to_string() + &pasted.replace(['\n', '\r'], " ");
+            self.set_field(field, text, cx);
+        }
     }
 
     /// One key while a text field is open. `false` leaves the key to the
@@ -591,10 +939,8 @@ impl Shell {
             "backspace" if keys.modifiers.platform => text.clear(),
             "backspace" => drop(text.pop()),
             "v" if keys.modifiers.platform => {
-                let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                    return true;
-                };
-                text.push_str(&pasted.replace(['\n', '\r'], " "));
+                self.paste(field, cx);
+                return true;
             }
             _ if keys.modifiers.platform || keys.modifiers.control => return false,
             _ => match &keys.key_char {
@@ -1051,6 +1397,13 @@ fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
     Some((now - stamp).max(0.0) as u64)
 }
 
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|now| now.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused_once {
@@ -1069,8 +1422,7 @@ impl Render for Shell {
         let conversation = conversation::View {
             tree: self.tree.clone(),
             prompt: search(Field::Prompt),
-            // The frame's terminal is not built; this is where ESC leads.
-            back: "Fleet".into(),
+            back: "terminal".into(),
             updates: None,
             top_up: None,
             talk: self.talk_view.clone(),
@@ -1078,6 +1430,10 @@ impl Render for Shell {
             notice: self
                 .conversation_notice
                 .map(|(title, body)| (title.into(), body.into())),
+        };
+        let session = match self.session {
+            Screen::Terminal => terminal::session_card(self.terminal_tree()),
+            _ => conversation::session_card(&conversation),
         };
         let detail = core_desk::inspector(&self.state);
         // Desk actions (issue #3783): the header button, the palette and
@@ -1174,7 +1530,31 @@ impl Render for Shell {
             (true, Some(true)) => "No work items yet",
             (true, Some(false)) => "The trace store cannot be read",
         };
+        let sidebar = div()
+            .relative()
+            .h_full()
+            .track_focus(&self.fleet_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.field = None;
+                    window.focus(&this.fleet_focus, cx)
+                }),
+            )
+            .child(fleet_sidebar(
+                &fleet_agents(
+                    &core_desk::agents(&self.state),
+                    self.state.desk.agent.as_deref(),
+                ),
+                core_desk::counts(&self.state),
+                self.healthy,
+                ingest_age,
+                &search(Field::Agents),
+                &on,
+            ))
+            .when(fleet_focused, |zone| zone.child(focus_ring()));
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1190,47 +1570,56 @@ impl Render for Shell {
                             removed: tree.removed,
                         })
                     }
+                    Screen::Terminal | Screen::Settings | Screen::Overview => None,
                     Screen::Fleet => self
                         .healthy
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
                 },
                 &search(Field::Items),
+                self.menu,
                 &on,
             ))
             .child(match self.screen {
                 Screen::NewConversation => {
                     new_agent_conversation(&conversation, &self.talk_scroll, &on).into_any_element()
                 }
+                Screen::Terminal => terminal(
+                    &terminal::View {
+                        tree: self.terminal_tree().cloned(),
+                        prompt: search(Field::Command),
+                        healthy: self.healthy,
+                        blocks: self.blocks_view.clone(),
+                        running: self.blocks.running(),
+                    },
+                    &self.blocks_scroll,
+                    &on,
+                )
+                .into_any_element(),
+                Screen::Settings => settings(
+                    &settings::View {
+                        version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
+                        tab: self.settings_tab,
+                        search: search(Field::Settings),
+                        flipped: self.flipped.clone(),
+                        session,
+                    },
+                    &on,
+                )
+                .into_any_element(),
+                Screen::Overview => div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .children(self.left_panel.then_some(sidebar))
+                    .child(fleet(&core_desk::overview(&self.state), empty, &on))
+                    .into_any_element(),
                 Screen::Fleet => div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .track_focus(&self.fleet_focus)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.field = None;
-                                    window.focus(&this.fleet_focus, cx)
-                                }),
-                            )
-                            .child(fleet_sidebar(
-                                &fleet_agents(
-                                    &core_desk::agents(&self.state),
-                                    self.state.desk.agent.as_deref(),
-                                ),
-                                core_desk::counts(&self.state),
-                                self.healthy,
-                                ingest_age,
-                                &search(Field::Agents),
-                                &on,
-                            ))
-                            .when(fleet_focused, |zone| zone.child(focus_ring())),
-                    )
+                    .children(self.left_panel.then_some(sidebar))
                     .child(
                         div()
                             .relative()
@@ -1363,6 +1752,18 @@ impl Render for Shell {
                                     this.close_palette();
                                     this.show(Screen::NewConversation, window, cx);
                                 }
+                                Some(PaletteAction::Terminal) => {
+                                    this.close_palette();
+                                    this.show(Screen::Terminal, window, cx);
+                                }
+                                Some(PaletteAction::Overview) => {
+                                    this.close_palette();
+                                    this.show(Screen::Overview, window, cx);
+                                }
+                                Some(PaletteAction::Settings) => {
+                                    this.close_palette();
+                                    this.show(Screen::Settings, window, cx);
+                                }
                                 Some(PaletteAction::Search) => {
                                     this.close_palette();
                                     this.act(ShellAction::Edit(Field::Items), window, cx);
@@ -1407,9 +1808,48 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
-                if this.screen == Screen::NewConversation
-                    && this.conversation_key(event, window, cx)
-                {
+                if this.menu.is_some() || this.toast.is_some() {
+                    this.menu = None;
+                    this.toast = None;
+                    cx.notify();
+                    if key == "escape" {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                let command = event.keystroke.modifiers.platform;
+                let taken = match (key, this.screen) {
+                    (",", _) if command => {
+                        this.show(Screen::Settings, window, cx);
+                        true
+                    }
+                    ("\\", Screen::Fleet | Screen::Overview) if command => {
+                        this.left_panel = !this.left_panel;
+                        cx.notify();
+                        true
+                    }
+                    // In the work items, these move between its zones.
+                    ("1", screen) if command && screen != Screen::Fleet => {
+                        this.show(this.session, window, cx);
+                        true
+                    }
+                    ("2", screen) if command && screen != Screen::Fleet => {
+                        this.show(Screen::Settings, window, cx);
+                        true
+                    }
+                    ("3", screen) if command && screen != Screen::Fleet => {
+                        this.show(Screen::Overview, window, cx);
+                        true
+                    }
+                    (_, Screen::NewConversation) => {
+                        this.field == Some(Field::Prompt)
+                            && this.conversation_key(event, window, cx)
+                    }
+                    (_, Screen::Terminal) => this.terminal_key(event, window, cx),
+                    (_, Screen::Settings | Screen::Overview) => this.page_key(event, window, cx),
+                    (_, Screen::Fleet) => false,
+                };
+                if taken {
                     cx.stop_propagation();
                     return;
                 }
@@ -1447,6 +1887,7 @@ impl Render for Shell {
                         return;
                     }
                     match key {
+                        "escape" => this.show(Screen::Overview, window, cx),
                         "up" => this.step(-1, cx),
                         "down" => this.step(1, cx),
                         _ => return,
@@ -1483,6 +1924,10 @@ impl Render for Shell {
                 window.focus(handle, cx);
                 cx.stop_propagation();
             }))
+            .when(self.menu.is_some(), |root| root.child(menu_backdrop(&on)))
+            .when_some(self.toast.clone(), |root, (title, body)| {
+                root.child(toast(title.into(), body.into(), &on))
+            })
             .when(self.palette_open, |root| {
                 let commands: Vec<PaletteCommand> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -1651,7 +2096,7 @@ mod tests {
             assert!(shell.conversation_notice.is_some(), "it says nothing ran");
         });
         cx.simulate_keystrokes("escape");
-        assert_eq!(screen(&shell, cx), Screen::Fleet);
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
         cx.simulate_keystrokes("cmd-n");
         assert_eq!(screen(&shell, cx), Screen::NewConversation);
         shell.read_with(cx, |shell, _| {
@@ -1667,11 +2112,11 @@ mod tests {
         cx.executor().allow_parking();
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
         let dir = std::env::temp_dir().join(format!("spiral-talk-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(std::fs::create_dir_all(&dir).is_ok());
         let program = dir.join("agent");
         let reply = r#"{"sessionID":"ses_1","part":{"type":"text","text":"four"}}"#;
-        std::fs::write(&program, format!("#!/bin/sh\necho '{reply}'\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::fs::write(&program, format!("#!/bin/sh\necho '{reply}'\n")).is_ok());
+        assert!(std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).is_ok());
         cx.simulate_keystrokes("2 + 2");
         shell.update(cx, |shell, cx| shell.ask(&program, &dir, false, cx));
         for _ in 0..200 {
@@ -1697,7 +2142,102 @@ mod tests {
             assert!(shell.talk.is_empty());
             assert!(shell.talk_view.is_none());
         });
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn the_terminal_runs_a_command_and_stays_in_its_folder(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-terminal-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(dir.join("in")).is_ok());
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("cd in; echo four");
+        shell.update(cx, |shell, cx| shell.run_in(&dir, cx));
+        for _ in 0..200 {
+            if !shell.read_with(cx, |shell, _| shell.blocks.running()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.executor().advance_clock(super::LISTEN_EVERY);
+            cx.run_until_parked();
+        }
+        shell.read_with(cx, |shell, _| {
+            let Some(view) = &shell.blocks_view else {
+                panic!("the command left no block");
+            };
+            assert_eq!(view.cards[0].lines[0].1, "four");
+            assert!(view.cards[0].meta.contains("exit 0"), "{view:?}");
+            assert_eq!(shell.command_line, "");
+            let folder = shell.terminal_folder();
+            assert!(folder.is_some_and(|folder| folder.ends_with("in")));
+        });
+        cx.simulate_keystrokes("cmd-k");
+        shell.read_with(cx, |shell, _| assert!(shell.blocks_view.is_none()));
+        assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn settings_open_search_and_lead_back(cx: &mut TestAppContext) {
+        use spiral_core::settings_tabs::SettingsTab;
+        use spiral_gpui::shell::ShellAction;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_keystrokes("cmd-, down");
+        assert_eq!(screen(&shell, cx), Screen::Settings);
+        let tab = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.settings_tab);
+        assert_eq!(tab(cx), SettingsTab::SpiralAgent);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::Edit(Field::Settings), window, cx)
+        });
+        cx.simulate_input("priv");
+        cx.simulate_keystrokes("down");
+        assert_eq!(tab(cx), SettingsTab::Privacy);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::Flip("privacy/send-crash-reports"), window, cx);
+            shell.act(ShellAction::NotBuilt("＋ Add"), window, cx);
+        });
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.flipped.contains("privacy/send-crash-reports"));
+            assert!(shell.toast.is_some());
+        });
+        cx.simulate_keystrokes("escape escape escape");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+    }
+
+    #[gpui::test]
+    fn a_menu_opens_on_a_click_and_closes_on_the_next(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        let open = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.menu);
+        // After the window buttons and one gap stands "Spiral".
+        let name = gpui::point(gpui::px(90.0), gpui::px(22.0));
+        cx.simulate_click(name, Modifiers::default());
+        assert_eq!(open(cx), Some("Spiral"));
+        cx.simulate_click(name, Modifiers::default());
+        assert_eq!(open(cx), None);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(
+                ShellAction::Menu(spiral_gpui::menus::Command::TogglePanel),
+                window,
+                cx,
+            )
+        });
+        shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
+    }
+
+    #[gpui::test]
+    fn an_agent_on_the_overview_opens_its_items(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::OpenFleet, window, cx);
+            assert_eq!(shell.screen, Screen::Overview);
+            shell.act(ShellAction::ToggleAgent("agent-3".into()), window, cx);
+        });
+        assert_eq!(screen(&shell, cx), Screen::Fleet);
+        assert_eq!(shown(&shell, cx), vec![3]);
     }
 
     #[gpui::test]

@@ -10,16 +10,17 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
+use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
+use super::settings::settings_card;
 use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind, SessionTab};
 use crate::shell::{
-    acts, card_list, inert, tabs_panel, title_bar, Chrome, Field, OnAction, PaneScroll, PaneView,
-    SearchText, ShellAction, TitleBarStatus, WorkingTree,
+    acts, card_list, framed, inert, message, notice, notice_card, tabs_panel, title_bar, Chrome,
+    Field, OnAction, PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
 };
 use crate::theme::{
-    BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_MONO, FONT_UI,
-    GOLD400, GROUND, HEADING_WEIGHT, LABEL_SIZE, MICRO_SIZE, RADIUS_LG, RADIUS_MD, SPACE_S1,
-    SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT,
-    WARNING,
+    BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_UI, LABEL_SIZE,
+    MICRO_SIZE, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT,
+    TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 const NAME: &str = "New agent conversation";
@@ -48,7 +49,6 @@ pub struct View {
 /// The tabs panel and the conversation beside it, below the title bar.
 pub fn new_agent_conversation(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let title = view.talk.as_ref().map(|talk| talk.title.as_str());
-    let branch = view.tree.as_ref().and_then(|tree| tree.branch.clone());
     div()
         .flex()
         .flex_row()
@@ -56,19 +56,7 @@ pub fn new_agent_conversation(view: &View, scroll: &PaneScroll, on: &OnAction) -
         .min_h(px(0.0))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(tabs_panel(
-            &SessionTab {
-                title: format!("● {}", title.map_or_else(|| NAME.to_string(), tab_title)).into(),
-                shortcut: "⌘1".into(),
-                detail: branch.map(|branch| format!("⎇ {branch}").into()),
-            },
-            &SessionTab {
-                title: "⚙ Settings".into(),
-                shortcut: "⌘2".into(),
-                detail: None,
-            },
-            on,
-        ))
+        .child(tabs_panel(&session_card(view), &settings_card(), on))
         .child(
             div()
                 .flex()
@@ -82,6 +70,17 @@ pub fn new_agent_conversation(view: &View, scroll: &PaneScroll, on: &OnAction) -
                 })
                 .child(composer(view, on)),
         )
+}
+
+/// The tabs panel's card for the conversation.
+pub fn session_card(view: &View) -> SessionTab {
+    let title = view.talk.as_ref().map(|talk| tab_title(&talk.title));
+    let branch = view.tree.as_ref().and_then(|tree| tree.branch.as_ref());
+    SessionTab {
+        title: format!("● {}", title.as_deref().unwrap_or(NAME)).into(),
+        shortcut: "⌘1".into(),
+        detail: branch.map(|branch| format!("⎇ {branch}").into()),
+    }
 }
 
 /// The tab card has room for this much of a prompt.
@@ -160,15 +159,6 @@ fn talking(
         })
 }
 
-fn notice((title, body): (SharedString, SharedString), on: &OnAction) -> impl IntoElement {
-    card().child(message(title, body)).child(acts(
-        "close-notice",
-        on,
-        ShellAction::CloseNotice,
-        div().text_color(rgb(TEXT_MUTED)).child("✕"),
-    ))
-}
-
 /// The empty conversation: what it is, what is new, and how to begin.
 fn start(view: &View, on: &OnAction) -> impl IntoElement {
     div()
@@ -185,7 +175,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .font_family(FONT_DISPLAY)
                 .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                 .text_size(px(TITLE_SIZE))
-                .line_height(px(28.0))
+                .line_height(px(29.0))
                 .child("▣ New Spiral Agent conversation"),
         )
         .child(
@@ -197,9 +187,9 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .child("Send a prompt below to start a new conversation"),
         )
         .child(
-            card()
+            notice_card()
                 .text_size(px(LABEL_SIZE))
-                .line_height(px(17.0))
+                .line_height(px(15.0))
                 .text_color(rgb(TEXT_SOFT))
                 .child(
                     div()
@@ -238,7 +228,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
         })
         .when_some(view.top_up.clone(), |start, top_up| {
             start.child(
-                card()
+                notice_card()
                     .child(message(
                         "ⓘ Out of credits".into(),
                         "Add more credits to your account to continue using the Spiral Agent."
@@ -275,148 +265,61 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
         })
 }
 
-fn card() -> gpui::Div {
-    div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .justify_between()
-        .gap(px(SPACE_S4))
-        .w_full()
-        .mt(px(SPACE_S4))
-        .py(px(14.0))
-        .px(px(SPACE_S4))
-        .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE1))
-}
-
-fn message(title: SharedString, body: SharedString) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .child(
-            div()
-                .text_size(px(CODE_SIZE))
-                .line_height(px(18.0))
-                .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(16.0))
-                .text_color(rgb(TEXT_MUTED))
-                .child(body),
-        )
-}
-
 fn composer(view: &View, on: &OnAction) -> impl IntoElement {
-    let empty = view.prompt.text.is_empty();
-    let prompt = match (empty, view.prompt.active) {
-        (true, _) => PLACEHOLDER.to_string(),
-        (false, true) => format!("{}▏", view.prompt.text),
-        (false, false) => view.prompt.text.clone(),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .pt(px(14.0))
-        .px(px(48.0))
-        .pb(px(18.0))
-        .border_t_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE1))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(SPACE_S4))
-                .mb(px(10.0))
-                .text_size(px(CAPTION_SIZE))
-                .line_height(px(13.0))
-                .text_color(rgb(TEXT_MUTED))
-                .child("? for help")
-                .child("/ for commands")
-                .child("& send task to the cloud")
-                .child("⌘Y open conversation"),
-        )
-        .child(acts(
-            "prompt",
-            on,
-            ShellAction::Edit(Field::Prompt),
-            div()
-                .w_full()
-                .border_l_2()
-                .border_color(rgb(GOLD400))
-                .pl(px(10.0))
-                .font_family(FONT_MONO)
-                .text_size(px(CODE_SIZE))
-                .line_height(px(17.0))
-                .text_color(rgb(if empty { TEXT_MUTED } else { TEXT }))
-                .child(prompt),
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(SPACE_S2))
-                .mt(px(12.0))
-                .when_some(view.tree.as_ref(), |chips, tree| {
-                    chips
-                        .child(mono_chip(format!("▣ {}", tree.path).into()))
-                        .when_some(tree.branch.as_ref(), |chips, branch| {
-                            chips.child(mono_chip(format!("⎇ {branch}").into()))
-                        })
-                        .child(mono_chip_with(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .child(format!("{} •", tree.files))
-                                .child(
-                                    div()
-                                        .text_color(rgb(SUCCESS))
-                                        .child(format!("+{}", tree.added)),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(ERROR))
-                                        .child(format!("-{}", tree.removed)),
-                                ),
-                        ))
-                })
-                .child(mono_chip("A⌃".into()))
-                .when(view.replying, |chips| {
-                    chips.child(div().ml_auto().child(acts(
-                        "stop-reply",
-                        on,
-                        ShellAction::StopReply,
-                        compact_button("Stop ⌘.".into(), ButtonKind::Secondary, 12.0, 4.0),
-                    )))
-                })
-                .when(view.top_up.is_some(), |chips| {
-                    chips.child(
+    let chips = tree_chips(view.tree.as_ref())
+        .when_some(view.tree.as_ref(), |chips, tree| {
+            chips.child(mono_chip_with(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(format!("{} •", tree.files))
+                    .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(SPACE_S1))
-                            .ml_auto()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(WARNING))
-                            .child("⚠ Out of credits")
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                                    .child("Add credits"),
-                            ),
+                            .text_color(rgb(SUCCESS))
+                            .child(format!("+{}", tree.added)),
                     )
-                }),
-        )
+                    .child(
+                        div()
+                            .text_color(rgb(ERROR))
+                            .child(format!("-{}", tree.removed)),
+                    ),
+            ))
+        })
+        .child(mono_chip("A⌃".into()))
+        .when(view.replying, |chips| {
+            chips.child(stop_button("stop-reply", ShellAction::StopReply, on))
+        })
+        .when(view.top_up.is_some(), |chips| {
+            chips.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(SPACE_S1))
+                    .ml_auto()
+                    .text_size(px(CAPTION_SIZE))
+                    .text_color(rgb(WARNING))
+                    .child("⚠ Out of credits")
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                            .child("Add credits"),
+                    ),
+            )
+        });
+    prompt_bar(
+        [
+            "? for help",
+            "/ for commands",
+            "& send task to the cloud",
+            "⌘Y open conversation",
+        ],
+        PLACEHOLDER,
+        &view.prompt,
+        Field::Prompt,
+        chips,
+        on,
+    )
 }
 
 /// Snapshot subject: the whole frame, with its own content.
@@ -441,11 +344,7 @@ impl Render for Preview {
             top_up: Some("$10 / 555 credits".into()),
             ..View::default()
         };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(GROUND))
+        framed()
             .child(title_bar(
                 Chrome::Drawn,
                 Some(TitleBarStatus::Diff {
@@ -453,6 +352,7 @@ impl Render for Preview {
                     removed: 104,
                 }),
                 &SearchText::default(),
+                None,
                 &inert(),
             ))
             .child(new_agent_conversation(

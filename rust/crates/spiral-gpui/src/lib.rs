@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod gallery;
 pub mod kit;
 pub mod log;
+pub mod menus;
 pub mod notify;
 pub mod screens;
 pub mod shell;

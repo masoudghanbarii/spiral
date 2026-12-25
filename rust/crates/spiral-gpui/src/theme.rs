@@ -29,6 +29,7 @@ pub const INFO: u32 = 0x8B95A7;
 pub const CHROME_CLOSE: u32 = 0xF87171;
 pub const CHROME_MINIMIZE: u32 = 0xFFC21A;
 pub const CHROME_ZOOM: u32 = 0x4ADE80;
+pub const KNOB: u32 = 0xFFFFFF;
 
 // Alpha (for gold washes and focus rings)
 pub const ALPHA_GOLD_SELECTION: f32 = 0.14;
@@ -81,6 +82,18 @@ pub const BADGE_SIZE: f32 = 10.0;
 pub const BADGE_LINE: f32 = 14.0;
 pub const BADGE_WEIGHT: u16 = 700;
 pub const BADGE_FAMILY: &str = FONT_UI;
+pub const CONTROL_SIZE: f32 = 13.0;
+pub const CONTROL_LINE: f32 = 16.0;
+pub const CONTROL_WEIGHT: u16 = 400;
+pub const CONTROL_FAMILY: &str = FONT_UI;
+pub const PAGE_TITLE_SIZE: f32 = 26.0;
+pub const PAGE_TITLE_LINE: f32 = 34.0;
+pub const PAGE_TITLE_WEIGHT: u16 = 700;
+pub const PAGE_TITLE_FAMILY: &str = FONT_DISPLAY;
+pub const SECTION_TITLE_SIZE: f32 = 17.0;
+pub const SECTION_TITLE_LINE: f32 = 22.0;
+pub const SECTION_TITLE_WEIGHT: u16 = 700;
+pub const SECTION_TITLE_FAMILY: &str = FONT_DISPLAY;
 
 // Spacing (4px grid)
 pub const SPACE_S1: f32 = 4.0;
@@ -93,6 +106,7 @@ pub const SPACE_S7: f32 = 48.0;
 
 // Radius
 pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_CONTROL: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
 pub const RADIUS_XL: f32 = 16.0;
