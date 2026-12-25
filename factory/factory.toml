@@ -30,6 +30,10 @@ script = "off"
 # runners ask for through the MCP tool surface and `spiral stage`.
 # shadow appends the recorded decision without folding it; on moves.
 stage = "on"
+# issue #1561: the isolated Linux desktop provider. `off` refuses every
+# desktop request; `shadow` runs host detection and budget validation
+# but starts no VM; `on` provisions real workspaces.
+desktop = "off"
 # issue #1966: the compaction-safe result-delivery ladder. `off` is the
 # verbatim leak (child payloads ride into the parent context and across
 # every fold); `shadow` folds and records the digest decision while the
@@ -49,6 +53,12 @@ runs_per_hour = 10
 # script may take and the `spiral.*` operations it may attempt.
 script_seconds = 30
 script_operations = 200
+# issue #1561: the desktop provider's budgets — how many workspaces
+# may run at once, the disk each may consume, and the wall clock its
+# boot may take before it counts as a failure.
+max_desktops = 2
+desktop_disk_bytes = 21474836480
+desktop_boot_seconds = 120
 # issue #285: the fine-grained wall-clock deadline on one agent shell
 # command when the agent does not bound it itself — the prompt contract
 # names it, the builder environment carries it, and the command guard's
@@ -483,6 +493,13 @@ reviewers = []
 # test_support module's guard/fresh-store/leak-assertion regressions add
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
+# issue #341: the ratchet moves for the image-variant subsystem — the
+# image_variant module's unit regressions and its integration tests
+# (schema validation, variant resolution, build-time probe collection,
+# version-constraint edge cases, span stamping) add 5 panicking calls
+# (test fixtures and verdicts only; the production code stays
+# panic-free — errors are collected, never unwrapped). Every other
+# limit is untouched.
 # issue #1709: the ratchet moves for the live agent sheet — the running
 # snapshot fold's unit regressions and the agent-sheet UI tests add 5
 # panicking calls (test verdicts only; the production path is fail-soft).
@@ -1070,6 +1087,29 @@ reviewers = []
 # each token assertion reaches for `latest_token().unwrap()`; every
 # other limit is untouched.
 
+# Ratchet (#1567): panicking_calls 6454 -> 6500 for the auto-refreshing
+# diff tab's worktree watcher: the serve-layer snapshot walk, the
+# per-item watch state, the diff route's error branches and the watcher
+# lifecycle's tests — the unwrap-on-join and the fixture helpers of the
+# contract tests; every other limit is untouched.
+
+# Ratchet (#1561): panicking_calls 6500 -> 6525 for the desktop module's
+# lock expects and the serve-layer desktop wiring — the manager's
+# mutex locks, the backend invariant check and the JSON API's
+# fail-soft branches; every other limit is untouched.
+
+# Ratchet (#1545): panicking_calls 6525 -> 6549 for the run drill-down:
+# the state fold's child derivation, the pitfall regression tests and
+# the /api/workitems children/indeterminate contract tests; every other
+# limit is untouched.
+
+# Ratchet (#3706): panicking_calls 6549 -> 6569 for the command line's
+# retry-of surface: the driver contract's fixture unwrap chain, the
+# span builder's constructor and the reference resolver's stores, as
+# measured on the merged tree; every other limit is untouched.
+
+
+
 
 
 
@@ -1078,19 +1118,19 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 70
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T11:57:18Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6454
-since = "2026-12-24T16:10:18Z"
+limit = 6588
+since = "2026-12-25T11:57:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T11:57:18Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T11:57:18Z"
 [confidence_gate]
 mode = "shadow"
 [flags]

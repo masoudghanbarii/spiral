@@ -44,6 +44,11 @@ pub const KIND_SPAN: &str = "span";
 pub const KIND_STATE: &str = "state";
 /// A stream health tick (non-boundary).
 pub const KIND_HEALTH: &str = "health";
+/// A worktree write batch (issue #1567): the debounced writes a diff
+/// tab's watcher folded into one window (non-boundary — the tab's next
+/// read picks the batch up, and a boundary flush per write burst would
+/// defeat the debounce).
+pub const KIND_WORKTREE: &str = "worktree";
 /// The gap marker: the consumer's floor is gone from the bounded ring or
 /// the consumer was outpaced — the client takes a snapshot instead of
 /// trusting a silent skip.

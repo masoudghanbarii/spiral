@@ -14,7 +14,7 @@ use crate::run_diff::Change;
 use crate::run_log::{self, Card, LogChunk, RunLog};
 use crate::scorecard::rfc3339_utc_to_epoch;
 use crate::span::{ts_key, ItemRef};
-use crate::state::{ItemState, ItemView};
+use crate::state::{ItemState, ItemView, RunChild};
 
 /// An ingest pass older than this no longer counts as a live feed.
 pub const FEED_STALE_SECONDS: u64 = 60;
@@ -192,6 +192,10 @@ pub struct Desk {
     pub pane: Option<Pane>,
     pub follow: Follow,
     pub review: Review,
+    /// The work items whose run drill-down is open (issue #1545), keyed
+    /// by item — the list re-orders between ingests, so indices are no
+    /// key, and the full item ref keeps two repos' issue numbers apart.
+    pub expanded: BTreeSet<ItemRef>,
 }
 
 /// A screen over the selected item, in the Work items list's place.
@@ -298,6 +302,8 @@ pub enum DeskMsg {
     /// Show or leave a screen over the selected item.
     TogglePane(Pane),
     ClosePane,
+    /// Open or close one item's run drill-down (issue #1545).
+    ToggleExpanded(ItemRef),
 }
 
 /// Fold one desk message into the state.
@@ -395,6 +401,11 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
             };
         }
         DeskMsg::ClosePane => state.desk.pane = None,
+        DeskMsg::ToggleExpanded(item) => {
+            if !state.desk.expanded.insert(item.clone()) {
+                state.desk.expanded.remove(&item);
+            }
+        }
     }
     Vec::new()
 }
@@ -789,6 +800,24 @@ pub struct DeskRow {
     pub state: Option<ItemState>,
     /// Time in the run in flight; `None` while nothing runs.
     pub elapsed: Option<String>,
+    /// The run's child entities (issue #1545): agent attempts, model
+    /// fallback steps, verification stages. Painted under the row only
+    /// while `expanded`; the row itself stays a direct affordance.
+    pub children: Vec<RunChild>,
+    /// Whether the row's drill-down is open (issue #1545).
+    pub expanded: bool,
+    /// A live run with no child span carries no children but must still
+    /// resolve to one named marker row, never a falsely busy aggregate
+    /// (issue #1545, pitfall 2).
+    pub indeterminate: bool,
+}
+
+impl DeskRow {
+    /// Whether the row offers a drill-down: it has child spans, or it is
+    /// the indeterminate run that resolves to one named marker row.
+    pub fn expandable(&self) -> bool {
+        !self.children.is_empty() || self.indeterminate
+    }
 }
 
 /// The Work items list: filtered by stage, agent and search, then sorted.
@@ -836,6 +865,9 @@ pub fn rows(state: &AppState) -> Vec<DeskRow> {
                 title,
                 state: now,
                 elapsed,
+                children: view.children.clone(),
+                expanded: state.desk.expanded.contains(item),
+                indeterminate: view.indeterminate,
             },
         ));
     }

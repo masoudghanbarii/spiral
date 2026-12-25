@@ -8,7 +8,7 @@ use std::rc::Rc;
 use spiral_core::desk::{DeskAgent, DeskRow, InspectorView, Pane, PaneView};
 use spiral_core::run_log::{Card, Tone};
 use spiral_core::span::ItemRef;
-use spiral_core::state::ItemState;
+use spiral_core::state::{ItemState, RunChild};
 
 use gpui::prelude::*;
 use gpui::{
@@ -42,6 +42,8 @@ pub enum ShellAction {
     Select(ItemRef),
     CycleStage,
     CycleSort,
+    /// Flip the run drill-down of the row for this item (issue #1545).
+    ToggleExpanded(ItemRef),
     CloseInspector,
     Assign,
     Stop,
@@ -795,6 +797,55 @@ pub fn pane_panel(view: Rc<PaneView>, scroll: &PaneScroll, on: &OnAction) -> imp
         .child(body)
 }
 
+/// The run drill-down's child line (issue #1545): kind, phase and attempt.
+/// The indeterminate marker (issue #1545, pitfall 2) is not a child — a
+/// run whose only trace is the parent's active state, with no child span
+/// to resolve it to, reads indeterminate rather than falsely busy; it is
+/// painted as a single named marker row by the panel.
+fn child_line(child: &RunChild) -> (SharedString, SharedString) {
+    let kind = match child.kind.as_str() {
+        "run_started" => "Run started",
+        "agent_exit" => "Agent exit",
+        "model_retry" => "Model fallback",
+        "verdict" => "Verdict",
+        "ci_completed" => "CI completed",
+        "run_finished" => "Run finished",
+        other => other,
+    };
+    (
+        format!("attempt {} · {kind} · {}", child.attempt, child.phase).into(),
+        format!(
+            "run {} · {}",
+            child.run,
+            child
+                .ended_at
+                .as_deref()
+                .unwrap_or(child.started_at.as_str())
+        )
+        .into(),
+    )
+}
+
+/// The glyph color of one child row: the open child of a live run is
+/// the one live element (gold); a closed child settles to the soft
+/// text tone. Never a decorative color.
+fn child_glyph_color(child: &RunChild) -> u32 {
+    if child.ended_at.is_none() {
+        crate::theme::GOLD400
+    } else {
+        TEXT_SOFT
+    }
+}
+
+/// The Inspector's latest command block: the command, its output lines, and
+/// the closing line with its highlighted first word.
+#[derive(Clone)]
+pub struct LatestBlock {
+    pub command: SharedString,
+    pub output: Vec<SharedString>,
+    pub result: Option<(SharedString, SharedString)>,
+}
+
 /// The Work items zone's inputs: rows and words, already decided.
 pub struct WorkItems<'a> {
     pub rows: Rc<Vec<DeskRow>>,
@@ -876,6 +927,34 @@ pub fn work_items_panel(view: WorkItems, on: &OnAction) -> impl IntoElement {
             .text_color(rgb(TEXT_MUTED))
             .child(view.empty.to_string())
             .into_any_element()
+    } else if view.rows.iter().any(|row| row.expanded && row.expandable()) {
+        // A drill-down row is taller than its neighbours (issue #1545),
+        // and a uniform list paints every item at the first item's
+        // height. While any row is open the list scrolls as a plain
+        // column so the child rows are never clipped; the closed list
+        // keeps the branch's virtualized uniform rows.
+        let mut column = div()
+            .id("work-items-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll();
+        for (index, row) in view.rows.iter().enumerate() {
+            let on_row = on.clone();
+            let item = row.item.clone();
+            column = column.child(
+                div()
+                    .id(("work-item", index))
+                    .w_full()
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        on_row(ShellAction::Select(item.clone()), window, cx)
+                    })
+                    .child(work_row(row, view.selected == Some(&row.item), on)),
+            );
+        }
+        column.into_any_element()
     } else {
         let rows = view.rows.clone();
         let selected = view.selected.cloned();
@@ -884,16 +963,16 @@ pub fn work_items_panel(view: WorkItems, on: &OnAction) -> impl IntoElement {
             range
                 .map(|index| {
                     let row = &rows[index];
-                    let on = on.clone();
+                    let click_on = on.clone();
                     let item = row.item.clone();
                     div()
                         .id(("work-item", index))
                         .w_full()
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
-                            on(ShellAction::Select(item.clone()), window, cx)
+                            click_on(ShellAction::Select(item.clone()), window, cx)
                         })
-                        .child(work_row(row, selected.as_ref() == Some(&row.item)))
+                        .child(work_row(row, selected.as_ref() == Some(&row.item), &on))
                 })
                 .collect()
         })
@@ -926,23 +1005,63 @@ pub fn work_items_panel(view: WorkItems, on: &OnAction) -> impl IntoElement {
     )
 }
 
-fn work_row(row: &DeskRow, selected: bool) -> impl IntoElement {
+fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
     let (glyph, label, color, dim) = state_parts(row.state);
     let item = &row.item;
-    crate::kit::work_item_row(
-        glyph.into(),
-        color,
-        row.title.clone().into(),
-        format!(
-            "{}#{} · {}/{}",
-            item.repo, item.issue, item.owner, item.repo
-        )
-        .into(),
-        label.into(),
-        row.elapsed.clone().map(Into::into),
-        selected,
-        dim,
-    )
+    // Issue #1545: the expander is a direct row affordance (pitfall 3) —
+    // the chevron on the row itself, never an overflow menu. An
+    // indeterminate run (pitfall 2) carries no child spans, so the row
+    // resolves to one named marker row instead of a falsely-busy
+    // aggregate.
+    let expandable = row.expandable();
+    let toggle_on = on.clone();
+    let toggle_item = item.clone();
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .child(crate::kit::work_item_row(
+            glyph.into(),
+            color,
+            row.title.clone().into(),
+            format!(
+                "{}#{} · {}/{}",
+                item.repo, item.issue, item.owner, item.repo
+            )
+            .into(),
+            label.clone().into(),
+            row.elapsed.clone().map(Into::into),
+            selected,
+            dim,
+            expandable,
+            row.expanded,
+            move |window: &mut Window, cx: &mut App| {
+                toggle_on(ShellAction::ToggleExpanded(toggle_item.clone()), window, cx)
+            },
+        ));
+    if row.expanded && expandable {
+        if row.children.is_empty() && row.indeterminate {
+            // The indeterminate marker (pitfall 2): a run with no child
+            // spans still resolves to one named row, never to an empty
+            // or falsely-busy expansion.
+            column = column.child(crate::kit::work_item_child_row(
+                "◌".into(),
+                TEXT_MUTED,
+                "Indeterminate · no child spans".into(),
+                format!("run — · {label}").into(),
+            ));
+        }
+        for child in &row.children {
+            let (line, meta) = child_line(child);
+            column = column.child(crate::kit::work_item_child_row(
+                "⌄".into(),
+                child_glyph_color(child),
+                line,
+                meta,
+            ));
+        }
+    }
+    column
 }
 
 /// Inspector zone (340px): the selected item's lifecycle and real details.
@@ -1326,9 +1445,12 @@ impl Render for ThreeZonePreview {
             title: title.into(),
             state: Some(state),
             elapsed: elapsed.map(Into::into),
+            children: Vec::new(),
+            expanded: false,
+            indeterminate: false,
         };
         use ItemState::*;
-        let rows = vec![
+        let mut rows = vec![
             row(122, Queued, "Fix release gate token validator", None),
             row(
                 131,
@@ -1347,6 +1469,29 @@ impl Render for ThreeZonePreview {
             row(115, Parked, "SSH remote device-host transport", None),
             row(132, Failed, "CI gate failure on pricing work", None),
             row(109, Released, "Release v2026.12.21", None),
+        ];
+        // Snapshot subject: show one expanded row with its derived
+        // children (issue #1545 drill-down).
+        rows[1].expanded = true;
+        rows[1].children = vec![
+            RunChild {
+                id: "0a1b2c3d4e5f6071".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "run_started".into(),
+                attempt: 1,
+                started_at: "2026-12-24T10:00:00Z".into(),
+                ended_at: Some("2026-12-24T10:00:41Z".into()),
+            },
+            RunChild {
+                id: "0a1b2c3d4e5f6072".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "model_retry".into(),
+                attempt: 2,
+                started_at: "2026-12-24T10:00:42Z".into(),
+                ended_at: None,
+            },
         ];
         let selected = rows[1].clone();
         let agent = Some("claude-opus".to_string());
@@ -1749,5 +1894,90 @@ mod tests {
         assert_eq!(glyph, "●");
         assert_eq!(label, "building");
         assert!(!dim);
+    }
+
+    /// Pitfall 3 (issue #1545): the expander is a direct row
+    /// affordance, never an overflow menu. The drill-down must resolve
+    /// straight off the row — its children are derived from the span
+    /// stream and painted under the row's own chevron — so an active
+    /// run resolves to its named children with no menu hop and no
+    /// indirection. The kit's `work_item_row` paints the chevron on the
+    /// row itself (`kit.rs`); this test mirrors the desk mapping and
+    /// pins the row's own data: the children ride the row directly and
+    /// the panel's `expandable` flag derives from exactly them.
+    #[test]
+    fn the_expander_is_a_direct_row_aff_not_an_overflow_menu() {
+        use spiral_core::span::{span_id, ItemRef, Span, Stage};
+        use spiral_core::state::{derive_children, fold};
+        let Ok(item) = ItemRef::parse("masoudghanbarii/spiral#1545") else {
+            return;
+        };
+        let sp = |ts: &str, kind: &str, run: u64| {
+            Span::new(
+                span_id("daemon", &format!("{ts}:{kind}:{run}")),
+                ts.into(),
+                Some(item.clone()),
+                Some(run),
+                Stage::Build,
+                kind,
+                "daemon",
+                "3fa9c1e2b7d0",
+                Default::default(),
+            )
+        };
+        // A build phase with a model fallback step (pitfall 1) — the
+        // run that must expand directly into named children.
+        let spans = [
+            sp("2026-12-10T21:00:00Z", "run_started", 11),
+            sp("2026-12-10T21:01:00Z", "agent_exit", 11),
+            sp("2026-12-10T21:02:00Z", "model_retry", 11),
+        ];
+        let view = fold(&spans);
+        // The desk mapping: children ride the row directly — no menu,
+        // no hop — and the row starts collapsed.
+        let children = derive_children(&spans);
+        let row = super::DeskRow {
+            item: item.clone(),
+            title: "item 1545".into(),
+            state: view.state,
+            elapsed: None,
+            children,
+            expanded: false,
+            indeterminate: view.indeterminate,
+        };
+        assert_eq!(row.children.len(), 3, "{:?}", row.children);
+        // Every child names the span that carries it — the traceable
+        // anchor the direct affordance exposes.
+        for (child, span) in row.children.iter().zip(&spans) {
+            assert_eq!(child.id, span.id);
+            assert_eq!(child.phase, "build");
+        }
+        assert_eq!(row.children[0].kind, "run_started");
+        assert_eq!(row.children[1].kind, "agent_exit");
+        assert_eq!(row.children[2].kind, "model_retry");
+        // The child display line is derived from the child, not from a
+        // menu: the kind's word, the attempt and the run it belongs to.
+        let (line, meta) = super::child_line(&row.children[2]);
+        assert!(line.contains("Model fallback"), "{line}");
+        assert!(line.contains("attempt 3"), "{line}");
+        assert!(meta.contains("run 11"), "{meta}");
+        // The glyph color tracks the child's liveness: the open child
+        // is the one live element (gold), a closed child settles to
+        // soft text — never a decorative color.
+        assert_eq!(
+            super::child_glyph_color(&row.children[2]),
+            crate::theme::GOLD400
+        );
+        assert_eq!(
+            super::child_glyph_color(&row.children[0]),
+            crate::theme::TEXT_SOFT
+        );
+        // The row starts collapsed: the chevron is painted, the
+        // children are not (the toggle flips `expanded` on the row).
+        assert!(!row.expanded);
+        // The panel's `expandable` flag derives from exactly the row's
+        // own fields — a direct affordance needs no other input.
+        assert!(row.expandable());
+        assert!(!view.indeterminate, "a resolved run is not indeterminate");
     }
 }

@@ -6,8 +6,9 @@ use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::{
     block_card, button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
-    state_badge, tab_card, toggle, work_item_row, BlockCard, ButtonKind,
+    state_badge, tab_card, toggle, work_item_child_row, work_item_row, BlockCard, ButtonKind,
 };
+
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, GOLD400, GROUND, HEADING_SIZE, INFO, LABEL_SIZE,
     SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT,
@@ -158,6 +159,9 @@ impl Render for Gallery {
                     .flex()
                     .flex_col()
                     .w_full()
+                    // The expanded row with its drill-down children
+                    // (issue #1545): the expander is a direct row
+                    // affordance, children paint under it.
                     .child(work_item_row(
                         "●".into(),
                         GOLD400,
@@ -167,6 +171,21 @@ impl Render for Gallery {
                         None,
                         true,
                         false,
+                        true,
+                        true,
+                        |_, _| {},
+                    ))
+                    .child(work_item_child_row(
+                        "⌄".into(),
+                        GOLD400,
+                        "attempt 1 · Run started · build".into(),
+                        "run 3 · ended 2026-12-24T10:00:41Z".into(),
+                    ))
+                    .child(work_item_child_row(
+                        "⌄".into(),
+                        crate::theme::TEXT_SOFT,
+                        "attempt 2 · Model fallback · build".into(),
+                        "run 3 · started 2026-12-24T10:00:42Z".into(),
                     ))
                     .child(work_item_row(
                         "○".into(),
@@ -177,6 +196,9 @@ impl Render for Gallery {
                         None,
                         false,
                         false,
+                        false,
+                        false,
+                        |_, _| {},
                     ))
                     // The parked row sleeps (issue #1579): moon glyph,
                     // WARNING token, and one flat dim on the whole row.
@@ -189,6 +211,9 @@ impl Render for Gallery {
                         None,
                         false,
                         true,
+                        false,
+                        false,
+                        |_, _| {},
                     )),
             ))
             .child(Self::section(
