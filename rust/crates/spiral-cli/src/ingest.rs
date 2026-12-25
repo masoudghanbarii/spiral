@@ -83,7 +83,7 @@ pub fn run(flags: &[String]) -> i32 {
     // migrations run once, before the pass reads or appends. Fail-open,
     // the same posture the pass keeps: the reads tolerate legacy shapes,
     // the next start retries the move.
-    match spiral_store::migrate::initialize(&store.home().to_path_buf()) {
+    match spiral_store::migrate::initialize(store.home()) {
         Ok(report) => {
             for step in &report.applied {
                 eprintln!(

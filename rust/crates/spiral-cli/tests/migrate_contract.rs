@@ -193,7 +193,9 @@ fn legacy_line(ts: &str, kind: &str) -> String {
 #[test]
 fn initialization_upgrades_a_populated_legacy_store_and_is_idempotent() {
     let home = temp_dir("init-legacy");
-    let store = TraceStore::open(&home).unwrap();
+    // The store's directories only: the legacy fixture writes its v1
+    // lines by hand, from before the attribution fields existed.
+    TraceStore::open(&home).unwrap();
     let item_dir = home.join("traces").join("octo__sp");
     fs::create_dir_all(&item_dir).unwrap();
     let first = legacy_line("2026-12-10T09:00:00Z", "queued");
@@ -256,11 +258,17 @@ fn initialization_upgrades_a_populated_legacy_store_and_is_idempotent() {
 #[test]
 fn initialization_on_an_already_current_store_makes_no_changes() {
     let home = temp_dir("init-current");
-    let store = TraceStore::open(&home).unwrap();
-    // One span through the current code: the line omits `source_identity`
-    // (its `None` skips serialisation) — a current-shape store whose
-    // marker says v2, so nothing may rewrite it.
-    store.append(&span("2026-12-10T09:00:00Z", None)).unwrap();
+    {
+        // One span through the current code: the line omits
+        // `source_identity` (its `None` skips serialisation) — a
+        // current-shape store whose marker says v2, so nothing may
+        // rewrite it.
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&span("2026-12-10T09:00:00Z", None))
+            .map_err(|error| format!("append: {error}"))
+            .unwrap_or_else(|report| panic!("{report}"));
+    }
     let item_dir = home.join("traces").join("octo__sp");
     let marker = home.join("traces/schema.json");
     fs::write(&marker, r#"{"schema":2}"#).unwrap();
