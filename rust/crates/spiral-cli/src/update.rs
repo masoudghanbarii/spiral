@@ -13,10 +13,10 @@
 //! latest release, with `--home` pointing at the home of the running
 //! binary (`<home>/versions/<tag>/bin/spiral` resolves to `<home>`
 //! through the `current` symlink), and streams the script's output; a
-//! binary that is already latest is a no-op. The script comes from the
-//! repo checkout around the working directory (`scripts/install.sh`), or
-//! next to the installed version's directory once releases ship it, or
-//! from the `SPIRAL_INSTALL_SCRIPT` override. It is never downloaded.
+//! binary that is already latest is a no-op. The script is the one the
+//! release shipped in its version directory (`scripts/install.sh`), else
+//! the repo checkout's around the working directory; the
+//! `SPIRAL_INSTALL_SCRIPT` override beats both.
 //!
 //! No version file is read: like the release build, the answer is a
 //! compile-time constant, and the comparison is plain semver math with
@@ -67,8 +67,14 @@ fn semver(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Whether `newer` is strictly newer than `base` (semver when both are
-/// plain versions, "different" when either is not).
+/// plain versions, "different" when either is not). A preview
+/// (`1.2.3-preview.1`) comes before the release of its own number.
 fn is_newer(newer: &str, base: &str) -> bool {
+    if let Some((number, _)) = base.split_once("-preview.") {
+        if let (Some(newer), Some(base)) = (semver(newer), semver(number)) {
+            return newer >= base;
+        }
+    }
     match (semver(newer), semver(base)) {
         (Some(newer), Some(base)) => newer > base,
         _ => newer != base,
@@ -113,21 +119,24 @@ fn installed_home(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Where `scripts/install.sh` lives: the `SPIRAL_INSTALL_SCRIPT` override,
-/// the repo checkout around the working directory, or next to the
-/// installed version's directory. `None` means there is no script to run.
+/// the one the release shipped beside the running binary, or the repo
+/// checkout around the working directory for a build that has none. The
+/// shipped one comes first: an installed `spiral` must not run whatever
+/// `scripts/install.sh` the current folder holds. `None` means there is no
+/// script to run.
 fn install_script(exe: &Path) -> Option<PathBuf> {
     if let Some(override_path) = std::env::var_os("SPIRAL_INSTALL_SCRIPT") {
         return Some(PathBuf::from(override_path));
-    }
-    let here = Path::new("scripts/install.sh");
-    if here.is_file() {
-        return Some(here.to_path_buf());
     }
     let released = exe
         .parent()? // …/bin
         .parent()? // the version directory
         .join("scripts/install.sh");
-    released.is_file().then_some(released)
+    if released.is_file() {
+        return Some(released);
+    }
+    let here = Path::new("scripts/install.sh");
+    here.is_file().then(|| here.to_path_buf())
 }
 
 /// The resolved executable of the running process (symlinks followed), so
@@ -180,7 +189,8 @@ pub fn run(flags: &[String]) -> i32 {
     };
 
     // already latest: nothing to install, nothing to print
-    if version_of_tag(&latest_tag) == version_string() {
+    // (a preview ahead of the latest release stays, too)
+    if !is_newer(version_of_tag(&latest_tag), version_string()) {
         return 0;
     }
 
@@ -219,6 +229,25 @@ mod tests {
         // CI builds the workspace without SPIRAL_VERSION set; the release
         // build is the caller that sets it.
         assert_eq!(version_string(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn a_preview_comes_before_its_own_release_and_after_the_last_one() {
+        assert!(is_newer("1.2.3", "1.2.3-preview.2"));
+        assert!(is_newer("1.2.4", "1.2.3-preview.2"));
+        assert!(!is_newer("1.2.2", "1.2.3-preview.2"));
+    }
+
+    #[test]
+    fn the_shipped_installer_is_found_beside_the_binary() -> std::io::Result<()> {
+        let version = std::env::temp_dir().join(format!("spiral-shipped-{}", std::process::id()));
+        let script = version.join("scripts/install.sh");
+        std::fs::create_dir_all(version.join("scripts"))?;
+        std::fs::write(&script, "#!/bin/sh\n")?;
+        if std::env::var_os("SPIRAL_INSTALL_SCRIPT").is_none() {
+            assert_eq!(install_script(&version.join("bin/spiral")), Some(script));
+        }
+        std::fs::remove_dir_all(&version)
     }
 
     #[test]

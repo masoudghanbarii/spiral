@@ -94,9 +94,39 @@ scripts/release.sh v0.2.0
 
 This runs the full CI on master's tip (unless a green dispatched run already exists for it), checks the release gate, and creates the GitHub Release. `release.yml` then builds the macOS archives, attaches them with `SHA256SUMS`, and delivers to this machine once `scripts/install.sh` exists.
 
+A preview goes out the same way, and is never delivered to this machine or offered by `spiral update`. Install one with `scripts/install.sh --preview`:
+
+```bash
+scripts/release.sh v0.2.0-preview.1
+```
+
+### Signing and notarization
+
+Releases are signed ad hoc until these secrets exist. Set all five together. It needs an Apple Developer Program membership. From then on a release that cannot be signed or notarized fails; it never falls back.
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERT_P12` | the "Developer ID Application" certificate with its private key, exported as `.p12`, base64 |
+| `MACOS_CERT_PASSWORD` | the password of that export |
+| `NOTARY_KEY_P8` | the text of an App Store Connect API key (`.p8`, role Developer) |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | the ids shown next to that key |
+
+```bash
+base64 -i certificate.p12 | gh secret set MACOS_CERT_P12
+```
+
 ## Safety notes
 
-- A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
+- A self-hosted runner executes the code of the pull requests it picks up as your user. The repository is public, so pull requests from forks must never reach it. Three layers keep them out:
+  1. **Approval for everyone outside.** Settings, Actions, General, "Approval for running fork pull request workflows": require approval for all external contributors. Nothing runs until you approve it. Read the workflow changes before you do.
+  2. **`ci.yml`** sends every fork's jobs to GitHub-hosted runners, whoever opened the pull request.
+  3. **`scripts/runner-job-guard.sh`** on the machine. A fork can edit `ci.yml` in its own pull request, but not this. GitHub runs it before each job and it refuses outside pull requests. Install a copy outside any checkout, once per runner, while the runner is idle:
+
+     ```bash
+     install -m 0755 scripts/runner-job-guard.sh ~/.spiral-runner-job-guard.sh
+     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/.spiral-runner-job-guard.sh" >> ~/actions-runner-spiral/.env
+     cd ~/actions-runner-spiral && ./svc.sh stop && ./svc.sh start
+     ```
 - `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.
 

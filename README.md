@@ -350,14 +350,15 @@ symlink back.
 ```bash
 scripts/install.sh                 # latest release into ~/.spiral, switches it on
 scripts/install.sh --tag v0.2.0 --no-switch   # a pinned tag, without switching
+scripts/install.sh --preview       # the newest preview release
 scripts/rollback.sh                # back to the version before the last switch
 ```
 
 Both scripts default to `masoudghanbarii/spiral` and `$SPIRAL_HOME` (or
 `~/.spiral`), verify every downloaded asset against the release's
 `SHA256SUMS` (a mismatch is exit 3), health-check the binary (exit 4 when
-`bin/spiral --version` does not print the tag), keep the five newest
-versions, and print one JSON line. The layout:
+`bin/spiral --version` does not print the tag, or when the desktop app cannot
+paint its first frame), keep the five newest versions, and print one JSON line. The layout:
 
 ```
 ~/.spiral/
@@ -373,8 +374,12 @@ Put the current version on your PATH and check the running one:
 export PATH="$HOME/.spiral/current/bin:$PATH"
 spiral --version          # the release build stamps SPIRAL_VERSION (no leading v)
 spiral update --check     # {"current": ..., "latest": ..., "update_available": ...}
-spiral update             # runs scripts/install.sh for the latest release
+spiral update             # installs the latest release; needs `gh`, no checkout
 ```
+
+When the desktop app crashes it writes a report to `crashes/` in the Spiral
+home (`~/Library/Application Support/spiral` on macOS). The report stays on
+your machine; attach it to an issue if you want it looked at.
 
 A checksum mismatch or a failed health check installs nothing and leaves
 `current` and the other versions untouched; a failed install's version
