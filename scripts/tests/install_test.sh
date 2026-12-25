@@ -76,6 +76,9 @@ case "$*" in
   *"release view "*)
     echo "${FAKE_LATEST:-v0.0.0}"
     exit 0 ;;
+  *"release list "*)
+    echo "${FAKE_PREVIEW:-}"
+    exit 0 ;;
 esac
 case "$*" in
   *"release download "*) ;;
@@ -483,5 +486,39 @@ if [ "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')" != "$gh_lines_before" ]; then
   fail "an unsupported platform check downloaded (gh calls: $(cat "$FAKE_GH_LOG"))"
 fi
 assert_file --missing "$home13/versions" "unsupported platform: nothing was installed"
+
+# -- the desktop app must start before the switch -----------------------------
+
+# app_release <tag> <self-check body> — a release whose app answers --self-check
+app_release() {
+  build_release "$1" "${1#v}"
+  local fixture="$FAKE_RELEASES/$1"
+  printf '<plist><dict><key>SpiralSelfCheck</key><true/></dict></plist>\n' \
+    > "$fixture/stage/Spiral.app/Contents/Info.plist"
+  printf '#!/bin/sh\n[ "$1" = --self-check ] || exit 9\n%s\n' "$2" \
+    > "$fixture/stage/Spiral.app/Contents/MacOS/Spiral"
+  chmod +x "$fixture/stage/Spiral.app/Contents/MacOS/Spiral"
+  rm -f "$fixture/Spiral-$1-macos-universal.zip"
+  (cd "$fixture/stage" && zip -qr "$fixture/Spiral-$1-macos-universal.zip" Spiral.app)
+  rehash_release "$1"
+}
+home_app="$(new_home home-app)"
+app_release v6.0.0 'echo 6.0.0'
+"$ROOT/scripts/install.sh" --tag v6.0.0 --home "$home_app" >/dev/null
+app_release v6.1.0 'echo "no first frame" >&2; exit 1'
+expect_exit 4 "an app that cannot start exits 4" "$ROOT/scripts/install.sh" --tag v6.1.0 --home "$home_app"
+app_release v6.2.0 'echo 6.1.9'
+expect_exit 4 "an app of another version exits 4" "$ROOT/scripts/install.sh" --tag v6.2.0 --home "$home_app"
+assert_file --missing "$home_app/versions/v6.1.0" "a broken app is not installed"
+assert_eq "$(readlink "$home_app/current")" "versions/v6.0.0" "current stays on the app that starts"
+
+# -- previews are installed only when asked for -------------------------------
+
+build_release v6.3.0-preview.1 6.3.0-preview.1
+expect_exit 1 "no preview release exits 1" "$ROOT/scripts/install.sh" --preview --home "$home_app"
+expect_exit 2 "--tag and --preview exclude each other" \
+  "$ROOT/scripts/install.sh" --preview --tag v6.0.0 --home "$home_app"
+FAKE_PREVIEW=v6.3.0-preview.1 "$ROOT/scripts/install.sh" --preview --home "$home_app" >/dev/null
+assert_eq "$(readlink "$home_app/current")" "versions/v6.3.0-preview.1" "--preview installs the newest preview"
 
 echo "install_test.sh: all checks passed"

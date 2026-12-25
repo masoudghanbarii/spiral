@@ -94,6 +94,27 @@ scripts/release.sh v0.2.0
 
 This runs the full CI on master's tip (unless a green dispatched run already exists for it), checks the release gate, and creates the GitHub Release. `release.yml` then builds the macOS archives, attaches them with `SHA256SUMS`, and delivers to this machine once `scripts/install.sh` exists.
 
+A preview goes out the same way, and is never delivered to this machine or offered by `spiral update`. Install one with `scripts/install.sh --preview`:
+
+```bash
+scripts/release.sh v0.2.0-preview.1
+```
+
+### Signing and notarization
+
+Releases are signed ad hoc until these secrets exist. Set all five together. It needs an Apple Developer Program membership. From then on a release that cannot be signed or notarized fails; it never falls back.
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERT_P12` | the "Developer ID Application" certificate with its private key, exported as `.p12`, base64 |
+| `MACOS_CERT_PASSWORD` | the password of that export |
+| `NOTARY_KEY_P8` | the text of an App Store Connect API key (`.p8`, role Developer) |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | the ids shown next to that key |
+
+```bash
+base64 -i certificate.p12 | gh secret set MACOS_CERT_P12
+```
+
 ## Safety notes
 
 - A self-hosted runner executes the code of the pull requests it picks up as your user. The repository is public, so pull requests from forks must never reach it. Three layers keep them out:

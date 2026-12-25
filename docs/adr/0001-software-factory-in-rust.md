@@ -463,7 +463,7 @@ Owner tasks that agents cannot do (D11):
 - **Metrics at low volume are noisy.** Experiment decisions use trial windows counted in shipped items, and a small effect will not be detectable.
 - **Two runtimes until Phase 5** (Python daemon and Rust Spiral), joined only by files and GitHub.
 - **macOS only.** Release assets are built for macOS. There is no Linux build.
-- **Unsigned app.** The bundle is signed ad hoc. A downloaded copy is quarantined by macOS until the attribute is cleared. Developer ID signing and notarisation are not in the plan.
+- **Unsigned app.** The bundle is signed ad hoc. A downloaded copy is quarantined by macOS until the attribute is cleared. Developer ID signing and notarisation are not in the plan. *Amended 2026-12-25 (owner decision):* the release workflow signs and notarizes once the signing secrets are set (`docs/runner-setup.md`), and stays ad hoc until then.
 - **The UI framework changes between versions.** It is pinned to an exact version, and upgrades are their own issue.
 - **Bounded polling of GitHub until Phase 5.**
 
