@@ -11,13 +11,13 @@ use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, Shared
 
 use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
-use spiral_core::run_log::{Card, Tone};
+use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::{
     block_card, colored, compact_button, fleet_agent_row, line_of, mono_chip, session_tab,
-    BlockCard, ButtonKind, FleetAgent, SessionTab,
+    BlockCard, BlockLine, ButtonKind, FleetAgent, SessionTab,
 };
 use crate::menus;
 use crate::theme::{
@@ -105,6 +105,11 @@ pub(crate) fn framed() -> gpui::Div {
 
 /// The snapshot subjects' handler: a picture does nothing.
 pub(crate) fn inert() -> OnAction {
+    Rc::new(|_, _, _| {})
+}
+
+/// The snapshot subjects' palette pick: a picture does nothing.
+pub(crate) fn inert_pick() -> OnPick {
     Rc::new(|_, _, _| {})
 }
 
@@ -246,6 +251,8 @@ pub fn title_bar(
 }
 
 /// A menu's name in the title bar, with the menu under it while it is open.
+/// A name with no frame of its own — File and Help — is drawn disabled
+/// (issue #3953) until its menu arrives as a frame.
 fn menu_name(name: &'static str, open: Option<&'static str>, on: &OnAction) -> impl IntoElement {
     let label = div().when(name == "Spiral", |label| {
         label
@@ -254,7 +261,10 @@ fn menu_name(name: &'static str, open: Option<&'static str>, on: &OnAction) -> i
     });
     let label = label.child(name);
     let Some(menu) = menus::menu(name) else {
-        return label.into_any_element();
+        return label
+            .text_color(rgb(TEXT_MUTED))
+            .opacity(crate::theme::ALPHA_DISABLED)
+            .into_any_element();
     };
     let is_open = open == Some(name);
     div()
@@ -418,13 +428,31 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) ->
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
         .child(
+            // The frame's "Search tabs… ＋" (SPR-2592): the one search there
+            // is, then the new agent pane (issue #3953). The 3px gap is
+            // what the frame's single space took.
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
                 .py(px(4.0))
                 .px(px(2.0))
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(17.0))
                 .text_color(rgb(TEXT_MUTED))
-                .child("Search tabs… ＋"),
+                .child(acts(
+                    "search-tabs",
+                    on,
+                    ShellAction::Menu(menus::Command::Palette),
+                    "Search tabs…",
+                ))
+                .child(acts(
+                    "new-agent-pane",
+                    on,
+                    ShellAction::Menu(menus::Command::NewConversation),
+                    "＋",
+                )),
         )
         .child(acts(
             "session-tab",
@@ -876,6 +904,37 @@ fn block_of(card: &Card) -> BlockCard {
         Tone::Muted => ("○", TEXT_MUTED, TEXT_MUTED, BORDER),
         Tone::Plain => ("●", TEXT, TEXT_MUTED, BORDER),
     };
+    let lines = if card.markdown {
+        // The agent's Markdown (issue #3954): its runs, and the fenced
+        // lines whole.
+        let said: Vec<String> = card.lines.iter().map(|(_, line)| line.clone()).collect();
+        run_log::reply_markdown(&said)
+            .into_iter()
+            .map(|line| {
+                if line.code {
+                    BlockLine::Code(
+                        line.runs
+                            .into_iter()
+                            .next()
+                            .map(|(_, words)| words.into())
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    BlockLine::Prose(
+                        line.runs
+                            .into_iter()
+                            .map(|(how, words)| (words.into(), how))
+                            .collect(),
+                    )
+                }
+            })
+            .collect()
+    } else {
+        card.lines
+            .iter()
+            .map(|(tone, line)| BlockLine::Plain(vec![(line.clone().into(), line_color(*tone))]))
+            .collect()
+    };
     BlockCard {
         glyph: glyph.into(),
         title: card.title.clone().into(),
@@ -883,11 +942,7 @@ fn block_of(card: &Card) -> BlockCard {
         meta: card.meta.clone().into(),
         meta_color,
         border,
-        lines: card
-            .lines
-            .iter()
-            .map(|(tone, line)| vec![(line.clone().into(), line_color(*tone))])
-            .collect(),
+        lines,
     }
 }
 
@@ -1895,6 +1950,7 @@ impl Render for ConversationPreview {
                 .iter()
                 .map(|(tone, line)| (*tone, line.to_string()))
                 .collect(),
+            markdown: false,
         };
         let view = PaneView {
             pane: Pane::Conversation,
@@ -2014,33 +2070,29 @@ pub fn palette_entries(
     entries
 }
 
-/// A palette command (SPR-2594). The stub ships only commands the shell can
-/// actually perform; more arrive with their screens.
-pub struct PaletteCommand {
-    pub label: SharedString,
-    pub shortcut: SharedString,
-}
-
-/// Command palette overlay: scrim, query row, filtered command list.
-/// Filtering is case-insensitive; `selected` is an index into the filtered
-/// list, clamped here.
+/// The palette's commands for `query`. Filtering is case-insensitive;
+/// `selected` is an index into the filtered list, clamped by the painter.
 pub fn matching_commands<'a>(
-    commands: &'a [PaletteCommand],
     query: &str,
-) -> Vec<&'a PaletteCommand> {
+    entries: &'a [(SharedString, SharedString, PaletteAction)],
+) -> Vec<&'a (SharedString, SharedString, PaletteAction)> {
     let needle = query.to_lowercase();
-    commands
+    entries
         .iter()
-        .filter(|command| command.label.to_lowercase().contains(&needle))
+        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
         .collect()
 }
+
+/// Where a palette pick goes — a row's click as much as ⏎ (issue #3950).
+pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 
 pub fn command_palette(
     query: &str,
     selected: usize,
-    commands: &[PaletteCommand],
+    entries: &[(SharedString, SharedString, PaletteAction)],
+    pick: &OnPick,
 ) -> impl IntoElement {
-    let filtered = matching_commands(commands, query);
+    let filtered = matching_commands(query, entries);
     let selected = selected.min(filtered.len().saturating_sub(1));
     let mut list = div().flex().flex_col().py(px(4.0));
     if filtered.is_empty() {
@@ -2053,8 +2105,11 @@ pub fn command_palette(
                 .child("No commands"),
         );
     } else {
-        for (index, command) in filtered.iter().enumerate() {
+        for (index, (label, shortcut, action)) in filtered.iter().enumerate() {
+            let on_pick = pick.clone();
+            let action = *action;
             let row = div()
+                .id(("palette-row", index))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -2063,13 +2118,16 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT))
-                .child(command.label.clone())
+                .cursor_pointer()
+                // A click runs the row under it, as ⏎ does (issue #3950).
+                .on_click(move |_, window, cx| on_pick(action, window, cx))
+                .child(label.clone())
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(CAPTION_SIZE))
                         .text_color(rgb(TEXT_MUTED))
-                        .child(command.shortcut.clone()),
+                        .child(shortcut.clone()),
                 );
             list = list.child(if index == selected {
                 row.bg(rgb(GOLD400).opacity(ALPHA_GOLD_WASH))
@@ -2088,6 +2146,12 @@ pub fn command_palette(
         .items_center()
         .bg(rgb(GROUND).opacity(0.55))
         .block_mouse_except_scroll()
+        // A click outside the palette closes it (issue #3950); the
+        // panel's press is its own, so it never reaches the backdrop.
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let close = pick.clone();
+            move |_, window, cx| close(PaletteAction::Close, window, cx)
+        })
         .child(
             div()
                 .mt(px(96.0))
@@ -2097,6 +2161,7 @@ pub fn command_palette(
                 .border_color(rgb(BORDER_STRONG))
                 .bg(rgb(SURFACE2))
                 .overflow_hidden()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
@@ -2127,13 +2192,11 @@ impl Render for PalettePreview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let commands: Vec<PaletteCommand> = palette_entries(true, false, false)
-            .into_iter()
-            .map(|(label, shortcut, _)| PaletteCommand {
-                label: label.into(),
-                shortcut: shortcut.into(),
-            })
-            .collect();
+        let entries: Vec<(SharedString, SharedString, PaletteAction)> =
+            palette_entries(true, false, false)
+                .into_iter()
+                .map(|(label, shortcut, action)| (label.into(), shortcut.into(), action))
+                .collect();
         div()
             .relative()
             .flex()
@@ -2147,7 +2210,7 @@ impl Render for PalettePreview {
                 None,
                 &inert(),
             ))
-            .child(command_palette("", 0, &commands))
+            .child(command_palette("", 0, &entries, &inert_pick()))
     }
 }
 
@@ -2196,19 +2259,53 @@ mod tests {
 
     #[test]
     fn palette_filters_case_insensitively() {
-        let commands = [
-            super::PaletteCommand {
-                label: "Focus Fleet".into(),
-                shortcut: "⌘1".into(),
-            },
-            super::PaletteCommand {
-                label: "Close palette".into(),
-                shortcut: "esc".into(),
-            },
-        ];
-        assert_eq!(super::matching_commands(&commands, "").len(), 2);
-        assert_eq!(super::matching_commands(&commands, "FLEET").len(), 1);
-        assert_eq!(super::matching_commands(&commands, "zzz").len(), 0);
+        let entries = [(
+            "Focus Fleet".to_string().into(),
+            "⌘1".to_string().into(),
+            super::PaletteAction::Fleet,
+        )];
+        assert_eq!(super::matching_commands("", &entries).len(), 1);
+        assert_eq!(super::matching_commands("FLEET", &entries).len(), 1);
+        assert_eq!(super::matching_commands("zzz", &entries).len(), 0);
+    }
+
+    #[test]
+    fn the_agents_reply_arrives_with_its_markdown_read() {
+        use super::{Tone, TEXT_SOFT};
+        let said = |text: &str| super::Card {
+            title: "agent".into(),
+            meta: String::new(),
+            tone: Tone::Plain,
+            lines: vec![(Tone::Plain, text.to_string())],
+            markdown: true,
+        };
+        let block = super::block_of(&said("Done. **Bold** and `code`."));
+        let crate::kit::BlockLine::Prose(runs) = &block.lines[0] else {
+            panic!("the reply carries its emphasis");
+        };
+        let how: Vec<_> = runs.iter().map(|(_, emphasis)| *emphasis).collect();
+        assert_eq!(
+            how,
+            [
+                spiral_core::run_log::Emphasis::Plain,
+                spiral_core::run_log::Emphasis::Bold,
+                spiral_core::run_log::Emphasis::Plain,
+                spiral_core::run_log::Emphasis::Code,
+                spiral_core::run_log::Emphasis::Plain,
+            ]
+        );
+        // The tool's lines stay the flat runs of color they always were.
+        let ran = super::Card {
+            markdown: false,
+            ..said("No rule")
+        };
+        assert_eq!(
+            super::block_of(&ran).lines,
+            [super::BlockLine::Plain(vec![(
+                "No rule".to_string().into(),
+                TEXT_SOFT
+            )])]
+        );
     }
 
     #[test]
