@@ -58,20 +58,15 @@ pub struct IntakeSource {
 }
 
 /// How to handle projectless team items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub enum ProjectlessTeamHandling {
     /// Park items with no project mapping, surfacing them in the queue with an
     /// explicit reason.
+    #[default]
     Park,
     /// Require an explicit fallback project in the team source configuration.
     RequireFallback,
-}
-
-impl Default for ProjectlessTeamHandling {
-    fn default() -> Self {
-        Self::Park
-    }
 }
 
 /// The `[intake]` section of the factory definition file: the intake source
@@ -103,10 +98,7 @@ impl IntakeSourceConfig {
                     source.identity.id, existing, source.identity.scope
                 ));
             } else {
-                seen_ids.insert(
-                    &source.identity.id,
-                    format!("{:?}", source.identity.scope),
-                );
+                seen_ids.insert(&source.identity.id, format!("{:?}", source.identity.scope));
             }
         }
 
@@ -119,12 +111,17 @@ impl IntakeSourceConfig {
         }
 
         for (repo, sources) in repo_to_sources {
-            let has_team = sources.iter().any(|s| s.identity.scope == SourceScope::Team);
-            let has_project = sources.iter().any(|s| s.identity.scope == SourceScope::Project);
+            let has_team = sources
+                .iter()
+                .any(|s| s.identity.scope == SourceScope::Team);
+            let has_project = sources
+                .iter()
+                .any(|s| s.identity.scope == SourceScope::Project);
             if has_team && has_project {
                 // This is allowed if project overrides team (the precedence rule), but we
                 // should warn if there are multiple project sources for the same repo
-                let project_count = sources.iter()
+                let project_count = sources
+                    .iter()
                     .filter(|s| s.identity.scope == SourceScope::Project)
                     .count();
                 if project_count > 1 {

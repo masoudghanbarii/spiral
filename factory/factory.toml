@@ -1119,9 +1119,11 @@ reviewers = []
 name = "lint_suppressions"
 limit = 70
 since = "2026-12-25T11:57:18Z"
+# issue #2012: one panicking call in the state-ordering tests raises the
+# panicking_calls limit 6588 -> 6589; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6588
+limit = 6589
 since = "2026-12-25T11:57:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
