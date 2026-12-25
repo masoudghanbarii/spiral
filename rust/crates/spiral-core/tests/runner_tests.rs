@@ -213,6 +213,24 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
         .collect();
     let daemon_fold = fold(&daemon_item);
     let rust_fold = fold(&rust_item);
+    // The children's `id` is the naming span's own id — and the id and
+    // source differ by design between the two producers (ingest hashes
+    // its own key; the runner stamps `spiral`), exactly as the
+    // structural loop above notes. Every other child field is the
+    // derivation's reading of the same trail and must match.
+    assert_eq!(daemon_fold.children.len(), rust_fold.children.len());
+    for (daemon_child, rust_child) in daemon_fold.children.iter().zip(&rust_fold.children) {
+        assert_eq!(daemon_child.run, rust_child.run);
+        assert_eq!(daemon_child.phase, rust_child.phase);
+        assert_eq!(daemon_child.kind, rust_child.kind);
+        assert_eq!(daemon_child.attempt, rust_child.attempt);
+        assert_eq!(daemon_child.started_at, rust_child.started_at);
+        assert_eq!(daemon_child.ended_at, rust_child.ended_at);
+    }
+    let mut daemon_fold = daemon_fold;
+    let mut rust_fold = rust_fold;
+    daemon_fold.children.clear();
+    rust_fold.children.clear();
     assert_eq!(daemon_fold, rust_fold);
 
     // Scorecard parity: the whole trail (the item-less run_finished

@@ -154,6 +154,12 @@ impl Shell {
                 self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
             ShellAction::CloseInspector => self.send([Msg::ClearSelection], cx),
+            // The run drill-down (issue #1545): the row's own chevron
+            // flips its children. The expanded set lives in the desk so
+            // it survives the row re-ordering between ingests.
+            ShellAction::ToggleExpanded(item) => {
+                self.send([Msg::Desk(DeskMsg::ToggleExpanded(item))], cx)
+            }
         }
     }
 

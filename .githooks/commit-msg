@@ -1,0 +1,30 @@
+#!/usr/bin/env sh
+# commit-msg — contributor-attribution hygiene.
+#
+# Claude Code's harness appends `Co-authored-by: Claude Code
+# <noreply@anthropic.com>` to the commits its builder makes. The email maps
+# to the "claude" GitHub account, which surfaces in the repository's
+# Contributors list ahead of runs it did not author. This hook strips that
+# trailer from new commits so attribution follows the humans and the
+# factory's own identity scheme.
+#
+# Scoped: it acts only inside checkouts of masoudghanbarii/spiral, so global
+# `core.hooksPath` wiring is safe on a shared builder machine. Fails open on
+# any tooling absence (a hook must never block a commit).
+
+msg="$1"
+[ -n "$msg" ] && [ -f "$msg" ] || exit 0
+
+toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+origin=$(git -C "$toplevel" remote get-url origin 2>/dev/null) || exit 0
+case "$origin" in
+  *masoudghanbarii/spiral*) ;;
+  *) exit 0 ;;
+esac
+
+command -v grep > /dev/null 2>&1 || exit 0
+tmp="${msg}.attribution-hygiene.$$"
+grep -viE '^[[:space:]]*Co-authored-by: Claude[0-9A-Za-z ._-]*[[:space:]]*<noreply@anthropic\.com>[[:space:]]*$' \
+  "$msg" > "$tmp" 2>/dev/null || exit 0
+mv -f "$tmp" "$msg" 2>/dev/null || exit 0
+exit 0
