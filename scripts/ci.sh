@@ -251,15 +251,72 @@ run_full() {
   fi
 }
 
+# ── Shard modes (docs/adr/0003-ci-throughput.md, 2026-12-25) ────────────────
+# The workflow splits the pull-request "full" run into three PARALLEL jobs so
+# two (or more) runners can work on one PR at once. Every step below is the
+# SAME function `full` runs — the shard union is exactly `full`; nothing is
+# weakened (D14/D16) and each shard still reports every step it runs.
+run_lint() { # no compile steps: parse/format/token checks only
+  step "factory files parse" check_factory_files
+  step "shell syntax" check_shell_syntax
+  step "feature records" check_feature_records
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "cargo fmt" check_fmt
+    if have_gpui; then
+      step "design tokens" check_tokens
+    fi
+  fi
+}
+
+run_cargo() { # compile-level checks
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "rust toolchain" need_cargo
+    step "cargo check" check_cargo_check
+    if have_gpui; then
+      step "gpui check" check_gpui
+    fi
+    step "cargo clippy" check_clippy
+    if have_gpui; then
+      step "gpui clippy" check_gpui_clippy
+    fi
+    step "lockfile committed and current" check_lockfile
+    if have_gpui; then
+      step "gpui lockfile" check_gpui_lockfile
+    fi
+    if [ -f rust/crates/spiral-core/src/factory.rs ]; then
+      step "factory definition check" check_factory_cli
+    fi
+  else
+    echo "No cargo in this tree. Compile shard has nothing to run."
+  fi
+}
+
+run_tests() { # tests only
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "rust toolchain" need_cargo
+    step "cargo test" check_tests
+    if have_gpui; then
+      step "gpui tests" check_gpui_tests
+    fi
+  fi
+  step "script tests" check_script_tests
+  if ls tests/test_*.py >/dev/null 2>&1; then
+    step "pytest" check_pytest
+  fi
+}
+
 case "$MODE" in
   fast) run_fast ;;
   full) run_full ;;
+  lint) run_lint ;;
+  cargo) run_cargo ;;
+  tests) run_tests ;;
   fix)
     have_rust || { echo "no rust/Cargo.toml"; exit 2; }
     ( cd rust && cargo fmt --all )
     exit $?
     ;;
-  *) echo "usage: scripts/ci.sh [fast|full|fix]" >&2; exit 2 ;;
+  *) echo "usage: scripts/ci.sh [fast|full|lint|cargo|tests|fix]" >&2; exit 2 ;;
 esac
 
 echo
