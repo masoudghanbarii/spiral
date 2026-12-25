@@ -33,6 +33,7 @@ use spiral_core::diff_guard::{assess, diff_size_exceeded_span, Assessment, Guard
 use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
+use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
     agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
     checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
@@ -45,6 +46,7 @@ use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
 use spiral_core::skills::SkillSet;
 use spiral_core::span::{ItemRef, Span};
+use spiral_store::run_ownership::{now_unix, takeover_span, OwnershipStore, TakeoverEvent};
 use spiral_store::trace::{AppendStatus, TraceStore};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -1063,6 +1065,7 @@ fn record_playbook_checks(
                 eprintln!("spiral runner: runbook step {} failed ({item})", index)
             }
             Ok(AppendStatus::Duplicate) => {}
+            Ok(AppendStatus::Superseded) => {}
             Err(e) => eprintln!("spiral runner: runbook step span: {e}"),
         }
     }
@@ -2103,67 +2106,60 @@ pub fn run_one(
             config.image_compressed_size_bytes,
         );
     }
-    append(store, &started);
-
-    if let Some(text) = material
-        .follow_up
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
+    // The run's ownership claim (issue #2030): the durable record is
+    // persisted BEFORE any execution starts. A run that starts while
+    // another is on record is the takeover — the epoch advances
+    // atomically and the superseded run is recorded in the history.
+    // The run's own record and every finish below carry the epoch; a
+    // superseded run's spans are refused at the store's append.
+    let ownership = OwnershipStore::new(store.home());
+    // The claim is a persist; when the ledger cannot be written the
+    // run continues unstamped — the append gate's graceful fallback
+    // admits unstamped spans, and the finish fence's read fails open
+    // the same way (issue #2030: never block the run on a ledger
+    // outage, never fail closed a run the fence cannot read).
+    let (ownership_record, ownership_outcome) = ownership
+        .claim(item, &run.to_string(), Some("runner"), None, now_unix())
+        .unwrap_or_else(|error| {
+            eprintln!("spiral run: ownership claim: {error}");
+            (
+                spiral_core::run_ownership::RunOwnership {
+                    item: item.clone(),
+                    epoch: 0,
+                    run: run.to_string(),
+                    holder: Some("runner".into()),
+                    claimed_at: 0,
+                },
+                ClaimOutcome::Held(0),
+            )
+        });
+    let ownership_epoch = ownership_record.epoch;
+    if let ClaimOutcome::TookOver {
+        epoch: after,
+        superseded,
+    } = &ownership_outcome
     {
-        started.attrs.insert(
-            spiral_core::retry::FOLLOW_UP_ATTR.into(),
-            Value::String(text.into()),
-        );
-    }
-    // The rotation turn (issue #210): the number the pinned dispatch
-    // rode, on the run's own record — the state fold, the scorecard
-    // and the API answer "which member, on which turn" off it, never
-    // by inference. Absent on an unpinned run — the same schema the
-    // pre-rotation fleet carried.
-    if let Some(pin) = pinned {
-        started.attrs.insert("turn".into(), json!(pin.turn));
-    }
-    // The image provenance (issue #197): when the run's fleet sandbox
-    // rides a pinned runner image, the run's own record names it —
-    // the exact SDK version, the base digest and the floating tag —
-    // so scorecards and failure signatures attribute a problem to the
-    // image provenance. Absent when no sandbox or no pin: the same
-    // schema the pin-less runner carries.
-    if let Some(lease) = &sandbox_lease {
-        if let Some(image) = &lease.image {
-            for (name, value) in image.run_attrs() {
-                started.attrs.insert(name.to_string(), value);
-            }
-        }
-        // The host's log scope (issue #194): when the run's host
-        // exports its system logs, the run's own record names the
-        // scope — the pointer an operator walks from a run to the
-        // host logs an unexpected stop is reconstructed from. Absent
-        // when no sandbox, no export, or a refused export: the same
-        // schema the pre-export runner carries.
-        if let Some(scope) = &lease.log_scope {
-            started
-                .attrs
-                .insert(spiral_core::runner_log::ATTR_LOG_SCOPE.into(), json!(scope));
+        let event = TakeoverEvent {
+            epoch: *after,
+            superseded: superseded.clone(),
+            run: run.to_string(),
+            reason: None,
+            at: now_unix(),
+        };
+        if let Ok(mut span) = takeover_span(item, &event, None, "runner") {
+            // The ts override rides the run's own clock at the credential's
+            // synthetic +0.5s slot plus a quarter second (iso() floors
+            // whole seconds, so the span's ts is re-stamped here): the
+            // trail reads credential_resolved → run_takeover → the next
+            // stage, deterministic in the ts order (issue #2030).
+            span.ts = format!("{}.75+00:00", &ts0[..ts0.len() - 6]);
+            append(store, &span);
         }
     }
-    // The identity source (issue #291): where the run's git identity
-    // came from — the resolution's provenance, the answer a
-    // misattributed commit's trail always carries. `ambient_global`
-    // when nothing configured one: the machine's own spelling.
-    started
-        .attrs
-        .insert("identity_source".into(), json!(identity_source));
-    // The credential source (issue #357): where the run's credential
-    // came from — the resolution's winning source kind, the same answer
-    // the `credential_resolved` span carries. `environment_default`
-    // when nothing named one: the ambient default, spelled out so a run
-    // that resolved implicitly reads no differently from one that
-    // resolved by name.
-    started
-        .attrs
-        .insert("credential_source".into(), json!(credential_source));
+    started.attrs.insert(
+        spiral_core::run_ownership::EPOCH_ATTR.into(),
+        json!(ownership_epoch),
+    );
     append(store, &started);
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
@@ -2198,7 +2194,6 @@ pub fn run_one(
             }
         }
     }
-
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
     if !config.home.login.is_empty() {
@@ -2382,9 +2377,8 @@ pub fn run_one(
             );
             // The run's failure record (the daemon's ledger order): the
             // verdict span, then the finish.
-            append(
-                store,
-                &run_finished_for(
+            {
+                let mut finished = run_finished_for(
                     &material.labels,
                     run,
                     "failed",
@@ -2395,8 +2389,12 @@ pub fn run_one(
                     t_end - job.queued_epoch,
                     &ts,
                     version,
-                ),
-            );
+                );
+                if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
+                {
+                    append(store, &finished);
+                }
+            }
             // The cleanup, in every outcome: the sandbox (the worktree
             // went to work for nothing — the fleet takes it back), the
             // in-flight visibility, the in-flight slot, the credential
@@ -2519,9 +2517,8 @@ pub fn run_one(
             );
             // The run's failure record (the daemon's ledger order): the
             // verdict span, then the finish.
-            append(
-                store,
-                &run_finished_for(
+            {
+                let mut finished = run_finished_for(
                     &material.labels,
                     run,
                     "failed",
@@ -2532,8 +2529,12 @@ pub fn run_one(
                     t_end - job.queued_epoch,
                     &ts,
                     version,
-                ),
-            );
+                );
+                if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
+                {
+                    append(store, &finished);
+                }
+            }
             // The cleanup, in every outcome: the sandbox (the worktree
             // went to work for nothing — the fleet takes it back), the
             // in-flight visibility, the in-flight slot, the credential
@@ -2814,9 +2815,8 @@ pub fn run_one(
             // verdict span, then the finish — the run went active (the
             // start span and the labels are on the trail), so the
             // aborted attempt finishes failed like any stopped run.
-            append(
-                store,
-                &run_finished_for(
+            {
+                let mut finished = run_finished_for(
                     &material.labels,
                     run,
                     "failed",
@@ -2827,8 +2827,12 @@ pub fn run_one(
                     t_end - job.queued_epoch,
                     &ts,
                     version,
-                ),
-            );
+                );
+                if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
+                {
+                    append(store, &finished);
+                }
+            }
             // The cleanup, in every outcome — the same line the
             // permission gate's deny takes: the sandbox (the worktree
             // went to work for nothing — the fleet takes it back), the
@@ -3989,9 +3993,8 @@ pub fn run_one(
     // agent never touched (the park's span and the comment are the
     // refusal's record, and the item's fold keeps the park).
     if budget_refused.is_none() {
-        append(
-            store,
-            &run_finished_for(
+        {
+            let mut finished = run_finished_for(
                 &material.labels,
                 run,
                 &status,
@@ -4002,8 +4005,11 @@ pub fn run_one(
                 t_end - job.queued_epoch,
                 &ts,
                 version,
-            ),
-        );
+            );
+            if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
+                append(store, &finished);
+            }
+        }
     }
 
     // The reviewer state's background refresh (issue #204): the run is
@@ -4356,6 +4362,74 @@ fn issue_closed_note(github: &dyn GitHub, repo: &str, issue: u64) -> String {
 
 /// Append a span, failing soft: a broken store line is a stderr note
 /// and the run goes on (the intake's rule; the runner's too).
+/// The run's finish fence (issue #2030): the durable ownership record
+/// is read fresh (never a cached flag, same file the takeover wrote) —
+/// a run whose epoch is no longer current never finishes: its whole
+/// finish payload is quarantined (never merged), a `superseded_payload`
+/// marker span records the fence for the fold's readers, and only the
+/// winning execution's finish is appended. A ledger read that cannot
+/// complete is the graceful fallback: the finish lands (the store
+/// gate still refuses a stale epoch-stamped span).
+fn fenced_run_finished(
+    ownership: &OwnershipStore,
+    store: &TraceStore,
+    item: &ItemRef,
+    run: u64,
+    epoch: u64,
+    span: &mut spiral_core::span::Span,
+) -> bool {
+    span.attrs
+        .insert(spiral_core::run_ownership::EPOCH_ATTR.into(), json!(epoch));
+    let record = match ownership.record(item) {
+        Ok(record) => record,
+        Err(_) => return true,
+    };
+    if spiral_core::run_ownership::fence(record.as_ref(), &run.to_string(), epoch)
+        == spiral_core::run_ownership::Fence::Current
+    {
+        return true;
+    }
+    let payload = json!({
+        "epoch": epoch,
+        "status": span.attrs.get("status").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    let _ = ownership.quarantine(
+        item,
+        SupersededPayload {
+            claimed_epoch: epoch,
+            run: run.to_string(),
+            reason: "superseded".into(),
+            payload: payload.clone(),
+            quarantined_at: spiral_store::run_ownership::now_unix(),
+        },
+    );
+    let ts = iso(None).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
+    let id = spiral_core::span::span_id(
+        "runner",
+        &format!("superseded_payload:{}:{}:{}", item, run, epoch),
+    );
+    let marker = spiral_core::span::Span::new(
+        id,
+        ts,
+        Some(item.clone()),
+        Some(run),
+        spiral_core::span::Stage::Run,
+        spiral_core::run_ownership::QUARANTINE_KIND,
+        "runner",
+        "runner",
+        json!({
+            "epoch": epoch,
+            "reason": "superseded",
+            "payload": payload,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    append(store, &marker);
+    false
+}
+
 fn append(store: &TraceStore, span: &spiral_core::span::Span) {
     if let Err(e) = store.append(span) {
         eprintln!("spiral runner: trace store append failed: {e}");

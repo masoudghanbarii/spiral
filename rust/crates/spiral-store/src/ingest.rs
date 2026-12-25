@@ -149,6 +149,11 @@ pub fn apply_daemon_sync(
         match store.append(span)? {
             AppendStatus::Appended => report.appended += 1,
             AppendStatus::Duplicate => report.duplicates += 1,
+            // A fenced (issue #2030) superseded execution's span is
+            // neither appended nor a duplicate: the ownership ledger
+            // refused it. The ingest passes are span mirrors of a live
+            // run's trail, so the count names it honestly.
+            AppendStatus::Superseded => report.duplicates += 1,
         }
     }
     write_cursors(&cursor_path(store), &plan.offsets)?;

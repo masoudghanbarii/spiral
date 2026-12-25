@@ -2951,8 +2951,12 @@ fn two_consecutive_anti_churn_rejections_park_the_item() {
             "anti_churn", // run 7, cosmetic
             "run_started",
             "credential_resolved", // run 8's resolution
-            "skill_decision",      // run 8's tie: id order puts the skill…
-            "context_assembled",   // …decision first
+            // The ownership fence's takeover record (issue #2030): run
+            // 8 claimed over run 7's live record, the epoch advanced,
+            // and the trail carries the takeover event.
+            "run_takeover",
+            "skill_decision",    // run 8's tie: id order puts the skill…
+            "context_assembled", // …decision first
             // run 8's agent_exit is deduped away (see above)
             "parked",     // the stop rule's verdict — id order puts it…
             "anti_churn", // …before the gate span it shares the ts with
