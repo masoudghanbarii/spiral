@@ -109,8 +109,6 @@ struct Shell {
     left_panel: bool,
     settings_tab: SettingsTab,
     settings_query: String,
-    /// The Settings toggles that are not as they began.
-    flipped: std::collections::BTreeSet<&'static str>,
     blocks: TerminalBlocks,
     /// The Terminal's command under way.
     command: Option<Reply>,
@@ -264,7 +262,6 @@ impl Shell {
             left_panel: true,
             settings_tab: SettingsTab::default(),
             settings_query: String::new(),
-            flipped: std::collections::BTreeSet::new(),
             blocks: TerminalBlocks::default(),
             command: None,
             command_line: String::new(),
@@ -362,11 +359,6 @@ impl Shell {
                 }
             }
             ShellAction::OpenTab(tab) => self.settings_tab = tab,
-            ShellAction::Flip(id) => {
-                if !self.flipped.remove(id) {
-                    self.flipped.insert(id);
-                }
-            }
             ShellAction::OpenSettingsFile => self.open_settings_file(cx),
             ShellAction::NotBuilt(what) => {
                 let what = what.trim_start_matches(['✓', '⚙', '◉', '+', '＋', ' ']);
@@ -1600,7 +1592,6 @@ impl Render for Shell {
                         version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
                         tab: self.settings_tab,
                         search: search(Field::Settings),
-                        flipped: self.flipped.clone(),
                         session,
                     },
                     &on,
@@ -2195,12 +2186,16 @@ mod tests {
         cx.simulate_keystrokes("down");
         assert_eq!(tab(cx), SettingsTab::Privacy);
         shell.update_in(cx, |shell, window, cx| {
-            shell.act(ShellAction::Flip("privacy/send-crash-reports"), window, cx);
-            shell.act(ShellAction::NotBuilt("＋ Add"), window, cx);
+            // The privacy switch has nothing behind it yet (issue #3952):
+            // a click says so and changes nothing.
+            shell.act(
+                ShellAction::NotBuilt("Send crash reports".into()),
+                window,
+                cx,
+            );
         });
         shell.read_with(cx, |shell, _| {
-            assert!(shell.flipped.contains("privacy/send-crash-reports"));
-            assert!(shell.toast.is_some());
+            assert!(shell.toast.is_some(), "it says what is not built");
         });
         cx.simulate_keystrokes("escape escape escape");
         assert_eq!(screen(&shell, cx), Screen::NewConversation);

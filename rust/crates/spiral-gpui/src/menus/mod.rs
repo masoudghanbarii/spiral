@@ -107,7 +107,7 @@ pub fn panel(menu: &'static Menu, on: &OnAction) -> impl IntoElement {
                 on,
                 match command(item.label) {
                     Some(command) => ShellAction::Menu(command),
-                    None => ShellAction::NotBuilt(item.label),
+                    None => ShellAction::NotBuilt(item.label.into()),
                 },
                 menu_item(item.label.into(), item.hint.into()),
             )
