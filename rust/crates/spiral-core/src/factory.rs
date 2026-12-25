@@ -426,6 +426,12 @@ pub struct Modes {
     /// Optional key; factories default to off.
     #[serde(default)]
     pub outbox: Mode,
+    /// The isolated desktop provider (issue #1561): `off` provisions
+    /// no desktops, `shadow` runs the host detection and validates the
+    /// budgets while no VM starts, `on` provisions a desktop per
+    /// requesting run. Optional key; factories default to off.
+    #[serde(default)]
+    pub desktop: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -475,6 +481,18 @@ pub struct Budgets {
     /// 1 GiB.
     #[serde(default = "default_max_artifact_inflated_bytes")]
     pub max_artifact_inflated_bytes: u64,
+    /// The most desktops running at once across all runs (issue
+    /// #1561; default 2). Zero refuses every provision.
+    #[serde(default = "default_max_desktops")]
+    pub max_desktops: u64,
+    /// The total disk every running desktop may hold, in bytes (issue
+    /// #1561; default 20 GiB). Zero refuses every provision.
+    #[serde(default = "default_desktop_disk_bytes")]
+    pub desktop_disk_bytes: u64,
+    /// How long one desktop boot may take, in seconds (issue #1561;
+    /// default 120). Zero refuses every provision.
+    #[serde(default = "default_desktop_boot_seconds")]
+    pub desktop_boot_seconds: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -507,6 +525,24 @@ fn default_command_deadline_seconds() -> u64 {
 /// Default: 1 GiB (1_073_741_824 bytes).
 fn default_max_artifact_inflated_bytes() -> u64 {
     1_073_741_824
+}
+
+/// The default of the optional `[budgets]` `max_desktops` (issue #1561):
+/// two desktops at once.
+fn default_max_desktops() -> u64 {
+    2
+}
+
+/// The default of the optional `[budgets]` `desktop_disk_bytes`
+/// (issue #1561): 20 GiB across every running desktop.
+fn default_desktop_disk_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
+}
+
+/// The default of the optional `[budgets]` `desktop_boot_seconds`
+/// (issue #1561): 120 seconds to boot one desktop.
+fn default_desktop_boot_seconds() -> u64 {
+    120
 }
 
 /// The `[usage_windows]` table of `factory.toml` (issue #1866): the usage-window
@@ -2000,6 +2036,20 @@ pub struct Ceilings {
     pub script_seconds: u64,
     #[serde(default)]
     pub script_operations: u64,
+    /// The ceiling for `budgets.max_desktops` (issue #1561). Optional
+    /// key: an absent (or 0) ceiling sets none, so invariants.toml
+    /// files written before the desktop provider keep parsing
+    /// unchanged.
+    #[serde(default)]
+    pub max_desktops: u64,
+    /// The ceiling for `budgets.desktop_disk_bytes` (issue #1561).
+    /// Optional key, same absent-means-none rule.
+    #[serde(default)]
+    pub desktop_disk_bytes: u64,
+    /// The ceiling for `budgets.desktop_boot_seconds` (issue #1561).
+    /// Optional key, same absent-means-none rule.
+    #[serde(default)]
+    pub desktop_boot_seconds: u64,
 }
 
 /// The frozen invariants, `factory/invariants.toml` (ADR-0001 D11).
@@ -2224,6 +2274,45 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         ),
     ];
     for (name, value, ceiling, example) in script_budgets {
+        if value == 0 {
+            errors.push(format!(
+                "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
+            ));
+        }
+        if ceiling > 0 && value > ceiling {
+            errors.push(format!(
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
+                 (e.g. a value at or below {ceiling})"
+            ));
+        }
+    }
+
+    // The desktop budgets (issue #1561): positive, and each measured
+    // against its optional ceiling — a ceiling of 0 (unset) means the
+    // ceiling applies not. The ceilings are optional because
+    // `invariants.toml` is frozen, so a definition written before the
+    // desktop provider keeps parsing.
+    let desktop_budgets: [(&str, u64, u64, u64); 3] = [
+        (
+            "budgets.max_desktops",
+            factory.budgets.max_desktops,
+            invariants.ceilings.max_desktops,
+            2,
+        ),
+        (
+            "budgets.desktop_disk_bytes",
+            factory.budgets.desktop_disk_bytes,
+            invariants.ceilings.desktop_disk_bytes,
+            21_474_836_480,
+        ),
+        (
+            "budgets.desktop_boot_seconds",
+            factory.budgets.desktop_boot_seconds,
+            invariants.ceilings.desktop_boot_seconds,
+            120,
+        ),
+    ];
+    for (name, value, ceiling, example) in desktop_budgets {
         if value == 0 {
             errors.push(format!(
                 "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
