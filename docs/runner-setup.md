@@ -99,3 +99,33 @@ This runs the full CI on master's tip (unless a green dispatched run already exi
 - A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
 - `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.
+
+## Contributor-attribution hygiene
+
+Claude Code's harness appends `Co-authored-by: Claude Code <noreply@anthropic.com>` to the commits its builder makes. The noreply email maps to the "claude" GitHub account, which adds a *claude* entry to the repository's Contributors list beside the humans of record.
+
+**Per-commit scrub (recommended).** `.githooks/commit-msg` strips that trailer from every new commit inside this repository, wherever the checkout lives. Wire it once per builder machine so every clone — the shared checkout, every `wt/<name>` worktree, and any ship worktree — inherits it (worktrees share the parent's `core.hooksPath`):
+
+```bash
+git config --global core.hooksPath /absolute/path/to/this/repo/.githooks
+```
+
+The hook guards itself: outside masoudghanbarii/spiral checkouts it exits without touching the message, so a global wiring is safe on a machine that also ships other repositories. It fails open — hook tooling must never block a commit.
+
+**One-time history cleanup (owner only, deliberate).** Removing the *claude* entry from the Contributors list requires rewriting the nine trailers already in history and force-pushing `master` — there is no PR-shaped way to erase history, so this runs from the owner's own credentials:
+
+```bash
+# 1. pause the factory watchers (board bridge + issue-agent) so nothing
+#    commits or queues while history moves;
+# 2. from a clean clone:
+git clone --filter=blob:none git@github.com:masoudghanbarii/spiral.git spiral-rewrite
+cd spiral-rewrite
+printf 'Co-authored-by: Claude Code <noreply@anthropic.com>==>\n' > /tmp/replace.txt
+git-filter-repo --force --replace-message /tmp/replace.txt
+# 3. verify: git log --grep='Co-authored-by: Claude' -i → zero hits
+# 4. push with force (the branch tip moves), then re-clone the factory checkouts
+git push origin master --force --force-with-lease
+# 5. resume the factory watchers
+```
+
+Expectations: every commit after the first rewritten trailer gets a new SHA (issue references, run ledgers and PR association go stale — keep the shipping evidence before rewriting), and the Contributors graph drops *claude* on its next recalculation.
