@@ -20,3 +20,4 @@
 # Architecture decision records
 
 - [ADR-0001: Spiral is a Rust desktop app and an autonomous software factory](adr/0001-software-factory-in-rust.md) (accepted 2026-12-10). Backlog: [`adr/0001/issues/`](adr/0001/issues/)
+- [ADR-0003: CI throughput — PR shard jobs, second runner + split cargo cache, scripted cancel/phantom-rerun policy](adr/0003-ci-throughput.md) (accepted 2026-12-25)
