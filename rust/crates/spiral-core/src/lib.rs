@@ -149,6 +149,7 @@ pub mod running;
 pub mod scanner;
 pub mod schedule_edit;
 pub mod scheduler;
+pub mod schema;
 pub mod scorecard;
 pub mod settings_fetch;
 pub mod settings_sync;
