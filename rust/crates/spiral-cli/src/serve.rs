@@ -239,6 +239,17 @@ impl Options {
             client_dir: String::new(),
         }
     }
+
+    /// The factory root the declarations load from (issue #1561):
+    /// the explicit option, else the process' cwd — the same
+    /// resolution every factory-reading route uses.
+    pub fn factory_root_path(&self) -> PathBuf {
+        if self.factory_root.is_empty() {
+            PathBuf::from(".")
+        } else {
+            PathBuf::from(&self.factory_root)
+        }
+    }
 }
 
 fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
@@ -1855,6 +1866,11 @@ pub struct AgentDashboard {
     /// The desktop-control channel's host registry and command queue
     /// (issue #1695), shared with every connection.
     pub desktop_registry: Arc<DesktopRegistry>,
+    /// The isolated-desktop provider manager (issue #1561): the
+    /// startup detection, the factory's budgets, the live handles and
+    /// the persisted state behind `GET /api/desktop` — and the
+    /// reaper's owner across restarts.
+    pub desktop_manager: Arc<crate::desktop::DesktopManager>,
     /// The per-item row locks (issue #2115): the single serialization
     /// point between an archival's guard evaluation and a manual
     /// start's append — one mutex per item, grown on demand, held only
@@ -1967,6 +1983,13 @@ impl AgentDashboard {
         // request can read it.
         let sessions = Arc::new(SessionVault::new(&bound_opts.auth_token));
         migrate_legacy_credentials_once(&bound_opts);
+        // The isolated-desktop provider manager (issue #1561): the
+        // budgets come from the factory root's definitions (the
+        // fail-soft path — a factory that cannot load — falls back to
+        // the factory defaults), the startup detection runs once per
+        // daemon start and is logged verbatim, and every VM the store
+        // still remembers from a previous life is reaped.
+        let desktop_manager = desktop_manager_for(&bound_opts);
         // The guarded store initialization (issue #290): where a store
         // home already stands (an explicitly configured one — the
         // deployment exports SPIRAL_HOME; an empty option means the
@@ -2005,6 +2028,7 @@ impl AgentDashboard {
             options: Arc::new(bound_opts.clone()),
             retry_guard: Arc::new(RetryGuard::new()),
             desktop_registry: Arc::new(DesktopRegistry::new()),
+            desktop_manager,
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
@@ -2071,6 +2095,7 @@ impl AgentDashboard {
                     let pending_replies = Arc::clone(&self.pending_replies);
                     let operations = Arc::clone(&self.operations);
                     let adapters = Arc::clone(&self.adapters);
+                    let desktop_manager = Arc::clone(&self.desktop_manager);
                     std::thread::spawn(move || {
                         handle_conn(
                             s,
@@ -2084,6 +2109,7 @@ impl AgentDashboard {
                             &pending_replies,
                             &operations,
                             &adapters,
+                            &desktop_manager,
                         )
                     });
                 }
@@ -5330,6 +5356,72 @@ pub fn resolve_home(options: &Options) -> PathBuf {
     } else {
         PathBuf::from(&options.home)
     }
+}
+
+/// The isolated-desktop provider manager the daemon starts with
+/// (issue #1561): budgets from the factory root's definitions —
+/// fail-soft to the factory defaults when the factory cannot load —
+/// the trace store under the daemon's home, and the startup detection
+/// run once per start: its structured [`spiral_core::desktop::
+/// UnsupportedReason`] logged verbatim (never inferred again), and
+/// every VM the store still remembers reaped. Fail-soft all the way:
+/// a store that will not open degrades to no persistence, never a
+/// refusal to serve (the daemon serves where the bare open would
+/// leave it down, the same posture the guarded store init takes).
+pub fn desktop_manager_for(options: &Options) -> Arc<crate::desktop::DesktopManager> {
+    let home = resolve_home(options);
+    let (budgets, factory_version) =
+        match spiral_store::factory_files::load_factory(&options.factory_root_path()) {
+            Ok((factory, _invariants, version)) => (
+                crate::desktop::DesktopManager::budgets_from(&factory),
+                version,
+            ),
+            Err(_) => (
+                crate::desktop::DesktopManager::default_budgets(),
+                "unknown".to_string(),
+            ),
+        };
+    // The home failed and the temp fallback failed: log and degrade.
+    // The manager's record() is fail-soft, so spans that do not
+    // write are printed, never fatal.
+    let store = match spiral_store::trace::TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(_) => match spiral_store::trace::TraceStore::open(std::env::temp_dir()) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!(
+                    "spiral serve: desktop manager has no store ({error}); spans will not persist"
+                );
+                // The temp dir is a real directory and open() only
+                // creates subdirectories under it; if that failed too
+                // the process could not run at all. Try once more and
+                // degrade to an unusable store the appends fail on
+                // (the manager is fail-soft) if it somehow fails again.
+                spiral_store::trace::TraceStore::open(std::env::temp_dir()).unwrap_or_else(|_| {
+                    unreachable!("the temp dir opened above; the second open cannot fail")
+                })
+            }
+        },
+    };
+    let manager = Arc::new(crate::desktop::DesktopManager::new(
+        budgets,
+        home,
+        store,
+        factory_version,
+    ));
+    // The startup detection (pitfall b): run once, log verbatim.
+    if let spiral_core::desktop::HostSupport::Unsupported { reason } = manager.detect() {
+        eprintln!(
+            "spiral serve: desktop provider unsupported: [{}] {}",
+            reason.tag(),
+            reason
+        );
+    }
+    let reaped = manager.reap_orphans();
+    if reaped > 0 {
+        eprintln!("spiral serve: reaped {reaped} desktop(s) left by a previous run");
+    }
+    manager
 }
 
 // -------------------------------------------------------- switch API (#199)
@@ -11774,6 +11866,39 @@ fn api_desktop_commands(_options: &Options, registry: &DesktopRegistry) -> Vec<u
     )
 }
 
+/// The GET /api/desktop route (issue #1561): the isolated-desktop
+/// provider's state — the backend's name, the startup detection
+/// verbatim (the structured [`UnsupportedReason`] when the host is
+/// unsupported), the factory's budgets, the used and ceiling disk, and
+/// the live handles with their runs. The distinct sibling of the
+/// desktop-control channel's poll at `/api/desktop/commands`.
+fn api_desktop_state(_options: &Options, manager: &Arc<crate::desktop::DesktopManager>) -> Vec<u8> {
+    let handles = manager.handles();
+    let payload = serde_json::json!({
+        "ok": true,
+        "backend": manager.backend_name(),
+        "support": manager.support(),
+        "budgets": {
+            "max_desktops": manager.budgets().max_desktops,
+            "disk_ceiling_bytes": manager.budgets().disk_ceiling_bytes,
+            "boot_deadline_seconds": manager.budgets().boot_deadline_seconds,
+        },
+        "used_disk_bytes": manager.used_disk(),
+        "running": manager.running(),
+        "handles": handles.iter().map(|handle| serde_json::json!({
+            "id": handle.id,
+            "workspace_id": handle.workspace_id,
+            "run": handle.run,
+            "disk_bytes": handle.disk_bytes,
+        })).collect::<Vec<_>>(),
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// The POST /api/desktop/result route (issue #1695): a host reports
 /// the outcome of one claimed command. The delivery span records
 /// `delivered` (the host opened the folder) or `host_error` (the host
@@ -12255,6 +12380,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        ("GET", "/api/desktop") => resource_route("desktop"),
         ("GET", "/api/outbox") => resource_route("outbox"), // issue #1594
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
@@ -14001,6 +14129,7 @@ fn handle_conn(
     pending_replies: &PendingReplies,
     operations: &Arc<OperationRegistry>,
     adapters: &Arc<AdapterTable>,
+    desktop_manager: &Arc<crate::desktop::DesktopManager>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -14460,6 +14589,10 @@ fn handle_conn(
         api_automations(options) // issue #1650
     } else if path == "/api/desktop/commands" {
         api_desktop_commands(options, registry) // issue #1695
+    } else if path == "/api/desktop" {
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        api_desktop_state(options, desktop_manager)
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {
