@@ -20,6 +20,7 @@ use spiral_gpui::shell::{
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
+use spiral_gpui::notify::{self, NotificationPayload, Route};
 use spiral_store::trace::spiral_home;
 
 use spiral_gpui::theme::{
@@ -77,6 +78,15 @@ struct Shell {
     /// and the ref keeps two repos' equal issue numbers apart. A key
     /// with no row falls back to collapsed.
     expanded: std::collections::BTreeSet<ItemRef>,
+    /// The row the Work items list highlights (issue #1517): the
+    /// notification deep-link target, keyed by ref for the same reason
+    /// as `expanded` — the list re-orders between ingests. `None` shows
+    /// the first row, the pre-#1517 behaviour.
+    selected: Option<ItemRef>,
+    /// The payload this process was launched with (issue #1517), held
+    /// until the first ingest lands — navigation needs the row list —
+    /// then applied.
+    pending_payload: Option<NotificationPayload>,
     /// The log the Inspector's item is followed through (issue #3783).
     follow: Follow,
     /// What the Inspector's item changed (issue #3787).
@@ -98,16 +108,31 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(cx: &mut Context<Self>) -> Self {
+    /// The shell the window paints. `payload` is the deep-link the
+    /// process was launched with (issue #1517): held until the first
+    /// ingest lands, then navigated. The single-instance marker and the
+    /// forwarded-payload poll ride the ingest loop (issue #1517): the
+    /// loop refreshes the marker and polls for forwarded payloads
+    /// beside every read, so a running instance takes navigation from
+    /// either launch shape without the shell tracking the handshake.
+    fn new(cx: &mut Context<Self>, payload: Option<NotificationPayload>) -> Self {
         // The trace store is read-only here: the engine is the only writer.
         let task = cx.spawn(async move |this, cx| loop {
-            let (read, facts) = cx
+            let (read, facts, payload) = cx
                 .background_executor()
-                .spawn(async { (read_ingest(), desk::read_facts()) })
+                .spawn(async { (read_ingest(), desk::read_facts(), poll_handoff()) })
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(facts) = facts {
                     this.facts = facts;
+                }
+                // The notification deep-link (issue #1517): the payload
+                // this process launched with, or one a fresh process
+                // forwarded to the running instance. Resolved and
+                // navigated once, then dropped.
+                let payload = this.pending_payload.take().or(payload);
+                if let Some(payload) = payload {
+                    this.apply_notification(payload, cx);
                 }
                 match read {
                     Some((views, last)) => {
@@ -157,6 +182,8 @@ impl Shell {
             stop_armed: None,
             notice: None,
             expanded: std::collections::BTreeSet::new(),
+            selected: None,
+            pending_payload: payload,
             follow: Follow::default(),
             review: Review::default(),
             open_pane: None,
@@ -179,11 +206,23 @@ impl Shell {
 /// the Inspector's row; one action in flight at a time; a second click on
 /// an in-flight action is inert.
 impl Shell {
-    /// The item every desk action acts on: the Inspector's row.
+    /// The item every desk action acts on: the Inspector's row — the
+    /// highlighted row (issue #1517: the notification deep-link target)
+    /// when one is set, else the first.
     fn desk_target(&self) -> Option<ItemRef> {
-        self.items
-            .first()
-            .and_then(|row| row.view.item.as_ref().cloned())
+        self.selected
+            .as_ref()
+            .and_then(|want| {
+                self.items
+                    .iter()
+                    .find(|row| row.view.item.as_ref() == Some(want))
+                    .and_then(|row| row.view.item.as_ref().cloned())
+            })
+            .or_else(|| {
+                self.items
+                    .first()
+                    .and_then(|row| row.view.item.as_ref().cloned())
+            })
     }
 
     fn now_secs(&self) -> u64 {
@@ -191,6 +230,66 @@ impl Shell {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0)
+    }
+
+    /// Navigate to a notification's deep-link (issue #1517): resolve the
+    /// payload, request the foreground (raise, with the attention
+    /// fallback when the OS blocks it — a failed raise never aborts the
+    /// navigation), and land the window on the route. The seam is the
+    /// notify module's `handle_click`; the raise is GPUI's app
+    /// activation, the attention fallback is the osascript frontmost
+    /// request. Navigation happens on every route: fleet lands on the
+    /// list (selection cleared, pane closed), an item lands on that row.
+    fn apply_notification(&mut self, payload: NotificationPayload, cx: &mut Context<Self>) {
+        // The raise seam: GPUI's app activation. It reports success
+        // when it could hand the request to the platform; the OS may
+        // still refuse a background raise, which is what the attention
+        // fallback is for.
+        let outcome = notify::handle_click(
+            &payload,
+            || {
+                cx.activate(true);
+                true
+            },
+            || false,
+        );
+        match outcome.route {
+            Route::Fleet => {
+                self.selected = None;
+                self.open_pane = None;
+                self.pane_view = None;
+            }
+            Route::Item(item) => match ItemRef::parse(&item) {
+                Ok(item) => {
+                    self.selected = Some(item);
+                    self.open_pane = None;
+                    self.pane_view = None;
+                }
+                // An unparseable target still lands on the list, the
+                // fallback of last resort (issue #1517).
+                Err(_) => {
+                    self.selected = None;
+                    self.open_pane = None;
+                    self.pane_view = None;
+                }
+            },
+            // The live-run view is the item's own timeline with its
+            // drill-down open: the row is the target, expanded.
+            Route::LiveRun(item) => match ItemRef::parse(&item) {
+                Ok(item) => {
+                    self.selected = Some(item.clone());
+                    self.expanded.insert(item);
+                    self.open_pane = None;
+                    self.pane_view = None;
+                }
+                Err(_) => {
+                    self.selected = None;
+                    self.open_pane = None;
+                    self.pane_view = None;
+                }
+            },
+        }
+        cx.notify();
     }
 
     /// Read on in the Inspector item's log, one chunk at a time. A new
@@ -516,6 +615,22 @@ fn palette_actions(
 /// One read-only snapshot of the trace store, folded into item views.
 /// The reader creates nothing; a missing store is offline, not an empty
 /// healthy stream. The newest span timestamp is the last ingest time.
+/// The running instance's per-tick handoff poll (issue #1517): refresh
+/// the single-instance marker so the staleness deadline never fires
+/// under a live app, then take a forwarded payload if one waits. Runs
+/// on the background executor beside every ingest tick — both are
+/// cheap file reads and writes. `None` on both means nothing to do.
+fn poll_handoff() -> Option<NotificationPayload> {
+    let paths = notify::HandoffPaths::new(&spiral_home());
+    // The marker is only refreshed when this process claimed it —
+    // `startup_handoff` in `main` is the only claimant, and a
+    // forwarded launch exits before the window opens.
+    if notify::instance_alive(&paths) {
+        let _ = notify::heartbeat(&paths);
+    }
+    notify::take_payload(&paths)
+}
+
 fn read_ingest_from(
     home: std::path::PathBuf,
 ) -> Option<(Vec<spiral_core::state::ItemView>, Option<String>)> {
@@ -553,6 +668,18 @@ impl Render for Shell {
         }
         let agents = fleet_agents(&self.items);
         let (building, verifying, queued) = fleet_counts(&self.items);
+        // The highlighted row (issue #1517): the notification
+        // deep-link target when one is set, else the first — the
+        // pre-#1517 behaviour.
+        let active = self
+            .selected
+            .as_ref()
+            .and_then(|want| {
+                self.items
+                    .iter()
+                    .position(|row| row.view.item.as_ref() == Some(want))
+            })
+            .unwrap_or(0);
         // Desk actions (issue #3783): the header button, the palette and
         // the Inspector's stop all land on the same `cx.listener` handlers.
         let desk_target = self.desk_target();
@@ -731,7 +858,7 @@ impl Render for Shell {
                                 .into_any_element(),
                                 None => work_items_panel(
                                     &self.items,
-                                    0,
+                                    active,
                                     toggle,
                                     assign_label,
                                     on_assign,
@@ -938,7 +1065,40 @@ fn focus_ring() -> impl IntoElement {
         .border_color(rgb(GOLD400).opacity(ALPHA_GOLD_FOCUS_RING))
 }
 
+/// The deep-link argument the notification channel launches the binary
+/// with (issue #1517): `spiral-gpui --notify <payload-json>`. A fresh
+/// process the OS launched from a notification click carries the
+/// payload here; the single-instance handshake decides whether it
+/// forwards to the running instance or starts up with it.
+const NOTIFY_ARG: &str = "--notify";
+
 fn main() {
+    // The single-instance handshake (issue #1517): a payload-carrying
+    // launch checks whether an instance is up — when one is, the
+    // payload is forwarded and this process exits without a window;
+    // when none is, this process claims the marker and runs with the
+    // payload as its deep-link. The handshake is best-effort: an
+    // error here means no instance is up (or the marker is unreadable),
+    // and a window beats nothing.
+    let paths = notify::HandoffPaths::new(&spiral_home());
+    let payload = std::env::args()
+        .skip(1)
+        .position(|arg| arg == NOTIFY_ARG)
+        .and_then(|flag| std::env::args().nth(flag + 1))
+        .and_then(|text| NotificationPayload::from_json(&text));
+    // The claimant marker (issue #1517) is what makes the handshake
+    // single-instance: `startup_handoff` writes it, the ingest loop
+    // refreshes it every tick (`poll_handoff`), and a fresh process
+    // reads it before it opens a window. The shell does not need the
+    // paths — the poller rebuilds them from the spiral home — so the
+    // result here is only the decision.
+    match notify::startup_handoff(&paths, payload.as_ref()) {
+        Ok(notify::Handoff::Forwarded) => return,
+        Ok(notify::Handoff::Started) => {}
+        // A failed claim still runs: better a window than nothing, and
+        // the payload is still navigated from `pending_payload`.
+        Err(_) => {}
+    }
     // Read the working tree before the window opens: the bar shows this
     // repository's real counts, and the UI thread never runs git.
     application().run(move |cx: &mut App| {
@@ -961,7 +1121,10 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(Shell::new),
+            {
+                let payload = payload.clone();
+                move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone()))
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);

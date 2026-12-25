@@ -1121,10 +1121,14 @@ limit = 70
 since = "2026-12-25T11:57:18Z"
 # issue #2012: the intake-source config tests add one panicking call, so the
 # ratchet moves 6613 -> 6614; every other limit is untouched.
+#
+# issue #1517: the notification deep-linking tests add six panicking
+# calls (six `.expect(` in the handoff/resolver test modules), so the
+# ratchet moves 6615 -> 6621; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6615
-since = "2026-12-25T12:35:00Z"
+limit = 6621
+since = "2026-12-25T15:30:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

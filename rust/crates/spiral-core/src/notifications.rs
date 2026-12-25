@@ -32,11 +32,137 @@ pub const ITEM_PARKED: &str = "item_parked";
 /// The event kind of an enforce hold: one `merge_gate_held` span
 /// (issue #235), the gate's refusal of the named head.
 pub const MERGE_GATE_HELD: &str = "merge_gate_held";
+/// The event kind of a merge (issue #1517): any move the fold made
+/// into [`ItemState::Merged`] — the `pr_merged` span's own state move.
+pub const ITEM_MERGED: &str = "item_merged";
+/// The event kind of a rollback (issue #1517): any move the fold made
+/// into [`ItemState::RolledBack`] — the `rolled_back` span's own
+/// state move.
+pub const ITEM_ROLLED_BACK: &str = "item_rolled_back";
 
 /// The user-state key the opt-in lives at (issue #298): the app's
 /// toggle writes it through issue #297's synced store, the watcher
 /// reads it each tick — default off, and an unreadable store is off.
 pub const OPT_IN_KEY: &str = "notifications_enabled";
+
+/// The notification class (issue #1517): the kinds a notification can
+/// carry, as an enum the desktop's click resolver matches exhaustively
+/// — adding a kind to the wire strings without a resolver case fails
+/// here at compile time, not at runtime with a silently dropped click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationClass {
+    /// A run failed: the fold moved the item into [`ItemState::Failed`].
+    RunFailed,
+    /// The item parked: the fold moved it into [`ItemState::Parked`].
+    ItemParked,
+    /// The merge gate held a head: one `merge_gate_held` span.
+    MergeGateHeld,
+    /// The item merged: the fold moved it into [`ItemState::Merged`].
+    ItemMerged,
+    /// The item rolled back: the fold moved it into
+    /// [`ItemState::RolledBack`].
+    ItemRolledBack,
+    /// A kind this build does not know: kept so a stale payload
+    /// (newer store, older app) still resolves and lands somewhere,
+    /// never errors.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Every class the detector can emit (issue #1517): the enumeration
+/// test pins one resolver case per entry, so a new emit cannot ship
+/// without a click handler.
+pub const ALL_CLASSES: &[NotificationClass] = &[
+    NotificationClass::RunFailed,
+    NotificationClass::ItemParked,
+    NotificationClass::MergeGateHeld,
+    NotificationClass::ItemMerged,
+    NotificationClass::ItemRolledBack,
+];
+
+impl NotificationClass {
+    /// The wire kind string this class answers for.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::RunFailed => RUN_FAILED,
+            Self::ItemParked => ITEM_PARKED,
+            Self::MergeGateHeld => MERGE_GATE_HELD,
+            Self::ItemMerged => ITEM_MERGED,
+            Self::ItemRolledBack => ITEM_ROLLED_BACK,
+            Self::Unknown => "",
+        }
+    }
+
+    /// The class a wire kind string names; anything else is
+    /// [`NotificationClass::Unknown`], never a panic.
+    #[must_use]
+    pub fn from_kind(kind: &str) -> Self {
+        match kind {
+            RUN_FAILED => Self::RunFailed,
+            ITEM_PARKED => Self::ItemParked,
+            MERGE_GATE_HELD => Self::MergeGateHeld,
+            ITEM_MERGED => Self::ItemMerged,
+            ITEM_ROLLED_BACK => Self::ItemRolledBack,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The notification's title: the class's plain words.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::RunFailed => "Spiral — a work item failed",
+            Self::ItemParked => "Spiral — a work item parked",
+            Self::MergeGateHeld => "Spiral — the merge gate held a head",
+            Self::ItemMerged => "Spiral — a work item merged",
+            Self::ItemRolledBack => "Spiral — a work item rolled back",
+            Self::Unknown => "Spiral",
+        }
+    }
+}
+
+/// The route a notification click lands on (issue #1517): the desktop
+/// shell's own navigation targets, the same vocabulary the command
+/// palette speaks. A payload's class plus its target reference resolve
+/// to one of these; the fleet list is the landing of last resort.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Route {
+    /// The fleet list — the default and the fallback of last resort.
+    Fleet,
+    /// One item's timeline: the fleet row focused on that item.
+    Item(String),
+    /// One item's live run view.
+    LiveRun(String),
+}
+
+/// Resolve a notification payload's class to the route it lands on
+/// (issue #1517): the resolver's one dispatch point. Every class
+/// registers a case — an exhaustive match, so a class added to
+/// [`NotificationClass`] without one fails the build here; an unknown
+/// class (stale payload) and an empty item reference fall through to
+/// the fleet list, the logged no-navigation path, never an error.
+#[must_use]
+pub fn route_for(class: NotificationClass, item: &str) -> Route {
+    let target = if item.trim().is_empty() {
+        // A payload with no resolvable target: the fleet list, logged
+        // by the caller, never a dead end.
+        return Route::Fleet;
+    } else {
+        item
+    };
+    match class {
+        NotificationClass::RunFailed | NotificationClass::ItemRolledBack => {
+            Route::Item(target.to_string())
+        }
+        NotificationClass::ItemParked | NotificationClass::ItemMerged => {
+            Route::Item(target.to_string())
+        }
+        NotificationClass::MergeGateHeld => Route::Item(target.to_string()),
+        NotificationClass::Unknown => Route::Fleet,
+    }
+}
 
 /// Where the registry stops growing: past the mark the oldest quarter
 /// of the keys drops, so a watcher that runs for years holds a bounded
@@ -130,12 +256,7 @@ impl AttentionEvent {
     /// The notification's title: the kind's plain words.
     #[must_use]
     pub fn title(&self) -> &str {
-        match self.kind.as_str() {
-            RUN_FAILED => "Spiral — a work item failed",
-            ITEM_PARKED => "Spiral — a work item parked",
-            MERGE_GATE_HELD => "Spiral — the merge gate held a head",
-            _ => "Spiral",
-        }
+        NotificationClass::from_kind(&self.kind).title()
     }
 
     /// The notification's body: the item and the detail.
@@ -190,6 +311,8 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
         let kind = match to {
             ItemState::Failed => RUN_FAILED,
             ItemState::Parked => ITEM_PARKED,
+            ItemState::Merged => ITEM_MERGED,
+            ItemState::RolledBack => ITEM_ROLLED_BACK,
             _ => continue,
         };
         if let Some(span) = by_id.get(transition.span_id.as_str()) {
@@ -249,6 +372,8 @@ fn kind_words(kind: &str) -> &str {
         RUN_FAILED => "the run failed",
         ITEM_PARKED => "the item parked",
         MERGE_GATE_HELD => "the gate held the head until it clears",
+        ITEM_MERGED => "the item merged",
+        ITEM_ROLLED_BACK => "the item rolled back",
         _ => "attention",
     }
 }
@@ -486,5 +611,86 @@ mod tests {
         assert!(text.contains("\"kind\":\"item_parked\""), "{text}");
         let back: AttentionEvent = serde_json::from_str(&text).expect("the event deserialises");
         assert_eq!(back, events[0]);
+    }
+
+    // -- issue #1517: merged and rolled back are attention too -------
+
+    #[test]
+    fn a_merge_reports_the_item_and_the_run() {
+        let spans = [
+            sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({})),
+            sp("2026-12-18T10:00:00Z", Some(11), "pr_merged", json!({})),
+        ];
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events.len(), 1, "the merge move reports once");
+        assert_eq!(events[0].kind, ITEM_MERGED);
+        assert_eq!(events[0].item, ITEM);
+        assert_eq!(events[0].run, Some(11));
+        assert!(events[0].title().contains("merged"));
+        assert!(detect(&spans, &mut watch).is_empty(), "reported once");
+    }
+
+    #[test]
+    fn a_rollback_reports_the_item() {
+        let spans = [
+            sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({})),
+            sp(
+                "2026-12-18T10:00:00Z",
+                Some(11),
+                "rolled_back",
+                json!({"reason": "the deploy failed its health check"}),
+            ),
+        ];
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events.len(), 1, "the rollback move reports once");
+        assert_eq!(events[0].kind, ITEM_ROLLED_BACK);
+        assert_eq!(events[0].detail, "the deploy failed its health check");
+        assert!(events[0].title().contains("rolled back"));
+    }
+
+    // -- issue #1517: the class enum and the route resolver ----------
+
+    #[test]
+    fn every_class_round_trips_its_kind_string() {
+        for class in ALL_CLASSES {
+            assert_eq!(
+                NotificationClass::from_kind(class.kind()),
+                *class,
+                "{class:?} round-trips"
+            );
+        }
+        assert_eq!(
+            NotificationClass::from_kind("something_new"),
+            NotificationClass::Unknown,
+            "a kind this build does not know is Unknown, never a panic"
+        );
+    }
+
+    #[test]
+    fn every_class_resolves_to_a_route() {
+        for class in ALL_CLASSES {
+            let route = route_for(*class, "owner/repo#7");
+            assert_ne!(route, Route::Fleet, "{class:?} resolves to a view");
+            match route {
+                Route::Item(item) => assert_eq!(item, "owner/repo#7"),
+                _ => panic!("{class:?} resolved to the wrong route shape"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_or_empty_payload_lands_on_the_fleet_list() {
+        assert_eq!(
+            route_for(NotificationClass::Unknown, "owner/repo#7"),
+            Route::Fleet,
+            "an unknown class never errors, it lands"
+        );
+        assert_eq!(
+            route_for(NotificationClass::RunFailed, "  "),
+            Route::Fleet,
+            "a missing target lands on the fleet list"
+        );
     }
 }
