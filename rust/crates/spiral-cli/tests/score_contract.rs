@@ -217,6 +217,12 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "delivered_payload_bytes",
             "wake_fold_count",
             "digest_count",
+            // The desktop lifecycle (issue #1561): the two cost figures
+            // serialize as `0` when the run provisioned no desktop
+            // (this fixture's runs) — the pre-#1561 posture, never a
+            // refusal. `desktop_id` is an Option skipped when absent.
+            "desktop_disk_bytes",
+            "desktop_boot_seconds",
         ]
     );
     // The pinned ownership (issue #210) rides in the new columns: the

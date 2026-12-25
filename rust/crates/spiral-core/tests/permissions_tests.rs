@@ -388,6 +388,9 @@ fn invariants() -> spiral_core::factory::Invariants {
             run_minutes: 120,
             runs_per_hour: 60,
             improve_max_open: 10,
+            max_desktops: 0,
+            desktop_disk_bytes: 0,
+            desktop_boot_seconds: 0,
         },
         frozen: spiral_core::factory::Frozen { paths: vec![] },
     }
@@ -480,6 +483,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
             outbox: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
@@ -492,6 +496,9 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             cooldown_seconds: 420,
             max_pending: 12,
             max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: Models {
             chain: vec!["claude/six".to_string()],
