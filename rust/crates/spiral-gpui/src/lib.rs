@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod change;
 pub mod desk;
+pub mod fields;
 pub mod fonts;
 pub mod gallery;
 pub mod kit;
