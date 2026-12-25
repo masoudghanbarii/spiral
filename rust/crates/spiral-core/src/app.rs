@@ -3762,6 +3762,13 @@ pub struct Settings {
     /// file only, riding no backend sync.
     #[serde(default)]
     pub tree_collapsed: BTreeSet<String>,
+    /// The dashboard server's listening port (issue #1496): `Some(p)` is
+    /// the operator's explicit request, persisted across restarts. `None`
+    /// (the default, and what an unreadable settings file reads as) keeps
+    /// the ephemeral bind. The `--port` flag overrides this when present;
+    /// the precedence is flag > settings > default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_port: Option<u16>,
 }
 
 /// The settings' defaults (issue #1954): written by hand rather than
@@ -3785,6 +3792,7 @@ impl Default for Settings {
             offline_queue: Vec::new(),
             notifications_enabled: false,
             tree_collapsed: BTreeSet::new(),
+            dashboard_port: None,
         }
     }
 }

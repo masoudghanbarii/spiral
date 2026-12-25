@@ -261,6 +261,43 @@ fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
     env(key).filter(|v| !v.is_empty())
 }
 
+/// Read the persisted dashboard port from settings (issue #1496).
+/// Returns `None` when no port is saved or settings can't be read.
+fn read_persisted_port(home: &Path) -> Option<u16> {
+    use spiral_core::serde_json;
+    let settings_path = home.join("settings.json");
+    let text = std::fs::read_to_string(settings_path).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&text).ok()?;
+    settings
+        .get("dashboard_port")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u16::try_from(p).ok())
+}
+
+/// Persist the dashboard port to settings (issue #1496).
+/// Silently ignores write failures — persistence is best-effort.
+fn write_persisted_port(home: &Path, port: u16) {
+    use spiral_core::serde_json;
+    let settings_path = home.join("settings.json");
+    
+    // Read existing settings or create empty object
+    let mut settings = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    
+    // Update port field
+    if let Some(obj) = settings.as_object_mut() {
+        obj.insert("dashboard_port".to_string(), serde_json::json!(port));
+        
+        // Write back
+        if let Ok(text) = serde_json::to_string_pretty(&settings) {
+            let _ = std::fs::create_dir_all(home);
+            let _ = std::fs::write(settings_path, text);
+        }
+    }
+}
+
 /// CLI flags beat env overrides; missing env falls back to defaults.
 /// Env: AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR
 /// (also accepts ISSUE_AGENT_DIR for the daemon home), plus
@@ -350,6 +387,17 @@ pub fn load_options(
         }
         i += 1;
     }
+    
+    // Issue #1496: if no --port flag was given, check persisted settings.
+    // Precedence: flag > env > settings > default.
+    if opts.requested_port == 0 {
+        let home = resolve_home(&opts);
+        if let Some(saved_port) = read_persisted_port(&home) {
+            opts.port = saved_port as i64;
+            opts.requested_port = saved_port as i64;
+        }
+    }
+    
     Ok(opts)
 }
 
@@ -2000,6 +2048,16 @@ impl AgentDashboard {
                 return Err(StartError::OSError(format!("{}", e)));
             }
         };
+        
+        // Issue #1496: persist the port when it was explicitly requested.
+        // This allows the port to survive restarts without requiring the flag.
+        if bound_opts.requested_port != 0 {
+            let home = resolve_home(&bound_opts);
+            if let Ok(actual_port) = listener.local_addr() {
+                write_persisted_port(&home, actual_port.port());
+            }
+        }
+        
         // The credential/session security layer (issue #296): the
         // vault is built whether or not the gate is armed (it stays
         // inert until a token is configured), and the legacy plaintext

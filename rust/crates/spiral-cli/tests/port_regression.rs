@@ -72,10 +72,24 @@ fn test_requested_port_flag_sets_requested_port_field() {
 #[test]
 fn test_no_flag_leaves_requested_port_zero() {
     // No --port flag leaves requested_port = 0 (ephemeral mode).
-    let lookup = |_: &str| None;
+    // Use a unique temp dir to avoid picking up persisted settings.
+    let temp_dir = std::env::temp_dir().join(format!("spiral-1496-noport-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    
+    let temp_home = temp_dir.to_string_lossy().to_string();
+    let lookup = |key: &str| -> Option<String> {
+        if key == "SPIRAL_HOME" {
+            Some(temp_home.clone())
+        } else {
+            None
+        }
+    };
     let opts = spiral_cli::serve::load_options(&[], &lookup).unwrap();
     assert_eq!(opts.port, spiral_cli::serve::DEFAULT_PORT);
     assert_eq!(opts.requested_port, 0);
+    
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -128,4 +142,90 @@ fn test_second_instance_refuses_when_port_held() {
         }
         other => panic!("second instance must refuse, got {:?}", other.map(|_| ())),
     }
+}
+
+#[test]
+fn test_port_persistence_writes_to_settings() {
+    use std::path::PathBuf;
+    
+    let temp_dir = std::env::temp_dir().join(format!("spiral-1496-persist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    
+    let mut opts = make_options(None, None);
+    opts.home = temp_dir.to_string_lossy().to_string();
+    opts.port = 9101;
+    opts.requested_port = 9101;
+    
+    // Bind successfully.
+    let dashboard = AgentDashboard::new("127.0.0.1", 9101, opts).unwrap();
+    let bound_port = dashboard.listener.local_addr().unwrap().port();
+    
+    // Verify settings.json was written.
+    let settings_path = temp_dir.join("settings.json");
+    assert!(settings_path.exists(), "settings.json must be created");
+    
+    let content = std::fs::read_to_string(settings_path).unwrap();
+    assert!(content.contains("\"dashboard_port\""), "settings must contain dashboard_port");
+    assert!(content.contains(&bound_port.to_string()), "settings must contain the bound port");
+    
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_port_persistence_reads_from_settings() {
+    use std::path::PathBuf;
+    
+    let temp_dir = std::env::temp_dir().join(format!("spiral-1496-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    
+    // Write a settings file with a port.
+    let settings_path = temp_dir.join("settings.json");
+    std::fs::write(&settings_path, r#"{"dashboard_port": 9201}"#).unwrap();
+    
+    // Load options without --port flag.
+    let lookup = |key: &str| -> Option<String> {
+        if key == "SPIRAL_HOME" {
+            Some(temp_dir.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    };
+    let opts = spiral_cli::serve::load_options(&[], &lookup).unwrap();
+    
+    // Should have read the persisted port.
+    assert_eq!(opts.port, 9201);
+    assert_eq!(opts.requested_port, 9201);
+    
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_flag_overrides_persisted_port() {
+    use std::path::PathBuf;
+    
+    let temp_dir = std::env::temp_dir().join(format!("spiral-1496-override-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    
+    // Write a settings file with a port.
+    let settings_path = temp_dir.join("settings.json");
+    std::fs::write(&settings_path, r#"{"dashboard_port": 9301}"#).unwrap();
+    
+    // Load options with --port flag (should override settings).
+    let lookup = |key: &str| -> Option<String> {
+        if key == "SPIRAL_HOME" {
+            Some(temp_dir.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    };
+    let opts = spiral_cli::serve::load_options(&["--port".into(), "9401".into()], &lookup).unwrap();
+    
+    // Should use the flag value, not the persisted one.
+    assert_eq!(opts.port, 9401);
+    assert_eq!(opts.requested_port, 9401);
+    
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
