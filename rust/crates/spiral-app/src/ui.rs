@@ -1528,9 +1528,9 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// One central item row (ADR-0001 A2, issue #360): glyph, item
 /// reference, state, run count, retry count and the relative age of the
 /// last activity. Clicking forwards `Msg::Select`; double-clicking opens
-/// the inline title editor (issue #1595). While this item's rename draft
-/// is open the row becomes a text edit instead. The store drops folds
-/// that lost their identity already; this is just paint-side care.
+/// the inline title editor (issue #1595); the ⋮ trigger toggles the row's
+/// action menu (issue #1696). The store drops folds that lost their identity
+/// already; this is just paint-side care.
 fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
     let Some(item) = &view.item else { return };
     // The rename editor (issue #1595): while this item's draft is open,
@@ -1558,12 +1558,43 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
         return;
     }
     let selected = state.selected.as_ref() == Some(item);
-    let response = ui.selectable_label(selected, row_text(view, state));
-    if response.clicked() {
-        msgs.push(Msg::Select(item.clone()));
-    }
-    if response.double_clicked() {
-        msgs.push(Msg::StartRename(item.clone()));
+    let in_flight = state.row_in_flight.contains(item);
+
+    // Paint the row with the menu trigger button.
+    ui.horizontal(|ui| {
+        let response = ui.selectable_label(selected, row_text(view, state));
+        if response.clicked() {
+            msgs.push(Msg::Select(item.clone()));
+        }
+        if response.double_clicked() {
+            msgs.push(Msg::StartRename(item.clone()));
+        }
+
+        // The row menu trigger (⋮ button).
+        let is_open = state.open_row_menu.as_ref() == Some(item);
+        if crate::components::row_menu_trigger(ui, is_open, in_flight) {
+            if is_open {
+                msgs.push(Msg::CloseRowMenu);
+            } else {
+                msgs.push(Msg::OpenRowMenu(item.clone()));
+            }
+        }
+    });
+
+    // Paint the menu popup if this row's menu is open.
+    if state.open_row_menu.as_ref() == Some(item) {
+        if let Some(action) =
+            crate::components::row_menu_popup(ui.ctx(), &item.to_string(), in_flight)
+        {
+            match action {
+                crate::components::RowAction::RunNow => {
+                    msgs.push(Msg::RunNow(item.clone()));
+                }
+                crate::components::RowAction::Edit => {
+                    msgs.push(Msg::EditItem(item.clone()));
+                }
+            }
+        }
     }
 }
 

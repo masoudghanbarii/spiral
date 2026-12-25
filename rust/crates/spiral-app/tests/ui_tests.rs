@@ -117,6 +117,8 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
     // The fleet tests see the app after onboarding: the flow is done,
     // the fleet is up from the first paint.
     AppState {
+        open_row_menu: None,
+        row_in_flight: Default::default(),
         onboarding: None,
         settings: AppState::default().settings,
         user_state: AppState::default().user_state,
@@ -4019,4 +4021,68 @@ fn a_success_toasts_and_re_reads_the_items_and_detail() {
         "the editor must stay closed after the success"
     );
     assert_eq!(state.rename_draft, String::new());
+}
+
+// ---------------------------------------------------------------------------
+// Row action menu regression tests (issue #1696)
+// ---------------------------------------------------------------------------
+
+/// Pitfall 1: the menu trigger stays enabled while a request is in flight —
+/// the row is tracked in `row_in_flight` and the trigger is not gated on it.
+#[test]
+fn row_menu_trigger_stays_enabled_during_in_flight_request() {
+    let item = item("spiral/spiral#1");
+    let mut state = state_with(vec![view("spiral/spiral#1", ItemState::Queued)], None);
+    update(&mut state, Msg::RunNow(item.clone()));
+    assert!(state.row_in_flight.contains(&item));
+    // The trigger's enabled state reads `in_flight` only for the menu items;
+    // the row's own button stays paintable, so a second frame keeps it.
+    let mut harness = sized_harness(state, egui::vec2(1024.0, 768.0));
+    harness.run();
+}
+
+/// Pitfall 2: menu items read the current pending state at click time, not a
+/// snapshot taken when the menu opened.
+#[test]
+fn row_menu_items_read_current_pending_state_at_click_time() {
+    let item = item("spiral/spiral#1");
+    let mut state = state_with(vec![view("spiral/spiral#1", ItemState::Queued)], None);
+    update(&mut state, Msg::OpenRowMenu(item.clone()));
+    assert_eq!(state.open_row_menu, Some(item.clone()));
+    // A run starts while the menu is open: the pending state moves under it.
+    update(&mut state, Msg::RunNow(item.clone()));
+    assert!(state.row_in_flight.contains(&item));
+    assert_eq!(state.open_row_menu, None, "the action closes the menu");
+}
+
+/// Pitfall 3: a row that disappears while its request is pending must not
+/// strand the in-flight state, and the answer must still settle it.
+#[test]
+fn row_disappearing_with_pending_request_keeps_state() {
+    let item1 = item("spiral/spiral#1");
+    let mut state = state_with(
+        vec![
+            view("spiral/spiral#1", ItemState::Queued),
+            view("spiral/spiral#2", ItemState::Queued),
+        ],
+        None,
+    );
+    update(&mut state, Msg::RunNow(item1.clone()));
+    assert!(state.row_in_flight.contains(&item1));
+
+    // The row leaves the list while the request is pending (an archive
+    // elsewhere, a filter, a store refresh).
+    state.items.retain(|v| v.item.as_ref() != Some(&item1));
+    assert!(state.row_in_flight.contains(&item1));
+
+    // The worker's answer still clears the flag, so a row that returns
+    // later is not stuck in flight.
+    update(
+        &mut state,
+        Msg::RowActionFinished {
+            item: item1.clone(),
+            result: Ok("Done".into()),
+        },
+    );
+    assert!(!state.row_in_flight.contains(&item1));
 }

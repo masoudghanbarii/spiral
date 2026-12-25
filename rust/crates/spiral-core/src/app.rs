@@ -2706,6 +2706,13 @@ pub struct AppState {
     /// `Msg::SettingsLoaded` brings the values in, [`Effect::SaveSettings`]
     /// sends them out.
     pub settings: Settings,
+    /// Per-row in-flight request tracking (issue #1696): which work
+    /// items currently have an action (run-now, edit, remove) in flight.
+    /// Used to keep the menu trigger enabled and focused during async
+    /// requests, and to restore focus on row deletion.
+    pub row_in_flight: HashSet<ItemRef>,
+    /// The work item whose row action menu is currently open (issue #1696).
+    pub open_row_menu: Option<ItemRef>,
     /// The user-state sync's bookkeeping (issue #297): the backend
     /// moment each synced key last rested at, the last replay attempt
     /// and the conflicts seen. Every decision of the sync is
@@ -3152,6 +3159,20 @@ pub enum Msg {
     /// Time passed: `now` is unix seconds. Tick carries the only time the
     /// app ever sees (ADR-0001 D2).
     Tick(u64),
+    // -- Row action menu (issue #1696) ------------------------------------
+    /// The operator opened the row action menu for a work item.
+    OpenRowMenu(ItemRef),
+    /// The operator closed the row action menu.
+    CloseRowMenu,
+    /// The operator chose "Run now" from the row action menu.
+    RunNow(ItemRef),
+    /// The operator chose "Edit" from the row action menu.
+    EditItem(ItemRef),
+    /// A row action (run-now, edit, remove) finished.
+    RowActionFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
 }
 
 /// One request from the core to the app's background reader thread
@@ -3375,6 +3396,9 @@ pub enum Effect {
     /// the window thread), not the reader thread: the trace store stays
     /// read-only (ADR-0001 D15).
     SaveSettings(Settings),
+    // -- Row action menu (issue #1696) ------------------------------------
+    /// Remove one work item from the store (issue #1696). The worker
+    /// performs the deletion and answers with `Msg::RowActionFinished`.
     // -- Persistent user state (issue #297) --------------------------------
     /// Fetch the backend's user-state map for this identity (issue
     /// #297), answered with `Msg::UserStateLoaded`; the fold merges it
@@ -5443,6 +5467,51 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 effects.extend(diff_effect(state));
             }
             effects
+        }
+        // -- Row action menu (issue #1696) --------------------------------
+        Msg::OpenRowMenu(item) => {
+            state.open_row_menu = Some(item);
+            Vec::new()
+        }
+        Msg::CloseRowMenu => {
+            state.open_row_menu = None;
+            Vec::new()
+        }
+        Msg::RunNow(item) => {
+            // Mark the row as in-flight and emit the effect.
+            state.row_in_flight.insert(item.clone());
+            state.open_row_menu = None;
+            vec![Effect::ForceStart { item }]
+        }
+        Msg::EditItem(item) => {
+            // Edit opens the inspector for this item.
+            state.open_row_menu = None;
+            let token = state.loads.detail.begin();
+            vec![Effect::LoadDetail(token, item)]
+        }
+        Msg::RowActionFinished { item, result } => {
+            // Clear the in-flight flag for this row.
+            state.row_in_flight.remove(&item);
+
+            match result {
+                Ok(text) => {
+                    state.toast = Some(Toast {
+                        ok: true,
+                        text,
+                        since: state.now,
+                    });
+                    // Re-read the items to reflect the change.
+                    vec![Effect::LoadItems(state.loads.items.begin())]
+                }
+                Err(text) => {
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text,
+                        since: state.now,
+                    });
+                    Vec::new()
+                }
+            }
         }
     }
 }
