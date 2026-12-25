@@ -39,21 +39,21 @@ use std::sync::Arc;
 /// ```
 /// use spiral_core::payload::{PayloadRef, same_payload};
 ///
-/// let first = PayloadRef::new("a".repeat(5000), 1u8);
+/// let first = PayloadRef::new("a".repeat(5000), 7, 1u8);
 /// let clone = first.clone();
 /// // Same handle: the fast path says "unchanged" without comparing 5000
 /// // bytes.
 /// assert!(same_payload(Some(&first), &clone));
 /// // Equal content but a fresh handle: still unchanged, found by the
 /// // content comparison.
-/// let rebuilt = PayloadRef::new("a".repeat(5000), 1u8);
+/// let rebuilt = PayloadRef::new("a".repeat(5000), 7, 1u8);
 /// assert!(same_payload(Some(&first), &rebuilt));
 /// // Different content: a new handle, a new encode.
-/// let changed = PayloadRef::new("b".repeat(5000), 1u8);
+/// let changed = PayloadRef::new("b".repeat(5000), 7, 1u8);
 /// assert!(!same_payload(Some(&first), &changed));
 /// ```
-#[derive(Clone)]
-pub struct PayloadRef<T: Clone> {
+#[derive(Clone, Debug)]
+pub struct PayloadRef<T: Clone + std::fmt::Debug> {
     /// The shared, immutable payload bytes.
     data: Arc<str>,
     /// The payload's kind/tag — e.g. the run number the tail belongs to —
@@ -64,7 +64,7 @@ pub struct PayloadRef<T: Clone> {
     encoded: T,
 }
 
-impl<T: Clone> PayloadRef<T> {
+impl<T: Clone + std::fmt::Debug> PayloadRef<T> {
     /// Wrap freshly owned `data` with its cached `encoded` form. This is
     /// the only way to build a payload: callers that still hold a mutable
     /// buffer must hand ownership over here (copy-on-write), so no handle
@@ -98,7 +98,7 @@ impl<T: Clone> PayloadRef<T> {
     }
 }
 
-impl<T: Clone> PartialEq for PayloadRef<T> {
+impl<T: Clone + std::fmt::Debug> PartialEq for PayloadRef<T> {
     /// Tag and content equality — never pointer equality, so two
     /// independently built payloads with the same content compare equal.
     fn eq(&self, other: &Self) -> bool {
@@ -106,7 +106,7 @@ impl<T: Clone> PartialEq for PayloadRef<T> {
     }
 }
 
-impl<T: Clone> Eq for PayloadRef<T> {}
+impl<T: Clone + std::fmt::Debug> Eq for PayloadRef<T> {}
 
 /// The fast path (issue #1809): is `next` the same payload the encoders
 /// already saw?
@@ -119,7 +119,10 @@ impl<T: Clone> Eq for PayloadRef<T> {}
 ///
 /// `prev` is `None` on the first update: nothing is cached yet, so the
 /// payload must be encoded.
-pub fn same_payload<T: Clone>(prev: Option<&PayloadRef<T>>, next: &PayloadRef<T>) -> bool {
+pub fn same_payload<T: Clone + std::fmt::Debug>(
+    prev: Option<&PayloadRef<T>>,
+    next: &PayloadRef<T>,
+) -> bool {
     match prev {
         None => false,
         Some(prev) => {

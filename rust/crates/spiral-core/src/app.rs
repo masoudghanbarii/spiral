@@ -1200,6 +1200,10 @@ pub enum InspectorTab {
 /// app crate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunView {
+    /// The issue #1809 fast path's own handle: the previous tail's
+    /// payload (`Arc::ptr_eq` + content fallback). `None` until the
+    /// first tail encodes.
+    pub tail_cache: Option<crate::payload::PayloadRef<()>>,
     /// Which run's transcript this view holds — the latest run of the
     /// selected item ([A4]: the tab is "for the latest run"), or `None`
     /// while nothing selected (or a trace without runs). Tails of other
@@ -1330,6 +1334,7 @@ impl Default for RunView {
     /// opens is the run they are watching, until they unhook.
     fn default() -> RunView {
         RunView {
+            tail_cache: None,
             run: None,
             blocks: Vec::new(),
             follow: true,
@@ -5736,6 +5741,22 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
             offset: 0,
         }];
     }
+    // The issue #1809 fast path: a tick whose tail re-delivers the same
+    // lines as the previous one — the same handle (cloned from the
+    // cache) or equal content at the same offset — replays nothing: the
+    // blocks were installed by the tick that first encoded this payload,
+    // so re-running `fold_lines` would rebuild the identical blocks.
+    // Build the joined payload once, keep its handle on the RunView, and
+    // skip straight to the offset bookkeeping. A first tail (or a
+    // changed one) falls through to the fold and replaces the handle.
+    let payload = crate::payload::PayloadRef::new(tail.lines.join("\n"), tail.run, ());
+    if crate::payload::same_payload(state.run.tail_cache.as_ref(), &payload)
+        && state.run.tail_offset == tail.offset
+    {
+        state.run.tail_offset = tail.offset;
+        return Vec::new();
+    }
+    state.run.tail_cache = Some(payload);
     let mut blocks = fold_lines(&tail.lines);
     state.run.blocks.append(&mut blocks);
     if state.run.blocks.len() > MAX_TRANSCRIPT_BLOCKS {
