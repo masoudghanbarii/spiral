@@ -124,6 +124,8 @@ fn config() -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
         skills: Default::default(),
         diff_guard: Default::default(),
         owner_directory: None,
