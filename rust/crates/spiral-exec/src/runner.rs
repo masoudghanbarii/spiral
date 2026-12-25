@@ -2146,7 +2146,13 @@ pub fn run_one(
             reason: None,
             at: now_unix(),
         };
-        if let Ok(span) = takeover_span(item, &event, Some(t0 + 1.0), "runner") {
+        if let Ok(mut span) = takeover_span(item, &event, None, "runner") {
+            // The ts override rides the run's own clock at the credential's
+            // synthetic +0.5s slot plus a quarter second (iso() floors
+            // whole seconds, so the span's ts is re-stamped here): the
+            // trail reads credential_resolved → run_takeover → the next
+            // stage, deterministic in the ts order (issue #2030).
+            span.ts = format!("{}.75+00:00", &ts0[..ts0.len() - 6]);
             append(store, &span);
         }
     }
