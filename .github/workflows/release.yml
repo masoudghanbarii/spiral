@@ -1,14 +1,16 @@
 # Release and delivery pipeline for Spiral (ADR-0001, D16). Modelled on NyxProtocol's deploy.yml.
 # Owner-maintained: agents must not edit workflows (ADR-0001, D11).
 #
-# Trigger: a published GitHub Release. A pre-release (vX.Y.Z-preview.N) is built and
-# published the same way, and never delivered.
+# Trigger: a published GitHub Release, made by scripts/release.sh; stable.yml dispatches it
+# with the tag, because a release made with a workflow's token starts no workflow.
+# A preview (vX.Y.Z-preview.N) goes to the owner's machine. A stable release (vX.Y.Z) goes to
+# users: it must be the commit of a preview, and it is only test-installed here.
 # gate    -> tag is well formed, its commit is on master, scripts/release_gate.sh proves
 #            that the FULL CI passed on exactly the released tree
 # build   -> universal macOS binaries (CLI and, when present, the desktop app), published
 #            to the release with SHA256SUMS
-# deliver -> on the owner's machine: scripts/install.sh, health check, `deployed` marker tag;
-#            scripts/rollback.sh when the health check fails
+# deliver -> on the owner's machine: a preview goes live (scripts/deliver.sh); a stable
+#            release is installed into a throwaway home, the way a user would
 #
 # Runner: the repository variable CI_RUNNER, a JSON list such as ["self-hosted","hmac"].
 # Without it, gate and build run on GitHub-hosted runners and deliver is skipped.
@@ -17,19 +19,28 @@ name: release
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The published release to build
+        type: string
+        required: true
 
 permissions:
   contents: write
   actions: read
   pull-requests: read
 
+# Previews build one at a time, to spare the owner's machine. While one builds only the
+# newest waits: GitHub cancels the run between them, whose preview then has no files and
+# whose changes ship in the newer one. A stable release has its own group and always builds.
 concurrency:
-  group: release
+  group: ${{ contains(inputs.tag || github.event.release.tag_name, '-preview.') && 'release-preview' || format('release-{0}', inputs.tag || github.event.release.tag_name) }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event.release.tag_name }}
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
 
 jobs:
   gate:
@@ -45,18 +56,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.TAG }}
           fetch-depth: 0
       - name: Tag is a version
         env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          form='^v[0-9]+\.[0-9]+\.[0-9]+$'; name=vMAJOR.MINOR.PATCH
-          if [ "$PRERELEASE" = true ]; then
-            form='^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$'; name=vMAJOR.MINOR.PATCH-preview.N
+          export PATH="/opt/homebrew/bin:$PATH"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$'; then
+            echo "::error::tag '$TAG' is not of the form vX.Y.Z or vX.Y.Z-preview.N"
+            exit 1
           fi
-          if ! printf '%s' "$TAG" | grep -Eq "$form"; then
-            echo "::error::tag '$TAG' is not of the form $name"
+          case "$TAG" in *-preview.*) want=true ;; *) want=false ;; esac
+          got="$(gh release view "$TAG" --repo "$REPO" --json isPrerelease --jq .isPrerelease)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::$TAG must have pre-release=$want on GitHub"
+            exit 1
+          fi
+          if [ "$want" = false ] && ! git tag --points-at HEAD | grep -Eq -- '-preview\.[0-9]+$'; then
+            echo "::error::a stable release must be the commit of a preview; use scripts/release.sh"
             exit 1
           fi
       - name: Commit is on master
@@ -99,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.TAG }}
       - name: Toolchain and targets
         working-directory: rust
         run: |
@@ -193,39 +212,29 @@ jobs:
     name: deliver to this machine
     needs: [gate, build]
     # Only on the owner's self-hosted runner, and only once scripts/install.sh exists.
-    if: ${{ vars.CI_RUNNER != '' && !github.event.release.prerelease && needs.gate.outputs.has_install == 'true' }}
+    if: ${{ vars.CI_RUNNER != '' && needs.gate.outputs.has_install == 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.TAG }}
           fetch-depth: 0
-      - name: Install the release
-        id: install
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          export PATH="/opt/homebrew/bin:$PATH"
-          bash scripts/install.sh --tag "$TAG" --repo "$REPO"
-      - name: Health check
-        run: |
-          home="${SPIRAL_HOME:-$HOME/.spiral}"
-          got="$("$home/current/bin/spiral" --version)"
-          echo "installed: $got"
-          case "$got" in
-            *"${TAG#v}"*) ;;
-            *) echo "::error::installed version does not match $TAG"; exit 1 ;;
-          esac
-      - name: Roll back
-        if: failure() && steps.install.outcome == 'success' && hashFiles('scripts/rollback.sh') != ''
-        run: bash scripts/rollback.sh
-      # The marker records what is live on this machine. `git log deployed..origin/master`
-      # lists what is merged and not yet delivered.
-      - name: Move the deployed marker
+      - name: Make the preview live
+        if: contains(env.TAG, '-preview.')
         env:
           SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          git tag -f deployed "$SHA"
-          git push -f origin refs/tags/deployed
+          export PATH="/opt/homebrew/bin:$PATH"
+          bash scripts/deliver.sh "$TAG" "$SHA"
+      # install.sh checks the sums, the CLI's version and that the app starts.
+      - name: Install the stable release like a user
+        if: ${{ !contains(env.TAG, '-preview.') }}
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          home="$(mktemp -d)"
+          trap 'rm -rf "$home"' EXIT
+          bash scripts/install.sh --tag "$TAG" --repo "$REPO" --home "$home"

@@ -6,7 +6,7 @@
 //! else the crate version. `spiral update --check` prints one JSON line
 //! with the keys `current`, `latest` and `update_available`: the running
 //! version, the newest published release of the repo (its tag with the
-//! leading `v` stripped, read through [`GitHub::releases`]), and whether
+//! leading `v` stripped, read through [`GitHub::latest_stable_tag`]), and whether
 //! that is newer. A repo with no releases is "already latest".
 //!
 //! `spiral update` without `--check` runs `scripts/install.sh` for the
@@ -68,12 +68,11 @@ fn semver(version: &str) -> Option<(u64, u64, u64)> {
 
 /// Whether `newer` is strictly newer than `base` (semver when both are
 /// plain versions, "different" when either is not). A preview
-/// (`1.2.3-preview.1`) comes before the release of its own number.
+/// (`1.2.3-preview.1`) counts as its own number: release 1.2.3 is made from
+/// one of those previews, often an older one, so it is not an update to it.
 fn is_newer(newer: &str, base: &str) -> bool {
     if let Some((number, _)) = base.split_once("-preview.") {
-        if let (Some(newer), Some(base)) = (semver(newer), semver(number)) {
-            return newer >= base;
-        }
+        return is_newer(newer, number);
     }
     match (semver(newer), semver(base)) {
         (Some(newer), Some(base)) => newer > base,
@@ -85,9 +84,8 @@ fn is_newer(newer: &str, base: &str) -> bool {
 /// releases of `repo` read through `gh`. One JSON line, keys in the
 /// contract order: `current`, `latest`, `update_available`.
 pub fn check(gh: &dyn GitHub, repo: &str, current: &str) -> Result<serde_json::Value, GhError> {
-    let releases = gh.releases(repo, 1)?;
-    let latest = match releases.first() {
-        Some(release) => version_of_tag(&release.tag).to_string(),
+    let latest = match gh.latest_stable_tag(repo)? {
+        Some(tag) => version_of_tag(&tag).to_string(),
         // nothing published: nothing to update to
         None => current.to_string(),
     };
@@ -174,14 +172,12 @@ pub fn run(flags: &[String]) -> i32 {
     }
 
     let gh = GhCli::new();
-    let latest_tag = match gh.releases(UPDATE_REPO, 1) {
-        Ok(releases) => match releases.first() {
-            Some(release) => release.tag.clone(),
-            None => {
-                eprintln!("spiral update: no release of {UPDATE_REPO} is published yet");
-                return 1;
-            }
-        },
+    let latest_tag = match gh.latest_stable_tag(UPDATE_REPO) {
+        Ok(Some(tag)) => tag,
+        Ok(None) => {
+            eprintln!("spiral update: no release of {UPDATE_REPO} is published yet");
+            return 1;
+        }
         Err(e) => {
             eprintln!("spiral update: {e}");
             return 1;
@@ -232,8 +228,8 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_comes_before_its_own_release_and_after_the_last_one() {
-        assert!(is_newer("1.2.3", "1.2.3-preview.2"));
+    fn a_preview_waits_for_the_release_after_its_own_number() {
+        assert!(!is_newer("1.2.3", "1.2.3-preview.2"));
         assert!(is_newer("1.2.4", "1.2.3-preview.2"));
         assert!(!is_newer("1.2.2", "1.2.3-preview.2"));
     }

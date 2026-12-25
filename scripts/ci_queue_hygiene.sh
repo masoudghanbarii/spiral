@@ -31,9 +31,10 @@ DRY=0
 
 cancelled=0; reran=0
 
+# Pull-request runs only: a dispatched run on master is a release's proof.
 # ── Cancel arm: queued runs of dead PRs / deleted branches ──────────────────
-queued=$(gh run list -R "$REPO" --limit 60 --json databaseId,headBranch,workflowName \
-  -q '.[] | select(.status == "queued" and .workflowName == "ci") | "\(.databaseId)\t\(.headBranch)"' 2>/dev/null)
+queued=$(gh run list -R "$REPO" --limit 60 --json databaseId,headBranch,workflowName,status,event \
+  -q '.[] | select(.status == "queued" and .workflowName == "ci" and .event == "pull_request") | "\(.databaseId)\t\(.headBranch)"' 2>/dev/null)
 if [[ -n ${queued:-} ]]; then
   while IFS=$'\t' read -r run_id branch; do
     [[ -n ${run_id:-} ]] || continue

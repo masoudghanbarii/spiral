@@ -20,12 +20,6 @@ use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::BTreeMap;
 
-/// How many published releases the tag read asks for (issue #33): the
-/// newest ones, oldest last, are the next tag's material — gh lists
-/// newest first, so the ceiling covers the highest number in practice.
-/// The factory's own release cadence is far below this.
-pub(crate) const RELEASE_TAG_LIMIT: usize = 30;
-
 /// `spiral release-check`: the CLI entry point. `--` flags are
 /// rejected — the command takes exactly one argument, the repo.
 pub fn run(flags: &[String]) -> i32 {
@@ -182,9 +176,9 @@ pub(crate) fn decision_of_target(
         .max_by_key(|span| span.ts_key())
         .map(|span| span.ts.clone());
 
-    // The published tags, any form (`next_tag` parses).
-    let existing_tags: Vec<String> = match gh.releases(&target.repo, RELEASE_TAG_LIMIT) {
-        Ok(releases) => releases.into_iter().map(|release| release.tag).collect(),
+    // The newest stable tag; any number of previews may be newer.
+    let existing_tags: Vec<String> = match gh.latest_stable_tag(&target.repo) {
+        Ok(tag) => tag.into_iter().collect(),
         Err(_) => Vec::new(),
     };
 
