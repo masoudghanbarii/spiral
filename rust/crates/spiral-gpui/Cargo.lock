@@ -5499,6 +5499,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "image",
+ "libc",
  "serde",
  "spiral-core",
  "spiral-exec",
