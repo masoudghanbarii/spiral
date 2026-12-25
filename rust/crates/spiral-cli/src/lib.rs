@@ -18,6 +18,7 @@ pub mod client_bundle;
 pub mod config_diff;
 pub mod connection_lifecycle;
 pub mod credproxy;
+pub mod desktop;
 pub mod dora;
 pub mod error_slots;
 pub mod experiment;

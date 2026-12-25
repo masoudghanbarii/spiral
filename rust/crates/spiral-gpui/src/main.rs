@@ -9,7 +9,8 @@ use gpui_platform::application;
 use spiral_core::state::fold_batch;
 use spiral_gpui::shell::{
     command_palette, fleet_agents, fleet_counts, fleet_sidebar, inspector, palette_entries,
-    title_bar, work_items_panel, PaletteAction, PaletteCommand, TitleBarStatus, WorkItemRow,
+    title_bar, work_items_panel, DrilldownToggle, PaletteAction, PaletteCommand, TitleBarStatus,
+    WorkItemRow,
 };
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +24,10 @@ struct Shell {
     healthy: Option<bool>,
     last_ingest: Option<String>,
     items: Vec<WorkItemRow>,
+    /// Drill-down expanded state (issue #1545), keyed by the work
+    /// item's issue number — the list re-orders between ingests, so
+    /// indices are no key. A key with no row falls back to collapsed.
+    expanded: std::collections::BTreeSet<u64>,
     _ingest_task: Option<Task<()>>,
     fleet_focus: FocusHandle,
     work_focus: FocusHandle,
@@ -49,16 +54,24 @@ impl Shell {
                         this.last_ingest = last;
                         this.items = views
                             .into_iter()
-                            .map(|view| WorkItemRow {
-                                title: view
-                                    .item
-                                    .as_ref()
-                                    .map(|item| format!("Work item #{}", item.issue))
-                                    .unwrap_or_else(|| "Work item".into())
-                                    .into(),
-                                view,
-                                elapsed: None,
-                                latest_block: None,
+                            .map(|view| {
+                                let issue = view.item.as_ref().map(|item| item.issue);
+                                let expanded =
+                                    issue.is_some_and(|issue| this.expanded.contains(&issue));
+                                let children = view.children.clone();
+                                WorkItemRow {
+                                    title: view
+                                        .item
+                                        .as_ref()
+                                        .map(|item| format!("Work item #{}", item.issue))
+                                        .unwrap_or_else(|| "Work item".into())
+                                        .into(),
+                                    view,
+                                    elapsed: None,
+                                    latest_block: None,
+                                    children,
+                                    expanded,
+                                }
                             })
                             .collect();
                     }
@@ -73,6 +86,7 @@ impl Shell {
             healthy: None,
             last_ingest: None,
             items: Vec::new(),
+            expanded: std::collections::BTreeSet::new(),
             _ingest_task: Some(task),
             fleet_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             work_focus: cx.focus_handle().tab_stop(true).tab_index(1),
@@ -138,6 +152,29 @@ impl Render for Shell {
         let fleet_focused = self.fleet_focus.is_focused(window);
         let work_focused = self.work_focus.is_focused(window);
         let inspector_focused = self.inspector_focus.is_focused(window);
+        // Drill-down toggle for the work items zone (issue #1545): keyed
+        // by issue number so re-ordered ingests keep the expanded rows.
+        // `cx.listener` downgrades the entity and re-acquires it inside the
+        // click, so the closure is a plain `Fn` that can be shared across
+        // every row (the same pattern the focus handlers above use).
+        let toggle: Option<DrilldownToggle> = {
+            let on_click = cx.listener(|this, index: &usize, _, cx| {
+                if let Some(issue) = this
+                    .items
+                    .get(*index)
+                    .and_then(|row| row.view.item.as_ref())
+                    .map(|item| item.issue)
+                {
+                    if !this.expanded.insert(issue) {
+                        this.expanded.remove(&issue);
+                    }
+                    cx.notify();
+                }
+            });
+            Some(std::rc::Rc::new(move |index: usize, window, cx| {
+                on_click(&index, window, cx)
+            }))
+        };
         div()
             .flex()
             .flex_col()
@@ -197,7 +234,7 @@ impl Render for Shell {
                                     window.focus(&this.work_focus, cx)
                                 }),
                             )
-                            .child(work_items_panel(&self.items, 0))
+                            .child(work_items_panel(&self.items, 0, toggle))
                             .when(work_focused, |zone| zone.child(focus_ring())),
                     )
                     .when_some(self.items.first(), |body, row| {

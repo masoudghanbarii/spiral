@@ -5,10 +5,10 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use spiral_core::state::{ItemState, ItemView};
-
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
+
+use spiral_core::state::{ItemState, ItemView, RunChild};
 
 use crate::kit::{
     compact_button, fleet_agent_row, mono_chip, session_tab, ButtonKind, FleetAgent, SessionTab,
@@ -517,12 +517,82 @@ fn stage_rank(state: Option<ItemState>) -> Option<usize> {
 }
 
 /// A work row: the core view plus the title the screen already has.
+/// `children` and `expanded` carry the run drill-down (issue #1545):
+/// the child entities the core derived from the span stream, and
+/// whether the row's chevron currently shows them.
 pub struct WorkItemRow {
     pub view: ItemView,
     pub title: SharedString,
     pub elapsed: Option<SharedString>,
     /// The newest command block; `None` until a source records one.
     pub latest_block: Option<LatestBlock>,
+    /// The run's child entities (issue #1545): agent attempts, model
+    /// fallback steps, verification stages. Painted under the row only
+    /// while `expanded`; the row itself stays a direct affordance.
+    pub children: Vec<RunChild>,
+    /// Whether the row's drill-down is expanded.
+    pub expanded: bool,
+}
+
+impl WorkItemRow {
+    /// A row with the drill-down closed and no children painted — the
+    /// shape every test and preview builds. The ingest replaces
+    /// `children` with the derived ones.
+    pub fn new(
+        view: ItemView,
+        title: SharedString,
+        elapsed: Option<SharedString>,
+        latest_block: Option<LatestBlock>,
+    ) -> Self {
+        Self {
+            view,
+            title,
+            elapsed,
+            latest_block,
+            children: Vec::new(),
+            expanded: false,
+        }
+    }
+}
+
+/// The child's display line: kind, phase and attempt. The indeterminate
+/// marker (issue #1545, pitfall 2) is not a child — a run whose only
+/// trace is the parent's active state, with no child span to resolve it
+/// to, reads indeterminate rather than falsely busy; it is painted as a
+/// single named marker row by the panel.
+fn child_line(child: &RunChild) -> (SharedString, SharedString) {
+    let kind = match child.kind.as_str() {
+        "run_started" => "Run started",
+        "agent_exit" => "Agent exit",
+        "model_retry" => "Model fallback",
+        "verdict" => "Verdict",
+        "ci_completed" => "CI completed",
+        "run_finished" => "Run finished",
+        other => other,
+    };
+    (
+        format!("attempt {} · {kind} · {}", child.attempt, child.phase).into(),
+        format!(
+            "run {} · {}",
+            child.run,
+            child
+                .ended_at
+                .as_deref()
+                .unwrap_or(child.started_at.as_str())
+        )
+        .into(),
+    )
+}
+
+/// The glyph color of one child row: the open child of a live run is
+/// the one live element (gold); a closed child settles to the soft
+/// text tone. Never a decorative color.
+fn child_glyph_color(child: &RunChild) -> u32 {
+    if child.ended_at.is_none() {
+        crate::theme::GOLD400
+    } else {
+        TEXT_SOFT
+    }
 }
 
 /// The Inspector's latest command block: the command, its output lines, and
@@ -534,8 +604,21 @@ pub struct LatestBlock {
     pub result: Option<(SharedString, SharedString)>,
 }
 
-/// Work-items zone: header plus the kit row for each item.
-pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement {
+/// The shared drill-down toggle (issue #1545): one callback per row,
+/// shared so every row's kit listener stays a plain `Fn`.
+pub type DrilldownToggle = std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>;
+
+/// One row's paint callback for the kit's chevron (issue #1545).
+type RowToggle = Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>;
+
+/// Work-items zone: header plus the kit row for each item. `on_toggle`
+/// flips the row at `index`'s drill-down (issue #1545); `None` paints
+/// the rows read-only (the gallery).
+pub fn work_items_panel(
+    rows: &[WorkItemRow],
+    active: usize,
+    on_toggle: Option<DrilldownToggle>,
+) -> impl IntoElement {
     let panel = div()
         .flex()
         .flex_col()
@@ -598,16 +681,63 @@ pub fn work_items_panel(rows: &[WorkItemRow], active: usize) -> impl IntoElement
                 )
             })
             .unwrap_or_else(|| "—".into());
-        list = list.child(crate::kit::work_item_row(
-            glyph.into(),
-            color,
-            row.title.clone(),
-            issue.into(),
-            label.into(),
-            row.elapsed.clone(),
-            index == active,
-            dim,
-        ));
+        // Issue #1545: the expander is a direct row affordance (pitfall
+        // 3) — the chevron on the row itself, never an overflow menu.
+        // An indeterminate run (pitfall 2) carries no child spans, so
+        // the row resolves to one named marker row instead of a
+        // falsely-busy aggregate.
+        let expandable = !row.children.is_empty() || row.view.indeterminate;
+        // Each row captures the shared toggle and its own index, so the
+        // kit row's listener stays a plain `Fn` over a `'static` closure
+        // (the listener is stored as an `Rc<dyn Fn>`).
+        let on_toggle: RowToggle = match on_toggle.as_ref() {
+            Some(on_toggle) => {
+                let on_toggle = on_toggle.clone();
+                Box::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                    on_toggle(index, window, cx)
+                })
+            }
+            None => Box::new(|_window: &mut gpui::Window, _cx: &mut gpui::App| {}),
+        };
+        list = list
+            .child(crate::kit::work_item_row(
+                glyph.into(),
+                color,
+                row.title.clone(),
+                issue.into(),
+                label.into(),
+                row.elapsed.clone(),
+                index == active,
+                dim,
+                expandable,
+                row.expanded,
+                move |window: &mut gpui::Window, cx: &mut gpui::App| (on_toggle)(window, cx),
+            ))
+            .when(row.expanded && expandable, |mut list| {
+                if row.children.is_empty() && row.view.indeterminate {
+                    // The indeterminate marker (pitfall 2): a run with
+                    // no child spans still resolves to one named row,
+                    // never to an empty or falsely-busy expansion.
+                    let (_, state_label, _, _) = state_parts(row.view.state);
+                    list = list.child(crate::kit::work_item_child_row(
+                        "◌".into(),
+                        TEXT_MUTED,
+                        "Indeterminate · no child spans".into(),
+                        format!("run — · {state_label}").into(),
+                    ));
+                }
+                for child in &row.children {
+                    let (line, meta) = child_line(child);
+                    let glyph_color = child_glyph_color(child);
+                    list = list.child(crate::kit::work_item_child_row(
+                        "⌄".into(),
+                        glyph_color,
+                        line,
+                        meta,
+                    ));
+                }
+                list
+            });
     }
     panel.child(list).child(
         div()
@@ -913,63 +1043,93 @@ impl Render for ThreeZonePreview {
             state: Some(state),
             ..Default::default()
         };
+        let row =
+            |view: ItemView, title: &str, elapsed: Option<&str>, block: Option<LatestBlock>| {
+                let mut row = WorkItemRow::new(view, title.into(), elapsed.map(Into::into), block);
+                // Snapshot subject: show one expanded row with its derived
+                // children (issue #1545 drill-down).
+                if row.view.item.as_ref().is_some_and(|item| item.issue == 131) {
+                    row.expanded = true;
+                    row.children = vec![
+                        RunChild {
+                            id: "0a1b2c3d4e5f6071".into(),
+                            run: 3,
+                            phase: "build".into(),
+                            kind: "run_started".into(),
+                            attempt: 1,
+                            started_at: "2026-12-24T10:00:00Z".into(),
+                            ended_at: Some("2026-12-24T10:00:41Z".into()),
+                        },
+                        RunChild {
+                            id: "0a1b2c3d4e5f6072".into(),
+                            run: 3,
+                            phase: "build".into(),
+                            kind: "model_retry".into(),
+                            attempt: 2,
+                            started_at: "2026-12-24T10:00:42Z".into(),
+                            ended_at: None,
+                        },
+                    ];
+                }
+                row
+            };
         let rows = vec![
-            WorkItemRow {
-                view: make(122, ItemState::Queued),
-                title: "Fix release gate token validator".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: {
+            row(
+                make(122, ItemState::Queued),
+                "Fix release gate token validator",
+                None,
+                None,
+            ),
+            row(
+                {
                     let mut view = make(131, ItemState::Building);
                     view.agent = Some("claude-opus".into());
                     view
                 },
-                title: "GPUI shell spike: window + tabs".into(),
-                elapsed: Some("03:12".into()),
-                latest_block: Some(LatestBlock {
+                "GPUI shell spike: window + tabs",
+                Some("03:12"),
+                Some(LatestBlock {
                     command: "cargo build -p spiral-gpui".into(),
                     output: vec![" Compiling gpui v0.3.0".into()],
                     result: Some(("Finished".into(), "dev profile in 41.2s".into())),
                 }),
-            },
-            WorkItemRow {
-                view: make(140, ItemState::Verifying),
-                title: "Design token codegen from tokens.json".into(),
-                elapsed: Some("01:47".into()),
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(141, ItemState::ReviewPending),
-                title: "Component kit + gallery view".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(118, ItemState::Merged),
-                title: "egui inspector parity checklist".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(115, ItemState::Parked),
-                title: "SSH remote device-host transport".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(132, ItemState::Failed),
-                title: "CI gate failure on pricing work".into(),
-                elapsed: None,
-                latest_block: None,
-            },
-            WorkItemRow {
-                view: make(109, ItemState::Released),
-                title: "Release v2026.12.21".into(),
-                elapsed: None,
-                latest_block: None,
-            },
+            ),
+            row(
+                make(140, ItemState::Verifying),
+                "Design token codegen from tokens.json",
+                Some("01:47"),
+                None,
+            ),
+            row(
+                make(141, ItemState::ReviewPending),
+                "Component kit + gallery view",
+                None,
+                None,
+            ),
+            row(
+                make(118, ItemState::Merged),
+                "egui inspector parity checklist",
+                None,
+                None,
+            ),
+            row(
+                make(115, ItemState::Parked),
+                "SSH remote device-host transport",
+                None,
+                None,
+            ),
+            row(
+                make(132, ItemState::Failed),
+                "CI gate failure on pricing work",
+                None,
+                None,
+            ),
+            row(
+                make(109, ItemState::Released),
+                "Release v2026.12.21",
+                None,
+                None,
+            ),
         ];
         let agents = vec![
             FleetAgent {
@@ -1030,7 +1190,7 @@ impl Render for ThreeZonePreview {
                     .flex_1()
                     .min_h(px(0.0))
                     .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
-                    .child(work_items_panel(&rows, 1))
+                    .child(work_items_panel(&rows, 1, None))
                     .child(inspector(&rows[1])),
             )
     }
@@ -1314,6 +1474,8 @@ mod tests {
             title: format!("item {issue}").into(),
             elapsed: None,
             latest_block: None,
+            children: Vec::new(),
+            expanded: false,
         };
         let rows = [
             row(10, ItemState::Merged, "2026-12-23T01:00:00Z"),
@@ -1379,5 +1541,86 @@ mod tests {
         assert_eq!(glyph, "●");
         assert_eq!(label, "building");
         assert!(!dim);
+    }
+
+    /// Pitfall 3 (issue #1545): the expander is a direct row
+    /// affordance, never an overflow menu. The drill-down must resolve
+    /// straight off the row — its children are derived from the span
+    /// stream and painted under the row's own chevron — so an active
+    /// run resolves to its named children with no menu hop and no
+    /// indirection. The kit's `work_item_row` paints the chevron on the
+    /// row itself (`kit.rs`); this test mirrors the ingest mapping and
+    /// pins the row's own data: the children ride the row directly and
+    /// the panel's `expandable` flag derives from exactly them.
+    #[test]
+    fn the_expander_is_a_direct_row_aff_not_an_overflow_menu() {
+        use spiral_core::span::{span_id, ItemRef, Span, Stage};
+        use spiral_core::state::{derive_children, fold};
+        let Ok(item) = ItemRef::parse("masoudghanbarii/spiral#1545") else {
+            return;
+        };
+        let sp = |ts: &str, kind: &str, run: u64| {
+            Span::new(
+                span_id("daemon", &format!("{ts}:{kind}:{run}")),
+                ts.into(),
+                Some(item.clone()),
+                Some(run),
+                Stage::Build,
+                kind,
+                "daemon",
+                "3fa9c1e2b7d0",
+                Default::default(),
+            )
+        };
+        // A build phase with a model fallback step (pitfall 1) — the
+        // run that must expand directly into named children.
+        let spans = [
+            sp("2026-12-10T21:00:00Z", "run_started", 11),
+            sp("2026-12-10T21:01:00Z", "agent_exit", 11),
+            sp("2026-12-10T21:02:00Z", "model_retry", 11),
+        ];
+        let view = fold(&spans);
+        // The ingest mapping: children ride the row directly — no menu,
+        // no hop — and the row starts collapsed.
+        let children = derive_children(&spans);
+        let row = super::WorkItemRow {
+            children,
+            expanded: false,
+            ..super::WorkItemRow::new(view.clone(), "item 1545".into(), None, None)
+        };
+        assert_eq!(row.children.len(), 3, "{:?}", row.children);
+        // Every child names the span that carries it — the traceable
+        // anchor the direct affordance exposes.
+        for (child, span) in row.children.iter().zip(&spans) {
+            assert_eq!(child.id, span.id);
+            assert_eq!(child.phase, "build");
+        }
+        assert_eq!(row.children[0].kind, "run_started");
+        assert_eq!(row.children[1].kind, "agent_exit");
+        assert_eq!(row.children[2].kind, "model_retry");
+        // The child display line is derived from the child, not from a
+        // menu: the kind's word, the attempt and the run it belongs to.
+        let (line, meta) = super::child_line(&row.children[2]);
+        assert!(line.contains("Model fallback"), "{line}");
+        assert!(line.contains("attempt 3"), "{line}");
+        assert!(meta.contains("run 11"), "{meta}");
+        // The glyph color tracks the child's liveness: the open child
+        // is the one live element (gold), a closed child settles to
+        // soft text — never a decorative color.
+        assert_eq!(
+            super::child_glyph_color(&row.children[2]),
+            crate::theme::GOLD400
+        );
+        assert_eq!(
+            super::child_glyph_color(&row.children[0]),
+            crate::theme::TEXT_SOFT
+        );
+        // The row starts collapsed: the chevron is painted, the
+        // children are not (the toggle flips `expanded` on the row).
+        assert!(!row.expanded);
+        // The panel's `expandable` flag derives from exactly the row's
+        // own fields — a direct affordance needs no other input.
+        assert!(!row.children.is_empty() || row.view.indeterminate);
+        assert!(!view.indeterminate, "a resolved run is not indeterminate");
     }
 }

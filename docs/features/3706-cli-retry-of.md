@@ -1,9 +1,9 @@
 ---
 issue: 3706
-pr: 3790
+pr: 3791
 area: runs
 status: shipped
-date: 2026-12-23
+date: 2026-12-25
 ---
 # A validated retry-of surface on the command line
 

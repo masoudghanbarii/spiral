@@ -854,6 +854,14 @@ fn test_route_permission_table_covers_every_route_class() {
         "the detail route is the same work_sessions read"
     );
     assert!(server::route_permission("POST", "/api/work-sessions", "").is_none());
+    // The isolated-desktop provider's state (issue #1561): one read
+    // scope, item-less (the answer is the whole manager state).
+    let p = check("GET", "/api/desktop", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "desktop", None)
+    );
+    assert!(server::route_permission("POST", "/api/desktop", "").is_none());
     let p = check("GET", "/api/stream", "item=o%2Fr%231");
     assert_eq!(p.item.as_deref(), Some("o/r#1"));
     assert!(p.stream, "the stream route flags its upgrade");
