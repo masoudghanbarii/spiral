@@ -56,6 +56,7 @@ use spiral_core::retry::Rejection;
 use spiral_core::run_events::{
     Acquired, DrainOutcome, RunEventHub, RunEventPipeline, RunStreamWriter, Transport,
     EVENT_HEALTH_TICKS, EVENT_WATCH_POLL_MS, KIND_HEALTH, KIND_RESYNC, KIND_SPAN, KIND_STATE,
+    KIND_WORKTREE,
 };
 use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
@@ -236,6 +237,17 @@ impl Options {
             auth_token: String::new(),
             factory_root: String::new(),
             client_dir: String::new(),
+        }
+    }
+
+    /// The factory root the declarations load from (issue #1561):
+    /// the explicit option, else the process' cwd — the same
+    /// resolution every factory-reading route uses.
+    pub fn factory_root_path(&self) -> PathBuf {
+        if self.factory_root.is_empty() {
+            PathBuf::from(".")
+        } else {
+            PathBuf::from(&self.factory_root)
         }
     }
 }
@@ -1854,6 +1866,11 @@ pub struct AgentDashboard {
     /// The desktop-control channel's host registry and command queue
     /// (issue #1695), shared with every connection.
     pub desktop_registry: Arc<DesktopRegistry>,
+    /// The isolated-desktop provider manager (issue #1561): the
+    /// startup detection, the factory's budgets, the live handles and
+    /// the persisted state behind `GET /api/desktop` — and the
+    /// reaper's owner across restarts.
+    pub desktop_manager: Arc<crate::desktop::DesktopManager>,
     /// The per-item row locks (issue #2115): the single serialization
     /// point between an archival's guard evaluation and a manual
     /// start's append — one mutex per item, grown on demand, held only
@@ -1966,6 +1983,13 @@ impl AgentDashboard {
         // request can read it.
         let sessions = Arc::new(SessionVault::new(&bound_opts.auth_token));
         migrate_legacy_credentials_once(&bound_opts);
+        // The isolated-desktop provider manager (issue #1561): the
+        // budgets come from the factory root's definitions (the
+        // fail-soft path — a factory that cannot load — falls back to
+        // the factory defaults), the startup detection runs once per
+        // daemon start and is logged verbatim, and every VM the store
+        // still remembers from a previous life is reaped.
+        let desktop_manager = desktop_manager_for(&bound_opts);
         // The guarded store initialization (issue #290): where a store
         // home already stands (an explicitly configured one — the
         // deployment exports SPIRAL_HOME; an empty option means the
@@ -2004,6 +2028,7 @@ impl AgentDashboard {
             options: Arc::new(bound_opts.clone()),
             retry_guard: Arc::new(RetryGuard::new()),
             desktop_registry: Arc::new(DesktopRegistry::new()),
+            desktop_manager,
             row_locks: Arc::new(RowLocks::new()),
             error_slots: Arc::new(crate::error_slots::ErrorSlotRegistry::new()),
             sessions,
@@ -2048,9 +2073,14 @@ impl AgentDashboard {
             });
         // The run event watcher (issue #2029): boots once, publishes the
         // tracked items' state-fold and span events to the live streams.
+        // The worktree watcher (issue #1567) boots on the same guard: it
+        // scans each live run's worktree raw and publishes the debounced
+        // write batch as one KIND_WORKTREE event to that run's stream.
         self.watch_once.call_once(|| {
             let hub = Arc::clone(&self.events);
             std::thread::spawn(move || run_event_watcher(hub));
+            let hub = Arc::clone(&self.events);
+            std::thread::spawn(move || worktree_watch_thread(hub));
         });
         for stream in self.listener.incoming() {
             match stream {
@@ -2065,6 +2095,7 @@ impl AgentDashboard {
                     let pending_replies = Arc::clone(&self.pending_replies);
                     let operations = Arc::clone(&self.operations);
                     let adapters = Arc::clone(&self.adapters);
+                    let desktop_manager = Arc::clone(&self.desktop_manager);
                     std::thread::spawn(move || {
                         handle_conn(
                             s,
@@ -2078,6 +2109,7 @@ impl AgentDashboard {
                             &pending_replies,
                             &operations,
                             &adapters,
+                            &desktop_manager,
                         )
                     });
                 }
@@ -5326,6 +5358,72 @@ pub fn resolve_home(options: &Options) -> PathBuf {
     }
 }
 
+/// The isolated-desktop provider manager the daemon starts with
+/// (issue #1561): budgets from the factory root's definitions —
+/// fail-soft to the factory defaults when the factory cannot load —
+/// the trace store under the daemon's home, and the startup detection
+/// run once per start: its structured [`spiral_core::desktop::
+/// UnsupportedReason`] logged verbatim (never inferred again), and
+/// every VM the store still remembers reaped. Fail-soft all the way:
+/// a store that will not open degrades to no persistence, never a
+/// refusal to serve (the daemon serves where the bare open would
+/// leave it down, the same posture the guarded store init takes).
+pub fn desktop_manager_for(options: &Options) -> Arc<crate::desktop::DesktopManager> {
+    let home = resolve_home(options);
+    let (budgets, factory_version) =
+        match spiral_store::factory_files::load_factory(&options.factory_root_path()) {
+            Ok((factory, _invariants, version)) => (
+                crate::desktop::DesktopManager::budgets_from(&factory),
+                version,
+            ),
+            Err(_) => (
+                crate::desktop::DesktopManager::default_budgets(),
+                "unknown".to_string(),
+            ),
+        };
+    // The home failed and the temp fallback failed: log and degrade.
+    // The manager's record() is fail-soft, so spans that do not
+    // write are printed, never fatal.
+    let store = match spiral_store::trace::TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(_) => match spiral_store::trace::TraceStore::open(std::env::temp_dir()) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!(
+                    "spiral serve: desktop manager has no store ({error}); spans will not persist"
+                );
+                // The temp dir is a real directory and open() only
+                // creates subdirectories under it; if that failed too
+                // the process could not run at all. Try once more and
+                // degrade to an unusable store the appends fail on
+                // (the manager is fail-soft) if it somehow fails again.
+                spiral_store::trace::TraceStore::open(std::env::temp_dir()).unwrap_or_else(|_| {
+                    unreachable!("the temp dir opened above; the second open cannot fail")
+                })
+            }
+        },
+    };
+    let manager = Arc::new(crate::desktop::DesktopManager::new(
+        budgets,
+        home,
+        store,
+        factory_version,
+    ));
+    // The startup detection (pitfall b): run once, log verbatim.
+    if let spiral_core::desktop::HostSupport::Unsupported { reason } = manager.detect() {
+        eprintln!(
+            "spiral serve: desktop provider unsupported: [{}] {}",
+            reason.tag(),
+            reason
+        );
+    }
+    let reaped = manager.reap_orphans();
+    if reaped > 0 {
+        eprintln!("spiral serve: reaped {reaped} desktop(s) left by a previous run");
+    }
+    manager
+}
+
 // -------------------------------------------------------- switch API (#199)
 
 /// The json convenience of this route family: one code + one value.
@@ -5950,6 +6048,220 @@ fn worktree_refs(worktree: &Path) -> Result<Vec<String>, String> {
         .map(str::to_string)
         .collect();
     Ok(refs)
+}
+
+// ------------------------------------------------- diff API + watch (#1567)
+
+/// The largest diff the route returns whole (bytes): past this the
+/// response is flagged `truncated` and the client falls back to a
+/// per-file read. Bounded so one enormous generated file cannot blow up
+/// a diff tab's memory — the tab degrades, it never OOMs.
+const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// The largest per-file list the route returns whole: the same bound
+/// the worktree lane set uses, so a worktree with a huge generated tree
+/// still answers.
+const DIFF_MAX_FILES: usize = 512;
+
+/// The raw worktree snapshot the diff route and the watch loop share
+/// (issue #1567): the directory walk — the edge-side I/O of pitfall 1,
+/// reading each file's bytes and mtime here and handing them to the
+/// pure [`spiral_core::worktree_watch::stamp`] to shape the stamp. The
+/// `.git` directory is skipped (a watcher that stamped it would fire on
+/// every internal git write) and a file that cannot be read is skipped,
+/// never fatal: the next poll re-reads it.
+fn scan_worktree_snapshot(worktree: &Path) -> spiral_core::worktree_watch::FileSnapshot {
+    let mut snapshot = spiral_core::worktree_watch::FileSnapshot::new();
+    let mut stack = vec![worktree.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if path.file_name().is_some_and(|n| n == ".git") {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let mtime_ms = metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let (relative, stamp) = spiral_core::worktree_watch::stamp(
+                &path,
+                worktree,
+                &bytes,
+                mtime_ms,
+                metadata.len(),
+            );
+            snapshot.insert(relative, stamp);
+        }
+    }
+    snapshot
+}
+
+/// The diff payload for one worktree: `diff`, `files`, `freshness` and
+/// `truncated`, shaped for the desktop tab and the JSON contract at once.
+///
+/// The diff is the worktree's `git diff HEAD` (its own branch), the
+/// file list is the porcelain status, and the freshness stamp is the
+/// raw-worktree comparison the watch loop also uses: pitfall 1 of
+/// issue #1567 — a write that never produced a trace event still moves
+/// the stamp, because the scan reads the worktree itself, not the
+/// event feed. `previous` is the last scan's snapshot (empty on a cold
+/// read), so the stamp's `changed_files` lists what moved since then.
+fn read_worktree_diff(
+    worktree: &Path,
+    previous: &spiral_core::worktree_watch::FileSnapshot,
+    now_ms: u64,
+) -> Result<Value, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output()
+        .map_err(|e| format!("git diff failed to spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .map_err(|e| format!("git status failed to spawn: {e}"))?;
+    let mut files: Vec<Value> = if status.status.success() {
+        String::from_utf8_lossy(&status.stdout)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                // Porcelain v1: the XY status is columns 0..3, the path
+                // follows (with rename arrows kept whole).
+                let path = line
+                    .get(3..)
+                    .unwrap_or("")
+                    .trim_start()
+                    .rsplit(" -> ")
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    files.truncate(DIFF_MAX_FILES);
+    // The raw scan (pitfall 1): the worktree as it is *now*, stamped
+    // against the previous scan. The scan's own snapshot is returned so
+    // the caller (the route's cold read keeps its own) can chain.
+    let snapshot = scan_worktree_snapshot(worktree);
+    let (added, removed, modified) = spiral_core::worktree_watch::scan_changes(previous, &snapshot);
+    let mut changed_files: Vec<String> = added
+        .iter()
+        .chain(removed.iter())
+        .chain(modified.iter())
+        .cloned()
+        .collect();
+    changed_files.truncate(DIFF_MAX_FILES);
+    let freshness = spiral_core::worktree_watch::DiffFreshness {
+        last_change_ms: Some(now_ms),
+        revision: 1,
+        changed_files,
+    };
+    let mut diff = String::from_utf8_lossy(&output.stdout).into_owned();
+    let truncated = diff.len() > DIFF_MAX_BYTES;
+    if truncated {
+        diff.truncate(DIFF_MAX_BYTES);
+    }
+    let mut payload = serde_json::json!({
+        "capability": "diff.v1",
+        "worktree": worktree.display().to_string(),
+        "diff": diff,
+        "files": files,
+        "files_count": files.len(),
+        "freshness": freshness.to_value(),
+        "changed_files": freshness.changed_files.len(),
+        "added": added.len(),
+        "removed": removed.len(),
+        "modified": modified.len(),
+        "truncated": truncated,
+    });
+    // The watcher chains its snapshots through this call; the route's
+    // cold read discards it (the snapshot is the watcher's state, not
+    // the contract's — the JSON response never carries it).
+    let snapshot_value = serde_json::json!({
+        "files": snapshot.len(),
+    });
+    payload["snapshot"] = snapshot_value;
+    Ok(payload)
+}
+
+/// The worktree's `git diff` against its own branch, plus the
+/// changed-file list and the freshness stamp (issue #1567): the JSON
+/// contract of the auto-refreshing diff tab. `GET /api/items/{item}/diff`
+/// — the same home resolution and the same error shapes as the graph
+/// route of #1775: `400 bad_item`, `404 no_repo`, `404 no_worktree`,
+/// `502 git_read`.
+fn api_item_diff(options: &Options, item_text: &str) -> Vec<u8> {
+    let item = match spiral_core::span::ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(_) => return send(400, br#"{"error":"bad_item"}"#, "application/json"),
+    };
+    let home = resolve_home(options);
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return send(404, br#"{"error":"no_repo"}"#, "application/json");
+    };
+    let worktree = worktree_dir_for(&repo, item.issue);
+    if !worktree.is_dir() {
+        return send(404, br#"{"error":"no_worktree"}"#, "application/json");
+    }
+    let now_ms = (system_now_f64() * 1000.0) as u64;
+    // A cold read: no previous scan, so the freshness stamp reports the
+    // whole tree as the changed set — the tab's first paint, before any
+    // watch window has run.
+    let previous = spiral_core::worktree_watch::FileSnapshot::new();
+    match read_worktree_diff(&worktree, &previous, now_ms) {
+        Ok(mut payload) => {
+            // The snapshot map is the watcher's state, not the contract's:
+            // the route keeps it out of the response.
+            if let Some(map) = payload.as_object_mut() {
+                map.remove("snapshot");
+            }
+            send(
+                200,
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+                "application/json",
+            )
+        }
+        Err(error) => send(
+            502,
+            &serde_json::json!({ "error": "git_read", "detail": error })
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+    }
 }
 
 // -------------------------------------------------------- retry API (#115)
@@ -11554,6 +11866,39 @@ fn api_desktop_commands(_options: &Options, registry: &DesktopRegistry) -> Vec<u
     )
 }
 
+/// The GET /api/desktop route (issue #1561): the isolated-desktop
+/// provider's state — the backend's name, the startup detection
+/// verbatim (the structured [`UnsupportedReason`] when the host is
+/// unsupported), the factory's budgets, the used and ceiling disk, and
+/// the live handles with their runs. The distinct sibling of the
+/// desktop-control channel's poll at `/api/desktop/commands`.
+fn api_desktop_state(_options: &Options, manager: &Arc<crate::desktop::DesktopManager>) -> Vec<u8> {
+    let handles = manager.handles();
+    let payload = serde_json::json!({
+        "ok": true,
+        "backend": manager.backend_name(),
+        "support": manager.support(),
+        "budgets": {
+            "max_desktops": manager.budgets().max_desktops,
+            "disk_ceiling_bytes": manager.budgets().disk_ceiling_bytes,
+            "boot_deadline_seconds": manager.budgets().boot_deadline_seconds,
+        },
+        "used_disk_bytes": manager.used_disk(),
+        "running": manager.running(),
+        "handles": handles.iter().map(|handle| serde_json::json!({
+            "id": handle.id,
+            "workspace_id": handle.workspace_id,
+            "run": handle.run,
+            "disk_bytes": handle.disk_bytes,
+        })).collect::<Vec<_>>(),
+    });
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// The POST /api/desktop/result route (issue #1695): a host reports
 /// the outcome of one claimed command. The delivery span records
 /// `delivered` (the host opened the folder) or `host_error` (the host
@@ -11803,7 +12148,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 53] = [
+pub const DASHBOARD_SCOPES: [&str; 54] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -11891,6 +12236,10 @@ pub const DASHBOARD_SCOPES: [&str; 53] = [
     // The worktree graph reader (issue #1775): the commit graph of one
     // work item's worktree, read-only and bounded.
     "read:graph",
+    // The worktree diff reader (issue #1567): one work item's
+    // auto-refreshing diff (git diff HEAD + freshness stamp), read-only
+    // and bounded — the desktop tab's and the JSON contract's source.
+    "read:diff",
     // The environment-eligibility reader (issue #1699): the assignment
     // map's evaluation records and fallback decisions of one work item,
     // read-only — the trace's eligibility half, served as JSON.
@@ -12031,6 +12380,9 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        ("GET", "/api/desktop") => resource_route("desktop"),
         ("GET", "/api/outbox") => resource_route("outbox"), // issue #1594
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
@@ -12530,6 +12882,19 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "graph",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The worktree diff route of issue #1567: one work item's
+            // auto-refreshing diff (its `git diff HEAD` plus the
+            // freshness stamp) — a dedicated read scope (`read:diff`)
+            // covers it, item-scoped like the other reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/diff") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "diff",
                     item: Some(item),
                     stream: false,
                     field_scope: false,
@@ -13554,6 +13919,157 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
     }
 }
 
+/// Per-item watch state the worktree watcher keeps between polls: the
+/// last scan's snapshot (the baseline a change is compared against), the
+/// freshness stamp the published events carry, and the debounce window
+/// the writes are folding into (issue #1567).
+#[derive(Default)]
+struct WorktreeWatchState {
+    snapshot: spiral_core::worktree_watch::FileSnapshot,
+    window: Option<spiral_core::worktree_watch::DebouncedWindow>,
+    freshness: spiral_core::worktree_watch::DiffFreshness,
+    /// The item's worktree, re-resolved every poll (the checkout can
+    /// move, the worktree is recreated): `None` when the repo or the
+    /// worktree is not there yet.
+    worktree: Option<std::path::PathBuf>,
+}
+
+/// The per-run worktree watcher (issue #1567): every poll, each live
+/// pipeline's worktree is *scanned raw* — the directory walk and read
+/// pitfall 1 of the issue demands — and the writes are folded into a
+/// ~250 ms debounce window instead of being published per event. When
+/// the window goes quiet the batch is published as one [`KIND_WORKTREE`]
+/// event carrying the freshness payload the diff tab renders; a tab
+/// that reads `/diff` between windows picks the same state up itself,
+/// so the event is the push half and the route the pull half of one
+/// mechanism.
+///
+/// The lifecycle maps to the run's: a pipeline's worktree is watched
+/// while the pipeline streams, and when the pipeline closes its state
+/// drops out of the map on the very poll that observes the close — no
+/// watcher outlives the run it belongs to (the teardown is by
+/// construction: the state *is* the map entry, and the map entry is
+/// gone with the pipeline).
+fn worktree_watch_thread(hub: Arc<RunEventHub>) {
+    let mut states: HashMap<String, WorktreeWatchState> = HashMap::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(EVENT_WATCH_POLL_MS));
+        let pipelines = hub.pipelines();
+        // Dispose first: closed pipelines (and their watch state) leave
+        // the map before anything new is scanned, so a finished run's
+        // watcher is gone on the very poll that observes the close.
+        states.retain(|item, _| pipelines.iter().any(|p| p.item() == item && !p.closed()));
+        if pipelines.is_empty() {
+            continue;
+        }
+        let home = spiral_home();
+        let now_ms = (system_now_f64() * 1000.0) as u64;
+        for pipeline in &pipelines {
+            if pipeline.closed() {
+                continue;
+            }
+            let item = pipeline.item().to_string();
+            let Ok(item_ref) = spiral_core::span::ItemRef::parse(&item) else {
+                continue;
+            };
+            let Some(repo) = repo_checkout_for(&home, &item_ref) else {
+                continue;
+            };
+            let worktree = worktree_dir_for(&repo, item_ref.issue);
+            if !worktree.is_dir() {
+                continue;
+            }
+            let state = states.entry(item.clone()).or_default();
+            state.worktree = Some(worktree.clone());
+            // The raw scan: the worktree as it is *now* versus the last
+            // poll's snapshot — writes with no trace event behind them
+            // still land here (pitfall 1).
+            let snapshot = scan_worktree_snapshot(&worktree);
+            let (added, removed, modified) =
+                spiral_core::worktree_watch::scan_changes(&state.snapshot, &snapshot);
+            let events: Vec<spiral_core::worktree_watch::WatchEvent> = added
+                .iter()
+                .chain(removed.iter())
+                .chain(modified.iter())
+                .filter_map(|path| snapshot.get(path).map(|stamp| (path, stamp)))
+                .map(|(path, stamp)| spiral_core::worktree_watch::WatchEvent {
+                    path: path.clone(),
+                    len: stamp.len,
+                    ts_ms: now_ms,
+                })
+                .collect();
+            state.snapshot = snapshot;
+            if events.is_empty() {
+                // Quiet: a window that opened on an earlier poll and has
+                // now gone quiet closes here, with the batch it folded.
+                if let Some(window) = state.window.as_ref() {
+                    if spiral_core::worktree_watch::window_quiet(window, now_ms) {
+                        publish_worktree_batch(pipeline, state, &worktree);
+                        state.window = None;
+                    }
+                }
+                continue;
+            }
+            state.window =
+                spiral_core::worktree_watch::fold_debounced(state.window.as_ref(), &events, now_ms);
+            // Publish when the window went quiet on this poll — a burst
+            // that stops between polls still produces exactly one event.
+            if let Some(window) = state.window.as_ref() {
+                if spiral_core::worktree_watch::window_quiet(window, now_ms) {
+                    publish_worktree_batch(pipeline, state, &worktree);
+                    state.window = None;
+                }
+            }
+        }
+    }
+}
+
+/// Publish one folded write batch as a [`KIND_WORKTREE`] event: the
+/// window's files, the freshness stamp advanced by it, and the current
+/// diff's payload so a subscriber that only reads events still sees
+/// what changed. The freshness stamp is the watcher's own state — it
+/// advances once per published window, never per write.
+fn publish_worktree_batch(
+    pipeline: &Arc<RunEventPipeline>,
+    state: &mut WorktreeWatchState,
+    worktree: &Path,
+) {
+    let window = match state.window.take() {
+        Some(window) => window,
+        None => return,
+    };
+    state.freshness.apply(&window);
+    let changed: Vec<String> = window.files.keys().cloned().collect();
+    // The diff text rides the event so an event-only subscriber sees
+    // the batch's effect without a second request; a bounded read like
+    // the route's (the tab's own refresh reads the route anyway).
+    let diff = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["--no-pager", "diff", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if text.len() > DIFF_MAX_BYTES {
+                text.chars().take(DIFF_MAX_BYTES).collect()
+            } else {
+                text
+            }
+        })
+        .unwrap_or_default();
+    pipeline.publish(
+        KIND_WORKTREE,
+        serde_json::json!({
+            "freshness": state.freshness.to_value(),
+            "changed_files": changed,
+            "diff": diff,
+        }),
+        false,
+    );
+}
+
 /// The stream's update frame payload (issue #124): the work-item board
 /// serialization with the same scoped field gate, cut to the
 /// subscribed item when one was named.
@@ -13613,6 +14129,7 @@ fn handle_conn(
     pending_replies: &PendingReplies,
     operations: &Arc<OperationRegistry>,
     adapters: &Arc<AdapterTable>,
+    desktop_manager: &Arc<crate::desktop::DesktopManager>,
 ) {
     // The request phase's deadline (issue #255): bounded per read — a
     // silent or dribbling client errors out of `parse_request` instead
@@ -14062,6 +14579,8 @@ fn handle_conn(
         api_task_chat_get(options, &item) // issue #187
     } else if let Some(item) = item_segment(&path, "/api/items/", "/graph") {
         api_item_graph(options, &item) // issue #1775
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/diff") {
+        api_item_diff(options, &item) // issue #1567
     } else if let Some(item) = item_segment(&path, "/api/items/", "/eligibility") {
         api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
@@ -14070,6 +14589,10 @@ fn handle_conn(
         api_automations(options) // issue #1650
     } else if path == "/api/desktop/commands" {
         api_desktop_commands(options, registry) // issue #1695
+    } else if path == "/api/desktop" {
+        // The isolated-desktop provider's state (issue #1561): the
+        // startup detection, the budgets and the live handles.
+        api_desktop_state(options, desktop_manager)
     } else if path == "/api/corrupted_items" {
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {

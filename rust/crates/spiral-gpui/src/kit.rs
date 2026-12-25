@@ -8,7 +8,7 @@
 //! where the named frame draws it; nothing decorative.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, px, rgb, App, SharedString, Window};
 
 use crate::theme::{
     BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, CONTROL_HEIGHT_MD, FONT_DISPLAY,
@@ -102,6 +102,9 @@ pub fn tab_card(
 /// sleeps the row (issue #1579): a parked item's whole row — glyph,
 /// label and meta together — drops to [`SLEEP_DIM`] opacity, applied
 /// once on the row itself so the dim never compounds down the children.
+/// `expandable` draws the run drill-down's direct row affordance (issue
+/// #1545): a chevron on the row itself — never an overflow menu — whose
+/// `on_toggle` flips the run children (issue #1545, pitfall 3).
 // The arguments are one flat data bundle (the row's painted fields);
 // grouping them would hide the flat row's structure.
 #[allow(clippy::too_many_arguments)]
@@ -114,6 +117,13 @@ pub fn work_item_row(
     elapsed: Option<SharedString>,
     selected: bool,
     dim: bool,
+    // Issue #1545: the run drill-down. `expandable` draws the direct
+    // row affordance (the chevron); `expanded` points it down and the
+    // `on_toggle` listener is what flips it. The slot is laid out even
+    // when the row has no children, so adding them never shifts the row.
+    expandable: bool,
+    expanded: bool,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .flex()
@@ -140,6 +150,31 @@ pub fn work_item_row(
                 .py(px(11.0))
                 .flex_1()
                 .min_w(px(0.0))
+                // The expander is a direct row affordance (issue #1545,
+                // pitfall 3): it lives on the row itself, never in an
+                // overflow menu. Its slot is always laid out so a row
+                // that gains children never shifts its content.
+                .child(
+                    div()
+                        .w(px(SPACE_S4))
+                        .flex_shrink_0()
+                        .text_center()
+                        .font_family(FONT_UI)
+                        .text_size(px(CAPTION_SIZE))
+                        .line_height(px(17.0))
+                        .text_color(rgb(if expandable { TEXT_SOFT } else { TEXT_MUTED }))
+                        .when(expandable, |chevron| {
+                            let mut chevron = chevron.cursor_pointer().child(if expanded {
+                                "⌄"
+                            } else {
+                                "⌃"
+                            });
+                            chevron
+                                .interactivity()
+                                .on_click(move |_event, window, cx| on_toggle(window, cx));
+                            chevron
+                        }),
+                )
                 .child(
                     div()
                         .w(px(SPACE_S4))
@@ -185,6 +220,66 @@ pub fn work_item_row(
                         .line_height(px(15.0))
                         .text_color(rgb(TEXT_MUTED))
                         .child(elapsed.unwrap_or_else(|| "—".into())),
+                ),
+        )
+}
+
+/// One run child under a work item (issue #1545): the kind's glyph, the
+/// attempt label, and the span that names the child, indented under the
+/// parent row. Drawn from the `ItemView.children` the core derives from
+/// the span stream; no child exists in the UI that the API does not
+/// name, so every indicator stays traceable to a named child.
+pub fn work_item_child_row(
+    glyph: SharedString,
+    glyph_color: u32,
+    label: SharedString,
+    meta: SharedString,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_S3))
+        // Indented past the parent's glyph slot and its 3px edge, so the
+        // hierarchy reads without a line.
+        .pl(px(27.0))
+        .py(px(7.0))
+        .pr(px(14.0))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .w(px(SPACE_S4))
+                .flex_shrink_0()
+                .text_center()
+                .font_family(FONT_UI)
+                .text_size(px(CAPTION_SIZE))
+                .line_height(px(17.0))
+                .text_color(rgb(glyph_color))
+                .child(glyph),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(SPACE_S3))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .text_size(px(CAPTION_SIZE))
+                        .line_height(px(15.0))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .line_height(px(15.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(meta),
                 ),
         )
 }
