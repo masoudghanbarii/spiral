@@ -5,8 +5,8 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::{
-    button, composer_chip, label_badge, panel, settings_row, state_badge, tab_card, toggle,
-    work_item_row, ButtonKind,
+    button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
+    state_badge, tab_card, toggle, work_item_row, ButtonKind,
 };
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, GOLD400, GROUND, HEADING_SIZE, INFO, LABEL_SIZE,
@@ -82,7 +82,20 @@ impl Render for Gallery {
                     .child(button("Danger".into(), ButtonKind::Danger))
                     .child(div().w(px(SPACE_S4)))
                     .child(toggle(true))
-                    .child(toggle(false)),
+                    .child(toggle(false))
+                    .child(compact_button(
+                        "+ Assign".into(),
+                        ButtonKind::Primary,
+                        12.0,
+                        5.0,
+                    ))
+                    .child(compact_button(
+                        "View diff".into(),
+                        ButtonKind::Secondary,
+                        14.0,
+                        7.0,
+                    ))
+                    .child(mono_chip("All stages ⌄".into())),
             ))
             .child(Self::section(
                 "STATUS — GLYPH + LABEL",
