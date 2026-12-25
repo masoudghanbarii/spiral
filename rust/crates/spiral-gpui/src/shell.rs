@@ -102,14 +102,24 @@ pub enum TitleBarStatus {
     /// Working-tree changes: additions in success, deletions in error.
     Diff { added: u32, removed: u32 },
     /// Background ingest health and the age of the newest ingested span.
-    Stream {
-        healthy: bool,
-        last_ingest: Option<u64>,
-    },
+    Stream { healthy: bool },
 }
+
+/// Who puts the window buttons in the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chrome {
+    /// The frame's three dots, for the previews.
+    Drawn,
+    /// macOS floats its own over the bar, which also drags the window.
+    Native,
+}
+
+/// The frame's three 12px dots with their 8px gaps.
+const WINDOW_BUTTONS_WIDTH: f32 = 52.0;
 
 /// Window title bar: traffic lights, menus, centered global search, status.
 pub fn title_bar(
+    chrome: Chrome,
     status: Option<TitleBarStatus>,
     search: &SearchText,
     on: &OnAction,
@@ -127,15 +137,25 @@ pub fn title_bar(
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
         .font_family(FONT_UI)
-        .child(
-            div()
+        .when(chrome == Chrome::Native, |bar| {
+            bar.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+        })
+        .child(match chrome {
+            Chrome::Native => div().w(px(WINDOW_BUTTONS_WIDTH)).flex_shrink_0(),
+            Chrome::Drawn => div()
                 .flex()
                 .flex_row()
                 .gap(px(SPACE_S2))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_CLOSE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_MINIMIZE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_ZOOM))),
-        )
+        })
         .child(
             div()
                 .flex()
@@ -152,27 +172,32 @@ pub fn title_bar(
                 .children(MENUS.into_iter().map(|menu| div().child(menu))),
         )
         .child(
-            div().ml_auto().mr_auto().child(acts(
-                "search-items",
-                on,
-                ShellAction::Edit(Field::Items),
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(340.0))
-                    .h(px(28.0))
-                    .flex_shrink_0()
-                    .rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
-                    .bg(rgb(SURFACE2))
-                    .text_size(px(LABEL_SIZE))
-                    .text_color(rgb(search_color))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(search_text),
-            )),
+            div()
+                .ml_auto()
+                .mr_auto()
+                // A press here types; it never drags the window.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(acts(
+                    "search-items",
+                    on,
+                    ShellAction::Edit(Field::Items),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(340.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                        .bg(rgb(SURFACE2))
+                        .text_size(px(LABEL_SIZE))
+                        .text_color(rgb(search_color))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(search_text),
+                )),
         )
         .when_some(status, |bar, status| bar.child(status_slot(status)))
 }
@@ -191,24 +216,13 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
             .text_color(rgb(TEXT_SOFT))
             .child(div().text_color(rgb(SUCCESS)).child(format!("+{added}")))
             .child(div().text_color(rgb(ERROR)).child(format!("-{removed}"))),
-        TitleBarStatus::Stream {
-            healthy,
-            last_ingest,
-        } => {
+        TitleBarStatus::Stream { healthy } => {
             let (label, color) = if healthy {
                 ("● stream healthy", SUCCESS)
             } else {
                 ("● stream offline", ERROR)
             };
-            let slot = slot.text_color(rgb(color)).child(label);
-            match last_ingest {
-                Some(seconds) => slot.child(
-                    div()
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(format!("· ingest {seconds}s ago")),
-                ),
-                None => slot,
-            }
+            slot.text_color(rgb(color)).child(label)
         }
     }
 }
@@ -447,6 +461,7 @@ impl Render for TabsPanelPreview {
             .size_full()
             .bg(rgb(GROUND))
             .child(title_bar(
+                Chrome::Drawn,
                 Some(TitleBarStatus::Diff {
                     added: 996,
                     removed: 104,
@@ -509,8 +524,7 @@ impl Render for FleetSidebarPreview {
             FleetAgent {
                 name: "claude-sonnet".into(),
                 shortcut: "⌘5".into(),
-                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
-                glyph: "🌙".into(),
+                glyph: "⚡".into(),
                 glyph_color: crate::theme::WARNING,
                 detail: "parked · spiral#115".into(),
                 active: false,
@@ -522,10 +536,8 @@ impl Render for FleetSidebarPreview {
             .size_full()
             .bg(rgb(GROUND))
             .child(title_bar(
-                Some(TitleBarStatus::Stream {
-                    healthy: true,
-                    last_ingest: Some(2),
-                }),
+                Chrome::Drawn,
+                Some(TitleBarStatus::Stream { healthy: true }),
                 &SearchText::default(),
                 &inert(),
             ))
@@ -571,6 +583,7 @@ impl Render for TitleBarPreview {
             .size_full()
             .bg(rgb(GROUND))
             .child(title_bar(
+                Chrome::Drawn,
                 self.status.clone(),
                 &SearchText::default(),
                 &inert(),
@@ -578,13 +591,11 @@ impl Render for TitleBarPreview {
     }
 }
 
-/// The state's paint triple, plus whether the row sleeps (issue #1579):
-/// glyph, label and dim all come from the same fold, so a state flip
-/// turns all three in one render pass. The dim flag is `true` only for
-/// the parked state — the moon paints a parked item asleep.
-fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32, bool) {
+/// The state's paint triple: glyph, label and color come from the same fold,
+/// so a state flip turns all three in one render pass.
+fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
     let Some(state) = state else {
-        return ("○", "—".to_string(), TEXT_MUTED, false);
+        return ("○", "—".to_string(), TEXT_MUTED);
     };
     let color = match state {
         ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
@@ -603,16 +614,13 @@ fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32, bool) {
         ItemState::Failed | ItemState::RolledBack => ERROR,
         ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
     };
-    // A parked item sleeps (issue #1579): moon glyph + dimmed row. The
-    // dim is applied exactly once, on the row itself — never compounded
-    // down the children.
-    let dim = matches!(state, ItemState::Parked);
-    (
-        spiral_core::app::glyph(state),
-        state.as_name().replace('_', " "),
-        color,
-        dim,
-    )
+    // The Fleet frames draw a parked item with the attention glyph; the
+    // core's moon (issue #1579) stays in the egui app.
+    let glyph = match state {
+        ItemState::Parked => "⚡",
+        _ => spiral_core::app::glyph(state),
+    };
+    (glyph, state.as_name().replace('_', " "), color)
 }
 
 /// Position on the frame's linear lifecycle; `None` for states that leave
@@ -1054,7 +1062,7 @@ pub fn work_items_panel(
 /// The kit row for one item. Issue #1545: the expander is a direct row
 /// affordance (pitfall 3), the chevron on the row itself.
 fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
-    let (glyph, label, color, dim) = state_parts(row.state);
+    let (glyph, label, color) = state_parts(row.state);
     let item = row.item.clone();
     let on = on.clone();
     crate::kit::work_item_row(
@@ -1069,7 +1077,6 @@ fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
         label.into(),
         row.elapsed.clone().map(Into::into),
         selected,
-        dim,
         row.expandable(),
         row.expanded,
         move |window, cx| on(ShellAction::ToggleExpanded(item.clone()), window, cx),
@@ -1085,7 +1092,7 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
         // The indeterminate marker (pitfall 2): a run with no child spans
         // still resolves to one named row, never to an empty or
         // falsely-busy expansion.
-        let (_, label, _, _) = state_parts(row.state);
+        let (_, label, _) = state_parts(row.state);
         return vec![crate::kit::work_item_child_row(
             "◌".into(),
             TEXT_MUTED,
@@ -1160,7 +1167,7 @@ pub fn inspector(
         diff,
         stop,
     } = actions;
-    let (glyph, label, color, _dim) = state_parts(view.state);
+    let (glyph, label, color) = state_parts(view.state);
     let item = &view.item;
     let details = inspector_details(view, change);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
@@ -1458,7 +1465,11 @@ fn latest_block(block: Option<&LatestBlock>) -> impl IntoElement {
 
 /// Snapshot subject: the Fleet / Work items / Inspector layout with the
 /// frame's eight work items and five agents.
-pub struct ThreeZonePreview;
+pub struct ThreeZonePreview {
+    /// Opens the building row's run drill-down, which the Kite frame does
+    /// not draw. Closed, the preview is the frame's own content.
+    pub drilldown: bool,
+}
 
 impl Render for ThreeZonePreview {
     fn render(
@@ -1501,7 +1512,7 @@ impl Render for ThreeZonePreview {
             row(109, Released, "Release v2026.12.21", None),
         ];
         // One expanded row with its derived children (issue #1545 drill-down).
-        rows[1].expanded = true;
+        rows[1].expanded = self.drilldown;
         rows[1].children = vec![
             RunChild {
                 id: "0a1b2c3d4e5f6071".into(),
@@ -1580,8 +1591,7 @@ impl Render for ThreeZonePreview {
             FleetAgent {
                 name: "claude-sonnet".into(),
                 shortcut: "⌘5".into(),
-                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
-                glyph: "🌙".into(),
+                glyph: "⚡".into(),
                 glyph_color: crate::theme::WARNING,
                 detail: "parked · spiral#115".into(),
                 active: false,
@@ -1593,10 +1603,8 @@ impl Render for ThreeZonePreview {
             .size_full()
             .bg(rgb(GROUND))
             .child(title_bar(
-                Some(TitleBarStatus::Stream {
-                    healthy: true,
-                    last_ingest: Some(2),
-                }),
+                Chrome::Drawn,
+                Some(TitleBarStatus::Stream { healthy: true }),
                 &SearchText::default(),
                 &inert(),
             ))
@@ -1624,7 +1632,7 @@ impl Render for ThreeZonePreview {
                             empty: "",
                         },
                         "+ Assign",
-                        None,
+                        Some(Rc::new(|_, _, _| {})),
                         &inert(),
                     ))
                     .child(inspector(
@@ -1700,7 +1708,12 @@ impl Render for ConversationPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None, &SearchText::default(), &inert()))
+            .child(title_bar(
+                Chrome::Drawn,
+                None,
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
@@ -1881,7 +1894,12 @@ impl Render for PalettePreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None, &SearchText::default(), &inert()))
+            .child(title_bar(
+                Chrome::Drawn,
+                None,
+                &SearchText::default(),
+                &inert(),
+            ))
             .child(command_palette("", 0, &commands))
     }
 }
@@ -1892,7 +1910,7 @@ pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgen
     agents
         .iter()
         .map(|agent| {
-            let (glyph, label, color, _dim) = state_parts(agent.state);
+            let (glyph, label, color) = state_parts(agent.state);
             let issue = agent
                 .item
                 .as_ref()
@@ -1987,59 +2005,19 @@ mod tests {
         Ok(())
     }
 
-    // ---- Issue #1579: sleep-state visuals for parked workspaces. ----
-
-    /// A parked state paints the moon glyph and a dim, never ⚡ and a
-    /// bright row; a failed state stays bright (the attention glyph).
+    /// The Fleet frames give parked and failed the same glyph; the color and
+    /// the label tell them apart.
     #[test]
-    fn state_parts_fold_the_sleep_and_attention_paints() {
+    fn parked_and_failed_paint_as_the_frame_draws_them() {
         use spiral_core::state::ItemState;
-
-        // Parked: moon + dim, one flat layer.
-        let (glyph, label, color, dim) = super::state_parts(Some(ItemState::Parked));
-        assert_eq!(glyph, "🌙", "a parked item sleeps under the moon");
-        assert_eq!(label, "parked");
-        assert_eq!(color, crate::theme::WARNING, "the WARNING token");
-        assert!(dim, "the parked row dims");
-
-        // Failed: bright attention, no dim.
-        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Failed));
-        assert_eq!(glyph, "⚡", "failed keeps the bright attention glyph");
-        assert_eq!(color, crate::theme::ERROR);
-        assert!(!dim, "failed is not sleep");
-
-        // Interrupted: WARNING but awake.
-        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Interrupted));
-        assert_eq!(glyph, "⚡");
-        assert_eq!(color, crate::theme::WARNING);
-        assert!(!dim, "interrupted is not sleep");
-
-        // Live states never sleep.
-        for state in [
-            ItemState::Building,
-            ItemState::Verifying,
-            ItemState::Merged,
-            ItemState::Queued,
-        ] {
-            let (_glyph, _label, _color, dim) = super::state_parts(Some(state));
-            assert!(!dim, "{state:?} does not sleep");
-        }
-    }
-
-    /// The glyph, label and dim all derive from the same state, so a
-    /// parked fold turns all three in one render pass — no stale
-    /// sleeping indicator can outlive the fold.
-    #[test]
-    fn sleep_paint_flips_with_the_fold_in_one_pass() {
-        use spiral_core::state::ItemState;
-        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Parked));
-        assert_eq!(glyph, "🌙");
-        assert_eq!(label, "parked");
-        assert!(dim);
-        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Building));
-        assert_eq!(glyph, "●");
-        assert_eq!(label, "building");
-        assert!(!dim);
+        assert_eq!(
+            super::state_parts(Some(ItemState::Parked)),
+            ("⚡", "parked".to_string(), crate::theme::WARNING)
+        );
+        assert_eq!(
+            super::state_parts(Some(ItemState::Failed)),
+            ("⚡", "failed".to_string(), crate::theme::ERROR)
+        );
     }
 
     /// Pitfall 3 (issue #1545): the expander is a direct row

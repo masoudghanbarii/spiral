@@ -879,10 +879,9 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .track_focus(&self.root_focus)
             .child(title_bar(
-                self.healthy.map(|healthy| TitleBarStatus::Stream {
-                    healthy,
-                    last_ingest: ingest_age,
-                }),
+                spiral_gpui::shell::Chrome::Native,
+                self.healthy
+                    .map(|healthy| TitleBarStatus::Stream { healthy }),
                 &search(Field::Items),
                 &on,
             ))
@@ -1234,6 +1233,14 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Our bar is the title bar. macOS keeps its buttons, centered
+                // where the frame draws the dots.
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Spiral".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(15.0), px(15.0))),
+                }),
+                app_owns_titlebar_drag: true,
                 ..Default::default()
             },
             {
@@ -1318,8 +1325,8 @@ mod tests {
         let row = shell.read_with(cx, |shell, _| shell.list_scroll.bounds_for_item(1));
         assert!(row.is_some(), "the second row is laid out");
         let Some(row) = row else { return };
-        // The 3px edge and the 14px padding, then the 16px expander.
-        let expander = gpui::point(row.left() + gpui::px(25.0), row.center().y);
+        // The 14px expander fills the padding after the 3px edge.
+        let expander = gpui::point(row.left() + gpui::px(10.0), row.center().y);
         cx.simulate_click(expander, Modifiers::default());
         let open = shell.read_with(cx, |shell, _| shell.rows[1].expanded);
         assert!(open, "the drill-down opened");

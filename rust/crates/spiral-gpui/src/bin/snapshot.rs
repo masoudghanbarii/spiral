@@ -7,6 +7,7 @@
 //!   cargo run -p spiral-gpui --bin snapshot -- tabs-panel [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- fleet-sidebar [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- three-zone [output.png]
+//!   cargo run -p spiral-gpui --bin snapshot -- fleet-frame [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- conversation [output.png]
 //!   cargo run -p spiral-gpui --bin snapshot -- command-palette [output.png]
 //!
@@ -57,9 +58,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|| default_out("spiral-fleet-sidebar.actual.png")),
         ),
         Some("three-zone") => (
-            Subject::ThreeZone,
+            Subject::ThreeZone { drilldown: true },
             args.next()
                 .unwrap_or_else(|| default_out("spiral-three-zone.actual.png")),
+        ),
+        Some("fleet-frame") => (
+            Subject::ThreeZone { drilldown: false },
+            args.next()
+                .unwrap_or_else(|| default_out("spiral-fleet-frame.actual.png")),
         ),
         Some("conversation") => (
             Subject::Conversation,
@@ -105,12 +111,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Subject::StreamBar => {
             let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| {
-                    TitleBarPreview::new(TitleBarStatus::Stream {
-                        healthy: true,
-                        last_ingest: Some(2),
-                    })
-                })
+                cx.new(|_| TitleBarPreview::new(TitleBarStatus::Stream { healthy: true }))
             })?;
             cx.run_until_parked();
             cx.capture_screenshot(handle.into())?
@@ -136,9 +137,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             cx.run_until_parked();
             cx.capture_screenshot(handle.into())?
         }
-        Subject::ThreeZone => {
+        Subject::ThreeZone { drilldown } => {
             let handle = cx.open_window(size(px(1440.0), px(900.0)), |_, cx| {
-                cx.new(|_| ThreeZonePreview)
+                cx.new(|_| ThreeZonePreview { drilldown })
             })?;
             cx.run_until_parked();
             cx.capture_screenshot(handle.into())?
@@ -169,7 +170,7 @@ enum Subject {
     StreamBar,
     TabsPanel,
     FleetSidebar,
-    ThreeZone,
+    ThreeZone { drilldown: bool },
     Conversation,
     CommandPalette,
 }

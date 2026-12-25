@@ -124,10 +124,8 @@ impl Render for Gallery {
                         "failed".into(),
                         crate::theme::ERROR,
                     ))
-                    // The parked state sleeps (issue #1579): the moon
-                    // glyph, the WARNING token, the label — never ⚡.
                     .child(state_badge(
-                        "🌙".into(),
+                        "⚡".into(),
                         "parked".into(),
                         crate::theme::WARNING,
                     ))
@@ -169,7 +167,6 @@ impl Render for Gallery {
                         "building".into(),
                         None,
                         true,
-                        false,
                         true,
                         true,
                         |_, _| {},
@@ -196,20 +193,16 @@ impl Render for Gallery {
                         false,
                         false,
                         false,
-                        false,
                         |_, _| {},
                     ))
-                    // The parked row sleeps (issue #1579): moon glyph,
-                    // WARNING token, and one flat dim on the whole row.
                     .child(work_item_row(
-                        "🌙".into(),
+                        "⚡".into(),
                         crate::theme::WARNING,
                         "SSH remote device-host transport".into(),
                         "spiral#115 · masoudghanbarii/spiral".into(),
                         "parked".into(),
                         None,
                         false,
-                        true,
                         false,
                         false,
                         |_, _| {},

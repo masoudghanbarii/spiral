@@ -18,13 +18,6 @@ use crate::theme::{
     TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 
-/// The sleep dim (issue #1579): a parked item's row drops to this
-/// opacity — one flat layer on the row itself, never compounded down
-/// the children, so the row reads as "asleep" without losing its
-/// glyph or label legibility. Opacity, not a color: the row keeps its
-/// WARNING token colors underneath.
-pub const SLEEP_DIM: f32 = 0.55;
-
 /// A flat surface panel: hairline border, 12px radius, 16px padding.
 pub fn panel(title: Option<SharedString>, body: impl IntoElement) -> impl IntoElement {
     let mut panel = div()
@@ -98,10 +91,7 @@ pub fn tab_card(
 
 /// One work item, drawn as the Fleet frame draws it: a 3px left edge, 11x14
 /// padding, glyph, title over mono meta, state chip and elapsed slot. The
-/// selected row takes the gold edge and `GOLD900` fill. `dim`
-/// sleeps the row (issue #1579): a parked item's whole row — glyph,
-/// label and meta together — drops to [`SLEEP_DIM`] opacity, applied
-/// once on the row itself so the dim never compounds down the children.
+/// selected row takes the gold edge and `GOLD900` fill.
 /// `expandable` draws the run drill-down's direct row affordance (issue
 /// #1545): a chevron on the row itself — never an overflow menu — whose
 /// `on_toggle` flips the run children (issue #1545, pitfall 3).
@@ -116,23 +106,21 @@ pub fn work_item_row(
     state: SharedString,
     elapsed: Option<SharedString>,
     selected: bool,
-    dim: bool,
     // Issue #1545: the run drill-down. `expandable` draws the direct
     // row affordance (the chevron); `expanded` points it down and the
-    // `on_toggle` listener is what flips it. The slot is laid out even
-    // when the row has no children, so adding them never shifts the row.
+    // `on_toggle` listener is what flips it.
     expandable: bool,
     expanded: bool,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
+        .relative()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(BORDER))
         .when(selected, |row| row.bg(rgb(GOLD900)))
-        .when(dim, |row| row.opacity(SLEEP_DIM))
         // The edge is always laid out, so selection never shifts content.
         .child(
             div()
@@ -150,32 +138,6 @@ pub fn work_item_row(
                 .py(px(11.0))
                 .flex_1()
                 .min_w(px(0.0))
-                // The expander is a direct row affordance (issue #1545,
-                // pitfall 3): it lives on the row itself, never in an
-                // overflow menu. Its slot is always laid out so a row
-                // that gains children never shifts its content.
-                .child(
-                    div()
-                        // GPUI delivers clicks only to elements with an id.
-                        .id("expander")
-                        .w(px(SPACE_S4))
-                        .flex_shrink_0()
-                        .text_center()
-                        .font_family(FONT_UI)
-                        .text_size(px(CAPTION_SIZE))
-                        .line_height(px(17.0))
-                        .text_color(rgb(if expandable { TEXT_SOFT } else { TEXT_MUTED }))
-                        .when(expandable, |chevron| {
-                            chevron
-                                .cursor_pointer()
-                                .child(if expanded { "⌄" } else { "⌃" })
-                                .on_click(move |_event, window, cx| {
-                                    // The row under it selects on a click.
-                                    cx.stop_propagation();
-                                    on_toggle(window, cx)
-                                })
-                        }),
-                )
                 .child(
                     div()
                         .w(px(SPACE_S4))
@@ -223,6 +185,36 @@ pub fn work_item_row(
                         .child(elapsed.unwrap_or_else(|| "—".into())),
                 ),
         )
+        // The expander is a direct row affordance (issue #1545, pitfall 3):
+        // it lives on the row itself, never in an overflow menu. It sits in
+        // the row's left padding, so the glyph and title stay where the
+        // frame draws them.
+        .when(expandable, |row| {
+            row.child(
+                div()
+                    // GPUI delivers clicks only to elements with an id.
+                    .id("expander")
+                    .absolute()
+                    .left(px(3.0))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(FONT_UI)
+                    .text_size(px(CAPTION_SIZE))
+                    .line_height(px(17.0))
+                    .text_color(rgb(TEXT_SOFT))
+                    .cursor_pointer()
+                    .child(if expanded { "⌄" } else { "⌃" })
+                    .on_click(move |_event, window, cx| {
+                        // The row under it selects on a click.
+                        cx.stop_propagation();
+                        on_toggle(window, cx)
+                    }),
+            )
+        })
 }
 
 /// One run child under a work item (issue #1545): the kind's glyph, the
