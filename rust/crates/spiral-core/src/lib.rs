@@ -100,6 +100,7 @@ pub mod observability;
 pub mod operations;
 pub mod outbox;
 pub mod owners;
+pub mod payload;
 pub mod permissions;
 pub mod pipeline;
 /// Plugin and extension loading validation for factory targets (issue
