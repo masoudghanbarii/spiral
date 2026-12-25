@@ -1103,6 +1103,12 @@ reviewers = []
 # the /api/workitems children/indeterminate contract tests; every other
 # limit is untouched.
 
+# Ratchet (#3706): panicking_calls 6549 -> 6569 for the command line's
+# retry-of surface: the driver contract's fixture unwrap chain, the
+# span builder's constructor and the reference resolver's stores, as
+# measured on the merged tree; every other limit is untouched.
+
+
 
 
 
@@ -1111,22 +1117,22 @@ reviewers = []
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 70
-since = "2026-12-24T16:10:18Z"
-# issue #341: the image variant subsystem's regression tests raise the
-# panicking_calls limit 6549 -> 6559, ten calls in the variant fixture and
-# its version-constraint tests; every other limit is untouched.
+since = "2026-12-25T09:58:36Z"
+# issue #341: the image variant subsystem's regression tests add ten
+# panicking calls (the variant fixture and its version-constraint tests),
+# so the ratchet moves 6569 -> 6579; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6559
-since = "2026-12-24T16:10:18Z"
+limit = 6579
+since = "2026-12-25T09:58:36Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-24T16:10:18Z"
+since = "2026-12-25T09:58:36Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 16
-since = "2026-12-13T10:51:59Z"
+since = "2026-12-25T09:58:36Z"
 
 # issue #341: container image variants. Each variant declares a base image,
 # the required tools (with optional minimum version constraints), and

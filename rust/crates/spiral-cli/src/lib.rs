@@ -44,6 +44,7 @@ pub mod pr;
 pub mod quality;
 pub mod release_check;
 pub mod report;
+pub mod retry;
 pub mod run;
 pub mod scanner;
 pub mod score;
