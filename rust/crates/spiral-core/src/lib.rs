@@ -42,7 +42,7 @@ pub mod definition;
 pub mod delivery;
 pub mod delivery_gaps;
 pub mod delivery_limits;
-pub mod desk;
+pub mod desktop;
 pub mod diff_guard;
 pub mod display;
 pub mod dora;
@@ -66,6 +66,7 @@ pub mod graph;
 pub mod grouping;
 pub mod hooks;
 pub mod identity;
+pub mod image_variant;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
@@ -176,6 +177,12 @@ pub mod watch;
 pub mod work_session;
 pub mod workspace;
 pub mod workspace_scope;
+/// The pure logic of the auto-refreshing diff tabs (issue #1567): a
+/// per-run worktree write watcher's debounce window, the freshness stamp
+/// a diff tab shows, the content-hash change detector, and the scroll
+/// anchor that survives a refresh. Filesystem reads, the `git` spawns and
+/// the clock live in the serve layer (ADR-0001 D2).
+pub mod worktree_watch;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without

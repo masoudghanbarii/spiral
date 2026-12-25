@@ -22,6 +22,10 @@ pub mod app_icon;
 /// The design-system component kit (issue #48): every reusable control
 /// over [`theme`], dumb paint code the screens lean on.
 pub mod components;
+/// What the onboarding flow's Shell and Project screens wait on (issue
+/// #50): the shells from `/etc/shells` and `$SHELL`, the repos under the
+/// home folder — the reader thread's work, all of it reading.
+pub mod discover;
 /// Indicator ownership mechanism (issue #133): ensures exactly one
 /// component renders the loading indicator for each async state.
 pub mod indicator_ownership;
@@ -38,15 +42,16 @@ pub mod keybindings;
 /// The six first-run onboarding screens (issue #50): paint only — a
 /// `Vec<Msg>` out, never a state change here.
 pub mod onboarding;
+/// The app's own settings file (issue #50): `settings.json` under the
+/// Spiral home, the one file onboarding ever writes.
+pub mod settings;
 pub mod theme;
 pub mod ui;
 
 // The worker is public so the headless tests can route the paint's
 // effects through the same glue the window uses.
 mod shell;
-
-// The UI-free modules both shells share live in `spiral-desktop`.
-pub use spiral_desktop::{discover, settings, worker};
+pub mod worker;
 
 /// Open the Spiral window. The binary calls exactly this; the headless
 /// tests render [`ui::paint`] through `egui_kittest` instead, needing no

@@ -426,6 +426,12 @@ pub struct Modes {
     /// Optional key; factories default to off.
     #[serde(default)]
     pub outbox: Mode,
+    /// The isolated desktop provider (issue #1561): `off` provisions
+    /// no desktops, `shadow` runs the host detection and validates the
+    /// budgets while no VM starts, `on` provisions a desktop per
+    /// requesting run. Optional key; factories default to off.
+    #[serde(default)]
+    pub desktop: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
@@ -475,6 +481,18 @@ pub struct Budgets {
     /// 1 GiB.
     #[serde(default = "default_max_artifact_inflated_bytes")]
     pub max_artifact_inflated_bytes: u64,
+    /// The most desktops running at once across all runs (issue
+    /// #1561; default 2). Zero refuses every provision.
+    #[serde(default = "default_max_desktops")]
+    pub max_desktops: u64,
+    /// The total disk every running desktop may hold, in bytes (issue
+    /// #1561; default 20 GiB). Zero refuses every provision.
+    #[serde(default = "default_desktop_disk_bytes")]
+    pub desktop_disk_bytes: u64,
+    /// How long one desktop boot may take, in seconds (issue #1561;
+    /// default 120). Zero refuses every provision.
+    #[serde(default = "default_desktop_boot_seconds")]
+    pub desktop_boot_seconds: u64,
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).
@@ -507,6 +525,24 @@ fn default_command_deadline_seconds() -> u64 {
 /// Default: 1 GiB (1_073_741_824 bytes).
 fn default_max_artifact_inflated_bytes() -> u64 {
     1_073_741_824
+}
+
+/// The default of the optional `[budgets]` `max_desktops` (issue #1561):
+/// two desktops at once.
+fn default_max_desktops() -> u64 {
+    2
+}
+
+/// The default of the optional `[budgets]` `desktop_disk_bytes`
+/// (issue #1561): 20 GiB across every running desktop.
+fn default_desktop_disk_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
+}
+
+/// The default of the optional `[budgets]` `desktop_boot_seconds`
+/// (issue #1561): 120 seconds to boot one desktop.
+fn default_desktop_boot_seconds() -> u64 {
+    120
 }
 
 /// The `[usage_windows]` table of `factory.toml` (issue #1866): the usage-window
@@ -1185,6 +1221,35 @@ fn default_count_window_seconds() -> u64 {
     3600
 }
 
+/// One tool required by an image variant (issue #341): the tool's
+/// executable name and an optional minimum version constraint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredTool {
+    /// The executable name (e.g. `"git"`, `"node"`).
+    pub name: String,
+    /// The optional minimum version constraint (e.g. `">=2.0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_version: Option<String>,
+}
+
+/// One named container image variant (issue #341): a base image reference,
+/// the required tools with their version constraints, and an optional list
+/// of deferred tools that can be installed on demand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageVariant {
+    /// The variant's unique name (e.g. `"slim"`, `"full"`).
+    pub name: String,
+    /// The base image reference (e.g. `"ubuntu:22.04"`).
+    pub base_image: String,
+    /// The required tools with their minimum version constraints.
+    pub required_tools: Vec<RequiredTool>,
+    /// The optional deferred tools that can be installed on demand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_tools: Vec<RequiredTool>,
+}
+
 /// The `[contention]` policy (issue #224): what a rerun or reply event
 /// does when its item's run is already queued or in flight. The words
 /// are the issue's — `reject` drops the event, `defer` queues it
@@ -1563,6 +1628,11 @@ pub struct Factory {
     /// valid.
     #[serde(default)]
     pub quality_budget: Option<crate::quality::QualityBudget>,
+    /// The `[image_variants]` table (issue #341): named container image
+    /// variants with their required tools and optional deferred tools.
+    /// Absent means no image variant management.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_variants: Vec<ImageVariant>,
     /// The `[backend]` table (issue #284): the agent backend's selection
     /// and its dispatch-level budget. Absent is the plain single
     /// backend with no gate — the pre-#284 shape.
@@ -1769,6 +1839,35 @@ impl Factory {
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| format!("factory.toml could not be exported: {e}"))
     }
+
+    /// Resolve an image variant by name (issue #341). Returns `Ok` with
+    /// the variant, or `Err` with a message listing the available
+    /// variant names when the named variant does not exist.
+    pub fn resolve_image_variant(&self, name: &str) -> Result<&ImageVariant, String> {
+        self.image_variants
+            .iter()
+            .find(|v| v.name == name)
+            .ok_or_else(|| {
+                let available: Vec<&str> = self
+                    .image_variants
+                    .iter()
+                    .map(|v| v.name.as_str())
+                    .collect();
+                format!(
+                    "factory.toml: image variant {:?} not found; available variants: {:?}",
+                    name, available
+                )
+            })
+    }
+
+    /// The names of all declared image variants, in file order
+    /// (issue #341).
+    pub fn image_variant_names(&self) -> Vec<&str> {
+        self.image_variants
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect()
+    }
 }
 
 /// Every problem one agent-settings block carries (issue #185), prefixed
@@ -1938,6 +2037,20 @@ pub struct Ceilings {
     pub script_seconds: u64,
     #[serde(default)]
     pub script_operations: u64,
+    /// The ceiling for `budgets.max_desktops` (issue #1561). Optional
+    /// key: an absent (or 0) ceiling sets none, so invariants.toml
+    /// files written before the desktop provider keep parsing
+    /// unchanged.
+    #[serde(default)]
+    pub max_desktops: u64,
+    /// The ceiling for `budgets.desktop_disk_bytes` (issue #1561).
+    /// Optional key, same absent-means-none rule.
+    #[serde(default)]
+    pub desktop_disk_bytes: u64,
+    /// The ceiling for `budgets.desktop_boot_seconds` (issue #1561).
+    /// Optional key, same absent-means-none rule.
+    #[serde(default)]
+    pub desktop_boot_seconds: u64,
 }
 
 /// The frozen invariants, `factory/invariants.toml` (ADR-0001 D11).
@@ -2162,6 +2275,45 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         ),
     ];
     for (name, value, ceiling, example) in script_budgets {
+        if value == 0 {
+            errors.push(format!(
+                "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
+            ));
+        }
+        if ceiling > 0 && value > ceiling {
+            errors.push(format!(
+                "factory.toml: {name} is {value}, above the invariants.toml ceiling {ceiling} \
+                 (e.g. a value at or below {ceiling})"
+            ));
+        }
+    }
+
+    // The desktop budgets (issue #1561): positive, and each measured
+    // against its optional ceiling — a ceiling of 0 (unset) means the
+    // ceiling applies not. The ceilings are optional because
+    // `invariants.toml` is frozen, so a definition written before the
+    // desktop provider keeps parsing.
+    let desktop_budgets: [(&str, u64, u64, u64); 3] = [
+        (
+            "budgets.max_desktops",
+            factory.budgets.max_desktops,
+            invariants.ceilings.max_desktops,
+            2,
+        ),
+        (
+            "budgets.desktop_disk_bytes",
+            factory.budgets.desktop_disk_bytes,
+            invariants.ceilings.desktop_disk_bytes,
+            21_474_836_480,
+        ),
+        (
+            "budgets.desktop_boot_seconds",
+            factory.budgets.desktop_boot_seconds,
+            invariants.ceilings.desktop_boot_seconds,
+            120,
+        ),
+    ];
+    for (name, value, ceiling, example) in desktop_budgets {
         if value == 0 {
             errors.push(format!(
                 "factory.toml: {name} must be greater than 0 (e.g. {name} = {example})"
@@ -2945,6 +3097,59 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                      must be one of: daily, weekly, monthly, never",
                     window.reset_cadence
                 ));
+            }
+        }
+    }
+
+    // The [image_variants] section (issue #341): each variant must have
+    // a unique name, non-empty required_tools list, and no empty tool
+    // names. Absent section (empty vec) means no variant management.
+    if !factory.image_variants.is_empty() {
+        let mut seen_names: Vec<&str> = Vec::new();
+        for (i, variant) in factory.image_variants.iter().enumerate() {
+            if variant.name.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name must not be empty"
+                ));
+            } else if seen_names.contains(&variant.name.as_str()) {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name {:?} appears more than once",
+                    variant.name
+                ));
+            }
+            seen_names.push(&variant.name);
+
+            if variant.base_image.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].base_image must not be empty"
+                ));
+            }
+
+            if variant.required_tools.is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}] ({:?}) must have at least one required_tool",
+                    variant.name
+                ));
+            }
+
+            // Check each required tool has a non-empty name.
+            for (j, tool) in variant.required_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
+                       "factory.toml: image_variants[{}].required_tools[{}] name must not be empty",
+                       i, j
+                   ));
+                }
+            }
+
+            // Check each deferred tool has a non-empty name.
+            for (j, tool) in variant.deferred_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
+                       "factory.toml: image_variants[{}].deferred_tools[{}] name must not be empty",
+                       i, j
+                   ));
+                }
             }
         }
     }

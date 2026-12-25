@@ -5480,15 +5480,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spiral-desktop"
-version = "1.0.0"
-dependencies = [
- "spiral-core",
- "spiral-exec",
- "spiral-store",
-]
-
-[[package]]
 name = "spiral-exec"
 version = "1.0.0"
 dependencies = [
@@ -5509,7 +5500,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "spiral-core",
- "spiral-desktop",
+ "spiral-exec",
  "spiral-store",
 ]
 

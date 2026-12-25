@@ -18,6 +18,41 @@ scripts/ci.sh fix
 
 `full` is what a pull request runs. `fast` is what a push to `master` runs. `fix` applies `rustfmt`.
 
+Pull-request shards (docs/adr/0003, 2026-12-25) run `lint`, `cargo` and `tests` — the same
+entry point, just scoped; their union is `full`:
+
+```bash
+scripts/ci.sh lint    # parse/format/token checks, no compile
+scripts/ci.sh cargo   # cargo check + clippy + lockfile + factory
+scripts/ci.sh tests   # cargo test + script tests + pytest
+```
+
+### 2. A second runner (spiral-hmac-2, 2026-12-25)
+
+Jobs balance by label, so a second runner needs no workflow change:
+
+```bash
+TOKEN=$(gh api repos/masoudghanbarii/spiral/actions/runners/registration-token -q .token)
+mkdir -p ~/actions-runner-spiral-2 && cd ~/actions-runner-spiral-2
+curl -sL -o runner.tar.gz https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-osx-arm64-2.339.1.tar.gz
+sha256sum runner.tar.gz # expect 7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
+tar xzf runner.tar.gz
+./config.sh --url https://github.com/masoudghanbarii/spiral --token "$TOKEN" \
+  --name spiral-hmac-2 --labels self-hosted,hmac,macOS,ARM64 --work _work --unattended
+./svc.sh install
+# IMPORTANT: give runner 2 its OWN cargo cache so concurrent builds never
+# share one target dir (lock contention):
+echo 'export CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-2' >> ~/actions-runner-spiral-2/env
+# Watch-and-drain (ADR-0003 #2): if swap stays above ~24 GB or load >30 with
+# both runners active, retire runner 2 until the burst passes:
+#   launchctl unload ~/Library/LaunchAgents/actions.runner.masoudghanbarii-spiral.spiral-hmac-2.plist
+```
+
+Status 2026-12-25: the registration token endpoint returned 404 for BOTH repos
+(after one success); recheck the `gh api … registration-token` call above — it
+may need a PAT with fine-grained `administration:write` for Actions (the
+keyring token's scope list no longer includes runner administration).
+
 Requirements: `bash`, `git`, a Rust toolchain from [rustup](https://rustup.rs) (the version comes from `rust/rust-toolchain.toml` when that file exists), and either `uv` or Python 3.11 or newer.
 
 ## 2. As the runner for every pull request and merge
@@ -64,3 +99,33 @@ This runs the full CI on master's tip (unless a green dispatched run already exi
 - A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
 - `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.
+
+## Contributor-attribution hygiene
+
+Claude Code's harness appends `Co-authored-by: Claude Code <noreply@anthropic.com>` to the commits its builder makes. The noreply email maps to the "claude" GitHub account, which adds a *claude* entry to the repository's Contributors list beside the humans of record.
+
+**Per-commit scrub (recommended).** `.githooks/commit-msg` strips that trailer from every new commit inside this repository, wherever the checkout lives. Wire it once per builder machine so every clone — the shared checkout, every `wt/<name>` worktree, and any ship worktree — inherits it (worktrees share the parent's `core.hooksPath`):
+
+```bash
+git config --global core.hooksPath /absolute/path/to/this/repo/.githooks
+```
+
+The hook guards itself: outside masoudghanbarii/spiral checkouts it exits without touching the message, so a global wiring is safe on a machine that also ships other repositories. It fails open — hook tooling must never block a commit.
+
+**One-time history cleanup (owner only, deliberate).** Removing the *claude* entry from the Contributors list requires rewriting the nine trailers already in history and force-pushing `master` — there is no PR-shaped way to erase history, so this runs from the owner's own credentials:
+
+```bash
+# 1. pause the factory watchers (board bridge + issue-agent) so nothing
+#    commits or queues while history moves;
+# 2. from a clean clone:
+git clone --filter=blob:none git@github.com:masoudghanbarii/spiral.git spiral-rewrite
+cd spiral-rewrite
+printf 'Co-authored-by: Claude Code <noreply@anthropic.com>==>\n' > /tmp/replace.txt
+git-filter-repo --force --replace-message /tmp/replace.txt
+# 3. verify: git log --grep='Co-authored-by: Claude' -i → zero hits
+# 4. push with force (the branch tip moves), then re-clone the factory checkouts
+git push origin master --force --force-with-lease
+# 5. resume the factory watchers
+```
+
+Expectations: every commit after the first rewritten trailer gets a new SHA (issue references, run ledgers and PR association go stale — keep the shipping evidence before rewriting), and the Contributors graph drops *claude* on its next recalculation.

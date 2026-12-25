@@ -31,6 +31,7 @@ use spiral_store::factory_files::{
     load_factory, load_factory_with_hints, load_skillset, LoadedFactory,
 };
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::config_diff::{self, DiffEntry};
 use crate::quality::enforce_quality_budget;
@@ -119,6 +120,11 @@ fn check(flags: &[String]) -> i32 {
             // CI-safe on checkouts whose home carries no accounts
             // (e.g. the runner's).
             errors.extend(resolution_errors(&factory));
+            // The image variants (issue #341): every declared variant's
+            // required tools must be present on this build host and meet
+            // their minimum versions, so a slim variant fails the check
+            // here instead of at image build time.
+            errors.extend(build_environment_errors(&factory));
             if errors.is_empty() && hints.is_empty() {
                 println!("{}", json!({ "ok": true, "version": version }));
                 0
@@ -901,6 +907,75 @@ fn sync(flags: &[String]) -> i32 {
         })
     );
     0
+}
+
+fn build_environment_errors(factory: &spiral_core::factory::Factory) -> Vec<String> {
+    if factory.image_variants.is_empty() {
+        return Vec::new();
+    }
+    let errors = spiral_core::image_variant::validate_build_environment(
+        factory,
+        |tool: &spiral_core::factory::RequiredTool| probe_tool(tool),
+    )
+    .err()
+    .unwrap_or_default();
+    errors
+        .into_iter()
+        .map(|error| {
+            format!(
+                "image variant {:?}: {}",
+                error.variant_name,
+                error
+                    .tool_name
+                    .map(|tool| format!("{tool:?}: {}", error.message))
+                    .unwrap_or_else(|| error.message)
+            )
+        })
+        .collect()
+}
+
+fn probe_tool(tool: &spiral_core::factory::RequiredTool) -> Result<(), String> {
+    let output = Command::new(&tool.name)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("not found (cannot run: {e})"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "present but failed `--version` (exit {})",
+            output
+                .status
+                .code()
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "signal".to_string())
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = first_version(&text).ok_or_else(|| {
+        format!(
+            "present but no version found in its --version output ({})",
+            text.trim()
+        )
+    })?;
+    match tool.min_version.as_deref() {
+        Some(constraint)
+            if !spiral_core::image_variant::meets_version_constraint(&version, constraint) =>
+        {
+            Err(format!(
+                "version {version} is below the minimum {constraint}"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn first_version(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_start_matches('v');
+        if cleaned.contains('.') && cleaned.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

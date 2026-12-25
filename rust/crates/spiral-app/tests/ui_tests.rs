@@ -155,13 +155,13 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         rename_target: None,
         rename_draft: String::new(),
         loads: LoadState::default(),
+        diff: Default::default(),
         focused: true,
         artifacts: Default::default(),
         running: None,
         agent_sheet: Default::default(),
         last_live: 0,
         mru: Default::default(),
-        desk: Default::default(),
     }
 }
 
@@ -1318,6 +1318,77 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
     );
 }
 
+#[test]
+fn an_oversized_single_line_payload_folds_to_chunk_blocks_and_renders() {
+    // Issue #1565: a multi-megabyte agent reply on one line — the
+    // pathological payload that used to stall the UI — folds to chunk
+    // blocks (one per BODY_LIMIT-sized chunk) and the tab renders them
+    // with their fold buttons, never one unbounded block.
+    // Each chunk line is its own line in the chunk body, so the fold
+    // button of the body view engages the same way it does for a
+    // normal long block: short lines mean each BODY_LIMIT-sized chunk
+    // spans far more than the six preview lines, so every chunk block
+    // folds behind its own "Show more". The expected chunk count comes
+    // from the same chunker the fold uses, so the fixture stays
+    // honest if the chunking horizon ever shifts.
+    let body_limit = 4000;
+    let line: Vec<String> = (0..2000)
+        .map(|i| format!("chunk line {i:04} — a bounded window of a long reply"))
+        .collect();
+    let line = line.join("\n");
+    assert!(line.len() > body_limit * 3);
+    let expected_chunks = spiral_core::transcript::chunk_span_text(&line, body_limit).len();
+    assert!(
+        expected_chunks >= 3,
+        "the fixture spans several BODY_LIMIT-sized chunks"
+    );
+    let mut state = state_with_run(Vec::new(), true);
+    let token = state.loads.tail.begin();
+    let line_len = line.len();
+    let effects = update(
+        &mut state,
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines: vec![line],
+                offset: 12_345,
+                snapshot: spiral_core::run_summary::Snapshot::absent(),
+            },
+        )),
+    );
+    assert!(effects.is_empty());
+    assert_eq!(
+        state.run.blocks.len(),
+        expected_chunks,
+        "the over-long line folds to one block per chunk"
+    );
+    let covered: usize = state.run.blocks.iter().map(|b| b.raw.len()).sum();
+    assert_eq!(covered, line_len, "the chunks cover the line once");
+    for block in &state.run.blocks {
+        assert_eq!(block.kind, "text");
+        assert!(
+            block.body.len() <= body_limit + 64,
+            "each chunk's body stays within the cap"
+        );
+    }
+
+    // And the tab renders the chunk blocks: the harness paints the
+    // transcript without stalling, and each chunk's preview paints its
+    // own fold button.
+    let mut harness = harness(state_with_run(state.run.blocks.clone(), true));
+    harness.run();
+    let show_more = harness
+        .query_all(By::new().label_contains("Show more"))
+        .count();
+    assert!(
+        show_more >= 1,
+        "the chunk blocks render with fold buttons, got {show_more}"
+    );
+}
+
 // ---------------------------------------------------------------------
 // A5 (issue #31): the command palette and human actions.
 
@@ -1645,6 +1716,9 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         delivered_payload_bytes: 0,
         wake_fold_count: 0,
         digest_count: 0,
+        desktop_id: None,
+        desktop_disk_bytes: 0,
+        desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
     }

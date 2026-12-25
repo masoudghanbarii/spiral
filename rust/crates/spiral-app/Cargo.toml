@@ -16,7 +16,6 @@ path = "src/main.rs"
 [dependencies]
 spiral-core = { path = "../spiral-core" }
 spiral-store = { path = "../spiral-store" }
-spiral-desktop = { path = "../spiral-desktop" }
 # ADR-0001 A1's dependency list: the process-spawning adapter crate rides
 # along already, wired into the app with the later phases that need it
 # (agent runs, probes). Nothing calls it yet, so its unused-dependency

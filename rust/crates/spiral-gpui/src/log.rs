@@ -7,7 +7,7 @@ use spiral_core::run_log::LogChunk;
 use spiral_core::serde_json::Value;
 use spiral_core::span::ItemRef;
 
-use crate::feed::read_registry;
+use crate::desk::read_registry;
 
 /// A run's log can reach many megabytes; reading starts this far from its
 /// end.

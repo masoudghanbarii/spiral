@@ -118,6 +118,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "the relay intake: webhook signature, gates, one span per verdict",
             ),
             e(
+                "retry",
+                "spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]",
+                "the command line's retry-of surface: re-queue a traced failed run or work item",
+            ),
+            e(
                 "owner",
                 "spiral owner add|remove|show [...]",
                 "the account directory of the owner identity resolution",
@@ -318,7 +323,7 @@ mod tests {
             "credproxy",
             "ingest",
             "intake",
-            "report",
+            "retry",
             "factory",
             "hooks",
             "run",
