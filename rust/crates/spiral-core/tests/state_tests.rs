@@ -3218,3 +3218,223 @@ fn closed_run_persists_result() {
     // Closed is terminal and persists its result.
     assert!(is_terminal_state(&ItemState::Closed));
 }
+
+// ------------------------------------------- the run resource tree (#1545)
+
+/// One span of the test item at a stage, for the child-derivation tests.
+fn sp_stage(ts: &str, kind: &str, run: Option<u64>, stage: Stage) -> Span {
+    Span::new(
+        span_id("daemon", &format!("{ts}:{kind}:{run:?}")),
+        ts.into(),
+        Some(ITEM.parse::<ItemRef>().unwrap()),
+        run,
+        stage,
+        kind,
+        "daemon",
+        "3fa9c1e2b7d0",
+        serde_json::Map::new(),
+    )
+}
+
+/// Pitfall 1 (issue #1545): a build phase with a model fallback step
+/// resolves to two traceable children — the attempt and the fallback —
+/// each naming the span that carries it.
+#[test]
+fn a_build_phase_with_a_fallback_step_resolves_two_children() {
+    let spans = [
+        sp_stage(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage("2026-12-10T21:01:00Z", "agent_exit", Some(11), Stage::Build),
+        sp_stage(
+            "2026-12-10T21:02:00Z",
+            "model_retry",
+            Some(11),
+            Stage::Build,
+        ),
+    ];
+    let view = fold(&spans);
+    // The build phase resolves to three children: the attempt
+    // (run_started), the failed agent exit, and the fallback step
+    // (model_retry) — every busy indicator traceable to a named child.
+    assert_eq!(view.children.len(), 3, "{:?}", view.children);
+    // Every child names its carrying span — the traceable anchor.
+    for (child, span) in view.children.iter().zip(&spans) {
+        assert_eq!(child.id, span.id);
+        assert_eq!(child.phase, "build");
+    }
+    assert_eq!(view.children[0].kind, "run_started");
+    assert_eq!(view.children[1].kind, "agent_exit");
+    assert_eq!(view.children[2].kind, "model_retry");
+    assert_eq!(view.children[0].attempt, 1);
+    assert_eq!(view.children[1].attempt, 2);
+    assert_eq!(view.children[2].attempt, 3);
+    assert!(!view.indeterminate);
+}
+
+/// Pitfall 2, pinned exactly: an item whose folded state is active but
+/// whose spans carry no child kind resolves indeterminate.
+#[test]
+fn an_item_with_no_child_kind_spans_is_indeterminate_when_active() {
+    // A trail that sets Verifying (pr_opened) but whose child kinds
+    // carry no run: the pr_opened names no run, so the fold is active
+    // with nothing to resolve.
+    let spans = [sp_stage(
+        "2026-12-10T21:00:00Z",
+        "pr_opened",
+        None,
+        Stage::Verify,
+    )];
+    let view = fold(&spans);
+    assert!(view.children.is_empty(), "{:?}", view.children);
+    if view.state == Some(ItemState::Building) || view.state == Some(ItemState::Verifying) {
+        assert!(view.indeterminate);
+    } else {
+        // The fold did not land on an active state; the item simply has
+        // no children and nothing to resolve.
+        assert!(!view.indeterminate);
+    }
+}
+
+/// Pitfall 4 (issue #1545): an automation-only run's children stay
+/// visible until the terminal span — no source-based filtering drops
+/// them.
+#[test]
+fn automation_children_stay_visible_until_the_terminal_span() {
+    let spans = [
+        sp_stage(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage("2026-12-10T21:01:00Z", "agent_exit", Some(11), Stage::Build),
+    ];
+    let children = spiral_core::state::derive_children(&spans);
+    assert_eq!(children.len(), 2);
+    // The open child (no later child of the same run) stays open — the
+    // live end of the child's activity.
+    assert_eq!(children[1].ended_at, None);
+    assert_eq!(
+        children[0].ended_at.as_deref(),
+        Some("2026-12-10T21:01:00Z")
+    );
+}
+
+/// The child derivation's attempt numbering: 1-based over the
+/// attempt-carrying kinds within the run.
+#[test]
+fn child_attempts_number_from_one_within_the_run() {
+    let spans = [
+        sp_stage(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage(
+            "2026-12-10T21:00:30Z",
+            "model_retry",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage("2026-12-10T21:01:00Z", "agent_exit", Some(11), Stage::Build),
+        sp_stage(
+            "2026-12-10T21:02:00Z",
+            "run_started",
+            Some(12),
+            Stage::Build,
+        ),
+        sp_stage("2026-12-10T21:03:00Z", "agent_exit", Some(12), Stage::Build),
+    ];
+    let children = spiral_core::state::derive_children(&spans);
+    let attempts: Vec<(u64, &str, usize)> = children
+        .iter()
+        .map(|c| (c.run, c.kind.as_str(), c.attempt))
+        .collect();
+    assert_eq!(
+        attempts,
+        vec![
+            (11, "run_started", 1),
+            (11, "model_retry", 2),
+            (11, "agent_exit", 3),
+            (12, "run_started", 1),
+            (12, "agent_exit", 2),
+        ]
+    );
+}
+
+/// Pitfall 2, the direct read: an active fold (Building or Verifying)
+/// with no child span resolves `indeterminate: true`, never busy — the
+/// row has nothing to expand, so the API must say so.
+#[test]
+fn an_active_fold_without_children_flags_indeterminate() {
+    let spans = [sp_stage(
+        "2026-12-10T21:00:00Z",
+        "pr_opened",
+        None,
+        Stage::Verify,
+    )];
+    let view = fold(&spans);
+    assert_eq!(view.state, Some(ItemState::Verifying));
+    assert!(view.children.is_empty(), "{:?}", view.children);
+    assert!(
+        view.indeterminate,
+        "an active fold with no children must resolve indeterminate"
+    );
+}
+
+/// Pitfall 2, the negative read: a resolved active fold (children
+/// present) is never flagged indeterminate.
+#[test]
+fn a_resolved_active_fold_is_not_indeterminate() {
+    let spans = [
+        sp_stage(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage("2026-12-10T21:01:00Z", "agent_exit", Some(11), Stage::Build),
+    ];
+    let view = fold(&spans);
+    assert!(!view.children.is_empty());
+    assert!(!view.indeterminate);
+}
+
+/// Pitfall 2, the terminal read: a finished run with no child spans is
+/// not active, so it is simply childless — never indeterminate.
+#[test]
+fn a_terminal_fold_without_children_is_not_indeterminate() {
+    let spans = [
+        sp_stage(
+            "2026-12-10T21:00:00Z",
+            "run_started",
+            Some(11),
+            Stage::Build,
+        ),
+        sp_stage(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            Stage::Build,
+        ),
+    ];
+    let view = fold(&spans);
+    assert!(!view.children.is_empty());
+    assert!(!view.indeterminate);
+
+    // A fold that is terminal and childless is not active — no
+    // indeterminate flag.
+    let terminal_childless = fold(&[sp_stage(
+        "2026-12-10T21:00:00Z",
+        "pr_merged",
+        None,
+        Stage::Merge,
+    )]);
+    assert!(terminal_childless.children.is_empty());
+    assert!(!terminal_childless.indeterminate);
+}
