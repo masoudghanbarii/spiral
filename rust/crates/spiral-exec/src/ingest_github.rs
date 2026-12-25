@@ -992,6 +992,12 @@ fn emit(store: &TraceStore, report: &mut IngestReport, span: Option<Span>) -> Re
             report.duplicates += 1;
             Ok(())
         }
+        // The ownership fence (issue #2030): a superseded execution's
+        // span is neither appended nor duplicated.
+        Ok(AppendStatus::Superseded) => {
+            report.duplicates += 1;
+            Ok(())
+        }
         Err(e) => Err(format!("append span {}: {e}", span.id)),
     }
 }

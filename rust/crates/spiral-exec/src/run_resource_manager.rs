@@ -59,7 +59,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use spiral_core::lifecycle::iso;
+use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload, EPOCH_ATTR, QUARANTINE_KIND};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_store::run_ownership::{
+    now_unix as now_unix_secs, takeover_span, OwnershipStore, TakeoverEvent,
+};
 use spiral_store::trace::TraceStore;
 
 /// The source tag for spans emitted by this module.
@@ -173,11 +177,41 @@ impl RunResourceManager {
         let item_ref =
             ItemRef::parse(item).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
+        // The ownership claim (issue #2030): the durable record is
+        // persisted BEFORE any execution starts, and a run that starts
+        // while another is still on record is the takeover — the epoch
+        // advances atomically and the superseded run lands in the
+        // history. Every span this execution emits from now carries the
+        // epoch; a superseded one is refused at the store's append.
+        let ownership = OwnershipStore::new(self.trace.home());
+        let (record, outcome) =
+            ownership.claim(&item_ref, run, Some(SOURCE), None, now_unix_secs())?;
+        let epoch = record.epoch;
+        if let ClaimOutcome::TookOver {
+            epoch: after,
+            superseded,
+        } = &outcome
+        {
+            // The takeover's visible trail (best-effort; the ledger is
+            // the authority the fence reads).
+            let event = TakeoverEvent {
+                epoch: *after,
+                superseded: superseded.clone(),
+                run: run.to_string(),
+                reason: None,
+                at: now_unix_secs(),
+            };
+            if let Ok(span) = takeover_span(&item_ref, &event, None, SOURCE) {
+                let _ = self.trace.append(&span);
+            }
+        }
+
         let started = Instant::now();
         let start_ts = now_epoch();
 
-        // Emit the run_started span.
-        self.emit_run_started_span(&item_ref, run, start_ts)?;
+        // Emit the run_started span (stamped with this execution's
+        // ownership epoch — issue #2030).
+        self.emit_run_started_span(&item_ref, run, start_ts, epoch)?;
 
         // Spawn the command into its own process group.
         let mut cmd = Command::new(command[0]);
@@ -278,7 +312,7 @@ impl RunResourceManager {
                 let code: i64 = i64::from(status.code().unwrap_or(-1));
 
                 // Emit the run_finished span.
-                self.emit_run_finished_span(&item_ref, run, code, end_ts, elapsed)?;
+                self.emit_run_finished_span(&item_ref, run, code, end_ts, elapsed, epoch)?;
 
                 // Release the slot.
                 self.unregister(pid);
@@ -298,7 +332,7 @@ impl RunResourceManager {
                 let verified = self.kill_and_verify_group(pid, &mut child)?;
 
                 // Emit the run_finished span with rc 124 (timeout).
-                self.emit_run_finished_span(&item_ref, run, 124, end_ts, elapsed)?;
+                self.emit_run_finished_span(&item_ref, run, 124, end_ts, elapsed, epoch)?;
 
                 // The teardown record: `verified` false means the group
                 // outlived the kill sequence.
@@ -322,7 +356,7 @@ impl RunResourceManager {
                 let verified = self.kill_and_verify_group(pid, &mut child)?;
 
                 // Emit the run_finished span with rc 137 (SIGKILL).
-                self.emit_run_finished_span(&item_ref, run, 137, end_ts, elapsed)?;
+                self.emit_run_finished_span(&item_ref, run, 137, end_ts, elapsed, epoch)?;
 
                 // The teardown record: `verified` false means the group
                 // outlived the kill sequence.
@@ -645,7 +679,13 @@ impl RunResourceManager {
     }
 
     /// Emit the run_started span.
-    fn emit_run_started_span(&self, item: &ItemRef, run: &str, ts: f64) -> io::Result<()> {
+    fn emit_run_started_span(
+        &self,
+        item: &ItemRef,
+        run: &str,
+        ts: f64,
+        epoch: u64,
+    ) -> io::Result<()> {
         let ts_str = iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
         let key = format!("run_started:{item}:{run}");
         let id = span_id(SOURCE, &key);
@@ -659,14 +699,19 @@ impl RunResourceManager {
             "run_started",
             SOURCE,
             SOURCE,
-            json!({}).as_object().unwrap().clone(),
+            json!({ EPOCH_ATTR: epoch }).as_object().unwrap().clone(),
         );
 
         self.trace.append(&span)?;
         Ok(())
     }
 
-    /// Emit the run_finished span.
+    /// Emit the run_finished span — the fenced callback path (issue
+    /// #2030): the durable ownership record is READ FRESH (never a
+    /// cached flag), a run superseded by a takeover never emits (its
+    /// whole payload is quarantined), a payload that would mix epochs
+    /// is quarantined whole rather than merged, and the landed span is
+    /// stamped with the winning epoch.
     fn emit_run_finished_span(
         &self,
         item: &ItemRef,
@@ -674,7 +719,54 @@ impl RunResourceManager {
         code: i64,
         ts: f64,
         duration_secs: f64,
+        epoch: u64,
     ) -> io::Result<()> {
+        let ownership = OwnershipStore::new(self.trace.home());
+        let record = ownership.record(item)?;
+        if spiral_core::run_ownership::fence(record.as_ref(), run, epoch)
+            == spiral_core::run_ownership::Fence::Superseded
+        {
+            let payload = json!({
+                "epoch": epoch,
+                "code": code,
+                "duration_secs": duration_secs,
+            });
+            let _ = ownership.quarantine(
+                item,
+                SupersededPayload {
+                    claimed_epoch: epoch,
+                    run: run.to_string(),
+                    reason: "superseded".into(),
+                    payload: payload.clone(),
+                    quarantined_at: now_unix_secs(),
+                },
+            );
+            // The visible trail (best-effort): evidence, never state.
+            self.emit_superseded_marker(item, run, epoch, &payload, ts)?;
+            return Ok(());
+        }
+        let attrs = json!({ "epoch": epoch, "code": code, "duration_secs": duration_secs });
+        if let spiral_core::run_ownership::PayloadIdentity::Mixed { winner, mixed } =
+            spiral_core::run_ownership::payload_identity(&attrs)
+        {
+            // A payload whose fields do not all trace to one epoch is
+            // mixed output: rejected whole, never merged (issue #2030).
+            let _ = ownership.quarantine(
+                item,
+                SupersededPayload {
+                    claimed_epoch: epoch,
+                    run: run.to_string(),
+                    reason: "mixed".into(),
+                    payload: serde_json::json!({
+                        "winner": winner,
+                        "fields": mixed,
+                    }),
+                    quarantined_at: now_unix_secs(),
+                },
+            );
+            self.emit_superseded_marker(item, run, epoch, &attrs, ts)?;
+            return Ok(());
+        }
         let ts_str = iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
         let key = format!("run_finished:{item}:{run}");
         let id = span_id(SOURCE, &key);
@@ -689,6 +781,7 @@ impl RunResourceManager {
             SOURCE,
             SOURCE,
             json!({
+                "epoch": epoch,
                 "code": code,
                 "duration_secs": duration_secs,
             })
@@ -701,9 +794,46 @@ impl RunResourceManager {
         Ok(())
     }
 
-    /// Emit the wall-time warning: a step still in flight after the
-    /// configured fraction of its timeout. Best-effort — the warning is
-    /// telemetry, not a run blocker.
+    /// The visible trail of one quarantined superseded payload (issue
+    /// #2030): best-effort — the ledger under `ownership/` is the
+    /// authoritative evidence; this span only tells the fold's readers
+    /// that a marker exists.
+    fn emit_superseded_marker(
+        &self,
+        item: &ItemRef,
+        run: &str,
+        epoch: u64,
+        payload: &serde_json::Value,
+        ts: f64,
+    ) -> io::Result<()> {
+        let ts_str = iso(Some(ts)).unwrap_or_else(|| "1970-01-01T00:00:00+00:00".into());
+        let key = format!("superseded_payload:{item}:{run}:{epoch}");
+        let id = span_id(SOURCE, &key);
+        let span = Span::new(
+            id,
+            ts_str,
+            Some(item.clone()),
+            Some(run.parse::<u64>().unwrap_or(0)),
+            Stage::Run,
+            QUARANTINE_KIND,
+            SOURCE,
+            SOURCE,
+            json!({
+                "epoch": epoch,
+                "reason": "superseded",
+                "payload": payload,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        self.trace.append(&span)?;
+        Ok(())
+    }
+
+    /// The wall-time warning: a step still in flight after the
+    /// configured fraction of its timeout. Best-effort telemetry, not a
+    /// run blocker.
     fn emit_elapsed_warning_span(
         &self,
         item: &ItemRef,
