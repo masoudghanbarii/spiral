@@ -67,6 +67,7 @@ pub mod graph;
 pub mod grouping;
 pub mod hooks;
 pub mod identity;
+pub mod image_variant;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;

@@ -178,6 +178,8 @@ fn config(chain: &[&str]) -> RunnerConfig {
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
         skills: Default::default(),
         diff_guard: Default::default(),
         owner_directory: None,
@@ -230,6 +232,115 @@ fn attr<'a>(span: &'a spiral_core::span::Span, key: &str) -> &'a serde_json::Val
 }
 
 // ------------------------------------------------------------- success
+
+/// The image variant metadata (issue #341): when a variant is configured,
+/// the run-started span carries the variant's name and, when known, its
+/// compressed size — the fleet's image-efficiency signal.
+#[test]
+fn a_configured_image_variant_stamps_the_run_started_span() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("image-variant-stamp");
+    let mut cfg = config(&["alpha"]);
+    cfg.image_variant_name = Some("slim".to_string());
+    cfg.image_compressed_size_bytes = Some(409_600);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let trace = store.read_item(&item());
+    let started = &trace.spans[0];
+    assert_eq!(
+        attr(started, "image_variant_name"),
+        &serde_json::json!("slim")
+    );
+    assert_eq!(
+        attr(started, "image_compressed_size_bytes"),
+        &serde_json::json!(409_600)
+    );
+}
+
+/// The image variant metadata (issue #341): a name without a size
+/// stamps the name alone — the size attr stays absent, never null.
+#[test]
+fn an_image_variant_without_a_size_stamps_only_the_name() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("image-variant-name-only");
+    let mut cfg = config(&["alpha"]);
+    cfg.image_variant_name = Some("slim".to_string());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let trace = store.read_item(&item());
+    let started = &trace.spans[0];
+    assert_eq!(
+        attr(started, "image_variant_name"),
+        &serde_json::json!("slim")
+    );
+    assert!(
+        started.attrs.get("image_compressed_size_bytes").is_none(),
+        "absent size must not stamp a null attr"
+    );
+}
+
+/// The image variant metadata (issue #341): no variant configured, the
+/// run-started span carries no image attrs at all.
+#[test]
+fn no_image_variant_stamps_no_image_attrs() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("no-image-variant");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let trace = store.read_item(&item());
+    let started = &trace.spans[0];
+    assert!(
+        started.attrs.get("image_variant_name").is_none(),
+        "no variant configured: no image_variant_name attr"
+    );
+    assert!(
+        started.attrs.get("image_compressed_size_bytes").is_none(),
+        "no variant configured: no image_compressed_size_bytes attr"
+    );
+}
 
 /// The epoch under test: whatever `iso` names it (the tests never
 /// hand-write timestamps — the same rule the core's fixture keeps).
