@@ -2018,7 +2018,7 @@ pub fn run_one(
     // carries a follow-up names it on the `run_started` span, so the
     // timeline shows what context the attempt received — read the same
     // material the prompt renders, never the raw payload again.
-        let mut started = run_started_span(
+    let mut started = run_started_span(
         item,
         run,
         &job.event,
@@ -2092,7 +2092,7 @@ pub fn run_one(
     started
         .attrs
         .insert("credential_source".into(), json!(credential_source));
-        // The image variant metadata (issue #341): when a variant is
+    // The image variant metadata (issue #341): when a variant is
     // configured, stamp the run-started span with its name and, when
     // known, its compressed size — the fleet's image-efficiency
     // signal. No variant, no stamp; the run carries no image metadata.
@@ -2103,7 +2103,7 @@ pub fn run_one(
             config.image_compressed_size_bytes,
         );
     }
-append(store, &started);
+    append(store, &started);
 
     if let Some(text) = material
         .follow_up

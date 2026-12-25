@@ -835,7 +835,6 @@ pub fn stamp_image_variant(
     }
 }
 
-
 /// `base_branch_changed` (issue #224): the branch of one work item's
 /// run context moved while the daemon stayed up — a live reload of the
 /// checkout the runner works from. `old` is the branch the context

@@ -758,10 +758,7 @@ fn build_runner_wiring<'a>(
         // variant name (when present) rides every run's span. The
         // compressed size is unknown at intake — it is measured by
         // the build pipeline, not the factory definition.
-        image_variant_name: factory
-            .image_variants
-            .first()
-            .map(|v| v.name.clone()),
+        image_variant_name: factory.image_variants.first().map(|v| v.name.clone()),
         image_compressed_size_bytes: None,
         // The skill and principle registries (issue #153): loaded above,
         // the router's input; every attempt selects and injects.

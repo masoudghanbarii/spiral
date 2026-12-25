@@ -337,10 +337,7 @@ fn no_image_variant_stamps_no_image_attrs() {
         "no variant configured: no image_variant_name attr"
     );
     assert!(
-        started
-            .attrs
-            .get("image_compressed_size_bytes")
-            .is_none(),
+        started.attrs.get("image_compressed_size_bytes").is_none(),
         "no variant configured: no image_compressed_size_bytes attr"
     );
 }

@@ -11,8 +11,8 @@
 //! touch the filesystem (ADR-0001 D2).
 
 use serde_json::json;
-use spiral_core::span::{ItemRef, Span, Stage};
 use spiral_core::factory::RequiredTool;
+use spiral_core::span::{ItemRef, Span, Stage};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -256,10 +256,7 @@ fn record_install_span(
     // Append the span to the store. Failures are logged but do not
     // stop the installation (the span is a record, not a prerequisite).
     if let Err(e) = store.append(&span) {
-        eprintln!(
-            "spiral-exec: deferred install span append failed: {}",
-            e
-        );
+        eprintln!("spiral-exec: deferred install span append failed: {}", e);
     }
 }
 

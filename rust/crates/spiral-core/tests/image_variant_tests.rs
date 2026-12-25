@@ -100,12 +100,12 @@ fn factory_with_variants() -> Factory {
 }
 
 /// A probe that accepts every tool.
-fn accept_all<'a>(_tool: &'a RequiredTool) -> Result<(), String> {
+fn accept_all(_tool: &RequiredTool) -> Result<(), String> {
     Ok(())
 }
 
 /// A probe that rejects every tool, reporting the tool name.
-fn reject_all<'a>(tool: &'a RequiredTool) -> Result<(), String> {
+fn reject_all(tool: &RequiredTool) -> Result<(), String> {
     Err(format!("tool '{}' not found", tool.name))
 }
 
@@ -177,7 +177,10 @@ min_version = ">=1.70"
     assert_eq!(variant.base_image, "ubuntu:22.04");
     assert_eq!(variant.required_tools.len(), 1);
     assert_eq!(variant.required_tools[0].name, "git");
-    assert_eq!(variant.required_tools[0].min_version.as_deref(), Some(">=2.30"));
+    assert_eq!(
+        variant.required_tools[0].min_version.as_deref(),
+        Some(">=2.30")
+    );
     assert_eq!(variant.deferred_tools.len(), 1);
     assert_eq!(variant.deferred_tools[0].name, "cargo");
 }
@@ -393,7 +396,9 @@ fn validate_build_environment_collects_every_problem() {
     let errors = validate_build_environment(&factory, reject_all).expect_err("must fail");
     assert_eq!(errors.len(), 3, "every required tool reported: {errors:?}");
     // Deferred tools are never probed — only required ones.
-    assert!(errors.iter().all(|e| e.tool_name.as_deref() != Some("cargo")));
+    assert!(errors
+        .iter()
+        .all(|e| e.tool_name.as_deref() != Some("cargo")));
 }
 
 #[test]
@@ -510,6 +515,8 @@ fn test_span() -> spiral_core::span::Span {
         "test-log",
         "2024-01-01T00:00:00Z",
         "test-factory",
+        None,
+        None,
         None,
         None,
         None,

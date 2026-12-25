@@ -1250,8 +1250,6 @@ pub struct ImageVariant {
     pub deferred_tools: Vec<RequiredTool>,
 }
 
-
-
 /// The `[contention]` policy (issue #224): what a rerun or reply event
 /// does when its item's run is already queued or in flight. The words
 /// are the issue's — `reject` drops the event, `defer` queues it
@@ -1865,7 +1863,10 @@ impl Factory {
     /// The names of all declared image variants, in file order
     /// (issue #341).
     pub fn image_variant_names(&self) -> Vec<&str> {
-        self.image_variants.iter().map(|v| v.name.as_str()).collect()
+        self.image_variants
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect()
     }
 }
 
@@ -3101,59 +3102,59 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [image_variants] section (issue #341): each variant must have
-   // a unique name, non-empty required_tools list, and no empty tool
-   // names. Absent section (empty vec) means no variant management.
+    // a unique name, non-empty required_tools list, and no empty tool
+    // names. Absent section (empty vec) means no variant management.
     if !factory.image_variants.is_empty() {
-       let mut seen_names: Vec<&str> = Vec::new();
-       for (i, variant) in factory.image_variants.iter().enumerate() {
-           if variant.name.trim().is_empty() {
-               errors.push(format!(
-                   "factory.toml: image_variants[{i}].name must not be empty"
-               ));
-           } else if seen_names.contains(&variant.name.as_str()) {
-               errors.push(format!(
-                   "factory.toml: image_variants[{i}].name {:?} appears more than once",
-                   variant.name
-               ));
-           }
-           seen_names.push(&variant.name);
+        let mut seen_names: Vec<&str> = Vec::new();
+        for (i, variant) in factory.image_variants.iter().enumerate() {
+            if variant.name.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name must not be empty"
+                ));
+            } else if seen_names.contains(&variant.name.as_str()) {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].name {:?} appears more than once",
+                    variant.name
+                ));
+            }
+            seen_names.push(&variant.name);
 
-           if variant.base_image.trim().is_empty() {
-               errors.push(format!(
-                   "factory.toml: image_variants[{i}].base_image must not be empty"
-               ));
-           }
+            if variant.base_image.trim().is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}].base_image must not be empty"
+                ));
+            }
 
-           if variant.required_tools.is_empty() {
-               errors.push(format!(
-                   "factory.toml: image_variants[{i}] ({:?}) must have at least one required_tool",
-                   variant.name
-               ));
-           }
+            if variant.required_tools.is_empty() {
+                errors.push(format!(
+                    "factory.toml: image_variants[{i}] ({:?}) must have at least one required_tool",
+                    variant.name
+                ));
+            }
 
-           // Check each required tool has a non-empty name.
-           for (j, tool) in variant.required_tools.iter().enumerate() {
-               if tool.name.trim().is_empty() {
-                   errors.push(format!(
+            // Check each required tool has a non-empty name.
+            for (j, tool) in variant.required_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
                        "factory.toml: image_variants[{}].required_tools[{}] name must not be empty",
                        i, j
                    ));
-               }
-           }
+                }
+            }
 
-           // Check each deferred tool has a non-empty name.
-           for (j, tool) in variant.deferred_tools.iter().enumerate() {
-               if tool.name.trim().is_empty() {
-                   errors.push(format!(
+            // Check each deferred tool has a non-empty name.
+            for (j, tool) in variant.deferred_tools.iter().enumerate() {
+                if tool.name.trim().is_empty() {
+                    errors.push(format!(
                        "factory.toml: image_variants[{}].deferred_tools[{}] name must not be empty",
                        i, j
                    ));
-               }
-           }
-       }
-   }
+                }
+            }
+        }
+    }
 
-     if errors.is_empty() {
+    if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)

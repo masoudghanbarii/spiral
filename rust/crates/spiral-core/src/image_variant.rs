@@ -50,10 +50,7 @@ where
 ///
 /// Returns `Ok(())` when every required tool passed, or `Err` with all
 /// problems found (one report, not fail-fast).
-pub fn validate_build_environment<F>(
-    factory: &Factory,
-    probe: F,
-) -> Result<(), Vec<VariantError>>
+pub fn validate_build_environment<F>(factory: &Factory, probe: F) -> Result<(), Vec<VariantError>>
 where
     F: Fn(&RequiredTool) -> Result<(), String>,
 {
@@ -85,7 +82,9 @@ pub fn check_all_variants<F>(factory: &Factory, probe: F) -> Vec<VariantCheckRes
 where
     F: Fn(&RequiredTool) -> Result<(), String>,
 {
-    let all_errors = validate_build_environment(factory, probe).err().unwrap_or_default();
+    let all_errors = validate_build_environment(factory, probe)
+        .err()
+        .unwrap_or_default();
 
     factory
         .image_variants
@@ -128,14 +127,8 @@ pub fn meets_version_constraint(actual: &str, constraint: &str) -> bool {
 /// Returns -1 if a < b, 0 if a == b, 1 if a > b.
 /// Missing components are treated as 0, so "1.2" == "1.2.0".
 pub fn compare_versions(a: &str, b: &str) -> i32 {
-    let a_parts: Vec<u32> = a
-        .split('.')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
-    let b_parts: Vec<u32> = b
-        .split('.')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
+    let a_parts: Vec<u32> = a.split('.').filter_map(|s| s.trim().parse().ok()).collect();
+    let b_parts: Vec<u32> = b.split('.').filter_map(|s| s.trim().parse().ok()).collect();
 
     let max_len = a_parts.len().max(b_parts.len());
 
@@ -202,12 +195,12 @@ paths = []
     }
 
     /// A probe that accepts everything.
-    fn accept_all<'a>(_tool: &'a RequiredTool) -> Result<(), String> {
+    fn accept_all(_tool: &RequiredTool) -> Result<(), String> {
         Ok(())
     }
 
     /// A probe that rejects everything.
-    fn reject_all<'a>(tool: &'a RequiredTool) -> Result<(), String> {
+    fn reject_all(tool: &RequiredTool) -> Result<(), String> {
         Err(format!("tool '{}' not found", tool.name))
     }
 
