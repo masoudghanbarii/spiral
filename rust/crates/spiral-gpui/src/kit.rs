@@ -748,22 +748,28 @@ pub fn composer_chip(warning: Option<SharedString>, text: SharedString) -> impl 
         .child(text)
 }
 
-/// The small capitals over a section of a sheet. The frame sets them 1.6px
-/// apart; these are not yet, as GPUI has no letter spacing.
+/// The small capitals over a section of a sheet, 1.6px apart: GPUI has no
+/// letter spacing, so each letter is placed by itself, from the label's start
+/// so that rounding does not add up. JetBrains Mono is 0.6 of its size wide.
 pub fn section_label(label: &str) -> impl IntoElement {
+    let step = CAPTION_SIZE * 0.6 + 1.6;
+    let letters: Vec<char> = label.to_uppercase().chars().collect();
     div()
-        .flex()
-        .flex_row()
+        .relative()
+        .flex_shrink_0()
+        .w(px(step * letters.len() as f32))
+        .h(px(14.0))
         .font_family(FONT_MONO)
         .text_size(px(CAPTION_SIZE))
         .line_height(px(14.0))
         .text_color(rgb(TEXT_MUTED))
-        .children(
-            label
-                .to_uppercase()
-                .chars()
-                .map(|letter| letter.to_string()),
-        )
+        .children(letters.into_iter().enumerate().map(|(place, letter)| {
+            div()
+                .absolute()
+                .top_0()
+                .left(px(step * place as f32))
+                .child(letter.to_string())
+        }))
 }
 
 /// A session tab in the vertical tabs panel (SPR-2592). The main frame uses
