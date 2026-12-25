@@ -2,21 +2,20 @@
 //!
 //! Colors, radii, spacing and type sizes use the generated theme. A few
 //! component geometry values are fixed constants documented in the PR
-//! (row 32, row content padding 14, live edge 3, glyph slot 16, tab
+//! (work row padding 11x14, selected edge 3, glyph slot 16, tab
 //! selection edge 3, switch 40/23/19/2, 1px hairlines).
-//! One gold element per view: `Button::primary`, `Toggle` on, or a live
-//! row's left edge — never more than one per view. A live row's glyph is
-//! neutral so the edge is its only gold.
+//! Gold marks the primary action, the selection and live state, exactly
+//! where the named frame draws it; nothing decorative.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
 use crate::theme::{
-    ALPHA_GOLD_WASH, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, CONTROL_HEIGHT_MD,
-    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GOLD600, HEADING_SIZE, HEADING_WEIGHT, LABEL_SIZE,
+    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, CONTROL_HEIGHT_MD, FONT_DISPLAY,
+    FONT_MONO, FONT_UI, GOLD400, GOLD600, GOLD900, HEADING_SIZE, HEADING_WEIGHT, LABEL_SIZE,
     LABEL_WEIGHT, MICRO_FAMILY, MICRO_LINE, MICRO_SIZE, MICRO_WEIGHT, ON_GOLD, RADIUS_LG,
-    RADIUS_MD, SPACE_S2, SPACE_S3, SPACE_S4, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
-    TITLE_WEIGHT, WARNING,
+    RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
+    TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 
 /// The sleep dim (issue #1579): a parked item's row drops to this
@@ -97,12 +96,14 @@ pub fn tab_card(
     card
 }
 
-/// One work item, 32px row: glyph, title, meta, state label. `dim`
+/// One work item, drawn as the Fleet frame draws it: a 3px left edge, 11x14
+/// padding, glyph, title over mono meta, state chip and elapsed slot. The
+/// selected row takes the gold edge and `GOLD900` fill. `dim`
 /// sleeps the row (issue #1579): a parked item's whole row — glyph,
 /// label and meta together — drops to [`SLEEP_DIM`] opacity, applied
 /// once on the row itself so the dim never compounds down the children.
 // The arguments are one flat data bundle (the row's painted fields);
-// grouping them would hide the flat 32px row's structure.
+// grouping them would hide the flat row's structure.
 #[allow(clippy::too_many_arguments)]
 pub fn work_item_row(
     glyph: SharedString,
@@ -111,69 +112,126 @@ pub fn work_item_row(
     meta: SharedString,
     state: SharedString,
     elapsed: Option<SharedString>,
-    live: bool,
+    selected: bool,
     dim: bool,
 ) -> impl IntoElement {
-    let mut row = div()
+    div()
         .flex()
         .flex_row()
-        .items_center()
+        .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(BORDER))
-        .when(live, |row| row.bg(rgb(GOLD400).opacity(ALPHA_GOLD_WASH)));
-    if live {
-        row = row.child(div().w(px(2.0)).h_full().bg(rgb(GOLD400)));
+        .when(selected, |row| row.bg(rgb(GOLD900)))
+        .when(dim, |row| row.opacity(SLEEP_DIM))
+        // The edge is always laid out, so selection never shifts content.
+        .child(
+            div()
+                .w(px(3.0))
+                .flex_shrink_0()
+                .when(selected, |edge| edge.bg(rgb(GOLD400))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(SPACE_S3))
+                .px(px(14.0))
+                .py(px(11.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .w(px(SPACE_S4))
+                        .flex_shrink_0()
+                        .text_center()
+                        .font_family(FONT_UI)
+                        .text_size(px(BODY_SIZE))
+                        .line_height(px(17.0))
+                        .text_color(rgb(glyph_color))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .font_family(FONT_UI)
+                                .font_weight(gpui::FontWeight(LABEL_WEIGHT as f32))
+                                .text_size(px(CODE_SIZE))
+                                .line_height(px(15.0))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(CAPTION_SIZE))
+                                .line_height(px(15.0))
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(meta),
+                        ),
+                )
+                .child(mono_chip(state))
+                .child(
+                    div()
+                        .w(px(44.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .line_height(px(15.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(elapsed.unwrap_or_else(|| "—".into())),
+                ),
+        )
+}
+
+/// The Fleet frame's compact mono chip: work-row state and toolbar filters.
+pub fn mono_chip(label: SharedString) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .px(px(SPACE_S2))
+        .py(px(SPACE_S1))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .font_family(FONT_MONO)
+        .text_size(px(CAPTION_SIZE))
+        .line_height(px(15.0))
+        .text_color(rgb(TEXT_SOFT))
+        .child(label)
+}
+
+/// The Fleet frame's compact text button, sized by its padding. `Primary`
+/// is the zone's gold action; every other kind is the outlined button.
+pub fn compact_button(
+    label: SharedString,
+    kind: ButtonKind,
+    pad_x: f32,
+    pad_y: f32,
+) -> impl IntoElement {
+    let button = div()
+        .flex_shrink_0()
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(RADIUS_MD))
+        .font_family(FONT_UI)
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(15.0));
+    match kind {
+        ButtonKind::Primary => button
+            .bg(rgb(GOLD400))
+            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+            .text_color(rgb(ON_GOLD)),
+        _ => button
+            .border_1()
+            .border_color(rgb(BORDER_STRONG))
+            .text_color(rgb(TEXT)),
     }
-    row = row.when(dim, |row| row.opacity(SLEEP_DIM));
-    row.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(SPACE_S3))
-            .px(px(16.0))
-            .py(px(14.0))
-            .flex_1()
-            .child(
-                div()
-                    .w(px(SPACE_S4))
-                    .font_family(FONT_UI)
-                    .text_size(px(BODY_SIZE))
-                    .text_color(rgb(if live { TEXT_SOFT } else { glyph_color }))
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(
-                        div()
-                            .font_family(FONT_UI)
-                            .font_weight(gpui::FontWeight(LABEL_WEIGHT as f32))
-                            .text_size(px(BODY_SIZE))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_UI)
-                            .text_size(px(LABEL_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(meta),
-                    ),
-            )
-            .child(label_badge(state, TEXT_SOFT))
-            .child(
-                div()
-                    .w(px(44.0))
-                    .text_right()
-                    .font_family(FONT_MONO)
-                    .text_size(px(CAPTION_SIZE))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(elapsed.unwrap_or_else(|| "—".into())),
-            ),
-    )
+    .child(label)
 }
 
 /// Label-only status chip, for rows that already show the glyph.
@@ -417,7 +475,7 @@ pub fn fleet_agent_row(agent: &FleetAgent) -> impl IntoElement {
             .flex_row()
             .justify_between()
             .text_size(px(CODE_SIZE))
-            .line_height(px(15.0))
+            .line_height(px(16.0))
             .text_color(rgb(TEXT))
             .child(
                 div()
@@ -445,7 +503,7 @@ pub fn fleet_agent_row(agent: &FleetAgent) -> impl IntoElement {
         div()
             .mt(px(2.0))
             .text_size(px(CAPTION_SIZE))
-            .line_height(px(13.0))
+            .line_height(px(14.0))
             .font_weight(gpui::FontWeight(400.0))
             .text_color(rgb(TEXT_MUTED))
             .child(agent.detail.clone()),
