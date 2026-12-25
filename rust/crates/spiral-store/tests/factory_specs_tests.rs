@@ -21,11 +21,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static N: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_home(label: &str) -> PathBuf {
+    // A scoped subdir per fixture call: pid + counter paths collide when
+    // the runner recycles pids across CI attempts (/tmp keeps the prior
+    // run's specs, and the store refuses a re-install of the same id),
+    // so each call owns a fresh nanos-stamped directory.
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "spiral-factory-specs-{label}-{}-{id}",
-        std::process::id() as u64 + (id as u64) * 1_000_000,
-    ))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-factory-specs-{label}-{}-{id}-{nanos}",
+        std::process::id() as u64,
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A `Result` landed, the failure carried out as a message: the

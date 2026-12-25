@@ -1200,6 +1200,10 @@ pub enum InspectorTab {
 /// app crate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunView {
+    /// The issue #1809 fast path's own handle: the previous tail's
+    /// payload (`Arc::ptr_eq` + content fallback). `None` until the
+    /// first tail encodes.
+    pub tail_cache: Option<crate::payload::PayloadRef<()>>,
     /// Which run's transcript this view holds — the latest run of the
     /// selected item ([A4]: the tab is "for the latest run"), or `None`
     /// while nothing selected (or a trace without runs). Tails of other
@@ -1330,6 +1334,7 @@ impl Default for RunView {
     /// opens is the run they are watching, until they unhook.
     fn default() -> RunView {
         RunView {
+            tail_cache: None,
             run: None,
             blocks: Vec::new(),
             follow: true,
@@ -2725,6 +2730,9 @@ pub struct AppState {
     /// longer live is dropped on the walk. Reset when a deep link or
     /// fresh load opens a screen outside the tab-switch path.
     pub mru: crate::keybindings::MruHistory<Screen>,
+    /// The Fleet desk ([`crate::desk`]): the live feed, the issue
+    /// agent's registry and queue, and the desk's filters.
+    pub desk: crate::desk::Desk,
 }
 
 /// One message from the world to the app (ADR-0001 A1, A2). The window
@@ -2732,6 +2740,8 @@ pub struct AppState {
 /// the load effects with the loaded messages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    /// One message for the Fleet desk, folded by [`crate::desk::fold`].
+    Desk(crate::desk::DeskMsg),
     /// `Effect::LoadItems` finished: the folded work items, in store
     /// order — tagged with the token the request went out with, so a
     /// stale answer (issue #353) never overwrites a newer one.
@@ -2904,7 +2914,7 @@ pub enum Msg {
     /// view, or the validation errors when the factory files could not
     /// be read or parsed — tagged with the request's token (issue
     /// #353).
-    FactoryLoaded(crate::supersession::Request<Result<FactoryView, String>>),
+    FactoryLoaded(Box<crate::supersession::Request<Result<FactoryView, String>>>),
     // -- Trigger rules (issue #131) ----------------------------------------
     /// `Effect::LoadTriggers` finished: the rules view, or the read
     /// error the screen shows — tagged with the request's token (issue
@@ -3158,8 +3168,6 @@ pub enum Msg {
     RunNow(ItemRef),
     /// The operator chose "Edit" from the row action menu.
     EditItem(ItemRef),
-    /// The operator chose "Remove" from the row action menu.
-    RemoveItem(ItemRef),
     /// A row action (run-now, edit, remove) finished.
     RowActionFinished {
         item: ItemRef,
@@ -3391,7 +3399,6 @@ pub enum Effect {
     // -- Row action menu (issue #1696) ------------------------------------
     /// Remove one work item from the store (issue #1696). The worker
     /// performs the deletion and answers with `Msg::RowActionFinished`.
-    RemoveItem(ItemRef),
     // -- Persistent user state (issue #297) --------------------------------
     /// Fetch the backend's user-state map for this identity (issue
     /// #297), answered with `Msg::UserStateLoaded`; the fold merges it
@@ -3933,6 +3940,7 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
 /// health untouched and raises the warning toast.
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::Desk(msg) => crate::desk::fold(state, msg),
         Msg::ItemsLoaded(request) => {
             // The token check (issue #353): an answer whose request has
             // been superseded by a newer one writes nothing — not the
@@ -4172,6 +4180,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             moved_selection(state, &before);
             effects
         }
+
         Msg::SelectNextTab => {
             // The MRU tab walk (issue #1707): forward through the
             // visited screens, skipping any that are no longer live.
@@ -4202,6 +4211,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     ..RunView::default()
                 };
             }
+
             // The Run tab's spinner keys off the latest turn's spans, not
             // the run's status (issue #349): a step that failed or was
             // rejected inside a still-`running` execution settles the
@@ -5479,16 +5489,10 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             let token = state.loads.detail.begin();
             vec![Effect::LoadDetail(token, item)]
         }
-        Msg::RemoveItem(item) => {
-            // Mark the row as in-flight and emit the remove effect.
-            state.row_in_flight.insert(item.clone());
-            state.open_row_menu = None;
-            vec![Effect::RemoveItem(item)]
-        }
         Msg::RowActionFinished { item, result } => {
             // Clear the in-flight flag for this row.
             state.row_in_flight.remove(&item);
-            
+
             match result {
                 Ok(text) => {
                     state.toast = Some(Toast {
@@ -5814,6 +5818,22 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
             offset: 0,
         }];
     }
+    // The issue #1809 fast path: a tick whose tail re-delivers the same
+    // lines as the previous one — the same handle (cloned from the
+    // cache) or equal content at the same offset — replays nothing: the
+    // blocks were installed by the tick that first encoded this payload,
+    // so re-running `fold_lines` would rebuild the identical blocks.
+    // Build the joined payload once, keep its handle on the RunView, and
+    // skip straight to the offset bookkeeping. A first tail (or a
+    // changed one) falls through to the fold and replaces the handle.
+    let payload = crate::payload::PayloadRef::new(tail.lines.join("\n"), tail.run, ());
+    if crate::payload::same_payload(state.run.tail_cache.as_ref(), &payload)
+        && state.run.tail_offset == tail.offset
+    {
+        state.run.tail_offset = tail.offset;
+        return Vec::new();
+    }
+    state.run.tail_cache = Some(payload);
     let mut blocks = fold_lines(&tail.lines);
     state.run.blocks.append(&mut blocks);
     if state.run.blocks.len() > MAX_TRANSCRIPT_BLOCKS {
@@ -9378,6 +9398,9 @@ mod tests {
             delivered_payload_bytes: 0,
             wake_fold_count: 0,
             digest_count: 0,
+            desktop_id: None,
+            desktop_disk_bytes: 0,
+            desktop_boot_seconds: 0.0,
             principal: None,
             environment: None,
         }
@@ -9642,7 +9665,7 @@ mod tests {
         assert_eq!(
             update(
                 &mut state,
-                Msg::FactoryLoaded(Request::new(token, Ok(view.clone())))
+                Msg::FactoryLoaded(Box::new(Request::new(token, Ok(view.clone()))))
             ),
             Vec::<Effect>::new()
         );
@@ -9652,10 +9675,10 @@ mod tests {
         let token = state.loads.factory.begin();
         update(
             &mut state,
-            Msg::FactoryLoaded(Request::new(
+            Msg::FactoryLoaded(Box::new(Request::new(
                 token,
                 Err("factory.toml: unknown key `surprise`".into()),
-            )),
+            ))),
         );
         assert_eq!(state.factory, None);
         assert_eq!(
@@ -10755,7 +10778,7 @@ mod tests {
         assert!(fresh > stale, "the tick re-read the factory view");
 
         // Fresh answer first: installs, clears the error.
-        let ok = Msg::FactoryLoaded(Request::new(
+        let ok = Msg::FactoryLoaded(Box::new(Request::new(
             fresh,
             Ok(FactoryView {
                 version: String::new(),
@@ -10770,17 +10793,23 @@ mod tests {
                     script_operations: 0,
                     command_deadline_seconds: 0,
                     max_artifact_inflated_bytes: 0,
+                    max_desktops: 0,
+                    desktop_disk_bytes: 0,
+                    desktop_boot_seconds: 0,
                 },
                 metrics: fleet_metrics(&[]),
                 by_factory: Vec::new(),
                 experiments: Vec::new(),
                 signatures: Vec::new(),
             }),
-        ));
+        )));
         assert!(update(&mut state, ok).is_empty());
 
         // The stale error arrives late: the error flags stay clear.
-        let err = Msg::FactoryLoaded(Request::new(stale, Err("stale read failed".into())));
+        let err = Msg::FactoryLoaded(Box::new(Request::new(
+            stale,
+            Err("stale read failed".into()),
+        )));
         assert!(update(&mut state, err).is_empty());
         assert!(
             state.factory_errors.is_none(),

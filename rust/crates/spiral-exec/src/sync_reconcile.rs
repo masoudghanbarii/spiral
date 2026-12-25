@@ -404,6 +404,7 @@ fn append(store: &TraceStore, span: &Span, report: &mut ReconcileReport) {
     match store.append(span) {
         Ok(AppendStatus::Appended) => report.appended += 1,
         Ok(AppendStatus::Duplicate) => report.duplicates += 1,
+        Ok(AppendStatus::Superseded) => report.duplicates += 1,
         Err(_) => {
             // An append failure is this fact's loss, not the pass's
             // stop: the position page moved on, the next pass re-reads
@@ -466,6 +467,7 @@ fn append_fact(
     match store.append(&span) {
         Ok(AppendStatus::Appended) => report.appended += 1,
         Ok(AppendStatus::Duplicate) => report.duplicates += 1,
+        Ok(AppendStatus::Superseded) => report.duplicates += 1,
         Err(_) => {}
     }
 }

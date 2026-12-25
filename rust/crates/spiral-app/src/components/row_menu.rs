@@ -11,23 +11,18 @@ use egui::{Context, Ui, Vec2};
 pub enum RowAction {
     RunNow,
     Edit,
-    Remove,
 }
 
 /// Paint the row action menu popup. Returns the action chosen, if any.
-/// 
+///
 /// # Arguments
 /// * `ui` - The UI context
 /// * `item_label` - The work item identifier to show in the menu header
 /// * `in_flight` - Whether this row has an action in flight (disables menu items)
-/// 
+///
 /// # Returns
 /// `Some(RowAction)` if an action was chosen, `None` otherwise
-pub fn row_menu_popup(
-    ctx: &Context,
-    item_label: &str,
-    in_flight: bool,
-) -> Option<RowAction> {
+pub fn row_menu_popup(ctx: &Context, item_label: &str, in_flight: bool) -> Option<RowAction> {
     let mut action = None;
 
     // Close the menu if clicked outside.
@@ -38,12 +33,12 @@ pub fn row_menu_popup(
             let panel = egui::Frame::popup(ui.style())
                 .fill(t::SURFACE_1)
                 .stroke(egui::Stroke::new(1.0, t::BORDER))
-                .corner_radius(t::RADIUS_LG as f32)
+                .corner_radius(t::RADIUS_LG)
                 .inner_margin(egui::vec2(t::SPACE_3, t::SPACE_2));
 
             panel.show(ui, |ui| {
                 ui.set_min_width(160.0);
-                
+
                 // Menu header with item label.
                 ui.label(item_label.to_string());
                 ui.add_space(t::SPACE_1);
@@ -61,16 +56,6 @@ pub fn row_menu_popup(
                 if edit_response.clicked() {
                     action = Some(RowAction::Edit);
                 }
-
-                // Remove action (danger style).
-                ui.add_space(t::SPACE_1);
-                let remove_response = ui.add_enabled(
-                    !in_flight,
-                    egui::Button::new("Remove").fill(t::ERROR),
-                );
-                if remove_response.clicked() {
-                    action = Some(RowAction::Remove);
-                }
             });
         });
 
@@ -83,21 +68,25 @@ pub fn row_menu_popup(
 }
 
 /// Paint the row menu trigger button (the "⋮" icon).
-/// 
+///
 /// # Arguments
 /// * `ui` - The UI context
 /// * `is_open` - Whether the menu is currently open
 /// * `in_flight` - Whether this row has an action in flight
-/// 
+///
 /// # Returns
 /// `true` if the trigger was clicked
 pub fn row_menu_trigger(ui: &mut Ui, is_open: bool, in_flight: bool) -> bool {
     let enabled = !in_flight;
-    
+
     let response = ui.add_enabled(
         enabled,
         egui::Button::new("⋮")
-            .fill(if is_open { t::GOLD_100 } else { egui::Color32::TRANSPARENT })
+            .fill(if is_open {
+                t::GOLD_100
+            } else {
+                egui::Color32::TRANSPARENT
+            })
             .stroke(egui::Stroke::NONE)
             .min_size(Vec2::new(24.0, 24.0)),
     );
@@ -118,6 +107,5 @@ mod tests {
     fn row_action_variants_exist() {
         let _ = RowAction::RunNow;
         let _ = RowAction::Edit;
-        let _ = RowAction::Remove;
     }
 }

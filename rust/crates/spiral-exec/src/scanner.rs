@@ -418,6 +418,7 @@ pub fn record_findings(
                 recorded += 1;
             }
             Ok(AppendStatus::Duplicate) => {}
+            Ok(AppendStatus::Superseded) => {}
             Err(e) => eprintln!("spiral runner: security_finding span: {e}"),
         }
     }

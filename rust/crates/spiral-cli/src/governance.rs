@@ -290,6 +290,7 @@ fn intake(input: &[String]) -> i32 {
                 // store.
                 Ok(AppendStatus::Appended) => spans_recorded += 1,
                 Ok(AppendStatus::Duplicate) => {}
+                Ok(AppendStatus::Superseded) => {}
                 Err(e) => {
                     eprintln!("spiral governance: could not append the intake span: {e}");
                     return 1;

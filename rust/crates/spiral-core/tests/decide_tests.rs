@@ -103,6 +103,7 @@ fn empty_factory() -> Factory {
             intake: Mode::Off,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
@@ -115,6 +116,9 @@ fn empty_factory() -> Factory {
             cooldown_seconds: 420,
             max_pending: 12,
             max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: spiral_core::factory::Models {
             chain: vec!["test/model".into()],
@@ -150,6 +154,7 @@ fn empty_factory() -> Factory {
         governance_intake: None,
         target: Vec::new(),
         quality_budget: None,
+        image_variants: vec![],
         // Issue #157: no manifest in the fixture — the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),

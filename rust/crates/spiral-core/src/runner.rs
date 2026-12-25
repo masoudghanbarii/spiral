@@ -818,6 +818,23 @@ pub fn run_started_span(
     span
 }
 
+/// Stamp an image variant on a `run_started` span (issue #341): the
+/// variant's name and, when known, the compressed size of the image
+/// that was used. Both attributes are optional — absent when the
+/// variant or the size is unknown.
+pub fn stamp_image_variant(
+    span: &mut crate::span::Span,
+    variant_name: &str,
+    compressed_size_bytes: Option<u64>,
+) {
+    span.attrs
+        .insert("image_variant_name".into(), json!(variant_name));
+    if let Some(size) = compressed_size_bytes {
+        span.attrs
+            .insert("image_compressed_size_bytes".into(), json!(size));
+    }
+}
+
 /// `base_branch_changed` (issue #224): the branch of one work item's
 /// run context moved while the daemon stayed up — a live reload of the
 /// checkout the runner works from. `old` is the branch the context

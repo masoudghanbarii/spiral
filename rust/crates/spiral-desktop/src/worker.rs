@@ -21,9 +21,11 @@
 //! panic: the app shows "No traces yet. Run `spiral ingest`." and
 //! nothing fails.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::SystemTime;
 
 use spiral_core::app::{
     detail, factory_view, AutomationsView, DiffFile, Effect, FailureSlice, ItemDetail,
@@ -34,7 +36,7 @@ use spiral_core::pipeline::{live_loops, PipelineDefinition};
 use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
-use spiral_core::state::fold;
+use spiral_core::state::{fold, ItemView};
 use spiral_core::trigger_engine::TriggerRule;
 use spiral_core::user_state::{self, RemoteEntry, Upsert, UpsertAnswer, WriteOutcome};
 use spiral_exec::github::{GhCli, GhError, GitHub};
@@ -65,6 +67,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
     // `gh`'s own, found on PATH (ADR-0001 D12).
     let gh = GhCli::default();
     let mut next_poll = std::time::Instant::now();
+    let mut folds = FoldCache::default();
     loop {
         // The wait gives way to the desktop-control poll (issue #1695):
         // an idle worker polls every two seconds so a desktop-control
@@ -91,7 +94,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // Each load effect carries the request's supersession token
             // (issue #353); every answer echoes it back so the fold can
             // tell a stale answer from the latest one.
-            Effect::LoadItems(token) => match load_items(&home) {
+            Effect::LoadItems(token) => match folds.views(&home) {
                 // A read that answers (an empty fleet included)
                 // refreshes the fold; a failed read keeps the cached
                 // list and warns (issue #192) — and a failed read never
@@ -107,7 +110,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     ));
                 }
             },
-            Effect::LoadHealth(token) => match load_health(&home) {
+            Effect::LoadHealth(token) => match load_health(&home, &mut folds) {
                 Some(health) => {
                     let _ = out.send(Msg::HealthLoaded(spiral_core::supersession::Request::new(
                         token, health,
@@ -131,7 +134,7 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // not request-driven, so there is no supersession to check; the
             // fold keeps the newest answer wholesale.
             Effect::LoadRunning => {
-                let _ = out.send(Msg::RunningLoaded(load_running(&home)));
+                let _ = out.send(Msg::RunningLoaded(load_running(&home, &mut folds)));
             }
             // The factory view ([A6], issue #39): the factory files
             // under the repo root (the checkout the app runs in), the
@@ -372,12 +375,6 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // shell's own carry of the fold's effect, issue #50): the
             // reader thread only ever reads, so this arm is a stop.
             Effect::SaveSettings(_) => {}
-            // Remove a work item (issue #1696): the worker performs the
-            // deletion and answers with RowActionFinished.
-            Effect::RemoveItem(item) => {
-                let result = remove_item(&home, &item);
-                let _ = out.send(Msg::RowActionFinished { item, result });
-            }
             // The per-run UI artifact's disposal (issue #1796). The
             // reader thread is the app's dedicated job: the unload runs
             // here, off the state-fold and refresh path, so a slow
@@ -1192,26 +1189,44 @@ fn load_aliases(home: &Path) -> Result<std::collections::BTreeMap<String, String
         .map_err(|e| format!("the alias table could not be read: {e}"))
 }
 
-/// Fold every item the store holds, in the store's order (owner, repo,
-/// issue). Items whose fold lost their identity (an empty or vanished
-/// file) are dropped: the list only shows items it can name. `None`
-/// (issue #192) is the failed refresh — the store is present and could
-/// not be read — so the fold keeps the cached list, never the emptied
-/// one. A missing `traces/` directory is the documented empty fleet,
-/// a successful read, not a failure.
-fn load_items(home: &Path) -> Option<Vec<spiral_core::state::ItemView>> {
-    if !home.join("traces").exists() {
-        return Some(Vec::new());
+/// Every item's fold, kept while its trace file is unchanged. The app asks
+/// every two seconds and the store holds thousands of items; only the few
+/// files that moved are read again.
+#[derive(Default)]
+struct FoldCache(HashMap<ItemRef, ((SystemTime, u64), ItemView)>);
+
+impl FoldCache {
+    /// The fleet for `Effect::LoadItems`: one fold per item in the store's
+    /// order. `None` when the store cannot be read; an absent store is an
+    /// empty fleet.
+    fn views(&mut self, home: &Path) -> Option<Vec<ItemView>> {
+        if !home.join("traces").exists() {
+            return Some(Vec::new());
+        }
+        let store = open_if_present(home)?;
+        let items = store.list_items().ok()?;
+        let mut kept = HashMap::with_capacity(items.len());
+        let mut views = Vec::with_capacity(items.len());
+        for item in items {
+            // Stamped before the read: a write in between is read again.
+            let stamp = std::fs::metadata(store.item_file_path(&item))
+                .and_then(|meta| Ok((meta.modified()?, meta.len())))
+                .ok();
+            let held = self.0.remove(&item);
+            let view = match (held, stamp) {
+                (Some((at, view)), Some(stamp)) if at == stamp => view,
+                _ => fold(&store.read_item(&item).spans),
+            };
+            if view.item.is_some() {
+                views.push(view.clone());
+            }
+            if let Some(stamp) = stamp {
+                kept.insert(item, (stamp, view));
+            }
+        }
+        self.0 = kept;
+        Some(views)
     }
-    let store = open_if_present(home)?;
-    let items = store.list_items().ok()?;
-    Some(
-        items
-            .iter()
-            .map(|item| fold(&store.read_item(item).spans))
-            .filter(|view| view.item.is_some())
-            .collect(),
-    )
 }
 
 /// One item's detail (ADR-0001 A3, issue #28): the item's spans read
@@ -1237,13 +1252,15 @@ pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
     use spiral_core::supersession::Request;
     let factory = match load_factory(repo_root) {
         Ok((factory, _invariants, _version)) => factory,
-        Err(errors) => return Msg::FactoryLoaded(Request::new(token, Err(errors.to_string()))),
+        Err(errors) => {
+            return Msg::FactoryLoaded(Box::new(Request::new(token, Err(errors.to_string()))))
+        }
     };
     let (spans, cards) = read_all_spans(home);
-    Msg::FactoryLoaded(Request::new(
+    Msg::FactoryLoaded(Box::new(Request::new(
         token,
         Ok(factory_view(&factory, &spans, &cards)),
-    ))
+    )))
 }
 
 /// The merge-gate view read (issue #235), the worker side of
@@ -1864,23 +1881,17 @@ fn read_failure_slice(home: &Path, item: &ItemRef, name: &str, end: Option<u64>)
 /// fleet, and the stream health. The trace store holds no stream spans
 /// yet — the daemon's stream kinds arrive with [F3] — so the stream word
 /// stays the honest `no-data` until then.
-fn load_health(home: &Path) -> Option<ReactorHealth> {
-    if !home.join("traces").exists() {
-        return Some(ReactorHealth::default());
-    }
-    let store = open_if_present(home)?;
-    let items = store.list_items().ok()?;
-
+fn load_health(home: &Path, folds: &mut FoldCache) -> Option<ReactorHealth> {
     let mut last_ingest_ts: Option<String> = None;
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
-        if let Some(ts) = view.last_ts {
-            if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
-                last_ingest_ts = Some(ts);
-            }
+    for ts in folds
+        .views(home)?
+        .into_iter()
+        .filter_map(|view| view.last_ts)
+    {
+        if takes_over(ts.as_str(), last_ingest_ts.as_deref()) {
+            last_ingest_ts = Some(ts);
         }
     }
-
     Some(ReactorHealth {
         last_ingest_ts,
         stream: StreamHealth::NoData,
@@ -1894,16 +1905,12 @@ fn load_health(home: &Path) -> Option<ReactorHealth> {
 /// call (the revision still advances: consecutive snapshots of the same
 /// data are valid "nothing changed" answers), and the app's tick drives
 /// the refresh.
-fn load_running(home: &Path) -> RunningSnapshot {
-    let Some(store) = open_if_present(home) else {
-        return RunningSnapshot::default();
-    };
-    let Ok(items) = store.list_items() else {
+fn load_running(home: &Path, folds: &mut FoldCache) -> RunningSnapshot {
+    let Some(views) = folds.views(home) else {
         return RunningSnapshot::default();
     };
     let mut states: Vec<(String, String)> = Vec::new();
-    for item in items {
-        let view = fold(&store.read_item(&item).spans);
+    for view in views {
         let Some(state) = view.state else { continue };
         let Some(phase) = spiral_core::running::phase_of_state(state) else {
             continue;
@@ -2232,14 +2239,25 @@ mod tests {
     #[test]
     fn a_missing_store_refreshes_and_an_unreadable_one_fails() {
         let empty = gate_home("refresh-empty");
-        assert_eq!(load_items(&empty), Some(Vec::new()));
-        assert_eq!(load_health(&empty), Some(ReactorHealth::default()));
+        assert_eq!(FoldCache::default().views(&empty), Some(Vec::new()));
+        assert_eq!(
+            load_health(&empty, &mut FoldCache::default()),
+            Some(ReactorHealth::default())
+        );
 
         let broken = gate_home("refresh-broken");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("traces"), "not a directory").unwrap();
-        assert_eq!(load_items(&broken), None, "the failed fleet refresh");
-        assert_eq!(load_health(&broken), None, "the failed health refresh");
+        assert_eq!(
+            FoldCache::default().views(&broken),
+            None,
+            "the failed fleet refresh"
+        );
+        assert_eq!(
+            load_health(&broken, &mut FoldCache::default()),
+            None,
+            "the failed health refresh"
+        );
     }
 
     /// A readable store: the refresh answers the folded items.
@@ -2259,7 +2277,9 @@ mod tests {
                 ))
                 .unwrap();
         }
-        let items = load_items(&home).expect("a readable store refreshes");
+        let items = FoldCache::default()
+            .views(&home)
+            .expect("a readable store refreshes");
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0]
@@ -2270,7 +2290,7 @@ mod tests {
             Some("masoudghanbarii/spiral#192"),
             "the folded item keeps its name"
         );
-        assert!(load_health(&home).is_some());
+        assert!(load_health(&home, &mut FoldCache::default()).is_some());
     }
 
     /// The base URL: the loopback default, the variable's non-blank
@@ -2650,13 +2670,43 @@ mod tests {
             Err("the folder-open request failed (HTTP 502)".into()),
         );
     }
-}
 
-/// Remove one work item from the store (issue #1696). The worker performs
-/// the deletion and returns the result as the toast's words.
-fn remove_item(_home: &Path, _item: &spiral_core::span::ItemRef) -> Result<String, String> {
-    // For now, this is a placeholder. In a real implementation, this would
-    // call the JSON API to delete the item from the store.
-    // For the purposes of this issue, we'll just return a success message.
-    Ok(format!("Removed {} from the store.", _item))
+    /// The fold cache answers like a fresh read: a written item is folded
+    /// again, a removed one leaves the list.
+    #[test]
+    fn the_fold_cache_follows_the_store() -> Result<(), Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!("spiral-folds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let store = TraceStore::open(&home)?;
+        let write =
+            |issue: u64, id: &str, kind: &str| -> Result<ItemRef, Box<dyn std::error::Error>> {
+                let item = ItemRef::parse(&format!("o/r#{issue}"))?;
+                let span = Span::new(
+                    spiral_core::span::span_id("test", id),
+                    "2026-12-24T00:00:00Z".to_string(),
+                    Some(item.clone()),
+                    Some(1),
+                    spiral_core::span::Stage::Run,
+                    kind.to_string(),
+                    "spiral".to_string(),
+                    "1e2f3a4b5c6d".to_string(),
+                    Default::default(),
+                );
+                store.append(&span)?;
+                Ok(item)
+            };
+        let first = write(1, "a", "run_started")?;
+        write(2, "b", "run_started")?;
+        let mut folds = FoldCache::default();
+        let before = folds.views(&home).ok_or("no views")?;
+        assert_eq!(before.len(), 2);
+        write(1, "c", "run_finished")?;
+        let after = folds.views(&home).ok_or("no views")?;
+        assert_eq!(after, FoldCache::default().views(&home).ok_or("no views")?);
+        assert_ne!(after[0], before[0]);
+        std::fs::remove_file(store.item_file_path(&first))?;
+        assert_eq!(folds.views(&home).map(|v| v.len()), Some(1));
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
 }

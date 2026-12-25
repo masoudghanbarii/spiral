@@ -549,6 +549,7 @@ pub fn run_pipeline_def(
     for span in &result.spans {
         match store.append(span) {
             Ok(AppendStatus::Appended) | Ok(AppendStatus::Duplicate) => {}
+            Ok(AppendStatus::Superseded) => {}
             Err(e) => {
                 eprintln!(
                     "spiral runner: pipeline {} span {}: {e}",

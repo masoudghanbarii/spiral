@@ -29,6 +29,7 @@ path = "src/main.rs"
 
 [dependencies]
 spiral-core = { path = "../spiral-core" }
+spiral-exec = { path = "../spiral-exec" }
 spiral-store = { path = "../spiral-store" }
 # ADR-0002: the UI framework, pinned to one exact published version.
 gpui = { version = "=0.3.0", features = ["test-support"] }

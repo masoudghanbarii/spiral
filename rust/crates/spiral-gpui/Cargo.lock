@@ -5480,6 +5480,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spiral-exec"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "spiral-core",
+ "spiral-script",
+ "spiral-store",
+ "spiral-test-timing",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "spiral-gpui"
 version = "1.0.0"
 dependencies = [
@@ -5488,7 +5500,17 @@ dependencies = [
  "gpui_platform",
  "image",
  "spiral-core",
+ "spiral-exec",
  "spiral-store",
+]
+
+[[package]]
+name = "spiral-script"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "spiral-core",
 ]
 
 [[package]]
@@ -5501,6 +5523,10 @@ dependencies = [
  "serde_json",
  "spiral-core",
 ]
+
+[[package]]
+name = "spiral-test-timing"
+version = "1.0.0"
 
 [[package]]
 name = "spirv"

@@ -23,9 +23,9 @@ use spiral_core::trigger_engine::{EventKind, HandoffPointer, TriggerAction, Trig
 use spiral_core::{
     app::{
         detail, factory_view, glyph, update, AppState, Effect, FactoryView, Filter, InspectorTab,
-        MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState, PipelinesView,
-        ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth, Toast,
-        TriggerDraft, TriggersCounts, TriggersView,
+        LoadState, MergeGateOutcome, MergeGateRuleView, MergeGateView, Msg, PaletteState,
+        PipelinesView, ReactorHealth, RunTail, RunView, Screen, Settings, StateGroup, StreamHealth,
+        Toast, TriggerDraft, TriggersCounts, TriggersView,
     },
     dora::{DoraReport, DoraRow},
     factory::Factory,
@@ -117,12 +117,15 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
     // The fleet tests see the app after onboarding: the flow is done,
     // the fleet is up from the first paint.
     AppState {
+        open_row_menu: None,
+        row_in_flight: Default::default(),
         onboarding: None,
         settings: AppState::default().settings,
         user_state: AppState::default().user_state,
         items,
         selected,
         filter: Filter::default(),
+        scope: Default::default(),
         known_repos: Default::default(),
         health: ReactorHealth {
             last_ingest_ts: Some(TS.into()),
@@ -132,6 +135,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         last_load: 0,
         detail: None,
         expanded: Default::default(),
+        collapsed_owners: Default::default(),
         tab: InspectorTab::Detail,
         run: RunView::default(),
         aliases: Default::default(),
@@ -150,8 +154,6 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         trigger_draft: TriggerDraft::default(),
         toast: None,
         force_start_sent: None,
-        open_row_menu: None,
-        row_in_flight: Default::default(),
         rename_target: None,
         rename_draft: String::new(),
         loads: LoadState::default(),
@@ -162,6 +164,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         agent_sheet: Default::default(),
         last_live: 0,
         mru: Default::default(),
+        desk: Default::default(),
     }
 }
 
@@ -431,6 +434,171 @@ fn typing_a_query_that_matches_nothing_shows_no_items_match() {
         0,
         "no item survives a query that matches nothing"
     );
+}
+
+/// Issue #1853, regression A at the UI: with the scope unset, the
+/// sidebar's scope controls paint, no clear row (the scope is not
+/// active), and the work-items panel shows the whole fleet — the
+/// unrestricted view an unset scope means, resolved in
+/// `spiral_core::sidebar_scope::resolve_sidebar_scope` (called from
+/// `spiral_app::ui`'s work-items panel), which skips all scope work.
+#[test]
+fn unset_scope_paints_the_whole_fleet_and_offers_no_clear() {
+    let harness = harness(state_with(three_items(), None));
+
+    // The scope's controls are in the sidebar …
+    harness.get_by_label("Scope");
+    harness.get_by_label("📌 pinned first");
+    // … but no clear row: the scope is unset, so there is nothing to
+    // clear (regression A: no work runs, no null is offered).
+    assert_eq!(
+        harness.query_all(By::new().label("Clear scope")).count(),
+        0,
+        "an unset scope must not offer a clear row"
+    );
+
+    // The whole fleet is the view.
+    harness.get_by_label("3 items");
+    assert!(harness.state().scope.is_unset());
+}
+
+/// Issue #1853, regression B at the UI: an active scope (pinned-first
+/// set here, the key the sidebar's toggle carries) makes the view a
+/// real resolution — the archived item is excluded and the pinned item
+/// leads, both applied in `spiral_core::sidebar_scope`, consumed by
+/// `spiral_app::ui`'s work-items panel.
+#[test]
+fn active_scope_excludes_archived_and_leads_with_pinned() {
+    let mut pinned = view("ops/acme#6", ItemState::Queued);
+    pinned.agent = Some("scout".into());
+    let mut archived = view("ops/acme#7", ItemState::Archived);
+    archived.archived = true;
+    let items = vec![view("ops/acme#5", ItemState::Failed), pinned, archived];
+    let mut harness = harness(state_with(items, None));
+
+    // Turn the pinned-first key on the way the sidebar's toggle folds
+    // it: the state the work-items panel resolves is
+    // `spiral_core::sidebar_scope::resolve_sidebar_scope`.
+    harness.get_by_label("📌 pinned first").click();
+    harness.run();
+    assert!(harness.state().scope.pinned_first);
+
+    // The scope is active: the clear row appears.
+    harness.get_by_label("Clear scope");
+
+    // The archived item is out of the scoped set entirely.
+    harness.get_by_label("2 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("ops/acme#7"))
+            .count(),
+        0,
+        "an archived item must leave the scoped set"
+    );
+
+    // The pinned item leads: the pinned row's label node sits above
+    // the unpinned one (the panel paints in resolution order).
+    let rows: Vec<f32> = harness
+        .query_all(By::new().label_contains("ops/acme#").include_labels())
+        .map(|node| node.rect().min.y)
+        .collect();
+    assert_eq!(rows.len(), 2, "the archived row must be gone");
+    assert!(
+        rows.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows must lead with the pinned one: {rows:?}"
+    );
+}
+
+/// Issue #1853, regression C at the UI: clearing a never-set key
+/// leaves the view unrestricted. The scope starts unset; clearing all
+/// three keys through the fold leaves it unset and the fleet whole.
+#[test]
+fn clearing_never_set_scope_keys_leaves_the_view_unrestricted() {
+    let mut harness = harness(state_with(three_items(), None));
+
+    for key in [
+        spiral_core::sidebar_scope::ScopeKey::Repo,
+        spiral_core::sidebar_scope::ScopeKey::State,
+        spiral_core::sidebar_scope::ScopeKey::PinnedFirst,
+    ] {
+        update(harness.state_mut(), Msg::ClearScopeKey(key));
+        assert!(
+            harness.state().scope.is_unset(),
+            "clearing {key:?} must keep the scope unset"
+        );
+    }
+    harness.run();
+
+    // The unrestricted view: the whole fleet, no clear row.
+    harness.get_by_label("3 items");
+    assert_eq!(harness.query_all(By::new().label("Clear scope")).count(), 0);
+}
+
+/// Issue #1853, regression D at the UI: the pinned-flag-only scope is
+/// a non-null resolution with the pinned-first ordering — the same
+/// contract `spiral_core::sidebar_scope`'s regression D states, read
+/// through `spiral_app::ui`'s work-items panel.
+#[test]
+fn pinned_first_only_scope_resolves_non_null_with_pinned_leading() {
+    let mut pinned = view("r/spiral#2", ItemState::Building);
+    pinned.agent = Some("scout".into());
+    let items = vec![view("r/spiral#1", ItemState::Queued), pinned];
+    let mut harness = harness(state_with(items, None));
+
+    // The single pinned-first toggle is the whole scope.
+    harness.get_by_label("📌 pinned first").click();
+    harness.run();
+
+    assert!(harness.state().scope.pinned_first);
+    assert!(
+        !harness.state().scope.is_unset(),
+        "a pinned-first scope is active, never unset"
+    );
+
+    // The view is a real resolution (not the null), and the pinned
+    // item leads: the pinned row's label node sits above the other.
+    harness.get_by_label("2 items");
+    harness.get_by_label("Clear scope");
+    let rows: Vec<f32> = harness
+        .query_all(By::new().label_contains("r/spiral#").include_labels())
+        .map(|node| node.rect().min.y)
+        .collect();
+    assert_eq!(rows.len(), 2, "both rows paint");
+    assert!(
+        rows.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows must lead with the pinned one: {rows:?}"
+    );
+}
+
+/// Issue #1853: the sidebar's state pick sets and removes the state
+/// scope key; the work-items view narrows to the state while it is on.
+#[test]
+fn the_state_pick_scopes_the_work_items_to_that_state() {
+    let items = vec![
+        view("r/spiral#1", ItemState::Building),
+        view("r/spiral#2", ItemState::Failed),
+    ];
+    let mut harness = harness(state_with(items, None));
+
+    harness.get_by_label("failed").click();
+    harness.run();
+    assert_eq!(harness.state().scope.state, Some(ItemState::Failed));
+
+    // Only the failed item is in the scoped set.
+    harness.get_by_label("1 items");
+    assert_eq!(
+        harness
+            .query_all(By::new().label_contains("r/spiral#1"))
+            .count(),
+        0
+    );
+
+    // Clicking the lit row turns it off: the key is removed, the view
+    // is unrestricted again.
+    harness.get_by_label("failed").click();
+    harness.run();
+    assert_eq!(harness.state().scope.state, None);
+    harness.get_by_label("2 items");
 }
 
 #[test]
@@ -926,16 +1094,20 @@ fn a_pending_finished_run_paints_the_stored_summary_and_never_the_transcript() {
         run: Some(11),
         ..RunView::default()
     };
+    let token = state.loads.tail.begin();
     let _ = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
-            offset: 120,
-            snapshot: spiral_core::run_summary::Snapshot::observed(true, false),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+                offset: 120,
+                snapshot: spiral_core::run_summary::Snapshot::observed(true, false),
+            },
+        )),
     );
     assert_eq!(
         state.run.snapshot,
@@ -980,16 +1152,20 @@ fn an_unavailable_snapshot_says_the_snapshot_never_landed() {
         run: Some(11),
         ..RunView::default()
     };
+    let token = state.loads.tail.begin();
     let _ = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
-            offset: 120,
-            snapshot: spiral_core::run_summary::Snapshot::absent(),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines: vec![r#"{"type":"step","text":"ls -la"}"#.to_string()],
+                offset: 120,
+                snapshot: spiral_core::run_summary::Snapshot::absent(),
+            },
+        )),
     );
     let harness = harness(state);
     harness.get_by_label_contains("No archived summary for this run");
@@ -1117,16 +1293,20 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
         .map(|i| format!(r#"{{"type":"step","text":"line {i}"}}"#))
         .collect();
     let mut state = state_with_run(Vec::new(), true);
+    let token = state.loads.tail.begin();
     let effects = update(
         &mut state,
-        Msg::RunTailLoaded(RunTail {
-            item: item(REF),
-            run: 11,
-            found: true,
-            lines,
-            offset: 90_000,
-            snapshot: spiral_core::run_summary::Snapshot::absent(),
-        }),
+        Msg::RunTailLoaded(spiral_core::supersession::Request::new(
+            token,
+            RunTail {
+                item: item(REF),
+                run: 11,
+                found: true,
+                lines,
+                offset: 90_000,
+                snapshot: spiral_core::run_summary::Snapshot::absent(),
+            },
+        )),
     );
     assert!(effects.is_empty());
     assert_eq!(
@@ -1536,6 +1716,14 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         final_context_fill: None,
         compaction_count: 0,
         sandbox_allocation: None,
+        delivered_payload_bytes: 0,
+        wake_fold_count: 0,
+        digest_count: 0,
+        desktop_id: None,
+        desktop_disk_bytes: 0,
+        desktop_boot_seconds: 0.0,
+        principal: None,
+        environment: None,
     }
 }
 
@@ -1657,10 +1845,12 @@ fn a_broken_factory_shows_its_validation_errors() {
     )
     .expect("the broken factory.toml writes");
 
-    let msg = worker::load_factory_view(&root, &root);
+    let msg = worker::load_factory_view(&root, &root, 0);
     let errors = match msg {
-        Msg::FactoryLoaded(Err(errors)) => errors,
-        Msg::FactoryLoaded(Ok(_)) => panic!("a broken factory.toml must not load"),
+        Msg::FactoryLoaded(request) => match request.value {
+            Ok(_) => panic!("a broken factory.toml must not load"),
+            Err(errors) => errors,
+        },
         _ => panic!("the worker answers FactoryLoaded"),
     };
     assert!(!errors.is_empty(), "the load answers at least one error");
@@ -1798,7 +1988,14 @@ fn clicking_triggers_in_the_sidebar_switches_the_screen() {
     // factory screen's test walks).
     let mut state = state_with(three_items(), None);
     update(&mut state, Msg::ShowScreen(Screen::Triggers));
-    update(&mut state, Msg::TriggersLoaded(Ok(triggers_view())));
+    let token = state.loads.triggers.begin();
+    update(
+        &mut state,
+        Msg::TriggersLoaded(spiral_core::supersession::Request::new(
+            token,
+            Ok(triggers_view()),
+        )),
+    );
     let view = harness(state);
     view.get_by_label("Trigger rules");
     view.get_by_label("on-merge");
@@ -2975,83 +3172,122 @@ fn collapse_state_survives_a_restart_by_semantic_keys() {
     harness.get_by_label("▾ store · 18");
 }
 
-// ---------------------------------------------------------------------------
-// Row action menu regression tests (issue #1696)
-// ---------------------------------------------------------------------------
+// ------------------------------------------------------------------
+// Indicator ownership tests (issue #133)
+// ------------------------------------------------------------------
 
-/// Pitfall 1: menu trigger stays enabled and focused during async requests.
 #[test]
-fn row_menu_trigger_stays_enabled_during_in_flight_request() {
-    let item = item("spiral/spiral#1");
-    let mut state = state_with(vec![], None);
-    state.row_in_flight.insert(item.clone());
-    
-    // The trigger should still be enabled (the UI code checks in_flight
-    // but the button is still painted, just disabled for menu items).
-    // This test verifies the state is tracked correctly.
-    assert!(state.row_in_flight.contains(&item));
+fn exactly_one_indicator_during_planning() {
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
+
+    // The planning state should have exactly one owner: the plan-row widget.
+    let owner = indicator_owner(ItemState::Planning);
+    assert_eq!(owner, IndicatorOwner::PlanRow);
+
+    // Only the plan-row component should render the indicator.
+    assert!(should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Planning
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Planning
+    ));
 }
 
-/// Pitfall 2: menu items must read current pending state at click time,
-/// not a stale pre-request snapshot.
 #[test]
-fn row_menu_items_read_current_pending_state_at_click_time() {
-    let item = item("spiral/spiral#1");
-    let mut state = state_with(vec![], None);
-    
-    // Open the menu.
-    update(&mut state, Msg::OpenRowMenu(item.clone()));
-    assert_eq!(state.open_row_menu, Some(item.clone()));
-    
-    // Start a request (marks the row as in-flight).
-    update(&mut state, Msg::RunNow(item.clone()));
-    assert!(state.row_in_flight.contains(&item));
-    assert_eq!(state.open_row_menu, None); // Menu closes on action.
-    
-    // The row is now in-flight; if the menu were still open, it would
-    // read the current in_flight state, not a stale snapshot.
-    // (The menu closes, so this is more of a state consistency check.)
-    assert!(state.row_in_flight.contains(&item));
+fn no_duplicate_indicators_with_multiple_observers() {
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
+
+    // During building, the status badge owns the indicator.
+    let owner = indicator_owner(ItemState::Building);
+    assert_eq!(owner, IndicatorOwner::StatusBadge);
+
+    // Only one component (status badge) should render, even if multiple
+    // observers query the state.
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Building
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Building
+    ));
+
+    // Same for verifying.
+    let owner = indicator_owner(ItemState::Verifying);
+    assert_eq!(owner, IndicatorOwner::StatusBadge);
+
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Verifying
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Verifying
+    ));
 }
 
-/// Pitfall 3: on row deletion with pending request, restore focus to
-/// list container or next row.
 #[test]
-fn row_deletion_with_pending_request_restores_focus() {
-    let item1 = item("spiral/spiral#1");
-    let item2 = item("spiral/spiral#2");
-    
-    let view1 = view("spiral/spiral#1", ItemState::Queued);
-    let view2 = view("spiral/spiral#2", ItemState::Queued);
-    
-    let mut state = state_with(vec![view1, view2], None);
-    
-    // Start a request on item1.
-    update(&mut state, Msg::RunNow(item1.clone()));
-    assert!(state.row_in_flight.contains(&item1));
-    
-    // Remove item1 (which is in-flight).
-    update(&mut state, Msg::RemoveItem(item1.clone()));
-    
-    // The row should still be marked in-flight until the worker answers.
-    assert!(state.row_in_flight.contains(&item1));
-    
-    // The item should still be in the list (removal is async).
-    assert!(state.items.iter().any(|v| v.item.as_ref() == Some(&item1)));
-    
-    // When the worker answers, the in-flight flag clears.
-    update(
-        &mut state,
-        Msg::RowActionFinished {
-            item: item1.clone(),
-            result: Ok("Removed".into()),
-        },
+fn clean_ownership_transfer_on_state_transitions() {
+    use spiral_app::indicator_ownership::{
+        indicator_owner, should_render_indicator, IndicatorOwner,
+    };
+
+    // Transition: Planning → Building
+    // The ownership should transfer from plan-row to status badge.
+    assert_eq!(
+        indicator_owner(ItemState::Planning),
+        IndicatorOwner::PlanRow
     );
-    assert!(!state.row_in_flight.contains(&item1));
-    
-    // Focus restoration would happen in the UI layer: after the item is
-    // removed from the list, focus moves to the list container or the
-    // next row. This is verified by the UI tests that check focus state.
+    assert!(should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Planning
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Planning
+    ));
+
+    assert_eq!(
+        indicator_owner(ItemState::Building),
+        IndicatorOwner::StatusBadge
+    );
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Building
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Building
+    ));
+
+    // Transition: Building → Verifying
+    // Ownership stays with status badge.
+    assert_eq!(
+        indicator_owner(ItemState::Verifying),
+        IndicatorOwner::StatusBadge
+    );
+    assert!(should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Verifying
+    ));
+
+    // Transition: Verifying → Merged (settled state)
+    // No indicator should be rendered.
+    assert_eq!(indicator_owner(ItemState::Merged), IndicatorOwner::None);
+    assert!(!should_render_indicator(
+        IndicatorOwner::StatusBadge,
+        ItemState::Merged
+    ));
+    assert!(!should_render_indicator(
+        IndicatorOwner::PlanRow,
+        ItemState::Merged
+    ));
 }
 
 // ---------------------------------------------------------------------
@@ -3785,4 +4021,68 @@ fn a_success_toasts_and_re_reads_the_items_and_detail() {
         "the editor must stay closed after the success"
     );
     assert_eq!(state.rename_draft, String::new());
+}
+
+// ---------------------------------------------------------------------------
+// Row action menu regression tests (issue #1696)
+// ---------------------------------------------------------------------------
+
+/// Pitfall 1: the menu trigger stays enabled while a request is in flight —
+/// the row is tracked in `row_in_flight` and the trigger is not gated on it.
+#[test]
+fn row_menu_trigger_stays_enabled_during_in_flight_request() {
+    let item = item("spiral/spiral#1");
+    let mut state = state_with(vec![view("spiral/spiral#1", ItemState::Queued)], None);
+    update(&mut state, Msg::RunNow(item.clone()));
+    assert!(state.row_in_flight.contains(&item));
+    // The trigger's enabled state reads `in_flight` only for the menu items;
+    // the row's own button stays paintable, so a second frame keeps it.
+    let mut harness = sized_harness(state, egui::vec2(1024.0, 768.0));
+    harness.run();
+}
+
+/// Pitfall 2: menu items read the current pending state at click time, not a
+/// snapshot taken when the menu opened.
+#[test]
+fn row_menu_items_read_current_pending_state_at_click_time() {
+    let item = item("spiral/spiral#1");
+    let mut state = state_with(vec![view("spiral/spiral#1", ItemState::Queued)], None);
+    update(&mut state, Msg::OpenRowMenu(item.clone()));
+    assert_eq!(state.open_row_menu, Some(item.clone()));
+    // A run starts while the menu is open: the pending state moves under it.
+    update(&mut state, Msg::RunNow(item.clone()));
+    assert!(state.row_in_flight.contains(&item));
+    assert_eq!(state.open_row_menu, None, "the action closes the menu");
+}
+
+/// Pitfall 3: a row that disappears while its request is pending must not
+/// strand the in-flight state, and the answer must still settle it.
+#[test]
+fn row_disappearing_with_pending_request_keeps_state() {
+    let item1 = item("spiral/spiral#1");
+    let mut state = state_with(
+        vec![
+            view("spiral/spiral#1", ItemState::Queued),
+            view("spiral/spiral#2", ItemState::Queued),
+        ],
+        None,
+    );
+    update(&mut state, Msg::RunNow(item1.clone()));
+    assert!(state.row_in_flight.contains(&item1));
+
+    // The row leaves the list while the request is pending (an archive
+    // elsewhere, a filter, a store refresh).
+    state.items.retain(|v| v.item.as_ref() != Some(&item1));
+    assert!(state.row_in_flight.contains(&item1));
+
+    // The worker's answer still clears the flag, so a row that returns
+    // later is not stuck in flight.
+    update(
+        &mut state,
+        Msg::RowActionFinished {
+            item: item1.clone(),
+            result: Ok("Done".into()),
+        },
+    );
+    assert!(!state.row_in_flight.contains(&item1));
 }

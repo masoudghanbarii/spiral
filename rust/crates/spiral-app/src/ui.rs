@@ -1559,14 +1559,17 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
     }
     let selected = state.selected.as_ref() == Some(item);
     let in_flight = state.row_in_flight.contains(item);
-    
+
     // Paint the row with the menu trigger button.
     ui.horizontal(|ui| {
         let response = ui.selectable_label(selected, row_text(view, state));
         if response.clicked() {
             msgs.push(Msg::Select(item.clone()));
         }
-        
+        if response.double_clicked() {
+            msgs.push(Msg::StartRename(item.clone()));
+        }
+
         // The row menu trigger (⋮ button).
         let is_open = state.open_row_menu.as_ref() == Some(item);
         if crate::components::row_menu_trigger(ui, is_open, in_flight) {
@@ -1577,14 +1580,12 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
             }
         }
     });
-    
+
     // Paint the menu popup if this row's menu is open.
     if state.open_row_menu.as_ref() == Some(item) {
-        if let Some(action) = crate::components::row_menu_popup(
-            ui.ctx(),
-            &item.to_string(),
-            in_flight,
-        ) {
+        if let Some(action) =
+            crate::components::row_menu_popup(ui.ctx(), &item.to_string(), in_flight)
+        {
             match action {
                 crate::components::RowAction::RunNow => {
                     msgs.push(Msg::RunNow(item.clone()));
@@ -1592,14 +1593,8 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
                 crate::components::RowAction::Edit => {
                     msgs.push(Msg::EditItem(item.clone()));
                 }
-                crate::components::RowAction::Remove => {
-                    msgs.push(Msg::RemoveItem(item.clone()));
-                }
             }
         }
-    }
-    if response.double_clicked() {
-        msgs.push(Msg::StartRename(item.clone()));
     }
 }
 
