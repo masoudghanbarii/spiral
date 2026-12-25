@@ -1112,9 +1112,12 @@ reviewers = []
 name = "lint_suppressions"
 limit = 70
 since = "2026-12-24T16:10:18Z"
+# issue #341: the image variant subsystem's regression tests raise the
+# panicking_calls limit 6549 -> 6559, ten calls in the variant fixture and
+# its version-constraint tests; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6549
+limit = 6559
 since = "2026-12-24T16:10:18Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
