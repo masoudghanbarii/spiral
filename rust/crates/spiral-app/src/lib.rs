@@ -48,6 +48,13 @@ mod shell;
 // The UI-free modules both shells share live in `spiral-desktop`.
 pub use spiral_desktop::{discover, settings, worker};
 
+/// The app's own window id, in the pane registry's spelling (issue
+/// #1516): the owner the app's opens record and its clicks forward.
+/// Exported for the tests that assert against the registry.
+pub fn shell_main_window() -> &'static str {
+    shell::MAIN_WINDOW
+}
+
 /// Open the Spiral window. The binary calls exactly this; the headless
 /// tests render [`ui::paint`] through `egui_kittest` instead, needing no
 /// GPU and no window.

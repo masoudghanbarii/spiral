@@ -454,6 +454,41 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
     }
 
+    // The live runs (issue #1516): the section the answered daemon
+    // reading drives. A pending, unanswered read renders NOTHING here —
+    // "no exclusions yet" is no render trigger — and once the read has
+    // answered, only the pairings it confirms paint: the fold-only
+    // Building rows of the shared store are never asserted as this
+    // session's activity.
+    if state.desk.daemon.is_some() {
+        ui.add_space(6.0);
+        ui.strong("Live runs");
+        for run in spiral_core::live_runs::rows(state) {
+            let glyph = run.state.map(glyph).unwrap_or("·");
+            let state_label = run
+                .state
+                .map(|state| state.as_name().replace('_', " "))
+                .unwrap_or_else(|| "—".into());
+            let open = state.selected.as_ref() == Some(&run.item) && state.tab == InspectorTab::Run;
+            let text = format!(
+                "{glyph} {} · {state_label} · {} · {} · {}",
+                run.item,
+                run.health.word(),
+                run.elapsed.as_deref().unwrap_or("—"),
+                run.agent.as_deref().unwrap_or("—"),
+            );
+            if ui.selectable_label(open, text).clicked() {
+                msgs.push(Msg::OpenLiveRun {
+                    item: run.item,
+                    window: crate::shell::MAIN_WINDOW.to_string(),
+                    live: [crate::shell::MAIN_WINDOW.to_string()]
+                        .into_iter()
+                        .collect(),
+                });
+            }
+        }
+    }
+
     // The scope (issue #1853): the sidebar's scope/filter resolution
     // layer lives in `spiral_core::sidebar_scope` — the choices below
     // fold into `Msg::SetScope*` / `Msg::ClearScopeKey`, and the
