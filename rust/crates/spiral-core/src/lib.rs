@@ -12,6 +12,7 @@ pub mod app;
 pub mod archive;
 pub mod artifact_registry;
 pub mod assignment;
+pub mod attention;
 pub mod attribution;
 pub mod authz;
 pub mod automation;
@@ -105,6 +106,7 @@ pub mod owners;
 pub mod payload;
 pub mod permissions;
 pub mod pipeline;
+pub mod platform;
 /// Plugin and extension loading validation for factory targets (issue
 /// #293): the reference type, the classed errors and the two-layer
 /// validation the issue asks for (definition load and run queue).
