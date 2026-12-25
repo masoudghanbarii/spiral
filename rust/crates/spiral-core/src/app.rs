@@ -51,6 +51,7 @@ use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
 use crate::pipeline::{LiveLoop, PipelineDefinition};
+use crate::plural;
 use crate::run_liveness::Liveness;
 use crate::run_summary::{self, SnapshotStatus};
 use crate::running::RunningSnapshot;
@@ -1067,10 +1068,13 @@ pub fn row_line(row: &TimelineRow) -> String {
 /// ones counted), its failed verdicts and its duration. The run number
 /// is the table's other column.
 pub fn scorecard_line(card: &Scorecard) -> String {
-    let verdicts = match card.verdicts_failed {
-        0 => String::new(),
-        1 => " · 1 failed verdict".to_string(),
-        verdicts => format!(" · {verdicts} failed verdicts"),
+    let verdicts = if card.verdicts_failed == 0 {
+        String::new()
+    } else {
+        format!(
+            " · {}",
+            plural::count_phrase(card.verdicts_failed, "failed verdict", "failed verdicts")
+        )
     };
     let duration = card
         .duration_s
@@ -1106,11 +1110,10 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} CI run{} · {} red{verdicts}{duration}{context}",
+        "{} · {} · {} · {} red{verdicts}{duration}{context}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
-        card.ci_runs,
-        if card.ci_runs == 1 { "" } else { "s" },
+        plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
         card.ci_red,
     )
 }
