@@ -2578,6 +2578,9 @@ impl GitHub for GhCli {
             repo.into(),
             "--limit".into(),
             limit.to_string(),
+            // Previews are for whoever installs one by name: never an
+            // update to offer, never a delivery to record.
+            "--exclude-pre-releases".into(),
             "--json".into(),
             "tagName,publishedAt".into(),
         ];
