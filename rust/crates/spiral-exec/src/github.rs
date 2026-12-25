@@ -983,6 +983,11 @@ pub struct FakeGitHub {
     comments: std::cell::RefCell<Vec<CommentCall>>,
     /// Every label call, in call order (issue #31).
     labels: std::cell::RefCell<Vec<LabelCall>>,
+    /// The teardown-fixture switch (issue #3916): when set, every
+    /// `remove_label` call panics instead of answering — the cleanup
+    /// walk's caught-throw fixture, letting a runner test observe that a
+    /// step which panicked skips nothing. Off on every default fake.
+    remove_label_panic: std::cell::Cell<bool>,
     /// Every assignee call, in call order (issue #41).
     assignees: std::cell::RefCell<Vec<AssigneeCall>>,
     /// The comment bodies per `(repo, issue)` — what `comment()` posted
@@ -1105,6 +1110,14 @@ impl FakeGitHub {
     /// An empty fake that answers nothing but the defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The teardown fixture (issue #3916): set, the fake's
+    /// `remove_label` panics instead of answering. The cleanup walk's
+    /// runner-level regressions observe the later steps through it.
+    pub fn with_remove_label_panic(self) -> Self {
+        self.remove_label_panic.set(true);
+        self
     }
 
     /// Configure the pull request of one branch.
@@ -1715,6 +1728,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        if self.remove_label_panic.get() {
+            std::panic::panic_any("label removal failed");
+        }
         self.fail(repo)?;
         self.labels.borrow_mut().push(LabelCall {
             repo: repo.into(),
