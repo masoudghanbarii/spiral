@@ -24,7 +24,9 @@ export PATH="/opt/homebrew/bin:$PATH"
 sha="$(gh api "repos/$repo/commits/master" -q .sha)"
 echo "master tip: ${sha:0:7}"
 
-if gh api "repos/$repo/git/refs/tags/$tag" >/dev/null 2>&1; then
+# git/ref is the exact lookup. git/refs also answers for longer names, so a
+# preview (v1.2.3-preview.1) would make its own release (v1.2.3) look taken.
+if gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
   echo "tag $tag already exists" >&2
   exit 1
 fi
