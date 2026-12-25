@@ -71,6 +71,7 @@ pub mod image_variant;
 pub mod ingest_daemon;
 pub mod intake;
 pub mod intake_registry;
+pub mod intake_source;
 pub mod intent;
 pub mod keybindings;
 pub mod lifecycle;
