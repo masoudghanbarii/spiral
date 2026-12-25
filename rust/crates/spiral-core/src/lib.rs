@@ -28,6 +28,7 @@ pub mod ci_poll;
 pub mod cleanup;
 pub mod cmd_safety;
 pub mod commit_attribution;
+pub mod compaction;
 pub mod confidence;
 pub mod confidence_gate;
 pub mod context;
