@@ -2,9 +2,11 @@
 //! The binary composes them; a library target keeps the public kit and token
 //! surface warning-free without lint suppressions.
 
+pub mod change;
 pub mod desk;
 pub mod fonts;
 pub mod gallery;
 pub mod kit;
+pub mod log;
 pub mod shell;
 pub mod theme;

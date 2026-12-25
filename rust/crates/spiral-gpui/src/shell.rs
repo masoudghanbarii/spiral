@@ -4,21 +4,25 @@
 
 use std::collections::BTreeMap;
 use std::process::Command;
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, list, px, rgb, FollowMode, ListAlignment, ListState, SharedString};
 
+use spiral_core::run_diff::Change;
+use spiral_core::run_log::{Card, Tone};
 use spiral_core::state::{ItemState, ItemView, RunChild};
 
 use crate::kit::{
-    compact_button, fleet_agent_row, mono_chip, session_tab, ButtonKind, FleetAgent, SessionTab,
+    block_card, compact_button, fleet_agent_row, mono_chip, session_tab, BlockCard, ButtonKind,
+    FleetAgent, SessionTab,
 };
 use crate::theme::{
     ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
     BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
-    FONT_MONO, FONT_UI, GOLD400, GROUND, LABEL_SIZE, ON_GOLD, RADIUS_LG, RADIUS_MD,
+    FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, LABEL_SIZE, ON_GOLD, RADIUS_LG, RADIUS_MD,
     SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT,
-    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 
 const MENUS: [&str; 9] = [
@@ -516,6 +520,209 @@ fn stage_rank(state: Option<ItemState>) -> Option<usize> {
     }
 }
 
+/// A screen over the selected item, in the Work items list's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Conversation,
+    Diff,
+}
+
+/// A pane, ready to paint (issue #3783): the run log folded into cards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneView {
+    pub pane: Pane,
+    pub title: String,
+    /// Said beside the title: what the cards are of.
+    pub subtitle: String,
+    pub cards: Vec<Card>,
+    /// Names the list: while it stays, cards only leave at the front and
+    /// arrive at the end.
+    pub key: String,
+    /// Cards that already left at the front.
+    pub dropped: u64,
+    /// Said in place of the cards while there are none.
+    pub empty: &'static str,
+}
+
+/// A core card as the kit paints it.
+fn block_of(card: &Card) -> BlockCard {
+    let (glyph, title_color, meta_color, border) = match card.tone {
+        Tone::Live => ("●", GOLD400, WARNING, GOLD600),
+        Tone::Bad => ("⚡", ERROR, ERROR, BORDER),
+        Tone::Good => ("✓", TEXT, TEXT_MUTED, BORDER),
+        Tone::Muted => ("○", TEXT_MUTED, TEXT_MUTED, BORDER),
+        Tone::Plain => ("●", TEXT, TEXT_MUTED, BORDER),
+    };
+    BlockCard {
+        glyph: glyph.into(),
+        title: card.title.clone().into(),
+        title_color,
+        meta: card.meta.clone().into(),
+        meta_color,
+        border,
+        lines: card
+            .lines
+            .iter()
+            .map(|(tone, line)| (line.clone().into(), line_color(*tone)))
+            .collect(),
+    }
+}
+
+fn line_color(tone: Tone) -> u32 {
+    match tone {
+        Tone::Plain => TEXT_SOFT,
+        Tone::Muted => TEXT_MUTED,
+        Tone::Good => SUCCESS,
+        Tone::Bad => ERROR,
+        Tone::Live => GOLD400,
+    }
+}
+
+/// The scroll state of a [`pane_panel`]: it keeps its place while cards
+/// arrive, and stays at the end of a conversation that grows.
+pub struct PaneScroll {
+    key: String,
+    dropped: u64,
+    list: ListState,
+}
+
+impl Default for PaneScroll {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            dropped: 0,
+            list: ListState::new(0, ListAlignment::Top, px(400.0)),
+        }
+    }
+}
+
+impl PaneScroll {
+    /// Follow the view: a new list starts over, a grown one gains rows.
+    pub fn sync(&mut self, view: &PaneView) {
+        let count = view.cards.len();
+        let known = self.list.item_count();
+        let gone = usize::try_from(view.dropped.saturating_sub(self.dropped)).unwrap_or(known);
+        if view.key != self.key || known == 0 || gone > known || known - gone > count {
+            self.list.reset(count);
+            self.list.set_follow_mode(match view.pane {
+                Pane::Conversation => FollowMode::Tail,
+                Pane::Diff => FollowMode::Normal,
+            });
+        } else {
+            self.list.splice(0..gone, 0);
+            let kept = known - gone;
+            // The last card may have gained lines.
+            self.list.remeasure_items(kept.saturating_sub(1)..kept);
+            self.list.splice(kept..kept, count - kept);
+        }
+        self.key.clone_from(&view.key);
+        self.dropped = view.dropped;
+    }
+
+    pub fn scroll_by(&self, distance: f32) {
+        self.list.scroll_by(px(distance));
+    }
+}
+
+/// The conversation or the diff in the Work items list's place: a header that leads
+/// back, then the Terminal blocks frame's cards.
+pub fn pane_panel(
+    view: Rc<PaneView>,
+    scroll: &PaneScroll,
+    on_close: Option<DeskAction>,
+    on_open_github: Option<DeskAction>,
+) -> impl IntoElement {
+    let body = if view.cards.is_empty() {
+        div()
+            .flex_1()
+            .py(px(24.0))
+            .px(px(32.0))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(view.empty)
+            .into_any_element()
+    } else {
+        let cards = view.clone();
+        list(scroll.list.clone(), move |index, _, _| {
+            // The list can ask for a row that has just left.
+            match cards.cards.get(index) {
+                Some(card) => div()
+                    .w_full()
+                    .px(px(32.0))
+                    .pt(px(if index == 0 { 24.0 } else { 0.0 }))
+                    .pb(px(14.0))
+                    .child(block_card(block_of(card)))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            }
+        })
+        .flex_1()
+        .min_h(px(0.0))
+        .into_any_element()
+    };
+    let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
+    let back = match on_close {
+        Some(on_close) => div()
+            .id("close-pane")
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |event, window, cx| on_close(event, window, cx))
+            .child(back)
+            .into_any_element(),
+        None => back.into_any_element(),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .bg(rgb(GROUND))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(SPACE_S4))
+                .py(px(14.0))
+                .px(px(18.0))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(back)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_family(crate::theme::FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(SIDEBAR_TITLE_SIZE))
+                        .child(view.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(view.subtitle.clone()),
+                )
+                .children(on_open_github.map(|on_open| {
+                    let button =
+                        compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
+                    div()
+                        .id("open-github")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .on_click(move |event, window, cx| on_open(event, window, cx))
+                        .child(button)
+                })),
+        )
+        .child(body)
+}
+
 /// A work row: the core view plus the title the screen already has.
 /// `children` and `expanded` carry the run drill-down (issue #1545):
 /// the child entities the core derived from the span stream, and
@@ -784,10 +991,17 @@ pub fn work_items_panel(
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
 /// `stop` (issue #3783): the Inspector's stop affordance — `None` while
-/// nothing runs on the shown issue.
+/// nothing runs on the shown issue. `conversation` opens the run-log pane
+/// in the Work items list's place; `log_block` is the followed log's newest
+/// card, shown in its place of the row's recorded block. `diff` opens the
+/// change pane (issue #3787); `change` is what was last read of it.
 pub fn inspector(
     row: &WorkItemRow,
     stop: Option<(gpui::SharedString, DeskAction)>,
+    conversation: Option<(gpui::SharedString, DeskAction)>,
+    diff: Option<(gpui::SharedString, DeskAction)>,
+    change: Option<&Change>,
+    log_block: Option<&Card>,
 ) -> impl IntoElement {
     let view = &row.view;
     let (glyph, label, color, _dim) = state_parts(view.state);
@@ -806,14 +1020,26 @@ pub fn inspector(
     let mut details: Vec<(&str, String)> = vec![
         ("Issue", issue),
         ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-        ("Branch", "—".into()),
+        (
+            "Branch",
+            change
+                .and_then(|change| change.branch.clone())
+                .unwrap_or_else(|| "—".into()),
+        ),
         ("Worktree", "—".into()),
-        ("Diff", "—".into()),
+        (
+            "Diff",
+            change.map(Change::summary).unwrap_or_else(|| "—".into()),
+        ),
         ("Stream", "—".into()),
         ("Tokens", "—".into()),
     ];
     details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
-    details.extend(view.pr.map(|pr| ("Pull request", format!("#{pr}"))));
+    let pull = change
+        .and_then(|change| change.pull.as_ref())
+        .map(|pull| pull.number)
+        .or(view.pr);
+    details.extend(pull.map(|pr| ("Pull request", format!("#{pr}"))));
     details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
@@ -997,7 +1223,10 @@ pub fn inspector(
                 .line_height(px(17.0))
                 .child("Latest block"),
         )
-        .child(latest_block(row.latest_block.as_ref()))
+        .child(match log_block {
+            Some(card) => block_card(block_of(card)).into_any_element(),
+            None => latest_block(row.latest_block.as_ref()).into_any_element(),
+        })
         .child(
             div()
                 .flex()
@@ -1006,18 +1235,50 @@ pub fn inspector(
                 .flex_shrink_0()
                 .gap(px(SPACE_S2))
                 .mt(px(16.0))
-                .child(compact_button(
-                    "Open conversation".into(),
-                    ButtonKind::Primary,
-                    14.0,
-                    8.0,
-                ))
-                .child(compact_button(
-                    "View diff".into(),
-                    ButtonKind::Secondary,
-                    14.0,
-                    7.0,
-                ))
+                .child(match conversation {
+                    Some((label, on_open)) => {
+                        let base = div()
+                            .flex_shrink_0()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(RADIUS_MD))
+                            .font_family(FONT_UI)
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(15.0))
+                            .bg(rgb(GOLD400))
+                            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                            .text_color(rgb(ON_GOLD))
+                            .child(label)
+                            .id("desk-conversation");
+                        base.on_click(move |event, window, cx| on_open(event, window, cx))
+                            .into_any_element()
+                    }
+                    None => {
+                        compact_button("Open conversation".into(), ButtonKind::Primary, 14.0, 8.0)
+                            .into_any_element()
+                    }
+                })
+                .child(match diff {
+                    Some((label, on_open)) => {
+                        let base = div()
+                            .flex_shrink_0()
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(RADIUS_MD))
+                            .font_family(FONT_UI)
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(15.0))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .text_color(rgb(TEXT))
+                            .child(label)
+                            .id("desk-diff");
+                        base.on_click(move |event, window, cx| on_open(event, window, cx))
+                            .into_any_element()
+                    }
+                    None => compact_button("View diff".into(), ButtonKind::Secondary, 14.0, 7.0)
+                        .into_any_element(),
+                })
                 .children(stop.map(|(label, on_stop)| {
                     let base = div()
                         .flex_shrink_0()
@@ -1239,10 +1500,82 @@ impl Render for ThreeZonePreview {
                     .min_h(px(0.0))
                     .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
                     .child(work_items_panel(&rows, 1, None, "+ Assign", None))
-                    .child(inspector(&rows[1], None)),
+                    .child(inspector(&rows[1], None, None, None, None, None)),
             )
     }
 }
+
+/// Snapshot subject: the conversation screen with the Terminal blocks
+/// frame's cards.
+pub struct ConversationPreview;
+
+impl Render for ConversationPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let card = |title: &str, meta: &str, tone, lines: &[(Tone, &str)]| Card {
+            title: title.into(),
+            meta: meta.into(),
+            tone,
+            lines: lines
+                .iter()
+                .map(|(tone, line)| (*tone, line.to_string()))
+                .collect(),
+        };
+        let view = PaneView {
+            pane: Pane::Conversation,
+            title: "Fix CI gate failure".into(),
+            subtitle: "building · 03:12".into(),
+            cards: vec![
+                card(
+                    "cargo test -p spiral-core",
+                    "2.4s · exit 0",
+                    Tone::Good,
+                    &[
+                        (Tone::Plain, "running 148 tests"),
+                        (Tone::Good, "test result: ok. 148 passed; 0 failed"),
+                    ],
+                ),
+                card("git push origin master", "0.8s · exit 0", Tone::Good, &[]),
+                card(
+                    "make",
+                    "0.2s · exit 2",
+                    Tone::Bad,
+                    &[(Tone::Plain, "No rule")],
+                ),
+                card(
+                    "agent",
+                    "building · 03:12",
+                    Tone::Live,
+                    &[
+                        (Tone::Plain, "Reading release gate annotations…"),
+                        (Tone::Plain, "Editing scripts/ci.sh"),
+                    ],
+                ),
+            ],
+            key: "preview".into(),
+            dropped: 0,
+            empty: "",
+        };
+        let mut scroll = PaneScroll::default();
+        scroll.sync(&view);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(GROUND))
+            .child(title_bar(None))
+            .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
+                Rc::new(view),
+                &scroll,
+                None,
+                None,
+            )))
+    }
+}
+
 /// What a palette row does in the shell.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PaletteAction {
