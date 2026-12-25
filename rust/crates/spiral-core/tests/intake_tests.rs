@@ -127,6 +127,7 @@ fn test_factory() -> Factory {
             line_automation_id: None,
         }],
         quality_budget: None,
+        image_variants: vec![],
         // Issue #157: no manifest in the fixture — the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),

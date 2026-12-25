@@ -269,6 +269,7 @@ fn factory() -> Factory {
         target: Vec::new(),
         outbox: None,
         quality_budget: None,
+        image_variants: vec![],
         backend: Default::default(),
         tracker: Default::default(),
         permissions: spiral_core::permissions::Permissions::default(),

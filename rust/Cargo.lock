@@ -3248,6 +3248,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "spiral-core",
+ "spiral-desktop",
  "spiral-exec",
  "spiral-store",
 ]
@@ -3277,6 +3278,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "spiral-desktop"
+version = "1.0.0"
+dependencies = [
+ "spiral-core",
+ "spiral-exec",
+ "spiral-store",
 ]
 
 [[package]]
