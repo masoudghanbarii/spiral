@@ -403,10 +403,10 @@ mod tests {
     }
 
     #[test]
-    fn labels_read_the_selection_and_the_queue() {
+    fn labels_read_the_selection_and_the_queue() -> Tested {
         let mut facts = DeskFacts::default();
-        let three = ItemRef::parse("o/r#3").unwrap();
-        let five = ItemRef::parse("o/r#5").unwrap();
+        let three = ItemRef::parse("o/r#3")?;
+        let five = ItemRef::parse("o/r#5")?;
         facts.queue = vec![five.clone(), three.clone()];
         let pending: BTreeSet<ItemRef> = BTreeSet::new();
         // Off-queue selection: plain assign.
@@ -419,6 +419,7 @@ mod tests {
         assert_eq!(assign_label(Some(&three), &facts, &working), "Working…");
         // Nothing selected: no action exists.
         assert_eq!(assign_label(None, &facts, &pending), "Select a work item");
+        Ok(())
     }
 
     #[test]
