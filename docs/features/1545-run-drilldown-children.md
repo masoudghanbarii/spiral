@@ -1,6 +1,6 @@
 ---
 issue: 1545
-pr: 000
+pr: 3919
 area: ui
 status: shipped
 date: 2026-12-25
