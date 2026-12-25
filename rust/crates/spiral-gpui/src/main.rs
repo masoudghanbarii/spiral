@@ -1667,11 +1667,11 @@ mod tests {
         cx.executor().allow_parking();
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
         let dir = std::env::temp_dir().join(format!("spiral-talk-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(std::fs::create_dir_all(&dir).is_ok());
         let program = dir.join("agent");
         let reply = r#"{"sessionID":"ses_1","part":{"type":"text","text":"four"}}"#;
-        std::fs::write(&program, format!("#!/bin/sh\necho '{reply}'\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::fs::write(&program, format!("#!/bin/sh\necho '{reply}'\n")).is_ok());
+        assert!(std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).is_ok());
         cx.simulate_keystrokes("2 + 2");
         shell.update(cx, |shell, cx| shell.ask(&program, &dir, false, cx));
         for _ in 0..200 {
@@ -1697,7 +1697,7 @@ mod tests {
             assert!(shell.talk.is_empty());
             assert!(shell.talk_view.is_none());
         });
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(std::fs::remove_dir_all(dir).is_ok());
     }
 
     #[gpui::test]
