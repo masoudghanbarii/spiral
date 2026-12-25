@@ -3163,8 +3163,6 @@ pub enum Msg {
 /// superseded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// The GPUI desk's own work (issue #3783).
-    Desk(crate::desk::DeskEffect),
     /// Re-read the store: every item, folded. Carries the request's
     /// supersession token (issue #353).
     LoadItems(u64),

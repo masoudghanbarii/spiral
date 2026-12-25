@@ -91,13 +91,6 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             next_poll = std::time::Instant::now();
         }
         match effect {
-            // Its own thread: a slow gh call never holds up a load.
-            Effect::Desk(effect) => {
-                let out = out.clone();
-                std::thread::spawn(move || {
-                    let _ = out.send(Msg::Desk(crate::desk::run(&GhCli::default(), effect)));
-                });
-            }
             // Each load effect carries the request's supersession token
             // (issue #353); every answer echoes it back so the fold can
             // tell a stale answer from the latest one.

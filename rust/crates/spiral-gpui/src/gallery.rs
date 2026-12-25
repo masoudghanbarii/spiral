@@ -8,7 +8,6 @@ use crate::kit::{
     block_card, button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
     state_badge, tab_card, toggle, work_item_child_row, work_item_row, BlockCard, ButtonKind,
 };
-
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, GOLD400, GROUND, HEADING_SIZE, INFO, LABEL_SIZE,
     SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT,
