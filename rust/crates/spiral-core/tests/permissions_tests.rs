@@ -467,6 +467,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
+        image_variants: Vec::new(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".to_string()],
         modes: Modes {

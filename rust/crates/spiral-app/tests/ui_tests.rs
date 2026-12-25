@@ -162,6 +162,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         agent_sheet: Default::default(),
         last_live: 0,
         mru: Default::default(),
+        desk: Default::default(),
     }
 }
 
