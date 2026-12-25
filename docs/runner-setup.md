@@ -18,6 +18,41 @@ scripts/ci.sh fix
 
 `full` is what a pull request runs. `fast` is what a push to `master` runs. `fix` applies `rustfmt`.
 
+Pull-request shards (docs/adr/0003, 2026-12-25) run `lint`, `cargo` and `tests` — the same
+entry point, just scoped; their union is `full`:
+
+```bash
+scripts/ci.sh lint    # parse/format/token checks, no compile
+scripts/ci.sh cargo   # cargo check + clippy + lockfile + factory
+scripts/ci.sh tests   # cargo test + script tests + pytest
+```
+
+### 2. A second runner (spiral-hmac-2, 2026-12-25)
+
+Jobs balance by label, so a second runner needs no workflow change:
+
+```bash
+TOKEN=$(gh api repos/masoudghanbarii/spiral/actions/runners/registration-token -q .token)
+mkdir -p ~/actions-runner-spiral-2 && cd ~/actions-runner-spiral-2
+curl -sL -o runner.tar.gz https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-osx-arm64-2.339.1.tar.gz
+sha256sum runner.tar.gz # expect 7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
+tar xzf runner.tar.gz
+./config.sh --url https://github.com/masoudghanbarii/spiral --token "$TOKEN" \
+  --name spiral-hmac-2 --labels self-hosted,hmac,macOS,ARM64 --work _work --unattended
+./svc.sh install
+# IMPORTANT: give runner 2 its OWN cargo cache so concurrent builds never
+# share one target dir (lock contention):
+echo 'export CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-2' >> ~/actions-runner-spiral-2/env
+# Watch-and-drain (ADR-0003 #2): if swap stays above ~24 GB or load >30 with
+# both runners active, retire runner 2 until the burst passes:
+#   launchctl unload ~/Library/LaunchAgents/actions.runner.masoudghanbarii-spiral.spiral-hmac-2.plist
+```
+
+Status 2026-12-25: the registration token endpoint returned 404 for BOTH repos
+(after one success); recheck the `gh api … registration-token` call above — it
+may need a PAT with fine-grained `administration:write` for Actions (the
+keyring token's scope list no longer includes runner administration).
+
 Requirements: `bash`, `git`, a Rust toolchain from [rustup](https://rustup.rs) (the version comes from `rust/rust-toolchain.toml` when that file exists), and either `uv` or Python 3.11 or newer.
 
 ## 2. As the runner for every pull request and merge
