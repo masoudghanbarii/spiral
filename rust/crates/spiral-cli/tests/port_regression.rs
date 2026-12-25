@@ -1,26 +1,8 @@
 // Regression tests for issue #1496: configurable listening port.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::net::TcpListener;
 
 use spiral_cli::serve::{AgentDashboard, Options, StartError};
-
-static TMP_N: AtomicUsize = AtomicUsize::new(0);
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
-}
-
-fn tmp_path(tag: &str) -> String {
-    let n = TMP_N.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir()
-        .join(format!("spiral-1496-{}-{}-{}", std::process::id(), tag, n))
-        .to_string_lossy()
-        .to_string()
-}
 
 fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
     Options {
@@ -68,7 +50,7 @@ fn test_explicit_port_bind_failure_exits_nonzero() {
 #[test]
 fn test_ephemeral_bind_fallback_when_no_explicit_port() {
     // Occupy a port, try to start without requested_port set (port=0).
-    let (_guard, occupied) = occupy_port();
+    let (_guard, _occupied) = occupy_port();
     let mut opts = make_options(None, None);
     opts.port = 0;
     opts.requested_port = 0;
