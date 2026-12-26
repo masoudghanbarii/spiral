@@ -1186,6 +1186,8 @@ mod experiments {
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed),
         ));
+        // An old run whose process had this id may have left its folder.
+        let _ = std::fs::remove_dir_all(&home);
         TraceStore::open(&home).expect("a fresh store")
     }
 

@@ -1052,6 +1052,8 @@ mod sync_tests {
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed),
         ));
+        // An old run whose process had this id may have left its folder.
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("factory")).expect("the factory dir");
         fs::write(
             dir.join("factory/factory.toml"),

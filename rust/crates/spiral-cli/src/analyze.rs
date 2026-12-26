@@ -396,12 +396,15 @@ mod tests {
     /// A unique temporary home for one test's store.
     fn temp_home(label: &str) -> std::path::PathBuf {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
-        std::env::temp_dir().join(format!(
+        let home = std::env::temp_dir().join(format!(
             "spiral-analyze-{}-{}-{}",
             label,
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed),
-        ))
+        ));
+        // An old run whose process had this id may have left its folder.
+        let _ = std::fs::remove_dir_all(&home);
+        home
     }
 
     /// The store of a fresh temporary home.

@@ -294,6 +294,8 @@ mod tests {
             std::process::id(),
             SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
+        // An old run whose process had this id may have left its folder.
+        let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("temp home");
         home
     }
