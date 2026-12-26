@@ -108,6 +108,8 @@ impl SettingsWindow {
     /// Show `tab`, whatever the search left.
     pub fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        // The page's own search is gone with it.
+        self.wanted = Line::default();
         self.stop_search();
         self.toast = None;
         cx.notify();
@@ -232,7 +234,7 @@ impl SettingsWindow {
                     _ => Search::Tabs,
                 });
             }
-            "up" | "down" => {
+            "up" | "down" if self.typing != Some(Search::Connectors) => {
                 let step = if keys.key == "up" { -1 } else { 1 };
                 if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
@@ -418,6 +420,8 @@ mod tests {
                 "the tabs' search stays as it is"
             );
         });
+        cx.simulate_keystrokes("down up");
+        assert_eq!(tab(&view, cx), SettingsTab::Connectors, "the page stays");
         cx.simulate_keystrokes("escape");
         assert_eq!(tab(&view, cx), SettingsTab::Connectors);
         let act = |act| ShellAction::Connectors(act);

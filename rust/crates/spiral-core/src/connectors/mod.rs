@@ -85,6 +85,8 @@ pub fn manifest(id: &str) -> Option<&'static Manifest> {
 pub struct Entry {
     pub name: &'static str,
     pub about: &'static str,
+    /// Other names a search finds it by.
+    pub also: &'static str,
 }
 
 impl Entry {
@@ -111,10 +113,11 @@ pub fn catalog() -> &'static [Group] {
                     title: title.trim_end_matches(']'),
                     entries: Vec::new(),
                 });
-            } else if let (Some((name, about)), Some(group)) =
+            } else if let (Some((name, rest)), Some(group)) =
                 (line.split_once(" | "), groups.last_mut())
             {
-                group.entries.push(Entry { name, about });
+                let (about, also) = rest.split_once(" | ").unwrap_or((rest, ""));
+                group.entries.push(Entry { name, about, also });
             }
         }
         groups

@@ -74,5 +74,7 @@ fn a_search_opens_what_it_finds() {
     assert_eq!(find(Filter::Connected, ""), ["GitHub", "GitHub Actions"]);
     assert_eq!(find(Filter::Attention, ""), ["Linear"]);
     assert_eq!(find(Filter::All, " kUBER "), ["Kubernetes"]);
+    assert_eq!(find(Filter::All, "microsoft teams"), ["Teams"]);
+    assert_eq!(find(Filter::All, "docs & know").len(), 10);
     assert!(find(Filter::Connected, "jira").is_empty());
 }

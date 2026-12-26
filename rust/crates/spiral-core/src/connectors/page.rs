@@ -124,19 +124,21 @@ pub fn sections(
     folds: &Folds,
 ) -> Vec<Section> {
     let query = query.trim().to_lowercase();
-    let found = |row: &Row| {
+    let found = |title: &str, row: &Row| {
         let wanted = match filter {
             Filter::All => true,
             Filter::Connected => row.state == State::Connected,
             Filter::Attention => row.state == State::Expired,
         };
         let text = |text: &str| text.to_lowercase().contains(&query);
-        wanted && (text(row.entry.name) || text(row.entry.about))
+        let entry = row.entry;
+        let named = [title, entry.name, entry.about, entry.also];
+        wanted && named.into_iter().any(text)
     };
     let searching = filter != Filter::All || !query.is_empty();
     let section = |group: &Group| {
         let rows = group.entries.iter().map(|entry| row(entry, connections));
-        let mut rows: Vec<Row> = rows.filter(found).collect();
+        let mut rows: Vec<Row> = rows.filter(|row| found(group.title, row)).collect();
         let count = rows.len();
         if count == 0 {
             return None;

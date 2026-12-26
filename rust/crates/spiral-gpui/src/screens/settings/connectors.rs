@@ -129,7 +129,10 @@ pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
             };
             page.child(line(TEXT_MUTED).mt(px(SPACE_S2)).child(words))
         })
-        .children(groups.into_iter().map(|group| section(group, on)))
+        .children({
+            let searching = view.filter != Filter::All || !view.search.text.trim().is_empty();
+            groups.into_iter().map(move |group| section(group, searching, on))
+        })
 }
 
 const PLACEHOLDER: &str = "⌕ Search 187 connectors";
@@ -183,7 +186,7 @@ fn heading(title: &'static str) -> impl IntoElement {
         .child(div().absolute().inset_0().child(letters.set(title)))
 }
 
-fn section(group: Section, on: &OnAction) -> AnyElement {
+fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
     let title = group.title;
     let closed = group.fold == Fold::Closed;
     let turn = match group.fold {
@@ -226,13 +229,18 @@ fn section(group: Section, on: &OnAction) -> AnyElement {
         .h(px(if closed { 30.0 } else { 28.0 }))
         .px(px(SPACE_S1))
         .when(closed, |head| head.border_b_1().border_color(rgb(BORDER)))
-        .child(acts(
-            (gpui::ElementId::from("connectors-group"), title),
-            on,
-            ShellAction::Connectors(Act::Fold(title, turn)),
-            Feel::Words,
-            head,
-        ))
+        .child(match searching {
+            // A search has opened every group it leaves.
+            true => head.into_any_element(),
+            false => acts(
+                (gpui::ElementId::from("connectors-group"), title),
+                on,
+                ShellAction::Connectors(Act::Fold(title, turn)),
+                Feel::Words,
+                head,
+            )
+            .into_any_element(),
+        })
         .child(hint);
     div()
         .flex()

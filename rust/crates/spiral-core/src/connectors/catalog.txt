@@ -1,7 +1,8 @@
 # Every connector the catalog names, by group: `name | what it is for`.
+# A third part holds other names a person may search for.
 # The first names of a group stand in the page's rows before it is opened.
 [TICKETING & ISSUES]
-Jira | Issues, sprints, status transitions
+Jira | Issues, sprints, status transitions | Atlassian
 Linear | Issues, cycles, projects
 GitHub Issues | Issues linked to repos
 GitLab Issues | Issues and boards
@@ -23,20 +24,20 @@ Plain, Pylon, Front | Support inboxes
 [SOURCE CONTROL]
 GitHub | Repos, PRs, reviews
 GitLab | Repos, MRs, pipelines
-Bitbucket | Repos, pull requests
+Bitbucket | Repos, pull requests | Atlassian
 GitHub Enterprise | GitHub on your own server
 Bitbucket Data Center | Bitbucket on your own server
-Azure Repos | Repos, pull requests
+Azure Repos | Repos, pull requests | Azure DevOps
 Gitea, Forgejo, Codeberg | Self-hosted repos and issues
 Sourcegraph | Code search and batch changes
 Gerrit | Changes and reviews
 Local Git | Branches and commits, no remote
 [CHAT & NOTIFICATIONS]
 Slack | Notify, approve, trigger
-Teams | Notify and approvals
+Teams | Notify and approvals | Microsoft Teams
 Discord | Mentions and messages
 Telegram | Notify and approvals
-Email | Inbox triggers, reports
+Email | Inbox triggers, reports | Gmail, Outlook, SMTP, IMAP
 PagerDuty | Incidents
 Opsgenie | Alerts
 incident.io | Incidents and status updates
@@ -61,8 +62,8 @@ Buildbot | Builds
 TeamCity, Bamboo | Builds
 Local tests | Tests an agent cannot skip
 [CLOUD & DEPLOY]
-AWS | Deploy, logs, resources
-GCP | Deploy, logs, resources
+AWS | Deploy, logs, resources | Amazon Web Services
+GCP | Deploy, logs, resources | Google Cloud
 Azure | Deploy, logs, resources
 Vercel | Previews and production
 Docker | Images and sandboxes
@@ -79,7 +80,7 @@ Daytona, E2B, Modal | Cloud sandboxes
 Supabase, Neon | Database branches
 [MODELS & AGENTS]
 Anthropic | Claude models
-OpenAI | GPT and Codex models
+OpenAI | GPT and Codex models | ChatGPT
 Claude Code | Agent for sessions and steps
 Codex | Agent for sessions and steps
 OpenCode | Agent with your own key
@@ -87,7 +88,7 @@ Custom agent | Any command that takes a prompt
 Google Gemini | Gemini models
 xAI Grok | Grok models
 DeepSeek | DeepSeek models
-Qwen, Kimi, GLM | Hosted open models
+Qwen, Kimi, GLM | Hosted open models | Meta Llama
 OpenRouter | Many models, one key
 Ollama | Models on this computer
 vLLM, LM Studio, llama.cpp | Your own model server
@@ -106,7 +107,7 @@ ACP agents | Any Agent Client Protocol agent
 [DOCS & KNOWLEDGE]
 Notion | Specs, published docs
 Confluence | Pages, published docs
-Drive | Docs and sheets
+Drive | Docs and sheets | Google Drive, Google Docs, Google Sheets
 SharePoint, OneDrive | Files and pages
 Slack Canvas | Lists and canvases
 GitBook, Mintlify, Docusaurus | Published docs
@@ -121,7 +122,7 @@ GitHub App | Its own identity for each repo
 HashiCorp Vault | Short-lived secrets
 Doppler, Infisical | Secret references
 Cloud secret managers | Secrets in AWS, GCP, Azure
-Single sign-on | Google, Microsoft, Okta
+Single sign-on | Google, Microsoft, Okta | Auth0, Clerk, WorkOS
 Snyk, Aikido | Vulnerability scans
 Dependabot, Renovate | Dependency updates
 CodeQL, Semgrep, SonarQube | Code scans
@@ -131,7 +132,7 @@ TruffleHog, gitleaks | Secret scans on this computer
 # Observability
 Sentry | Errors and release health
 Datadog | Alerts, logs, metrics
-Grafana | Alerts and dashboards
+Grafana | Alerts and dashboards | Prometheus, Loki
 Honeycomb | Traces
 New Relic | Alerts
 Elastic, OpenSearch | Log search
@@ -168,22 +169,22 @@ n8n | Your own workflows
 IFTTT, Pipedream | Small bridges to other apps
 OpenAPI | Blocks made from an API's description
 RSS, Atom | New entries as triggers
-Schedule | Runs at set times
+Schedule | Runs at set times | cron
 # Release
 GitHub and GitLab Releases | Published releases
-App Store Connect | iOS builds and review
+App Store Connect | iOS builds and review | TestFlight
 Google Play | Android release tracks
 Homebrew | Formula updates
-npm, PyPI, crates.io | Published packages
+npm, PyPI, crates.io | Published packages | NuGet, Maven
 Docker Hub, GHCR, ECR | Published images
 Sparkle, Tauri, Electron | Desktop updates
 Release notes | Slack, docs, X
 # Local
 Folders | Files you allow
-Shell | Commands and long sessions
+Shell | Commands and long sessions | terminal, tmux
 Podman | Sandboxes on this computer
 Git worktrees | One folder for each session
-Browser | Interface tests, screenshots
+Browser | Interface tests, screenshots | Playwright, Chrome
 VS Code, JetBrains, Zed | Open a session in your editor
 macOS Shortcuts | Automations on this Mac
 System notifications | Approvals on this computer
