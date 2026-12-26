@@ -4,17 +4,18 @@ Every page of the Kite file "Spiral" against the app, drawn at 1440×900 with th
 "Differs" is the share of pixels more than 24/255 off in red, green or blue. The text is drawn by macOS in the
 app and by Chrome in the pictures of the frames, so it is never 0.
 
-The first five are measured against the frames of 26 December, which have the Projects sidebar and the logo's
-menu. The settings rows still stand for the frames before that: those pages move to a window of their own.
+The screens and settings-about are measured against the frames of 26 December. The other settings frames are
+older and draw their page in the main window; their rows were measured there. The page itself is the same, now in
+the Settings window at the size "Settings - Pop-up window" gives it.
 
 | Page | Differs |
 |---|---|
 | design-system-components | 7.53% |
-| fleet | 1.31% |
-| fleet-work-items-inspector | 2.71% |
-| inspector-detail | 2.45% |
-| main-new-agent-conversation | 1.76% |
-| main-terminal-blocks | 2.09% |
+| fleet | 1.25% |
+| fleet-work-items-inspector | 2.70% |
+| inspector-detail | 2.38% |
+| main-new-agent-conversation | 1.74% |
+| main-terminal-blocks | 2.03% |
 | menu-ai | 0.80% |
 | menu-blocks | 0.63% |
 | menu-drive | 0.48% |
@@ -23,7 +24,7 @@ menu. The settings rows still stand for the frames before that: those pages move
 | menu-tab | 0.46% |
 | menu-view | 0.60% |
 | menu-window | 0.27% |
-| settings-about | 0.68% |
+| settings-about | 3.21% |
 | settings-account | 0.72% |
 | settings-api-keys | 0.77% |
 | settings-appearance | 1.37% |
@@ -56,7 +57,7 @@ from the exported frames by `scripts/gen_settings.py`; `scripts/ci.sh` fails whe
 
 ## Drawn, with nothing behind it yet
 
-- Settings: toggles turn over in the window but change nothing and are not kept. Lists, amounts,
+- Settings: a toggle says it isn't built. The Connectors tab has no connectors yet. Lists, amounts,
   addresses and names are the frames' samples. Every other control says it isn't built.
 - Projects sidebar: adding a project, a project's skills and factory, and the three shared rows.
 - The logo's menu: Log out. There is no account to leave.

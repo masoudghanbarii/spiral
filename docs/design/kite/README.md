@@ -6,8 +6,7 @@ a frame change is re-exported in a dedicated PR. Do not edit these files by hand
 
 Each file in `frames/` is one frame's complete markup as drawn: a `div` fragment with inline styles and `data-id` node ids (not a standalone document).
 Drawings are written as `data-copy`, by the id of their node, and pictures by their address in Kite.
-`about.html` is the page as it is now; `settings-about.html` is the earlier one, which `gen_settings.py`
-reads until the app draws the new page.
+`about.html` is the page as it is now, drawn by hand in the app; `settings-about.html` is the earlier one.
 Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping in [`manifest.json`](manifest.json).
 
 ## Tiers
