@@ -341,6 +341,10 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // thread only ever talks to the serve process.
             Effect::OpenUrl(_) => {}
             Effect::OpenFolder { .. } => {}
+            // The routed live-pane open (issue #1516): the window thread
+            // focuses the owning viewport, exactly like the URL and the
+            // folder-open above ride the window.
+            Effect::RouteLivePane { .. } => {}
             // The onboarding flow's two reads (issue #50): the shells the
             // Shell screen offers and the repos the Project screen lists.
             // Both are answered once, both read-only, both on this thread.

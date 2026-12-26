@@ -80,6 +80,7 @@ pub mod intent;
 pub mod keybindings;
 pub mod lifecycle;
 pub mod linkage;
+pub mod live_runs;
 pub mod loop_guard;
 pub mod memory;
 pub mod merge_gate;
