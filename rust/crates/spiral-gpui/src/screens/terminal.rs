@@ -30,16 +30,18 @@ pub struct View {
     pub running: bool,
 }
 
-/// The tabs panel's card for the terminal.
-pub fn session_card(tree: Option<&WorkingTree>) -> SessionTab {
+/// The tabs panel's card for the terminal, `busy` while a command runs.
+pub fn session_card(tree: Option<&WorkingTree>, busy: bool) -> SessionTab {
     let branch = tree.and_then(|tree| tree.branch.as_deref());
     let title = match (branch, tree) {
-        (Some(branch), Some(tree)) => format!("● {branch} - {}", tree.path),
-        (None, Some(tree)) => format!("● {}", tree.path),
-        _ => "● Terminal".to_string(),
+        (Some(branch), Some(tree)) => format!("{branch} - {}", tree.path),
+        (None, Some(tree)) => tree.path.to_string(),
+        _ => "Terminal".to_string(),
     };
     SessionTab {
+        glyph: "●".into(),
         title: title.into(),
+        busy,
         shortcut: "⌘1".into(),
         detail: branch.map(|branch| format!("⎇ {branch}").into()),
     }
@@ -50,7 +52,12 @@ pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoEle
         Some(blocks) => card_list(blocks.clone(), scroll, 32.0).into_any_element(),
         None => div().flex_1().into_any_element(),
     };
-    layout(view, body, session_card(view.tree.as_ref()), on)
+    layout(
+        view,
+        body,
+        session_card(view.tree.as_ref(), view.running),
+        on,
+    )
 }
 
 fn layout(
@@ -117,6 +124,7 @@ impl Render for Preview {
         let blocks = [
             BlockCard {
                 glyph: "●".into(),
+                busy: false,
                 title: "cargo test -p spiral-core".into(),
                 title_color: GOLD400,
                 meta: "2.4s · exit 0 · ⎇ master".into(),
@@ -132,6 +140,7 @@ impl Render for Preview {
             },
             BlockCard {
                 glyph: "●".into(),
+                busy: false,
                 title: "agent: fix CI gate failure #122".into(),
                 title_color: GOLD400,
                 meta: "⚡ building · 03:12".into(),
@@ -148,6 +157,7 @@ impl Render for Preview {
             },
             BlockCard {
                 glyph: "✓".into(),
+                busy: false,
                 title: "git push origin master".into(),
                 title_color: TEXT,
                 meta: "0.8s · exit 0".into(),
@@ -165,13 +175,16 @@ impl Render for Preview {
             .gap(px(30.0))
             .children(blocks.into_iter().map(block_card))
             .into_any_element();
-        let session = session_card(Some(&WorkingTree {
-            path: "~/repositories".into(),
-            branch: Some("master".into()),
-            files: 0,
-            added: 0,
-            removed: 0,
-        }));
+        let session = session_card(
+            Some(&WorkingTree {
+                path: "~/repositories".into(),
+                branch: Some("master".into()),
+                files: 0,
+                added: 0,
+                removed: 0,
+            }),
+            false,
+        );
         let view = View {
             tree: Some(WorkingTree {
                 path: "~/repositories/spiral".into(),

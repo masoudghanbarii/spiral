@@ -319,7 +319,9 @@ fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoEleme
 /// The tabs panel's own card for this screen.
 pub fn settings_card() -> SessionTab {
     SessionTab {
-        title: "⚙ Settings".into(),
+        glyph: "⚙".into(),
+        title: "Settings".into(),
+        busy: false,
         shortcut: "⌘2".into(),
         detail: None,
     }
@@ -679,7 +681,9 @@ impl Render for Preview {
             tab: self.tab(),
             search: SearchText::default(),
             session: SessionTab {
-                title: "● New agent conversation".into(),
+                glyph: "●".into(),
+                title: "New agent conversation".into(),
+                busy: false,
                 shortcut: "⌘1".into(),
                 detail: Some("⎇ master".into()),
             },

@@ -16,7 +16,7 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::{
-    block_card, colored, compact_button, fleet_agent_row, line_of, mono_chip, session_tab,
+    block_card, colored, compact_button, fleet_agent_row, line_of, loader, mono_chip, session_tab,
     BlockCard, BlockLine, ButtonKind, FleetAgent, SessionTab,
 };
 use crate::menus;
@@ -677,12 +677,16 @@ impl Render for TabsPanelPreview {
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let session = SessionTab {
-            title: "● New agent conversation".into(),
+            glyph: "●".into(),
+            title: "New agent conversation".into(),
+            busy: false,
             shortcut: "⌘1".into(),
             detail: Some("⎇ master".into()),
         };
         let settings = SessionTab {
-            title: "⚙ Settings".into(),
+            glyph: "⚙".into(),
+            title: "Settings".into(),
+            busy: false,
             shortcut: "⌘2".into(),
             detail: None,
         };
@@ -926,6 +930,32 @@ pub enum Pane {
     Diff,
 }
 
+/// What stands in place of a list that shows nothing: it is still being
+/// read, or there is nothing in it to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blank {
+    Reading(&'static str),
+    Said(&'static str),
+}
+
+impl Default for Blank {
+    fn default() -> Self {
+        Self::Said("")
+    }
+}
+
+impl Blank {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Reading(words) | Self::Said(words) => words,
+        }
+    }
+
+    pub fn reading(self) -> bool {
+        matches!(self, Self::Reading(_))
+    }
+}
+
 /// A pane, ready to paint (issue #3783): the run log folded into cards.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneView {
@@ -939,8 +969,8 @@ pub struct PaneView {
     pub key: String,
     /// Cards that already left at the front.
     pub dropped: u64,
-    /// Said in place of the cards while there are none.
-    pub empty: &'static str,
+    /// Stands in place of the cards while there are none.
+    pub blank: Blank,
 }
 
 /// A core card as the kit paints it.
@@ -985,6 +1015,7 @@ fn block_of(card: &Card) -> BlockCard {
     };
     BlockCard {
         glyph: glyph.into(),
+        busy: card.tone == Tone::Live,
         title: card.title.clone().into(),
         title_color,
         meta: card.meta.clone().into(),
@@ -1077,14 +1108,21 @@ pub fn pane_panel(
     on_close: Option<DeskAction>,
     on_open_github: Option<DeskAction>,
 ) -> impl IntoElement {
-    let body = if view.cards.is_empty() {
+    let body = if view.cards.is_empty() && view.blank.reading() {
+        // The run log is a session's; the diff is not.
+        let mark = match view.pane {
+            Pane::Conversation => loader::flow("pane-loading", loader::LARGE, GROUND),
+            Pane::Diff => loader::draw("pane-loading", loader::LARGE, TEXT),
+        };
+        loader::loading_panel(mark, view.blank.words()).into_any_element()
+    } else if view.cards.is_empty() {
         div()
             .flex_1()
             .py(px(24.0))
             .px(px(32.0))
             .text_size(px(LABEL_SIZE))
             .text_color(rgb(TEXT_MUTED))
-            .child(view.empty)
+            .child(view.blank.words())
             .into_any_element()
     } else {
         card_list(view.clone(), scroll, 32.0).into_any_element()
@@ -1206,10 +1244,22 @@ pub struct LatestBlock {
 /// kit's listeners stay plain `Fn`.
 pub type DeskAction = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
+/// The loader in the assign button: no taller than its line of text.
+const ASSIGN_LOADER: f32 = 14.0;
+
 /// The header's assign button (issue #3783): dynamic words, one click.
-/// On `None` it paints dimmed and inert - a pending action never sends.
-fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<gpui::Div> {
+/// On `None` it paints dimmed and inert - a pending action never sends, and
+/// shows the Draw loader beside its words.
+pub(crate) fn assign_button(
+    label: &str,
+    assigning: bool,
+    on_assign: Option<DeskAction>,
+) -> gpui::Stateful<gpui::Div> {
     let base = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
         .flex_shrink_0()
         .px(px(12.0))
         .py(px(5.0))
@@ -1220,7 +1270,10 @@ fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<g
         .bg(rgb(GOLD400))
         .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
         .text_color(rgb(ON_GOLD))
-        .child(SharedString::from(label));
+        .when(assigning, |button| {
+            button.child(loader::draw("assign-loading", ASSIGN_LOADER, ON_GOLD))
+        })
+        .child(SharedString::from(label.to_string()));
     let base = base.id("desk-assign");
     match on_assign {
         Some(on_assign) => base.on_click(move |event, window, cx| on_assign(event, window, cx)),
@@ -1234,8 +1287,10 @@ pub struct WorkItems<'a> {
     pub selected: Option<&'a ItemRef>,
     pub stage: &'a str,
     pub sort: &'a str,
-    /// Said in place of the rows while there are none.
-    pub empty: &'a str,
+    /// Stands in place of the rows while there are none.
+    pub blank: Blank,
+    /// The assign button's action is on its way.
+    pub assigning: bool,
     /// Holds one entry per row; [`items_list`] and [`keep_place`] make it so.
     pub scroll: &'a ListState,
 }
@@ -1313,21 +1368,24 @@ pub fn work_items_panel(
                             ShellAction::CycleSort,
                             mono_chip(format!("Sort: {} ⌄", view.sort).into()),
                         ))
-                        .child(assign_button(assign_label, on_assign)),
+                        .child(assign_button(assign_label, view.assigning, on_assign)),
                 ),
         );
     let count = view.rows.len();
     // The rows scroll on their own, so a long list never hides the footer,
     // and only those in view are built: a fleet holds thousands. One entry
     // is an item with its open drill-down.
-    let items = if count == 0 {
+    let items = if count == 0 && view.blank.reading() {
+        let mark = loader::draw("items-loading", loader::LARGE, TEXT);
+        loader::loading_panel(mark, view.blank.words()).into_any_element()
+    } else if count == 0 {
         div()
             .flex_1()
             .py(px(14.0))
             .px(px(18.0))
             .text_size(px(LABEL_SIZE))
             .text_color(rgb(TEXT_MUTED))
-            .child(view.empty.to_string())
+            .child(view.blank.words())
             .into_any_element()
     } else {
         let rows = view.rows.clone();
@@ -1961,7 +2019,8 @@ impl Render for ThreeZonePreview {
                             }),
                             stage: "All stages",
                             sort: "stage",
-                            empty: "",
+                            blank: Blank::default(),
+                            assigning: false,
                         },
                         "+ Assign",
                         Some(Rc::new(|_, _, _| {})),
@@ -2032,7 +2091,7 @@ impl Render for ConversationPreview {
             ],
             key: "preview".into(),
             dropped: 0,
-            empty: "",
+            blank: Blank::default(),
         };
         let mut scroll = PaneScroll::default();
         scroll.sync(&view);
@@ -2290,8 +2349,23 @@ pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgen
 
 #[cfg(test)]
 mod tests {
-    use super::age_words;
     use super::parse_numstat;
+    use super::{age_words, block_of};
+
+    #[test]
+    fn only_a_live_card_shows_the_loader() {
+        use spiral_core::run_log::{Card, Tone};
+        for tone in [Tone::Live, Tone::Bad, Tone::Good, Tone::Muted, Tone::Plain] {
+            let card = Card {
+                tone,
+                title: String::new(),
+                meta: String::new(),
+                lines: Vec::new(),
+                markdown: false,
+            };
+            assert_eq!(block_of(&card).busy, tone == Tone::Live, "{tone:?}");
+        }
+    }
 
     #[test]
     fn numstat_sums_text_and_ignores_binary_rows() {

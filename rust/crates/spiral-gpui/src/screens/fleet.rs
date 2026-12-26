@@ -6,15 +6,15 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 use spiral_core::desk::{Overview, OverviewRow};
 
-use crate::kit::{colored, line_of, mono_chip, stat_card};
+use crate::kit::{colored, line_of, loader, mono_chip, stat_card};
 use crate::shell::{
-    acts, fleet_sidebar, framed, inert, preview_agents, state_parts, title_bar, Chrome, OnAction,
-    SearchText, ShellAction,
+    acts, fleet_sidebar, framed, inert, preview_agents, state_parts, title_bar, Blank, Chrome,
+    OnAction, SearchText, ShellAction,
 };
 use crate::theme::{
     BORDER, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, INFO, LABEL_SIZE,
-    LABEL_WEIGHT, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S6, SUCCESS, TEXT, TEXT_MUTED,
-    TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    LABEL_WEIGHT, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2, SPACE_S6, SUCCESS, TEXT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 /// One agent's row, ready to paint.
@@ -47,22 +47,17 @@ fn row_of(row: &OverviewRow) -> Row {
     }
 }
 
-/// `empty` is said in place of the agents while there are none.
-pub fn fleet(overview: &Overview, empty: &'static str, on: &OnAction) -> impl IntoElement {
+/// `blank` stands in place of the agents while there are none.
+pub fn fleet(overview: &Overview, blank: Blank, on: &OnAction) -> impl IntoElement {
     content(
         overview,
         overview.rows.iter().map(row_of).collect(),
-        empty,
+        blank,
         on,
     )
 }
 
-fn content(
-    overview: &Overview,
-    rows: Vec<Row>,
-    empty: &'static str,
-    on: &OnAction,
-) -> impl IntoElement {
+fn content(overview: &Overview, rows: Vec<Row>, blank: Blank, on: &OnAction) -> impl IntoElement {
     let counts = [
         (overview.building, "building"),
         (overview.verifying, "verifying"),
@@ -132,9 +127,16 @@ fn content(
         .when(rows.is_empty(), |page| {
             page.child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(SPACE_S2))
                     .text_size(px(LABEL_SIZE))
                     .text_color(rgb(TEXT_MUTED))
-                    .child(empty),
+                    .when(blank.reading(), |line| {
+                        line.child(loader::draw("fleet-loading", loader::INLINE, TEXT))
+                    })
+                    .child(blank.words()),
             )
         })
         .children(rows.into_iter().enumerate().map(|(at, row)| {
@@ -249,7 +251,7 @@ impl Render for Preview {
                         &SearchText::default(),
                         &inert(),
                     ))
-                    .child(content(&overview, rows, "", &inert())),
+                    .child(content(&overview, rows, Blank::default(), &inert())),
             )
     }
 }

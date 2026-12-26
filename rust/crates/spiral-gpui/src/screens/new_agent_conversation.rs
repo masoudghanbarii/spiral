@@ -77,7 +77,9 @@ pub fn session_card(view: &View) -> SessionTab {
     let title = view.talk.as_ref().map(|talk| tab_title(&talk.title));
     let branch = view.tree.as_ref().and_then(|tree| tree.branch.as_ref());
     SessionTab {
-        title: format!("● {}", title.as_deref().unwrap_or(NAME)).into(),
+        glyph: "●".into(),
+        title: title.unwrap_or_else(|| NAME.into()).into(),
+        busy: view.replying,
         shortcut: "⌘1".into(),
         detail: branch.map(|branch| format!("⎇ {branch}").into()),
     }
