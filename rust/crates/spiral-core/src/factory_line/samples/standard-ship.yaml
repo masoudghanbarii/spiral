@@ -1,0 +1,47 @@
+# spiral.factory.yaml: the factory line as code
+# Canvas and file are two views of one thing.
+version: 1
+name: standard-ship
+template: shared/standard-ship  # or: own
+trigger:
+  type: prompt
+limits:  # how long a loop may go round
+  rounds: 3
+  tokens: 2000000
+steps:
+  - id: build
+    block: agent.coding
+    agent: claude
+    output: draft-pr
+    integration: github  # or gitlab, same block
+    secrets: [scope:github-pr]  # reference, never a value
+  - id: review-draft
+    block: agent.review
+    agent: review-agent
+    on: draft-pr
+  - id: changes-requested
+    block: flow.condition
+    yes: build  # loop back
+    no: mark-ready
+  - id: mark-ready
+    block: gate.mark-ready
+    requires: [review-draft]
+  - id: review-pr
+    block: agent.review
+    agent: pr-review-agent
+    on: ready-pr
+  - id: merge
+    block: integration.merge
+    requires: [review-pr, ci-green]
+  - id: document
+    block: agent.docs
+    after: merge  # documentation after merge, by design
+  - id: release
+    block: integration.release
+    requires: [document]
+  - id: announce
+    block: notify.slack
+    channel: "#shipped"
+    message: "Shipped: {{release.version}}"
+done:
+  criteria: [tests-green, review-approved, docs-updated, release-published, slack-notified]
