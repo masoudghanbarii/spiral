@@ -254,7 +254,11 @@ pub trait GitHub {
     /// One issue on `repo`.
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
     /// The newest `limit` published releases of `repo`.
+    /// Previews included: a preview is what ships to the owner's machine.
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+    /// The tag of the newest stable release of `repo`, the one users are
+    /// offered; `None` when nothing but previews is published.
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError>;
     /// The issues of `repo` touched after `since_ts` (issue #35), in
     /// gh's order, at most a bounded list — the `issue_seen` facts the
     /// ingest folds on the new issues' own items, and the open-again
@@ -1587,6 +1591,14 @@ impl GitHub for FakeGitHub {
         Ok(self.releases.get(repo).cloned().unwrap_or_default())
     }
 
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError> {
+        let releases = self.releases(repo, 1)?;
+        Ok(releases
+            .into_iter()
+            .map(|release| release.tag)
+            .find(|tag| !tag.contains("-preview.")))
+    }
+
     /// The repo's issues touched after `since_ts` (issue #35): when
     /// `since_ts` reads as a timestamp, the ones whose `updated_at`
     /// reads after it — an issue without a usable touch stays (the
@@ -2584,6 +2596,24 @@ impl GitHub for GhCli {
         ];
         let value = self.gh_json(&args)?;
         parse_open_pr_list(&value)
+    }
+
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError> {
+        let args = [
+            "release",
+            "list",
+            "-R",
+            repo,
+            "--limit",
+            "1",
+            "--exclude-drafts",
+            "--exclude-pre-releases",
+            "--json",
+            "tagName,publishedAt",
+        ]
+        .map(String::from);
+        let listed = parse_release_list(&self.gh_json(&args)?)?;
+        Ok(listed.into_iter().next().map(|(tag, _)| tag))
     }
 
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {

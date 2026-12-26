@@ -84,19 +84,64 @@ While `CI_RUNNER` is unset, CI and the release build run on GitHub-hosted runner
 | `ci.yml` | `checks`, `ci ok` | builds and tests the pull request's code. The build cache lives in `~/.cache/spiral-ci/target`. |
 | `guard.yml` | `frozen paths` | reads the list of changed files through the API. Never checks out pull-request code. |
 | `release.yml` | `release gate`, `build and publish` | builds the release binaries and uploads them to the GitHub Release. |
-| `release.yml` | `deliver to this machine` | runs `scripts/install.sh`, checks `spiral --version`, moves the `deployed` tag, and runs `scripts/rollback.sh` if the check fails. |
+| `release.yml` | `deliver to this machine` | a preview: `scripts/deliver.sh` installs it, checks it, moves the `deployed` tag, and rolls back if the check fails. A stable release: a test install into a temporary folder. |
 
 ## Releasing
 
+| | Preview | Stable |
+|---|---|---|
+| Tag | `vX.Y.Z-preview.N` | `vX.Y.Z` |
+| For | this machine, and anyone who runs `scripts/install.sh --preview` | users: the latest release, `spiral update` |
+| When | after any merge, as often as you like | Wednesdays at 09:00 UTC, when there is something new |
+| What | master's tip | the newest preview that is at least two days old |
+
 ```bash
-scripts/release.sh v0.2.0
+scripts/release.sh preview
 ```
 
-This runs the full CI on master's tip (unless a green dispatched run already exists for it), checks the release gate, and creates the GitHub Release. `release.yml` then builds the macOS archives, attaches them with `SHA256SUMS`, and delivers to this machine once `scripts/install.sh` exists.
+This makes sure the full CI passed on master's tip, picks the next number and creates the GitHub pre-release. `release.yml` builds the macOS archives, attaches them with `SHA256SUMS`, and `scripts/deliver.sh` makes the preview live here. It never replaces a newer version with an older one. Previews build one at a time; when several are waiting only the newest is built, and the skipped ones stay on GitHub without files.
+
+`stable.yml` makes the weekly release. An urgent fix does not wait for it: ship a preview, check it, then promote it by name:
+
+```bash
+gh workflow run stable.yml -f preview=v2026.12.165-preview.3
+```
+
+If GitHub refuses to let the workflow create the release (it may, when workflow files changed on `master` after that preview), run `scripts/release.sh stable <preview tag>` on this machine instead.
+
+To pause the weekly release, for example while a known bug is in the previews:
+
+```bash
+gh variable set STABLE_HOLD --body true
+```
+
+### Signing and notarization
+
+Releases are signed ad hoc until these secrets exist. Set all five together. It needs an Apple Developer Program membership. From then on a release that cannot be signed or notarized fails; it never falls back.
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERT_P12` | the "Developer ID Application" certificate with its private key, exported as `.p12`, base64 |
+| `MACOS_CERT_PASSWORD` | the password of that export |
+| `NOTARY_KEY_P8` | the text of an App Store Connect API key (`.p8`, role Developer) |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | the ids shown next to that key |
+
+```bash
+base64 -i certificate.p12 | gh secret set MACOS_CERT_P12
+```
 
 ## Safety notes
 
-- A self-hosted runner executes the code of every pull request in this repository as your user. Keep the repository private, and do not accept pull requests from forks.
+- A self-hosted runner executes the code of the pull requests it picks up as your user. The repository is public, so pull requests from forks must never reach it. Three layers keep them out:
+  1. **Approval for everyone outside.** Settings, Actions, General, "Approval for running fork pull request workflows": require approval for all external contributors. Nothing runs until you approve it. Read the workflow changes before you do.
+  2. **`ci.yml`** sends every fork's jobs to GitHub-hosted runners, whoever opened the pull request.
+  3. **`scripts/runner-job-guard.sh`** on the machine. A fork can edit `ci.yml` in its own pull request, but not this. GitHub runs it before each job and it refuses outside pull requests. Install a copy outside any checkout, once per runner, while the runner is idle:
+
+     ```bash
+     install -m 0755 scripts/runner-job-guard.sh ~/.spiral-runner-job-guard.sh
+     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/.spiral-runner-job-guard.sh" >> ~/actions-runner-spiral/.env
+     cd ~/actions-runner-spiral && ./svc.sh stop && ./svc.sh start
+     ```
 - `scripts/ci.sh`, `scripts/release_gate.sh`, `scripts/release.sh`, the workflows and `factory/invariants.toml` are frozen for agents. `guard.yml` fails any pull request from an `agent/*` branch that touches them.
 - If the runner is offline, jobs wait in the queue for up to 24 hours and then fail. Agent pull requests do not merge during that time.
 

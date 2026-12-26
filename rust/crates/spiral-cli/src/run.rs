@@ -206,8 +206,8 @@ pub fn run(flags: &[String]) -> i32 {
             }
             if report.errors > 0 {
                 eprintln!(
-                    "spiral run: GitHub ingest had {} item error(s)",
-                    report.errors
+                    "spiral run: GitHub ingest had {}",
+                    spiral_core::plural::count_phrase(report.errors, "item error", "item errors")
                 );
             }
         }

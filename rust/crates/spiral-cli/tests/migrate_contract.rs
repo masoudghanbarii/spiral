@@ -174,3 +174,202 @@ fn migrate_rejects_bad_argument_sets() {
     assert_eq!(item_lines(&home), before, "the store is untouched");
     let _ = fs::remove_dir_all(&home);
 }
+
+// ---------------------------------------- the schema initialization (#3913)
+
+/// A hand-written v1 span line: no attribution fields — the pre-#106
+/// shape, byte-true for a legacy store fixture.
+fn legacy_line(ts: &str, kind: &str) -> String {
+    let id = span_id("daemon", ts);
+    format!(
+        r#"{{"v":1,"id":"{id}","ts":"{ts}","item":"octo/sp#106","run":null,"stage":"intake","kind":"{kind}","source":"daemon","factory":"3fa9c1e2b7d0","attrs":{{}}}}"#
+    )
+}
+
+/// (handoff 6 + 9, pitfalls one and four) A populated legacy store —
+/// spans, no marker — upgrades on the first initialization without
+/// losing a record, records the current version, and every repeated
+/// initialization after the first is a byte-level no-op.
+#[test]
+fn initialization_upgrades_a_populated_legacy_store_and_is_idempotent() {
+    let home = temp_dir("init-legacy");
+    // The store's directories only: the legacy fixture writes its v1
+    // lines by hand, from before the attribution fields existed.
+    TraceStore::open(&home).unwrap();
+    let item_dir = home.join("traces").join("octo__sp");
+    fs::create_dir_all(&item_dir).unwrap();
+    let first = legacy_line("2026-12-10T09:00:00Z", "queued");
+    let second = legacy_line("2026-12-10T10:00:00Z", "run_started");
+    fs::write(item_dir.join("106.jsonl"), format!("{first}\n{second}\n")).unwrap();
+
+    let (code, report) = report_of(&run_migrate(&home, &["--init"]), "init");
+    assert_eq!(code, 0, "initialization is zero on a legacy store");
+    assert_eq!(
+        report["recorded_before"],
+        serde_json::Value::Null,
+        "the marker did not exist before"
+    );
+    assert_eq!(report["recorded_after"], serde_json::json!(2));
+    let applied = report["applied"]
+        .as_array()
+        .map(|applied| applied.to_vec())
+        .unwrap_or_default();
+    assert_eq!(applied.len(), 1, "the registry's one pending migration ran");
+    assert_eq!(applied[0]["from"], serde_json::json!(1));
+    assert_eq!(applied[0]["to"], serde_json::json!(2));
+    assert_eq!(applied[0]["name"], serde_json::json!("attribution-fields"));
+    assert_eq!(applied[0]["changed"], serde_json::json!(2));
+
+    // The data is intact: two spans, the same ids, the new field present.
+    let after = item_lines(&home);
+    assert_eq!(after.len(), 2, "no record was dropped or added");
+    for (before, after_line) in [&first, &second].iter().zip(&after) {
+        let before_id = parse_line(before).unwrap().id;
+        let after_span = parse_line(after_line).unwrap();
+        assert_eq!(after_span.id, before_id, "span ids never change");
+        assert_eq!(after_span.source_identity.as_deref(), Some("unknown"));
+    }
+
+    // Repeated initialization: identical result, byte-identical store.
+    let store_bytes = fs::read_to_string(item_dir.join("106.jsonl")).unwrap();
+    let (code, second_report) = report_of(&run_migrate(&home, &["--init"]), "init-again");
+    assert_eq!(code, 0);
+    assert_eq!(
+        second_report["applied"]
+            .as_array()
+            .map(|applied| applied.len()),
+        Some(0),
+        "an initialized store applies nothing again"
+    );
+    assert_eq!(second_report["recorded_before"], serde_json::json!(2));
+    assert_eq!(
+        fs::read_to_string(item_dir.join("106.jsonl")).unwrap(),
+        store_bytes,
+        "the second run changed nothing on disk"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// (handoff 7, pitfall two) Init on a store that is already current
+/// makes no changes and reports no errors — the recorded version, never
+/// the store's emptiness, decides. A populated v2 store is proof: the
+/// empty-store check would "skip" it just the same, while the version
+/// check skips it because there is nothing left to move.
+#[test]
+fn initialization_on_an_already_current_store_makes_no_changes() {
+    let home = temp_dir("init-current");
+    {
+        // One span through the current code: the line omits
+        // `source_identity` (its `None` skips serialisation) — a
+        // current-shape store whose marker says v2, so nothing may
+        // rewrite it.
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&span("2026-12-10T09:00:00Z", None))
+            .map_err(|error| format!("append: {error}"))
+            .unwrap_or_else(|report| panic!("{report}"));
+    }
+    let item_dir = home.join("traces").join("octo__sp");
+    let marker = home.join("traces/schema.json");
+    fs::write(&marker, r#"{"schema":2}"#).unwrap();
+    let before = fs::read_to_string(item_dir.join("106.jsonl")).unwrap();
+
+    let (code, report) = report_of(&run_migrate(&home, &["--init"]), "init-current");
+    assert_eq!(code, 0);
+    assert_eq!(report["recorded_before"], serde_json::json!(2));
+    assert_eq!(report["recorded_after"], serde_json::json!(2));
+    assert_eq!(
+        report["applied"].as_array().map(|applied| applied.len()),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read_to_string(item_dir.join("106.jsonl")).unwrap(),
+        before,
+        "the populated store stayed byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        r#"{"schema":2}"#,
+        "the marker stayed byte-identical"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// (handoff 8, pitfall three) A legacy record read through the current
+/// field set succeeds: the missing attribution fields ride their
+/// documented defaults (the serde defaults), so a store mid-migration
+/// never hard-fails a read.
+#[test]
+fn a_legacy_record_reads_through_the_current_field_set() {
+    let line = legacy_line("2026-12-10T09:00:00Z", "queued");
+    let parsed = parse_line(&line).map_err(|error| format!("legacy parse: {error}"));
+    match parsed {
+        Ok(span) => {
+            assert_eq!(span.source_identity, None, "the pre-#106 default");
+            assert_eq!(span.creator_identity, None);
+            assert_eq!(span.kind, "queued");
+            assert_eq!(
+                span.item.as_ref().map(|item| item.to_string()),
+                Some("octo/sp#106".to_string())
+            );
+        }
+        Err(report) => panic!("{report}"),
+    }
+}
+
+/// An empty store's initialization records the current version with
+/// nothing applied — the create-if-absent step lays the marker and
+/// touches no spans that do not exist.
+#[test]
+fn initialization_of_a_fresh_store_records_the_version_without_applying() {
+    let home = temp_dir("init-fresh");
+    let _store = TraceStore::open(&home).unwrap();
+    let (code, report) = report_of(&run_migrate(&home, &["--init"]), "init-fresh");
+    assert_eq!(code, 0);
+    assert_eq!(report["fresh"], serde_json::json!(true));
+    assert_eq!(report["recorded_after"], serde_json::json!(2));
+    assert_eq!(
+        report["applied"].as_array().map(|applied| applied.len()),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("traces/schema.json")).unwrap(),
+        r#"{"schema":2}"#
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// The ingest pass's startup runs the same initialization before its
+/// first read or append: a legacy store is upgraded (one stderr line
+/// names the from and to versions), and the report follows.
+#[test]
+fn the_ingest_startup_migrates_before_its_first_read() {
+    let home = temp_dir("init-ingest");
+    let item_dir = home.join("traces").join("octo__sp");
+    fs::create_dir_all(&item_dir).unwrap();
+    let first = legacy_line("2026-12-10T09:00:00Z", "queued");
+    fs::write(item_dir.join("106.jsonl"), format!("{first}\n")).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_spiral"))
+        .args(["ingest", "--daemon-dir", "no-such-daemon-dir"])
+        .env("SPIRAL_HOME", &home)
+        .env_remove("ISSUE_AGENT_DIR")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(
+        stderr.contains("migrated 1 -> 2") && stderr.contains("attribution-fields"),
+        "the startup logs the migration by version: {stderr}"
+    );
+    let marker = fs::read_to_string(home.join("traces/schema.json")).unwrap();
+    assert_eq!(marker, r#"{"schema":2}"#);
+    let after = item_lines(&home);
+    match after.first() {
+        Some(line) => match parse_line(line) {
+            Ok(parsed) => assert_eq!(parsed.source_identity.as_deref(), Some("unknown")),
+            Err(e) => panic!("the migrated line re-parses: {e}"),
+        },
+        None => panic!("the store kept its span"),
+    }
+    let _ = fs::remove_dir_all(&home);
+}

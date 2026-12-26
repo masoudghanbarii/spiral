@@ -165,6 +165,19 @@ fi
 stdout="$(cd "$work" && "$ROOT/scripts/bundle-macos.sh" "$app_bin" v1.2.4 dist/app 2>/dev/null)"
 assert_eq "$(plist_value "$plist" CFBundleShortVersionString)" "1.2.4" "a re-bundle overwrites the plist version"
 
+(cd "$work" && "$ROOT/scripts/bundle-macos.sh" "$app_bin" v1.2.5-preview.3 dist/app >/dev/null 2>&1)
+assert_eq "$(plist_value "$plist" CFBundleShortVersionString)" "1.2.5" "a preview's bundle version is plain numbers"
+assert_eq "$(plist_value "$plist" SpiralSelfCheck)" "true" "the bundle says it answers --self-check"
+
+# A Developer ID identity that does not work fails the bundle: a release
+# never falls back to the ad-hoc signature by itself.
+if have codesign; then
+  rc=0
+  SPIRAL_SIGN_IDENTITY="no such identity" "$ROOT/scripts/bundle-macos.sh" \
+    "$app_bin" v1.2.5 "$work/out-signed" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "a missing signing identity must fail the bundle"
+fi
+
 # -- 5. a repo without any icon asset fails the bundle step (issue #85) -------
 
 # The script resolves its icons from its own location, so a copy of it in a

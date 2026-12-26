@@ -37,6 +37,9 @@ pub struct Card {
     pub meta: String,
     pub tone: Tone,
     pub lines: Vec<(Tone, String)>,
+    /// The agent said this in Markdown: the painter reads its bold, its
+    /// inline code, its lists and its fenced blocks ([`reply_markdown`]).
+    pub markdown: bool,
 }
 
 /// New lines of a run's log, as the worker read them.
@@ -350,6 +353,111 @@ pub fn compact_count(count: u64) -> String {
     }
 }
 
+/// How a run of the agent's words reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emphasis {
+    /// Just words.
+    Plain,
+    /// `**words**`.
+    Bold,
+    /// `` `words` ``, as the lines of a fenced block are read too.
+    Code,
+}
+
+/// One line of what the agent said in Markdown: its runs, and whether the
+/// line sits in a fenced block.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReplyLine {
+    pub runs: Vec<(Emphasis, String)>,
+    pub code: bool,
+}
+
+/// A reply said in Markdown, as lines to paint ([`Card::markdown`]): its
+/// bold, its inline code, its list markers and its fenced blocks are read,
+/// and plain text comes through as it came, to paint as it always did.
+pub fn reply_markdown(lines: &[String]) -> Vec<ReplyLine> {
+    let mut said = Vec::with_capacity(lines.len());
+    let mut fenced = false;
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            // A fence is how the lines it holds are drawn, not a word of them.
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            said.push(ReplyLine {
+                runs: vec![(Emphasis::Code, line.clone())],
+                code: true,
+            });
+        } else {
+            said.push(ReplyLine {
+                runs: inline(&bullet(line)),
+                code: false,
+            });
+        }
+    }
+    said
+}
+
+/// `-`, `*` and `+` at the front read as the bullet the frames draw.
+fn bullet(line: &str) -> String {
+    match line.strip_prefix(['-', '*', '+']) {
+        Some(rest) if rest.starts_with(' ') => format!("•{rest}"),
+        _ => line.to_string(),
+    }
+}
+
+/// Read `**bold**` and `` `code` ``. A marker that opens nothing, or one
+/// with nothing inside, stays a word of its own; no word is lost.
+fn inline(text: &str) -> Vec<(Emphasis, String)> {
+    fn said(runs: &mut Vec<(Emphasis, String)>, how: Emphasis, words: &str) {
+        if !words.is_empty() {
+            runs.push((how, words.to_string()));
+        }
+    }
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(at) = rest.find(['`', '*']) else {
+            said(&mut runs, Emphasis::Plain, rest);
+            break;
+        };
+        said(&mut runs, Emphasis::Plain, &rest[..at]);
+        rest = &rest[at..];
+        let pair = match rest.strip_prefix("**") {
+            Some(bold) => bold.find("**").map(|end| (Emphasis::Bold, end, bold)),
+            None => match rest.strip_prefix('`') {
+                Some(code) => code.find('`').map(|end| (Emphasis::Code, end, code)),
+                None => None,
+            },
+        };
+        match pair {
+            // The words between the marker and its pair are one run.
+            Some((how, end, inside)) if end > 0 => {
+                said(&mut runs, how, &inside[..end]);
+                let closed = waits_len(how);
+                rest = &inside[end + closed..];
+            }
+            // A marker with no pair, or nothing inside: the sign itself
+            // is a word, and the rest may still pair.
+            _ => {
+                said(&mut runs, Emphasis::Plain, &rest[..1]);
+                rest = &rest[1..];
+            }
+        }
+    }
+    runs
+}
+
+/// How many signs its opener keeps: `**` waits for `**`, `` ` `` for `` ` ``.
+fn waits_len(how: Emphasis) -> usize {
+    if matches!(how, Emphasis::Bold) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Every kept block as a card. While the run is live its newest card is
 /// the one that moves.
 pub fn cards(log: &RunLog, live: Option<&str>) -> Vec<Card> {
@@ -414,6 +522,7 @@ fn card(block: &Block, live: Option<&str>) -> Card {
         title: block.title.clone(),
         meta,
         tone: if live.is_some() { Tone::Live } else { tone },
+        markdown: matches!(block.kind, Kind::Said),
         lines: block
             .lines
             .iter()
@@ -560,5 +669,82 @@ mod tests {
         let cards = cards(&log, None);
         assert_eq!(cards[0].lines.len(), MAX_LINES);
         assert!(!format!("{cards:?}").contains(&token));
+    }
+
+    fn said_line(text: &str) -> Card {
+        let mut log = RunLog::default();
+        log.apply(chunk(
+            0,
+            1,
+            &[json!({"part": {"type": "text", "text": text}}).to_string()],
+        ));
+        cards(&log, None)[0].clone()
+    }
+
+    #[test]
+    fn the_agents_words_say_they_are_markdown() {
+        assert!(said_line("Done.").markdown);
+        let mut log = RunLog::default();
+        log.apply(chunk(0, 1, &[shell("make", "No rule", 2)]));
+        assert!(!cards(&log, None)[0].markdown);
+    }
+
+    #[test]
+    fn a_replys_bold_and_code_are_read() {
+        let reply = reply_markdown(&["Done. **Bold** and `code`.".to_string()]);
+        assert_eq!(
+            reply,
+            [ReplyLine {
+                runs: vec![
+                    (Emphasis::Plain, "Done. ".into()),
+                    (Emphasis::Bold, "Bold".into()),
+                    (Emphasis::Plain, " and ".into()),
+                    (Emphasis::Code, "code".into()),
+                    (Emphasis::Plain, ".".into()),
+                ],
+                code: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_replys_lists_and_fences_are_read() {
+        let reply = reply_markdown(&[
+            "- first".into(),
+            "* second".into(),
+            "2. third".into(),
+            "```rust".into(),
+            "let x = 1;".into(),
+            "```".into(),
+        ]);
+        assert_eq!(reply[0].runs, [(Emphasis::Plain, "• first".to_string())]);
+        assert_eq!(reply[1].runs, [(Emphasis::Plain, "• second".to_string())]);
+        assert_eq!(reply[2].runs, [(Emphasis::Plain, "2. third".to_string())]);
+        // The fences are how the block is drawn; its lines are not words.
+        assert_eq!(reply.len(), 4);
+        assert_eq!(
+            reply[3],
+            ReplyLine {
+                runs: vec![(Emphasis::Code, "let x = 1;".into())],
+                code: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_marker_that_opens_nothing_is_just_a_word() {
+        let one = |text: &str| {
+            reply_markdown(&[text.to_string()])[0]
+                .runs
+                .iter()
+                .map(|(_, words)| words.clone())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        for said in [
+            "a ** b", "a ` b", "a `` b", "2 * 3", "a *b*", "**", "``", "**a*", "x ****y",
+        ] {
+            assert_eq!(one(said), said, "{said} comes through as it came");
+        }
     }
 }

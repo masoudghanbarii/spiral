@@ -17,7 +17,10 @@
 # last line printed. The release workflow calls it (release.yml); it works
 # from any working directory and takes the release tag vX.Y.Z as the version.
 #
-# Out of scope (ADR-0001): Developer ID signing, notarisation, disk images.
+# SPIRAL_SIGN_IDENTITY, when set, signs with that Developer ID identity and the
+# hardened runtime instead, which notarization needs (macos-signing.sh).
+#
+# Out of scope (ADR-0001): disk images.
 #
 # Exits: 2 usage (missing argument, or the binary does not exist), 1
 # everything else.
@@ -36,6 +39,7 @@ warn() {
 [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || usage
 app_binary="$1"
 version="${2#v}" # the release tag comes in as vX.Y.Z (ADR-0001 D16)
+version="${version%%-*}" # macOS wants plain numbers: a preview's suffix goes
 out_dir="$3"
 
 if [ ! -f "$app_binary" ]; then
@@ -93,6 +97,8 @@ cat > "$contents/Info.plist" <<PLIST
     <string>Spiral</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <key>SpiralSelfCheck</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSDesktopFolderUsageDescription</key>
@@ -142,9 +148,13 @@ if [ "$icns_size" -le 102400 ]; then
   exit 1
 fi
 
-# Ad-hoc signing: no identity needed, satisfies local Gatekeeper-less runs.
-# Developer ID signing and notarisation are out of scope (ADR-0001).
-if command -v codesign >/dev/null 2>&1; then
+# Ad-hoc signing needs no identity and satisfies local Gatekeeper-less runs.
+# A release signs with the Developer ID identity when there is one; that
+# failing must fail the release, never fall back to ad hoc.
+if [ -n "${SPIRAL_SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SPIRAL_SIGN_IDENTITY" "$bundle" >&2
+  codesign --verify --strict "$bundle" >&2
+elif command -v codesign >/dev/null 2>&1; then
   if ! codesign --force --deep --sign - "$bundle" >/dev/null 2>&1; then
     echo "bundle-macos: codesign failed" >&2
     exit 1

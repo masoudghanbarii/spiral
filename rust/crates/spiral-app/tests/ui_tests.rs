@@ -165,6 +165,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         last_live: 0,
         mru: Default::default(),
         desk: Default::default(),
+        live_panes: Default::default(),
     }
 }
 
@@ -585,7 +586,7 @@ fn the_state_pick_scopes_the_work_items_to_that_state() {
     assert_eq!(harness.state().scope.state, Some(ItemState::Failed));
 
     // Only the failed item is in the scoped set.
-    harness.get_by_label("1 items");
+    harness.get_by_label("1 item");
     assert_eq!(
         harness
             .query_all(By::new().label_contains("r/spiral#1"))
@@ -639,7 +640,7 @@ fn the_group_toggles_filter_the_central_list() {
     harness.run();
 
     assert_eq!(harness.state().filter.group, Some(StateGroup::Done));
-    harness.get_by_label("1 items");
+    harness.get_by_label("1 item");
     assert_eq!(
         harness
             .query_all(By::new().label_contains("r/done#3"))
@@ -4085,4 +4086,114 @@ fn row_disappearing_with_pending_request_keeps_state() {
         },
     );
     assert!(!state.row_in_flight.contains(&item1));
+}
+
+// ------------------------------------------------ live runs (issue #1516)
+
+/// The Fleet sidebar's live runs (issue #1516): rows only from the
+/// ANSWERED daemon reading — one row per confirmed pairing — and never a
+/// fold-only row: a shared store's Building item no pairing confirms is
+/// other readers' activity, unasserted here.
+#[test]
+fn the_live_run_rows_paint_only_the_confirmed_pairings() {
+    let mut state = state_with(
+        vec![
+            view("masoudghanbarii/spiral#1516", ItemState::Building),
+            view("masoudghanbarii/spiral#2118", ItemState::Building),
+        ],
+        None,
+    );
+    state.desk.daemon = Some(spiral_core::desk::DaemonSnapshot {
+        live: vec![spiral_core::desk::LiveRun {
+            item: item("masoudghanbarii/spiral#1516"),
+            run: 2227,
+            started: NOW - 150,
+            agent: Some("qwen4".into()),
+        }],
+        queue: Vec::new(),
+    });
+
+    let harness = harness(state);
+    // The confirmed pairing: one row, fold state, health, elapsed, agent.
+    let rows =
+        harness.query_all(By::new().label_contains("#1516 · building · stalled · 02:30 · qwen4"));
+    assert_eq!(rows.count(), 1, "the confirmed pairing is the one row");
+    // The fold-only Building item (#2118) is not the sidebar's row.
+    let rows = harness.query_all(By::new().label_contains("#2118 · building · stalled"));
+    assert_eq!(
+        rows.count(),
+        0,
+        "an unconfirmed fold row never paints in the live section"
+    );
+}
+
+/// An ownership reading that has not answered yet (pitfall 1, issue
+/// #1516) is no render trigger: no live row — the fold's Building items
+/// stay unasserted until the read confirms.
+#[test]
+fn a_pending_read_renders_nothing_in_the_live_section() {
+    let state = state_with(
+        vec![view("masoudghanbarii/spiral#1516", ItemState::Building)],
+        None,
+    );
+    assert!(
+        state.desk.daemon.is_none(),
+        "no read has answered in this state"
+    );
+    let harness = harness(state);
+    // No live rows render: the fold's Building item stays unasserted.
+    let rows = harness.query_all(By::new().label_contains("#1516 · building · stalled"));
+    assert_eq!(rows.count(), 0, "a pending read renders no live rows");
+    // And the section itself stays away until the read answers.
+    let section = harness.query_all(By::new().label("Live runs"));
+    assert_eq!(
+        section.count(),
+        0,
+        "the section stays away until the read answers"
+    );
+}
+
+/// Clicking a confirmed live row opens the run record: the fold lands on
+/// the item with the Run tab open and registers the pane this window
+/// owns (issue #1516's open action — the fresh-owner case).
+#[test]
+fn clicking_a_live_row_opens_the_run_record() {
+    let mut state = state_with(
+        vec![view("masoudghanbarii/spiral#1516", ItemState::Building)],
+        None,
+    );
+    state.desk.daemon = Some(spiral_core::desk::DaemonSnapshot {
+        live: vec![spiral_core::desk::LiveRun {
+            item: item("masoudghanbarii/spiral#1516"),
+            run: 2227,
+            started: NOW - 150,
+            agent: Some("qwen4".into()),
+        }],
+        queue: Vec::new(),
+    });
+
+    let mut harness = harness(state);
+    harness
+        .get_by_label_contains("#1516 · building · stalled")
+        .click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().selected,
+        Some(item("masoudghanbarii/spiral#1516")),
+        "the open lands on the clicked run's item"
+    );
+    assert_eq!(
+        harness.state().tab,
+        InspectorTab::Run,
+        "the run record opens: the Run tab"
+    );
+    assert_eq!(
+        harness
+            .state()
+            .live_panes
+            .get(&item("masoudghanbarii/spiral#1516")),
+        Some(&spiral_app::shell_main_window().to_string()),
+        "the pane registers this window as its owner"
+    );
 }

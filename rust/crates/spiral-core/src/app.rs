@@ -51,6 +51,7 @@ use crate::factory::{Budgets, Factory, Mode};
 use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
 use crate::pipeline::{LiveLoop, PipelineDefinition};
+use crate::plural;
 use crate::run_liveness::Liveness;
 use crate::run_summary::{self, SnapshotStatus};
 use crate::running::RunningSnapshot;
@@ -1067,10 +1068,13 @@ pub fn row_line(row: &TimelineRow) -> String {
 /// ones counted), its failed verdicts and its duration. The run number
 /// is the table's other column.
 pub fn scorecard_line(card: &Scorecard) -> String {
-    let verdicts = match card.verdicts_failed {
-        0 => String::new(),
-        1 => " · 1 failed verdict".to_string(),
-        verdicts => format!(" · {verdicts} failed verdicts"),
+    let verdicts = if card.verdicts_failed == 0 {
+        String::new()
+    } else {
+        format!(
+            " · {}",
+            plural::count_phrase(card.verdicts_failed, "failed verdict", "failed verdicts")
+        )
     };
     let duration = card
         .duration_s
@@ -1106,11 +1110,10 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} CI run{} · {} red{verdicts}{duration}{context}",
+        "{} · {} · {} · {} red{verdicts}{duration}{context}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
-        card.ci_runs,
-        if card.ci_runs == 1 { "" } else { "s" },
+        plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
         card.ci_red,
     )
 }
@@ -2622,6 +2625,14 @@ pub struct AppState {
     /// this path, so a slow unload never delays another item's
     /// transition.
     pub artifacts: crate::artifact_registry::ArtifactRegistry,
+    /// The live panes of this viewing session (issue #1516): the window
+    /// whose Run transcript pane shows each work item's run view, keyed
+    /// by the item. The open action's fallback chain
+    /// ([`crate::live_runs::landing`]) reads it — this window's pane
+    /// resumes, another live window's routes there, a stale reference
+    /// (its window gone) falls back to the run record — and the
+    /// close folds remove it, so a closed pane reads closed.
+    pub live_panes: BTreeMap<ItemRef, String>,
     /// The Run tab's view ([A4]): latest run, transcript blocks,
     /// follow preference and tail bookkeeping.
     pub run: RunView,
@@ -3029,6 +3040,19 @@ pub enum Msg {
         item: ItemRef,
         result: Result<String, String>,
     },
+    /// The operator clicked a live-run row in the Fleet sidebar (issue
+    /// #1516): resolve where the open lands through
+    /// [`crate::live_runs::landing`] — this window's pane resumes,
+    /// another live window's routes there ([`Effect::RouteLivePane`]),
+    /// a stale reference falls back to the run record — and record the
+    /// pane's owner. `window` is the window the click landed in and
+    /// `live` the windows painting right now; the paint forwards both,
+    /// the fold decides (never the painter).
+    OpenLiveRun {
+        item: ItemRef,
+        window: String,
+        live: BTreeSet<String>,
+    },
     /// [`Effect::LoadAliases`] finished (issue #1673): the alias
     /// table as the JSON API read it, wrapped with the request's
     /// supersession token (issue #353). A failure keeps the cached
@@ -3275,6 +3299,12 @@ pub enum Effect {
     /// `run_cancelled` span; the fold's re-read shows the settled
     /// state at once. Answered with `Msg::StopRunFinished`.
     StopRun { item: ItemRef },
+    /// Focus the window that owns an open live pane (issue #1516): the
+    /// handoff of an open routed to another window. The shell maps
+    /// `to` to egui's viewport and focuses it; the fold only routes to
+    /// a window the paint named as live, so the route is never a
+    /// dropped destination.
+    RouteLivePane { item: ItemRef, to: String },
     /// Rename one work item through the serve process's JSON API
     /// (issue #1595): the app performs the write the way it performs
     /// every other human action — through a subprocess edge, here
@@ -4062,6 +4092,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // detail is asked for. Re-selecting the shown item — a click
             // on the already-selected row — asks for nothing.
             if state.selected.as_ref() != Some(&item) {
+                // The outgoing item's live pane closes with the
+                // selection (issue #1516): its reference leaves the
+                // registry, so a later open reads the pane closed.
+                if let Some(outgoing) = &state.selected {
+                    state.live_panes.remove(outgoing);
+                }
                 state.selected = Some(item.clone());
                 // A new subject starts its own run view (ADR-0001 A4).
                 state.run = RunView::default();
@@ -4072,6 +4108,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
         }
         Msg::ClearSelection => {
+            // The inspector closes; the live pane closes with it (issue
+            // #1516) — its reference leaves the registry.
+            if let Some(item) = &state.selected {
+                state.live_panes.remove(item);
+            }
             state.selected = None;
             state.detail = None;
             state.expanded.clear();
@@ -4246,6 +4287,14 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetTab(tab) => {
             state.tab = tab;
+            // Leaving the Run tab closes that item's live pane (issue
+            // #1516): its reference leaves the registry, so an open
+            // action reads the pane closed, never stale-open.
+            if tab != InspectorTab::Run {
+                if let Some(item) = &state.selected {
+                    state.live_panes.remove(item);
+                }
+            }
             // Entering the Run tab asks for one catch-up tail; leaving it
             // asks for nothing ([A4]). Entering the Diff tab asks for one
             // read (issue #1567); leaving it asks for nothing.
@@ -4948,6 +4997,52 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
+        // -- The sidebar's live-run rows (issue #1516) ----------------------
+        Msg::OpenLiveRun { item, window, live } => {
+            // The fallback chain (issue #1516): the pane registry says
+            // where the item's live pane lives, the resolved landing
+            // owns the open. Nothing panics and nothing no-ops on a
+            // stale reference: it falls back to the run record here.
+            let landing = crate::live_runs::landing(
+                state.live_panes.get(&item).map(String::as_str),
+                &window,
+                &live,
+            );
+            match landing {
+                crate::live_runs::OpenLanding::Resume => {
+                    // This window's open pane: re-affirm the pane it
+                    // names and ask nothing — a resume is not a second
+                    // route, and the pane's own follows keep running.
+                    state.selected = Some(item);
+                    state.tab = InspectorTab::Run;
+                    Vec::new()
+                }
+                crate::live_runs::OpenLanding::Record => {
+                    // The stale or fresh open: the run record, here.
+                    let mut effects = Vec::new();
+                    if state.selected.as_ref() != Some(&item) {
+                        if let Some(outgoing) = &state.selected {
+                            state.live_panes.remove(outgoing);
+                        }
+                        state.selected = Some(item.clone());
+                        // A new subject starts its own run view (ADR-0001 A4).
+                        state.run = RunView::default();
+                        let token = state.loads.detail.begin();
+                        effects.push(Effect::LoadDetail(token, item.clone()));
+                    }
+                    state.tab = InspectorTab::Run;
+                    state.live_panes.insert(item, window);
+                    effects.extend(run_effect(state));
+                    effects
+                }
+                crate::live_runs::OpenLanding::Route(to) => {
+                    // Another live window owns the pane: the open hands
+                    // off to it. Nothing opens here, and the registry
+                    // keeps the owner that owns it.
+                    vec![Effect::RouteLivePane { item, to }]
+                }
+            }
+        }
         // -- The desktop-control channel (issue #1695) ---------------------
         Msg::OpenFolderRequested(path) => {
             // The palette's typed path rides the JSON API edge: the

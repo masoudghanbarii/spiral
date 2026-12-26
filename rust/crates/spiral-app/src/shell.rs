@@ -39,6 +39,11 @@ fn window() -> ViewportBuilder {
     }
 }
 
+/// This window's id in the live-pane registry (issue #1516): the pane
+/// the app opens is this window's, and the panes its clicks forward
+/// name this one as live.
+pub const MAIN_WINDOW: &str = "main";
+
 /// The running app: the pure state plus the two channel ends to the
 /// reader thread. There is exactly one per process.
 struct Shell {
@@ -208,6 +213,21 @@ impl Shell {
                 // crash: the flow stays gone and the operator's choices
                 // ride again on the next completion.
                 let _ = crate::settings::save(&self.home, &settings);
+            }
+            Effect::RouteLivePane { item: _, to } => {
+                // The routed open (issue #1516): the window that owns the
+                // live pane takes the open. The main window is this
+                // viewport; any other id maps through egui's hashed
+                // viewport names. The fold only routes to a window the
+                // paint named as live, so the handoff has a destination.
+                if to == MAIN_WINDOW {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else {
+                    ctx.send_viewport_cmd_to(
+                        egui::ViewportId::from_hash_of(to),
+                        egui::ViewportCommand::Focus,
+                    );
+                }
             }
             effect => self.request(effect),
         }

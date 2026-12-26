@@ -145,6 +145,7 @@ impl AgentConversation {
                 meta: format!("working · {}", run_log::ago(now.saturating_sub(since))),
                 tone: Tone::Live,
                 lines: Vec::new(),
+                markdown: false,
             });
         }
         cards

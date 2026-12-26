@@ -454,6 +454,41 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
     }
 
+    // The live runs (issue #1516): the section the answered daemon
+    // reading drives. A pending, unanswered read renders NOTHING here —
+    // "no exclusions yet" is no render trigger — and once the read has
+    // answered, only the pairings it confirms paint: the fold-only
+    // Building rows of the shared store are never asserted as this
+    // session's activity.
+    if state.desk.daemon.is_some() {
+        ui.add_space(6.0);
+        ui.strong("Live runs");
+        for run in spiral_core::live_runs::rows(state) {
+            let glyph = run.state.map(glyph).unwrap_or("·");
+            let state_label = run
+                .state
+                .map(|state| state.as_name().replace('_', " "))
+                .unwrap_or_else(|| "—".into());
+            let open = state.selected.as_ref() == Some(&run.item) && state.tab == InspectorTab::Run;
+            let text = format!(
+                "{glyph} {} · {state_label} · {} · {} · {}",
+                run.item,
+                run.health.word(),
+                run.elapsed.as_deref().unwrap_or("—"),
+                run.agent.as_deref().unwrap_or("—"),
+            );
+            if ui.selectable_label(open, text).clicked() {
+                msgs.push(Msg::OpenLiveRun {
+                    item: run.item,
+                    window: crate::shell::MAIN_WINDOW.to_string(),
+                    live: [crate::shell::MAIN_WINDOW.to_string()]
+                        .into_iter()
+                        .collect(),
+                });
+            }
+        }
+    }
+
     // The scope (issue #1853): the sidebar's scope/filter resolution
     // layer lives in `spiral_core::sidebar_scope` — the choices below
     // fold into `Msg::SetScope*` / `Msg::ClearScopeKey`, and the
@@ -1044,7 +1079,10 @@ fn diff_tab(state: &AppState, ui: &mut Ui, _msgs: &mut Vec<Msg>) {
         if let Some(d) = diff.diff.as_ref() {
             let count = d.files.len();
             if count > 0 {
-                ui.label(format!("· {count} file{}", plural(count, "", "s")));
+                ui.label(format!(
+                    "· {}",
+                    spiral_core::plural::count_phrase(count, "file", "files")
+                ));
             }
         }
     });
@@ -1442,7 +1480,7 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     if state.items.is_empty() {
-        ui.label("0 items");
+        ui.label(spiral_core::plural::count_phrase(0, "item", "items"));
         ui.label("No traces yet. Run `spiral ingest`.");
         return msgs;
     }
@@ -1477,7 +1515,11 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     // What the current filter's scope is. This panel paints the rows; the
     // repo and group filtering, the search and the newest-first order all
     // happened in `spiral_core::app`.
-    ui.label(format!("{} items", rows.len()));
+    ui.label(spiral_core::plural::count_phrase(
+        rows.len(),
+        "item",
+        "items",
+    ));
     if rows.is_empty() {
         ui.label("No items match.");
         return msgs;
@@ -1613,27 +1655,15 @@ fn row_text(view: &ItemView, state: &AppState) -> String {
         .map(|title| format!(" — {title}"))
         .unwrap_or_default();
     format!(
-        "{}{title} {} · {} · {} {} · {} {} · {}",
+        "{}{title} {} · {} · {} · {} · {}",
         view.state.map(glyph).unwrap_or("·"),
         item,
         view.state
             .map_or_else(|| "unknown".into(), |s| format!("{s:?}")),
-        runs,
-        plural(runs, "run", "runs"),
-        view.retries,
-        plural(view.retries, "retry", "retries"),
+        spiral_core::plural::count_phrase(runs, "run", "runs"),
+        spiral_core::plural::count_phrase(view.retries, "retry", "retries"),
         relative_time(view.last_ts.as_deref(), state.now),
     )
-}
-
-/// "1 run" but "2 runs"; a row's smallest words. The words are always
-/// literals, so the choice returns a `&'static str` either way.
-fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
-    if count == 1 {
-        one
-    } else {
-        many
-    }
 }
 
 /// The central factory view (ADR-0001 A6, issue #39): the factory
@@ -1700,13 +1730,10 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         ui.heading("Metrics (last 30 items)");
         let metrics = &view.metrics;
         ui.label(format!(
-            "{} {} · {} {} · {} {}",
-            metrics.runs,
-            plural(metrics.runs, "run", "runs"),
-            metrics.items,
-            plural(metrics.items, "item", "items"),
-            metrics.items_shipped,
-            plural(metrics.items_shipped, "shipped", "shipped")
+            "{} · {} · {}",
+            spiral_core::plural::count_phrase(metrics.runs, "run", "runs"),
+            spiral_core::plural::count_phrase(metrics.items, "item", "items"),
+            spiral_core::plural::count_phrase(metrics.items_shipped, "item", "items shipped"),
         ));
         ui.label(format!(
             "first-pass CI: {}",
@@ -1781,11 +1808,10 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
         for signature in &view.signatures {
             ui.label(format!(
-                "{} — ×{} — {} {}",
+                "{} — ×{} — {}",
                 signature.signature,
                 signature.count,
-                signature.items.len(),
-                plural(signature.items.len(), "item", "items")
+                spiral_core::plural::count_phrase(signature.items.len(), "item", "items"),
             ));
         }
     });
@@ -1919,7 +1945,7 @@ fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             counted
                 .iter()
                 .map(|(count, one, many)| {
-                    format!("{} {}", count, plural(*count, one, many))
+                    spiral_core::plural::count_phrase(*count, one, many)
                 })
                 .collect::<Vec<_>>()
                 .join(" · "),

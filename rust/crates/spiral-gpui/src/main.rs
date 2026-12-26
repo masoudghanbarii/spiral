@@ -31,7 +31,7 @@ use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::shell::{
     command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place, menu_backdrop,
     palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, DeskAction,
-    Field, InspectorActions, OnAction, PaletteAction, PaletteCommand, Pane, PaneScroll, PaneView,
+    Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView,
     SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use std::time::{Duration, SystemTime};
@@ -57,6 +57,13 @@ const CHANGELOG_URL: &str = "https://github.com/masoudghanbarii/spiral/releases"
 
 /// How often an open diff, or a live run's, is read again.
 const REVIEW_EVERY_SECONDS: u64 = 20;
+
+/// How long a desk notice is said in its own row (issue #3949); it goes
+/// away once its time has passed.
+const NOTICE_SECONDS: u64 = 15;
+
+/// The commands ↑ walks back through, before the oldest one is left.
+const HISTORY_LINES: usize = 100;
 
 /// The run log the window follows (issue #3783): the Inspector item's
 /// newest log, read a chunk at a time.
@@ -116,6 +123,10 @@ struct Shell {
     /// The Terminal's command under way.
     command: Option<Reply>,
     command_line: String,
+    /// The commands the Terminal has run, with [`Self::history_at`] where
+    /// ↑ and ↓ stand among them (issue #3955).
+    history: Vec<String>,
+    history_at: Option<usize>,
     blocks_view: Option<std::rc::Rc<PaneView>>,
     blocks_scroll: PaneScroll,
     /// The Terminal's folder, once a command has moved it.
@@ -160,8 +171,10 @@ struct Shell {
     pending: std::collections::BTreeSet<ItemRef>,
     /// The armed stop: (run, issue issue, click instant unix seconds).
     stop_armed: Option<(u64, u64, u64)>,
-    /// The newest outcome of a desk action, said beside the Inspector.
-    notice: Option<(bool, String)>,
+    /// The newest outcome of a desk action, said beside the Inspector
+    /// (issue #3949): `(ok, text, the unix seconds it stops after)` — it
+    /// goes away in its own row once its time has passed.
+    notice: Option<(bool, String, u64)>,
     /// The payload this process was launched with (issue #1517), held
     /// until the first ingest lands — navigation needs the row list —
     /// then applied.
@@ -197,11 +210,16 @@ impl Shell {
     fn new(cx: &mut Context<Self>, payload: Option<NotificationPayload>) -> Self {
         // The trace store is read-only here: the engine is the only writer.
         let task = cx.spawn(async move |this, cx| loop {
-            let (read, facts, payload) = cx
+            let (read, facts, handoff) = cx
                 .background_executor()
                 .spawn(async { (read_ingest(), desk::read_facts(), poll_handoff()) })
                 .await;
             this.update(cx, |this, cx| {
+                // Stale things go quiet (issue #3949): a notice is said
+                // while it is true, the armed stop while it still waits.
+                if this.expire(this.now_secs()) {
+                    cx.notify();
+                }
                 if let Some(facts) = facts {
                     this.state.desk.daemon = Some(facts.snapshot());
                     this.facts = facts;
@@ -210,13 +228,28 @@ impl Shell {
                 // this process launched with, or one a fresh process
                 // forwarded to the running instance. Resolved and
                 // navigated once, then dropped.
-                let payload = this.pending_payload.take().or(payload);
+                let focus = matches!(handoff, HandoffPoll::Focus);
+                let payload = this.pending_payload.take().or(match handoff {
+                    HandoffPoll::Payload(payload) => Some(payload),
+                    HandoffPoll::None | HandoffPoll::Focus => None,
+                });
                 if let Some(payload) = payload {
                     this.apply_notification(payload, cx);
                 }
+                // Issue #3944: a plain second launch asks the running
+                // window to come forward rather than opening a second.
+                if focus {
+                    this.bring_to_front(cx);
+                }
                 match read {
                     Some((views, last)) => {
-                        this.healthy = Some(true);
+                        // A store that reads is not thereby a live feed
+                        // (issue #3951): healthy is the freshness of the
+                        // newest ingested span, not the fact of the read.
+                        let age = last
+                            .as_deref()
+                            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+                        this.healthy = Some(feed_is_fresh(age));
                         this.last_ingest = last;
                         this.state.items = views;
                     }
@@ -272,6 +305,8 @@ impl Shell {
             blocks: TerminalBlocks::default(),
             command: None,
             command_line: String::new(),
+            history: Vec::new(),
+            history_at: None,
             blocks_view: None,
             blocks_scroll: PaneScroll::default(),
             folder_tree: None,
@@ -531,6 +566,48 @@ impl Shell {
         self.run_in(&dir, cx);
     }
 
+    /// A run goes into the ↑ history (issue #3955). A repeat of the
+    /// newest one is not said twice, and the walk stays where it was.
+    fn remember(&mut self, line: &str) {
+        if line.is_empty() || self.history.last().map(String::as_str) == Some(line) {
+            return;
+        }
+        self.history.push(line.to_string());
+        self.history
+            .drain(..self.history.len().saturating_sub(HISTORY_LINES));
+        self.history_at = None;
+    }
+
+    /// ↑ steps back through the commands (issue #3955). `false` leaves ↑
+    /// to the caller, when no command has run yet.
+    fn command_back(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        let at = match self.history_at {
+            Some(at) => at.saturating_sub(1),
+            None => self.history.len() - 1,
+        };
+        self.command_line = self.history[at].clone();
+        self.history_at = Some(at);
+        true
+    }
+
+    /// ↓ walks forward (issue #3955): the command after the one recalled,
+    /// then the empty line. `false` leaves ↓ to the output, when nothing
+    /// is recalled.
+    fn command_forward(&mut self) -> bool {
+        let Some(at) = self.history_at else {
+            return false;
+        };
+        self.history_at = (at + 1 < self.history.len()).then_some(at + 1);
+        self.command_line = self
+            .history_at
+            .and_then(|next| self.history.get(next).cloned())
+            .unwrap_or_default();
+        true
+    }
+
     /// Run the command line in `dir`. One that cannot start keeps its words.
     fn run_in(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
         let branch = self
@@ -548,6 +625,7 @@ impl Shell {
             return;
         };
         self.command_line.clear();
+        self.remember(&line);
         match agent::run(&line, dir) {
             Ok(command) => {
                 self.command = Some(command);
@@ -642,22 +720,48 @@ impl Shell {
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
-            // Ask the agent what stands on the command line.
+            // Ask the agent what stands on the command line. A command
+            // line with nothing on it must keep the draft (issue #3948):
+            // the conversation opens on it, and nothing is sent.
             "enter" if command => {
-                self.prompt = std::mem::take(&mut self.command_line);
+                let line = std::mem::take(&mut self.command_line);
+                let taking = !line.trim().is_empty();
+                if taking {
+                    self.prompt = line;
+                } else {
+                    self.command_line = line;
+                }
                 self.show(Screen::NewConversation, window, cx);
-                self.send_prompt(false, cx);
+                if taking {
+                    self.send_prompt(false, cx);
+                }
             }
             "enter" => self.run_command(cx),
             "escape" => {
                 self.command_line.clear();
+                self.history_at = None;
                 cx.notify();
             }
             "." if command => self.stop_command(cx),
             "c" if keys.modifiers.control => self.stop_command(cx),
             "k" if command => self.run_menu(Command::ClearBlocks, window, cx),
-            "up" if !command => self.blocks_scroll.scroll_by(-SCROLL_STEP),
-            "down" if !command => self.blocks_scroll.scroll_by(SCROLL_STEP),
+            // ↑ and ↓ walk the commands while one is recalled (issue
+            // #3955); with nothing recalled they leave the key to the
+            // caller, whose arrows keep the output where it is.
+            "up" if !command => {
+                if self.command_back() {
+                    cx.notify();
+                    return true;
+                }
+                self.blocks_scroll.scroll_by(-SCROLL_STEP);
+            }
+            "down" if !command => {
+                if self.command_forward() {
+                    cx.notify();
+                    return true;
+                }
+                self.blocks_scroll.scroll_by(SCROLL_STEP);
+            }
             _ if self.command_line.is_empty()
                 && !command
                 && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
@@ -881,6 +985,58 @@ impl Shell {
         self.field = self.own_field();
     }
 
+    /// What a palette pick does, a row's click as much as ⏎ (issue
+    /// #3950). Most picks show a screen; the ones on the Inspector's
+    /// item share the desk actions.
+    fn palette_pick(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::Fleet => {
+                self.show(Screen::Fleet, window, cx);
+                window.focus(&self.fleet_focus, cx);
+                self.close_palette();
+            }
+            PaletteAction::Work => {
+                self.show(Screen::Fleet, window, cx);
+                window.focus(&self.work_focus, cx);
+                self.close_palette();
+            }
+            PaletteAction::Inspector => {
+                self.show(Screen::Fleet, window, cx);
+                window.focus(&self.inspector_focus, cx);
+                self.close_palette();
+            }
+            PaletteAction::NewConversation => {
+                self.close_palette();
+                self.show(Screen::NewConversation, window, cx);
+            }
+            PaletteAction::Terminal => {
+                self.close_palette();
+                self.show(Screen::Terminal, window, cx);
+            }
+            PaletteAction::Overview => {
+                self.close_palette();
+                self.show(Screen::Overview, window, cx);
+            }
+            PaletteAction::Settings => {
+                self.close_palette();
+                self.show(Screen::Settings, window, cx);
+            }
+            PaletteAction::Search => {
+                self.close_palette();
+                self.act(ShellAction::Edit(Field::Items), window, cx);
+            }
+            PaletteAction::Close => self.close_palette(),
+            PaletteAction::Assign | PaletteAction::RunNext => {
+                self.close_palette();
+                self.assign(cx);
+            }
+            PaletteAction::StopRun => {
+                self.close_palette();
+                self.stop(cx);
+            }
+        }
+    }
+
     /// The palette acts on the Inspector's item only where it shows.
     fn has_inspector(&self) -> bool {
         self.screen == Screen::Fleet && self.state.selected.is_some()
@@ -1076,6 +1232,11 @@ impl Shell {
             return true;
         }
         if let Some(typed) = self.taken_key(field, keys, cx) {
+            // What is typed is the caller's own line again; ↓ gives the
+            // output back (issue #3955).
+            if field == Field::Command {
+                self.history_at = None;
+            }
             self.set_field(field, typed, cx);
             return true;
         }
@@ -1150,6 +1311,32 @@ impl Shell {
             .unwrap_or(0)
     }
 
+    /// Say what a desk action came to, in its own row (issue #3949), for
+    /// [`NOTICE_SECONDS`]. A stop's "again" is true only while the second
+    /// click still counts.
+    fn say_desk(&mut self, ok: bool, text: String, cx: &mut Context<Self>) {
+        self.notice = Some((ok, text, self.now_secs() + NOTICE_SECONDS));
+        cx.notify();
+    }
+
+    /// Whether the notice and the armed stop have had their time, and so
+    /// go quiet (issue #3949).
+    fn expire(&mut self, now: u64) -> bool {
+        let armed = matches!(self.stop_armed, Some((_, _, at))
+            if now.saturating_sub(at) > STOP_CONFIRM_SECONDS);
+        if armed {
+            self.stop_armed = None;
+        }
+        let said = match &self.notice {
+            Some((_, _, until)) => now >= *until,
+            None => false,
+        };
+        if said {
+            self.notice = None;
+        }
+        armed || said
+    }
+
     /// Navigate to a notification's deep-link (issue #1517): resolve the
     /// payload, request the foreground (raise, with the attention
     /// fallback when the OS blocks it — a failed raise never aborts the
@@ -1194,6 +1381,17 @@ impl Shell {
             None => self.fold(Msg::ClearSelection),
         }
         cx.notify();
+    }
+
+    /// Bring this window to the front (issue #3944): a plain second
+    /// launch or a Dock click on the running app must land on the
+    /// window already up. The app activation raises the process, the
+    /// window activation focuses this window under the OS's own focus
+    /// policy; a raise the OS blocks is not an error.
+    fn bring_to_front(&self, cx: &mut Context<Self>) {
+        cx.activate(true);
+        let view = cx.entity().entity_id();
+        let _ = cx.with_window(view, |window, _| window.activate_window());
     }
 
     /// Read on in the Inspector item's log, one chunk at a time. A new
@@ -1284,7 +1482,7 @@ impl Shell {
                             }
                         }
                         Err(text) => {
-                            this.notice = Some((false, format!("The change of {item}: {text}")));
+                            this.say_desk(false, format!("The change of {item}: {text}"), cx);
                         }
                     }
                 }
@@ -1424,8 +1622,7 @@ impl Shell {
             return;
         }
         if let Some(why) = desk::refusal_for(&item, &self.facts) {
-            self.notice = Some((false, format!("{item} {why}")));
-            cx.notify();
+            self.say_desk(false, format!("{item} {why}"), cx);
             return;
         }
         if self.facts.queue_position(&item).is_some_and(|at| at > 1) {
@@ -1447,8 +1644,7 @@ impl Shell {
         }
         let Some(run) = self.facts.live_run(&item) else {
             self.stop_armed = None;
-            self.notice = Some((false, format!("{item} has no run to stop")));
-            cx.notify();
+            self.say_desk(false, format!("{item} has no run to stop"), cx);
             return;
         };
         let now = self.now_secs();
@@ -1461,7 +1657,12 @@ impl Shell {
             self.run_desk(DeskEffect::Stop { item, run }, cx);
         } else {
             self.stop_armed = Some((run, item.issue, now));
-            self.notice = Some((true, "Click stop again to end the run".to_string()));
+            // Its words are true only while the second click counts.
+            self.notice = Some((
+                true,
+                "Click stop again to end the run".to_string(),
+                now + STOP_CONFIRM_SECONDS,
+            ));
         }
         cx.notify();
     }
@@ -1476,8 +1677,8 @@ impl Shell {
             this.update(cx, |this, cx| {
                 this.pending.remove(&item);
                 match result {
-                    Ok(text) => this.notice = Some((true, text)),
-                    Err(text) => this.notice = Some((false, text)),
+                    Ok(text) => this.say_desk(true, text, cx),
+                    Err(text) => this.say_desk(false, text, cx),
                 }
                 cx.notify();
             })
@@ -1519,10 +1720,11 @@ fn palette_actions(
 /// healthy stream. The newest span timestamp is the last ingest time.
 /// The running instance's per-tick handoff poll (issue #1517): refresh
 /// the single-instance marker so the staleness deadline never fires
-/// under a live app, then take a forwarded payload if one waits. Runs
-/// on the background executor beside every ingest tick — both are
-/// cheap file reads and writes. `None` on both means nothing to do.
-fn poll_handoff() -> Option<NotificationPayload> {
+/// under a live app, then take a forwarded payload, or a plain second
+/// launch's raise request (issue #3944), if one waits. Runs on the
+/// background executor beside every ingest tick — both are cheap file
+/// reads and writes.
+fn poll_handoff() -> HandoffPoll {
     let paths = notify::HandoffPaths::new(&spiral_home());
     // The marker is only refreshed when this process claimed it —
     // `startup_handoff` in `main` is the only claimant, and a
@@ -1530,7 +1732,21 @@ fn poll_handoff() -> Option<NotificationPayload> {
     if notify::instance_alive(&paths) {
         let _ = notify::heartbeat(&paths);
     }
-    notify::take_payload(&paths)
+    if let Some(payload) = notify::take_payload(&paths) {
+        return HandoffPoll::Payload(payload);
+    }
+    if notify::take_focus(&paths) {
+        return HandoffPoll::Focus;
+    }
+    HandoffPoll::None
+}
+
+/// What one handoff poll found: a payload to navigate to, a raise
+/// request from a plain second launch (issue #3944), or nothing.
+enum HandoffPoll {
+    None,
+    Payload(NotificationPayload),
+    Focus,
 }
 
 fn read_ingest_from(
@@ -1560,6 +1776,17 @@ fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
     let stamp = spiral_core::scorecard::rfc3339_utc_to_epoch(ts)?;
     let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as f64;
     Some((now - stamp).max(0.0) as u64)
+}
+
+/// Healthy means the newest span arrived within the feed's stale window
+/// ([`core_desk::FEED_STALE_SECONDS`]): reading an old store is not a
+/// live feed (issue #3951). A store that reads and holds nothing yet is
+/// still one — nothing can be stale there, and the row list says so.
+fn feed_is_fresh(age: Option<u64>) -> bool {
+    match age {
+        Some(age) => age <= core_desk::FEED_STALE_SECONDS,
+        None => true,
+    }
 }
 
 fn now_millis() -> u64 {
@@ -1798,55 +2025,96 @@ impl Render for Shell {
                     .into_any_element(),
                 Screen::Fleet => div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
-                    .children(self.left_panel.then_some(sidebar))
                     .child(
                         div()
-                            .relative()
+                            .flex()
+                            .flex_row()
                             .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .track_focus(&self.work_focus)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.field = None;
-                                    window.focus(&this.work_focus, cx)
-                                }),
+                            .min_h(px(0.0))
+                            .children(self.left_panel.then_some(sidebar))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .track_focus(&self.work_focus)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.field = None;
+                                            window.focus(&this.work_focus, cx)
+                                        }),
+                                    )
+                                    .child(match &self.pane_view {
+                                        Some(view) => pane_panel(
+                                            view.clone(),
+                                            &self.pane_scroll,
+                                            close_pane,
+                                            open_on_github,
+                                        )
+                                        .into_any_element(),
+                                        None => work_items_panel(
+                                            WorkItems {
+                                                rows: self.rows.clone(),
+                                                selected: self.state.selected.as_ref(),
+                                                stage: self.state.desk.stage.label(),
+                                                sort: self.state.desk.sort.label(),
+                                                empty,
+                                                scroll: &self.list_scroll,
+                                            },
+                                            assign_label,
+                                            on_assign,
+                                            &on,
+                                        )
+                                        .into_any_element(),
+                                    })
+                                    .when(work_focused, |zone| zone.child(focus_ring())),
                             )
-                            .child(match &self.pane_view {
-                                Some(view) => pane_panel(
-                                    view.clone(),
-                                    &self.pane_scroll,
-                                    close_pane,
-                                    open_on_github,
+                            .when_some(detail, |body, view| {
+                                body.child(
+                                    div()
+                                        .relative()
+                                        .h_full()
+                                        .track_focus(&self.inspector_focus)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.field = None;
+                                                window.focus(&this.inspector_focus, cx)
+                                            }),
+                                        )
+                                        .child(inspector(
+                                            &view,
+                                            None,
+                                            log_block.as_ref(),
+                                            change,
+                                            InspectorActions {
+                                                conversation: run_conversation,
+                                                diff,
+                                                stop,
+                                            },
+                                            &on,
+                                        ))
+                                        .when(inspector_focused, |zone| zone.child(focus_ring())),
                                 )
-                                .into_any_element(),
-                                None => work_items_panel(
-                                    WorkItems {
-                                        rows: self.rows.clone(),
-                                        selected: self.state.selected.as_ref(),
-                                        stage: self.state.desk.stage.label(),
-                                        sort: self.state.desk.sort.label(),
-                                        empty,
-                                        scroll: &self.list_scroll,
-                                    },
-                                    assign_label,
-                                    on_assign,
-                                    &on,
-                                )
-                                .into_any_element(),
-                            })
-                            .when(work_focused, |zone| zone.child(focus_ring())),
+                            }),
                     )
+                    // What a desk action came to, in its own row (issue
+                    // #3949): a strip under the list and the Inspector,
+                    // never a column between them, and gone once its time
+                    // has passed.
                     .when_some(
-                        self.notice.as_ref().map(|(ok, text)| (*ok, text.clone())),
+                        self.notice
+                            .as_ref()
+                            .map(|(ok, text, _)| (*ok, text.clone())),
                         |body, (ok, text)| {
                             body.child(
                                 div()
-                                    .border_b_1()
+                                    .border_t_1()
                                     .border_color(rgb(BORDER))
                                     .py(px(8.0))
                                     .px(px(18.0))
@@ -1857,34 +2125,6 @@ impl Render for Shell {
                             )
                         },
                     )
-                    .when_some(detail, |body, view| {
-                        body.child(
-                            div()
-                                .relative()
-                                .h_full()
-                                .track_focus(&self.inspector_focus)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.field = None;
-                                        window.focus(&this.inspector_focus, cx)
-                                    }),
-                                )
-                                .child(inspector(
-                                    &view,
-                                    None,
-                                    log_block.as_ref(),
-                                    change,
-                                    InspectorActions {
-                                        conversation: run_conversation,
-                                        diff,
-                                        stop,
-                                    },
-                                    &on,
-                                ))
-                                .when(inspector_focused, |zone| zone.child(focus_ring())),
-                        )
-                    })
                     .into_any_element(),
             })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1906,60 +2146,16 @@ impl Render for Shell {
                             )
                         }
                         "enter" => {
-                            let action = palette_actions(
+                            if let Some(action) = palette_actions(
                                 &this.palette_query,
                                 this.has_inspector(),
                                 this.queue_any(),
                                 this.live_any(),
                             )
                             .get(this.palette_selected)
-                            .copied();
-                            match action {
-                                Some(PaletteAction::Fleet) => {
-                                    this.show(Screen::Fleet, window, cx);
-                                    window.focus(&this.fleet_focus, cx);
-                                    this.close_palette();
-                                }
-                                Some(PaletteAction::Work) => {
-                                    this.show(Screen::Fleet, window, cx);
-                                    window.focus(&this.work_focus, cx);
-                                    this.close_palette();
-                                }
-                                Some(PaletteAction::Inspector) => {
-                                    this.show(Screen::Fleet, window, cx);
-                                    window.focus(&this.inspector_focus, cx);
-                                    this.close_palette();
-                                }
-                                Some(PaletteAction::NewConversation) => {
-                                    this.close_palette();
-                                    this.show(Screen::NewConversation, window, cx);
-                                }
-                                Some(PaletteAction::Terminal) => {
-                                    this.close_palette();
-                                    this.show(Screen::Terminal, window, cx);
-                                }
-                                Some(PaletteAction::Overview) => {
-                                    this.close_palette();
-                                    this.show(Screen::Overview, window, cx);
-                                }
-                                Some(PaletteAction::Settings) => {
-                                    this.close_palette();
-                                    this.show(Screen::Settings, window, cx);
-                                }
-                                Some(PaletteAction::Search) => {
-                                    this.close_palette();
-                                    this.act(ShellAction::Edit(Field::Items), window, cx);
-                                }
-                                Some(PaletteAction::Close) => this.close_palette(),
-                                Some(PaletteAction::Assign) | Some(PaletteAction::RunNext) => {
-                                    this.close_palette();
-                                    this.assign(cx);
-                                }
-                                Some(PaletteAction::StopRun) => {
-                                    this.close_palette();
-                                    this.stop(cx);
-                                }
-                                None => {}
+                            .copied()
+                            {
+                                this.palette_pick(action, window, cx);
                             }
                         }
                         "p" if event.keystroke.modifiers.platform
@@ -2105,16 +2301,18 @@ impl Render for Shell {
                 root.child(toast(title.into(), body.into(), &on))
             })
             .when(self.palette_open, |root| {
-                let commands: Vec<PaletteCommand> =
+                let entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
                         .into_iter()
-                        .map(|(label, shortcut, _)| PaletteCommand {
-                            label: label.into(),
-                            shortcut: shortcut.into(),
-                        })
+                        .map(|(label, shortcut, action)| (label.into(), shortcut.into(), action))
                         .collect();
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
+                let weak_pick = cx.weak_entity();
+                let pick: OnPick = std::rc::Rc::new(move |action, window, cx| {
+                    // The window may close between the click and its run.
+                    let _ = weak_pick.update(cx, |this, cx| this.palette_pick(action, window, cx));
+                });
                 root.child(command_palette(
                     &SearchText {
                         text: self.palette_query.clone(),
@@ -2123,7 +2321,8 @@ impl Render for Shell {
                         anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
                     },
                     self.palette_selected,
-                    &commands,
+                    &entries,
+                    &pick,
                 ))
             })
     }
@@ -2144,14 +2343,48 @@ fn focus_ring() -> impl IntoElement {
 /// forwards to the running instance or starts up with it.
 const NOTIFY_ARG: &str = "--notify";
 
+/// Open the shell window (issue #1517, #3945): the launch path and the
+/// macOS reopen path (a Dock or Finder click on the running app) both
+/// come here, so a window that was closed comes back with the same
+/// bounds and the same shell.
+fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
+    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone())),
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+/// Raise the window that is already up (issue #3944, #3945): a second
+/// launch or a Dock click must land on it, not leave the app running
+/// with nothing in front.
+fn raise_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.active_window() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 fn main() {
-    // The single-instance handshake (issue #1517): a payload-carrying
-    // launch checks whether an instance is up — when one is, the
-    // payload is forwarded and this process exits without a window;
-    // when none is, this process claims the marker and runs with the
-    // payload as its deep-link. The handshake is best-effort: an
-    // error here means no instance is up (or the marker is unreadable),
-    // and a window beats nothing.
+    spiral_store::crash::install(
+        "spiral-gpui",
+        option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        spiral_home(),
+    );
+    // The single-instance handshake (issue #1517, #3944): a fresh
+    // launch checks whether an instance is up — when one is, its
+    // payload is forwarded, or with no payload the running window is
+    // asked to come forward, and this process exits without a window;
+    // when none is (the marker is missing, stale, or names a process
+    // that is gone), this process claims the marker and runs with the
+    // payload as its deep-link. The handshake is best-effort: an error
+    // here means no instance is up (or the marker is unreadable), and
+    // a window beats nothing.
     let paths = notify::HandoffPaths::new(&spiral_home());
     let payload = std::env::args()
         .skip(1)
@@ -2165,7 +2398,7 @@ fn main() {
     // paths — the poller rebuilds them from the spiral home — so the
     // result here is only the decision.
     match notify::startup_handoff(&paths, payload.as_ref()) {
-        Ok(notify::Handoff::Forwarded) => return,
+        Ok(notify::Handoff::Forwarded | notify::Handoff::FocusRequested) => return,
         Ok(notify::Handoff::Started) => {}
         // A failed claim still runs: better a window than nothing, and
         // the payload is still navigated from `pending_payload`.
@@ -2173,13 +2406,28 @@ fn main() {
     }
     // Read the working tree before the window opens: the bar shows this
     // repository's real counts, and the UI thread never runs git.
-    application().run(move |cx: &mut App| {
-        // ⌘W closes the one window: the app goes with it (issue #3946).
-        cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
+    // Issue #3945: closing the last window quits the app (the GPUI
+    // last-window convention), so the process never lingers with no
+    // window and no way back.
+    let app = application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    // Issue #3945: a Dock or Finder launch of the running app reopens
+    // the window — or raises it when one is already up. (Closing the
+    // last window quits, so this mostly covers an app that is up but
+    // has nothing in front.)
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_main_window(cx, None);
+        } else {
+            raise_main_window(cx);
+        }
+    });
+    app.run(move |cx: &mut App| {
         // The system menu bar and the keys that answer it (issue #3946):
-        // one menu of commands, bound once.
+        // one menu of commands, bound once, and the same `MenuCommand` a
+        // keystroke and the bar's line both carry.
         native::bind(cx);
         cx.set_menus(native::bar());
+
         spiral_gpui::fonts::load(cx);
         gpui_component::init(cx);
         {
@@ -2291,6 +2539,28 @@ mod tests {
         shell.read_with(cx, |shell, _| {
             assert_eq!(shell.prompt, "fix");
             assert_eq!(shell.field, Some(Field::Prompt));
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_command_line_keeps_the_unsent_prompt(cx: &mut TestAppContext) {
+        // Issue #3948: a draft in the agent prompt, the Terminal's
+        // command line empty, one ⌘↵ — the draft must be where the
+        // conversation opens, and nothing may be sent.
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        cx.simulate_input("read the factory notes and summarize");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "read the factory notes and summarize");
+            assert!(
+                shell.conversation_notice.is_none(),
+                "an empty command line sent nothing"
+            );
         });
     }
 
@@ -2414,6 +2684,94 @@ mod tests {
             )
         });
         shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
+    }
+
+    #[gpui::test]
+    fn the_palette_runs_the_row_a_click_lands_on_and_leaves_the_backdrop(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        shell.read_with(cx, |shell, _| assert!(shell.palette_open));
+        // The palette hangs 96px under the bar, 560px wide, centered on the
+        // 1440px window; with the Inspector over #2, its rows run Focus
+        // Fleet, Work items, Inspector, Assign, New conversation, Terminal
+        // (96 + 44 + 4, then five rows of 36px before its middle).
+        cx.simulate_click(
+            gpui::point(gpui::px(720.0), gpui::px(342.0)),
+            Modifiers::default(),
+        );
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+        // A click outside the panel closes the palette (issue #3950).
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_click(
+            gpui::point(gpui::px(100.0), gpui::px(500.0)),
+            Modifiers::default(),
+        );
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+    }
+
+    #[gpui::test]
+    fn the_terminal_walks_back_through_its_commands(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-history-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        cx.simulate_keystrokes("escape");
+        for line in ["id", "ls"] {
+            cx.simulate_input(line);
+            shell.update(cx, |shell, cx| shell.run_in(&dir, cx));
+            for _ in 0..200 {
+                if !shell.read_with(cx, |shell, _| shell.blocks.running()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.executor().advance_clock(super::LISTEN_EVERY);
+                cx.run_until_parked();
+            }
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.command_line, "",
+                    "{line} has run and gone from the line"
+                );
+            });
+        }
+        // ↑ recalls the commands, newest first (issue #3955).
+        cx.simulate_keystrokes("up up");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.history_at, Some(0));
+            assert_eq!(shell.command_line, "id");
+        });
+        // ↓ walks forward to the line's own emptiness.
+        cx.simulate_keystrokes("down down");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.history_at, None);
+            assert_eq!(shell.command_line, "");
+        });
+        // What is typed is its own line again, and ↓ leaves the output be.
+        cx.simulate_input("up");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, "up"));
+        cx.simulate_keystrokes("down");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, "up"));
+        assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn a_notice_and_the_armed_stop_end_after_their_time(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, _| {
+            let now = shell.now_secs();
+            shell.notice = Some((true, "Click stop again to end the run".into(), now + 2));
+            shell.stop_armed = Some((7, 1, now));
+            // While the confirm window is open, both stand.
+            assert!(!shell.expire(now));
+            assert!(shell.stop_armed.is_some());
+            assert!(shell.notice.is_some());
+            // After their time, both go quiet (issue #3949).
+            assert!(shell.expire(now + super::STOP_CONFIRM_SECONDS + 1));
+            assert!(shell.notice.is_none());
+            assert!(shell.stop_armed.is_none());
+        });
     }
 
     #[gpui::test]
@@ -2672,5 +3030,18 @@ mod tests {
             Some(10)
         );
         assert_eq!(super::ingest_age_secs("not a timestamp", now), None);
+    }
+
+    #[test]
+    fn a_feed_turns_stale_after_the_window_not_after_hours_of_quiet() {
+        // Issue #3951: healthy means fresh within the feed's window, not
+        // "the store opened". A store hours or days old is not one, and
+        // an empty one has nothing to be stale.
+        assert!(super::feed_is_fresh(Some(59)));
+        assert!(!super::feed_is_fresh(Some(
+            super::core_desk::FEED_STALE_SECONDS + 1
+        )));
+        assert!(!super::feed_is_fresh(Some(9_519)));
+        assert!(super::feed_is_fresh(None));
     }
 }
