@@ -222,6 +222,13 @@ impl Tree {
         git(&self.dir, &["commit", "-q", "-m", message]).map(|_| ())
     }
 
+    /// Take back what is not committed. What git ignores stays, such as a
+    /// build's own store.
+    pub fn drop_changes(&self) -> Result<(), String> {
+        git(&self.dir, &["reset", "-q", "--hard"])?;
+        git(&self.dir, &["clean", "-fdq"]).map(|_| ())
+    }
+
     fn sent_note(&self) -> PathBuf {
         self.dir.with_extension("sent")
     }

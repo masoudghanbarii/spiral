@@ -1884,6 +1884,547 @@
             }
           },
           "description": "Updates the issue"
+        },
+        {
+          "title": "Shell command",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "changes": {
+              "enum": [
+                "drop",
+                "keep"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.shell"
+            }
+          },
+          "description": "Runs a command on this computer"
+        },
+        {
+          "title": "Local tests",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "gate.tests"
+            }
+          },
+          "description": "Runs the tests here, not the agent"
+        },
+        {
+          "title": "Docker",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "network": {
+              "enum": [
+                "none",
+                "open"
+              ]
+            },
+            "changes": {
+              "enum": [
+                "drop",
+                "keep"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.docker"
+            }
+          },
+          "description": "Runs a command in a container"
+        },
+        {
+          "title": "Folder",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "from",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "from": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.folder"
+            }
+          },
+          "description": "Copies files to a folder you allow"
+        },
+        {
+          "title": "Local Git",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "merge",
+                "tag"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.git"
+            }
+          },
+          "description": "Merges or tags here, no remote"
+        },
+        {
+          "title": "MCP tool",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "server",
+            "tool",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.mcp"
+            }
+          },
+          "description": "Calls a tool of an MCP server"
+        },
+        {
+          "title": "REST request",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "path",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE"
+              ]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.rest"
+            }
+          },
+          "description": "Any API as a step"
+        },
+        {
+          "title": "Webhook",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "name",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "notify.webhook"
+            }
+          },
+          "description": "Sends JSON to your address"
         }
       ]
     }

@@ -1,0 +1,25 @@
+id = "local-tests"
+name = "Local tests"
+
+[[scopes]]
+id = "local-tests"
+name = "Tests · run"
+short = "run tests"
+about = "Run the project's tests on this computer, on the code that goes out"
+use = "work"
+
+[[blocks]]
+id = "gate.tests"
+title = "Local tests"
+about = "Runs the tests here, not the agent"
+group = "more"
+fields = [
+    { name = "run", required = true },
+    { name = "minutes" },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"gate.tests" = ["local-tests"]

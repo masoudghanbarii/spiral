@@ -495,7 +495,8 @@ impl Watcher {
         let secret = self.connector.vault().get(&secret_name(&project));
         let secret = secret.ok().flatten().ok_or(NO)?.key;
         let header = |name: &str| headers.get(name).map(String::as_str);
-        let signed = match (header("x-hub-signature-256"), header("x-gitlab-token")) {
+        let own = header("x-hub-signature-256").or(header("x-spiral-signature"));
+        let signed = match (own, header("x-gitlab-token")) {
             (Some(signature), _) => verify_signature(&secret, &body, signature),
             // GitLab sends the secret itself. Compared by signatures, so the
             // time it takes tells nothing.

@@ -1,0 +1,25 @@
+id = "folders"
+name = "Folders"
+
+[[scopes]]
+id = "folders-write"
+name = "Files · write"
+short = "write files"
+about = "Put files from a run into the folder you choose"
+use = "work"
+
+[[blocks]]
+id = "local.folder"
+title = "Folder"
+about = "Copies files to a folder you allow"
+group = "more"
+fields = [
+    { name = "from", required = true },
+    { name = "to" },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"local.folder" = ["folders-write"]

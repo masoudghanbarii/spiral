@@ -1,7 +1,7 @@
 //! The Connect sheet: what it says and offers at each step of connecting one
 //! service, as the Kite frame "Connect GitHub sheet" words it.
 
-use super::{Connection, Manifest, Reach};
+use super::{Connection, Flow, Manifest, Reach};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Step {
@@ -60,6 +60,12 @@ impl Sheet {
         }
     }
 
+    /// Whether it is something on this computer, without a sign-in.
+    fn local(&self) -> bool {
+        let auth = self.manifest.auth();
+        auth.is_some_and(|auth| auth.flow == Flow::Local)
+    }
+
     fn here(&self) -> bool {
         let Reach::Projects(projects) = &self.reach else {
             return false;
@@ -76,11 +82,18 @@ impl Sheet {
             _ => None,
         };
         let start = match (&self.step, connected) {
+            (_, Some(folder)) if self.local() && folder.starts_with('/') => {
+                format!("Allowed in {folder}")
+            }
+            (_, Some(_)) if self.local() => "Allowed on this computer".to_string(),
             (_, Some(account)) => format!("Connected as {account}"),
             (Step::Key, _) => {
                 format!(
                     "{name} takes a key you make yourself. Spiral uses it for only these scopes"
                 )
+            }
+            _ if self.local() => {
+                format!("{name} works on this computer, so there is no sign-in. Spiral may do only this")
             }
             _ => format!("One click, no tokens to paste. Spiral asks {name} for only these scopes"),
         };
@@ -182,16 +195,19 @@ impl Sheet {
     pub fn buttons(&self) -> Vec<(String, Does)> {
         let cancel = || ("Cancel".to_string(), Does::Close);
         let name = self.name();
+        let verb = if self.local() { "Allow" } else { "Authorize" };
         match &self.step {
             Step::Ready | Step::Failed(_) => {
-                vec![cancel(), (format!("Authorize {name}"), Does::Authorize)]
+                vec![cancel(), (format!("{verb} {name}"), Does::Authorize)]
             }
             Step::Waiting(_) => vec![cancel()],
-            Step::Key => vec![
-                cancel(),
-                ("Make a key".into(), Does::MakeKey),
-                ("Copy command".into(), Does::CopyCommand),
-            ],
+            Step::Key => {
+                let page = self.page().is_some_and(|page| !page.is_empty());
+                let make = page.then(|| ("Make a key".into(), Does::MakeKey));
+                let copy = ("Copy command".into(), Does::CopyCommand);
+                let all = [Some(cancel()), make, Some(copy)];
+                all.into_iter().flatten().collect()
+            }
             Step::Connected(one) => {
                 let mut all = vec![("Disconnect".into(), Does::Disconnect)];
                 if one.expired {
@@ -216,6 +232,9 @@ impl Sheet {
         match self.host() {
             Some(host) => out.push_str(&format!(" --host {}", quoted(host))),
             None if basic => out.push_str(" --host SITE.atlassian.net"),
+            None if auth.is_some_and(|auth| auth.host.as_deref() == Some("")) => {
+                out.push_str(" --host HOST");
+            }
             None => {}
         }
         match self.was.as_ref().filter(|_| basic) {

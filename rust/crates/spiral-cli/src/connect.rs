@@ -8,7 +8,9 @@ use std::path::Path;
 use std::process::Stdio;
 
 use spiral_core::connectors::{manifest, manifests, Connection, Manifest, Reach, Use};
+use spiral_exec::connect::vault::Key;
 use spiral_exec::connect::{open, project_of, Connector, Wish};
+use spiral_exec::mcp;
 use spiral_store::connections;
 use spiral_store::trace::spiral_home;
 
@@ -17,12 +19,15 @@ const USAGE: &str = "usage: spiral connect list
        spiral connect grant <id> --shared | --project <dir>...
        spiral connect check [<id>]
        spiral connect remove <id>
+       spiral connect mcp-key <server> --key-stdin | --remove
 
 connect a service, to use it in factory blocks. `list` shows every connector,
 its scopes and what is granted. `connect <id>` signs in with the browser;
 with --key-stdin it reads a key you made from stdin instead, as in
 `gh auth token | spiral connect github --key-stdin`. Without --scope it asks
 for every scope of the connector; without --project every project may use it.
+For `folders`, --account is the folder a run may put files into. `mcp-key`
+keeps the key of a server named in mcp.toml in the Spiral home.
 Keys stand in the system's keychain, never in a file, a log or a trace.
 Exits 0 on success, 1 when the service or the keychain refuses, 2 on usage
 ";
@@ -36,6 +41,7 @@ struct Asked {
     account: String,
     shared: bool,
     key: bool,
+    remove: bool,
 }
 
 fn read(argv: &[String]) -> Result<Asked, String> {
@@ -53,6 +59,7 @@ fn read(argv: &[String]) -> Result<Asked, String> {
             "--account" => asked.account = value()?,
             "--shared" => asked.shared = true,
             "--key-stdin" => asked.key = true,
+            "--remove" => asked.remove = true,
             other if other.starts_with('-') => return Err(format!("{other} is unknown")),
             id => asked.ids.push(id.to_string()),
         }
@@ -91,6 +98,9 @@ fn run_with(connector: &Connector, argv: &[String]) -> i32 {
             println!("{id} is granted.");
             Ok(())
         }),
+        ["mcp-key", server] if asked.key != asked.remove => {
+            mcp_key(connector, server, asked.remove)
+        }
         [id] => match manifest(id) {
             Some(one) => match asked.scopes.iter().find(|scope| one.scope(scope).is_none()) {
                 Some(scope) => return usage(format!("{id} has no scope `{scope}`")),
@@ -116,6 +126,25 @@ fn reach(asked: &Asked) -> Result<Reach, String> {
     let projects = asked.projects.iter();
     let projects: Result<Vec<_>, _> = projects.map(|dir| project_of(Path::new(dir))).collect();
     projects.map(Reach::Projects)
+}
+
+fn mcp_key(connector: &Connector, server: &str, remove: bool) -> Result<(), String> {
+    let name = mcp::key_name(server);
+    if remove {
+        return connector.vault().remove(&name);
+    }
+    if !mcp::servers(connector.home())?.contains_key(server) {
+        return Err(format!("There is no MCP server `{server}` in mcp.toml."));
+    }
+    let key = key()?;
+    let key = Key {
+        key: key.trim().to_string(),
+        refresh: None,
+    };
+    match key.key.is_empty() {
+        true => Err("This is not a key.".into()),
+        false => connector.vault().set(&name, &key),
+    }
 }
 
 fn list(connector: &Connector) -> Result<(), String> {
@@ -204,9 +233,11 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
         if let Some(code) = trip.code() {
             println!("Type this code on the page: {code}");
         }
-        println!("Opening {}", trip.page());
-        if let Err(why) = open(trip.page()) {
-            println!("{why} Open the address yourself.");
+        if !trip.page().is_empty() {
+            println!("Opening {}", trip.page());
+            if let Err(why) = open(trip.page()) {
+                println!("{why} Open the address yourself.");
+            }
         }
         connector.finish(&wish, trip, &|| false)?
     };

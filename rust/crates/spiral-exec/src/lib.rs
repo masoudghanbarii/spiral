@@ -29,6 +29,7 @@ pub mod isolation;
 /// real HTTP edge that queries provider model-listing endpoints and
 /// parses the answers into listings.
 pub mod line;
+pub mod mcp;
 pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;

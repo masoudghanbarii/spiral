@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, Pixels,
-    SharedString, Size, Task, Window, WindowHandle, WindowOptions,
+    div, px, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent,
+    PathPromptOptions, Pixels, SharedString, Size, Task, Window, WindowHandle, WindowOptions,
 };
 use spiral_core::connectors::sheet::{self, Does, Sheet};
 use spiral_core::connectors::{Connection, Reach};
@@ -155,6 +155,15 @@ impl SettingsWindow {
         self.read_connections();
         let entry = spiral_core::connectors::entry(name);
         let Some(manifest) = entry.and_then(|entry| entry.manifest()) else {
+            // Two of them are triggers, and need no connection.
+            let trigger = match name {
+                "Schedule" => Some("Add a schedule trigger to your line. It needs no connection."),
+                "Webhook in" => Some("Add a webhook trigger to your line. `spiral factory line watch hook` shows its address and secret."),
+                _ => None,
+            };
+            if let Some(words) = trigger {
+                return self.say(name, words, cx);
+            }
             let (title, body) = crate::shell::not_built(name);
             return self.say(title, body, cx);
         };
@@ -216,15 +225,37 @@ impl SettingsWindow {
                     self.say("The page did not open", why, cx);
                 }
             }
+            Does::Authorize if id == connect::FOLDERS => self.choose_folder(cx),
             Does::Authorize if self.outside.connector.signs_in(&id, sheet.host()) => {
-                self.sign_in(cx)
+                self.sign_in(String::new(), cx)
             }
             Does::Authorize => sheet.step = sheet::Step::Key,
         }
     }
 
+    /// Ask which folder a run may put files into, then allow it.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Allow".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await.ok().and_then(Result::ok).flatten();
+            let Some(folder) = chosen.and_then(|all| all.into_iter().next()) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.sign_in(folder.display().to_string(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Sign in through the browser, off this window's thread.
-    fn sign_in(&mut self, cx: &mut Context<Self>) {
+    fn sign_in(&mut self, account: String, cx: &mut Context<Self>) {
         let Some(sheet) = &mut self.connectors.sheet else {
             return;
         };
@@ -233,7 +264,7 @@ impl SettingsWindow {
             scopes: sheet.scopes(),
             reach: sheet.reach.clone(),
             host: sheet.host().map(str::to_string),
-            account: String::new(),
+            account,
         };
         sheet.step = sheet::Step::Waiting(None);
         let connector = self.outside.connector.clone();
@@ -253,7 +284,10 @@ impl SettingsWindow {
                 }
             };
             let code = trip.code().map(str::to_string);
-            let opened = connect::open(trip.page());
+            let opened = match trip.page() {
+                "" => Ok(()),
+                page => connect::open(page),
+            };
             let _ = this.update(cx, |this, cx| {
                 if let Some(code) = &code {
                     cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
