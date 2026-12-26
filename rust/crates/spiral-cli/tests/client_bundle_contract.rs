@@ -41,6 +41,7 @@ fn make_options() -> Options {
         client_dir: String::new(),
         auth_token: String::new(),
         observability: String::new(),
+        requested_port: 0,
         factory_root: String::new(),
     }
 }
