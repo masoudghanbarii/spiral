@@ -13,7 +13,7 @@ use gpui_platform::application;
 use spiral_core::agent_conversation::AgentConversation;
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
-use spiral_core::factory_line::{canvas, draft::Draft, Problem};
+use spiral_core::factory_line::{canvas, draft::Draft, writing, Problem};
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
@@ -31,6 +31,7 @@ use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::screens::factory::{self, factory};
+use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
 use spiral_gpui::screens::terminal::{self, terminal};
@@ -116,6 +117,45 @@ enum Screen {
     Fleet,
     /// The factory line of the project the window is in.
     Factory,
+    /// The same line as its file, to write in.
+    FactoryFile,
+}
+
+impl Screen {
+    fn is_factory(self) -> bool {
+        matches!(self, Screen::Factory | Screen::FactoryFile)
+    }
+}
+
+/// Scroll the file's panel to the picked card, and the editor so far that the
+/// caret shows.
+fn reveal(line: &Factory) {
+    if let Some(at) = line.draft.picked_line() {
+        let top = px(-(at as f32) * factory::FILE_LINE);
+        line.file.set_offset(gpui::point(px(0.0), top));
+    }
+    let (row, column) = writing::place_of(line.draft.text(), line.draft.caret.at);
+    let seen = line.page.bounds().size;
+    let mut offset = line.page.offset();
+    let fit = |offset: gpui::Pixels, from: f32, to: f32, seen: gpui::Pixels| {
+        if seen <= px(0.0) {
+            return offset;
+        }
+        offset.min(px(-from)).max((seen - px(to)).min(px(-from)))
+    };
+    let top = row as f32 * factory_yaml::ROW;
+    offset.y = fit(offset.y, top, top + factory_yaml::ROW * 2.5, seen.height);
+    let left = column as f32 * factory_yaml::LETTER;
+    offset.x = fit(offset.x, (left - 40.0).max(0.0), left + 100.0, seen.width);
+    line.page
+        .set_offset(gpui::point(offset.x.min(px(0.0)), offset.y.min(px(0.0))));
+}
+
+/// What the keyboard types into: one of the fields, or the factory file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Types {
+    Field(Field),
+    FactoryFile,
 }
 
 /// A project's factory line as the window has it, changes and all.
@@ -126,6 +166,10 @@ struct Factory {
     folded: bool,
     flow: gpui::ScrollHandle,
     file: gpui::ScrollHandle,
+    /// Where the editor is scrolled to.
+    page: gpui::ScrollHandle,
+    /// The file as the last commit has it.
+    committed: Option<String>,
 }
 
 /// A project's own sessions while the window is in another project.
@@ -245,7 +289,7 @@ struct Shell {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
-    blink: Blink<Field>,
+    blink: Blink<Types>,
 }
 
 impl Shell {
@@ -253,7 +297,18 @@ impl Shell {
     fn follow_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
         let typing = self
             .edit_target()
-            .map(|field| Typing::new(field, self.field_text(field), self.edits.get(&field)));
+            .map(|field| {
+                let edit = self.edits.get(&field);
+                let edit = edit.map(|edit| (edit.caret, edit.anchor));
+                Typing::new(Types::Field(field), self.field_text(field), edit)
+            })
+            .or_else(|| {
+                let line = self.shown_factory()?;
+                let writes = self.screen == Screen::FactoryFile && !self.palette_open;
+                let caret = line.draft.caret;
+                let caret = Some((caret.at, caret.anchor));
+                writes.then(|| Typing::new(Types::FactoryFile, line.draft.text(), caret))
+            });
         self.blink
             .follow(typing, |this: &mut Self| &mut this.blink, window, cx);
     }
@@ -724,6 +779,8 @@ impl Shell {
                     folded: false,
                     flow: Default::default(),
                     file: Default::default(),
+                    page: Default::default(),
+                    committed: None,
                 };
                 self.factories.insert(place, new);
             }
@@ -731,9 +788,8 @@ impl Shell {
         self.show(Screen::Factory, window, cx);
         // An agent or an editor may change the file; the canvas follows it.
         self._factory_task = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(FACTORY_EVERY).await;
             let dir = this.update(cx, |this, _| {
-                let shown = this.screen == Screen::Factory;
+                let shown = this.screen.is_factory();
                 let line = this.factory().filter(|_| shown);
                 line.map(|line| line.dir.clone())
             });
@@ -743,25 +799,37 @@ impl Shell {
             let from = dir.clone();
             let read = cx
                 .background_executor()
-                .spawn(async move { factory_file::read(&from) })
+                .spawn(async move { (factory_file::read(&from), factory_file::committed(&from)) })
                 .await;
             let taken = this.update(cx, |this, cx| {
                 let line = this.factory().filter(|line| line.dir == dir);
-                if let (Some(line), Ok(disk)) = (line, read) {
-                    if line.draft.found(disk) {
-                        cx.notify();
-                    }
+                let Some(line) = line else {
+                    return;
+                };
+                let (disk, committed) = read;
+                let mut news = line.committed != committed;
+                line.committed = committed;
+                if let Ok(disk) = disk {
+                    news |= line.draft.found(disk);
+                }
+                if news {
+                    cx.notify();
                 }
             });
             if taken.is_err() {
                 return;
             }
+            cx.background_executor().timer(FACTORY_EVERY).await;
         }));
     }
 
     /// The factory line of the project the window is in, once opened.
     fn factory(&mut self) -> Option<&mut Factory> {
         self.factories.get_mut(self.state.desk.place.as_ref()?)
+    }
+
+    fn shown_factory(&self) -> Option<&Factory> {
+        self.factories.get(self.state.desk.place.as_ref()?)
     }
 
     fn act_on_factory(&mut self, act: factory::Act, cx: &mut Context<Self>) {
@@ -775,8 +843,36 @@ impl Shell {
             Act::Drop(Dragged::Step(id, _), on) => line.draft.carry(&id, on.as_ref()),
             Act::Append(new) => line.draft.add(new, None),
             Act::Pick(place) => {
-                line.draft.picked = Some(place);
-                Ok(())
+                line.draft.pick(place);
+                reveal(line);
+                self.field = None;
+                cx.notify();
+                return;
+            }
+            Act::ShowFile => {
+                reveal(line);
+                self.screen = Screen::FactoryFile;
+                self.field = None;
+                cx.notify();
+                return;
+            }
+            Act::ShowCanvas => {
+                self.screen = Screen::Factory;
+                self.field = None;
+                cx.notify();
+                return;
+            }
+            Act::Point(at, stretch) => {
+                line.draft.point(at, stretch);
+                self.field = None;
+                cx.notify();
+                return;
+            }
+            Act::Take(at, whole) => {
+                line.draft.take(at, whole);
+                self.field = None;
+                cx.notify();
+                return;
             }
             Act::FoldPanel => {
                 line.folded = !line.folded;
@@ -802,10 +898,10 @@ impl Shell {
             }
         };
         if line.draft.picked != before {
-            if let Some(at) = line.draft.picked_line() {
-                let top = px(-(at as f32) * factory::FILE_LINE);
-                line.file.set_offset(gpui::point(px(0.0), top));
+            if let Some(place) = line.draft.picked.clone() {
+                line.draft.pick(place);
             }
+            reveal(line);
         }
         self.say_problem(done, "The line is as it was.");
         cx.notify();
@@ -854,6 +950,10 @@ impl Shell {
         if self.field.is_some() {
             return false;
         }
+        let writes = self.screen == Screen::FactoryFile;
+        if writes && self.write_key(event, cx) {
+            return true;
+        }
         let back = self.session;
         let Some(line) = self.factory() else {
             return false;
@@ -866,7 +966,8 @@ impl Shell {
                 line.draft.undo();
             }
             "s" if command => self.save_factory(cx),
-            "backspace" | "delete" if !command => {
+            "escape" if writes => self.screen = Screen::Factory,
+            "backspace" | "delete" if !command && !writes => {
                 let done = line.draft.remove().map(|_| ());
                 self.say_problem(done, "The line is as it was.");
             }
@@ -881,6 +982,93 @@ impl Shell {
         true
     }
 
+    /// One key in the factory file. `false` leaves it to the window.
+    fn write_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        use writing::{Key, Move};
+        let Some(line) = self.factory() else {
+            return false;
+        };
+        let keys = &event.keystroke;
+        let (alt, command) = (keys.modifiers.alt, keys.modifiers.platform);
+        let page = (line.page.bounds().size.height / px(factory_yaml::ROW)) as usize;
+        let page = page.saturating_sub(2).max(1);
+        let to = match keys.key.as_str() {
+            "left" | "backspace" if command => Some(Move::LineStart),
+            "left" | "backspace" if alt => Some(Move::WordLeft),
+            "left" | "backspace" => Some(Move::Left),
+            "right" if command => Some(Move::LineEnd),
+            "right" | "delete" if alt => Some(Move::WordRight),
+            "right" | "delete" => Some(Move::Right),
+            "up" if command => Some(Move::Start),
+            "up" => Some(Move::Up(1)),
+            "down" if command => Some(Move::End),
+            "down" => Some(Move::Down(1)),
+            "pageup" => Some(Move::Up(page)),
+            "pagedown" => Some(Move::Down(page)),
+            "home" => Some(Move::LineStart),
+            "end" => Some(Move::LineEnd),
+            _ => None,
+        };
+        let key = match (keys.key.as_str(), to) {
+            ("backspace" | "delete", Some(to)) => Key::Erase(to),
+            (_, Some(to)) => {
+                line.draft.go(to, keys.modifiers.shift);
+                reveal(line);
+                cx.notify();
+                return true;
+            }
+            _ if command || keys.modifiers.control => return false,
+            ("enter", _) => Key::Enter,
+            ("tab", _) if keys.modifiers.shift => Key::Outdent,
+            ("tab", _) => Key::Indent,
+            ("escape", _) => return false,
+            _ => match &keys.key_char {
+                Some(typed) => Key::Type(typed.clone()),
+                None => return false,
+            },
+        };
+        line.draft.press(key);
+        reveal(line);
+        cx.notify();
+        true
+    }
+
+    /// The Edit menu over the factory's screens.
+    fn edit_factory(&mut self, command: Command, cx: &mut Context<Self>) {
+        let writes = self.screen == Screen::FactoryFile;
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let erase = writing::Key::Erase(writing::Move::Left);
+        match command {
+            Command::Undo => {
+                line.draft.undo();
+            }
+            Command::Redo => {
+                line.draft.redo();
+            }
+            Command::SelectAll if writes => line.draft.select_all(),
+            Command::Copy | Command::Cut if writes && !line.draft.selected().is_empty() => {
+                let words = line.draft.selected().to_string();
+                if command == Command::Cut {
+                    line.draft.press(erase);
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+            }
+            Command::Paste if writes => {
+                let words = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some(words) = words {
+                    line.draft.press(writing::Key::Type(words));
+                }
+            }
+            _ => return,
+        }
+        if command != Command::SelectAll {
+            reveal(line);
+        }
+        cx.notify();
+    }
+
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
@@ -890,6 +1078,36 @@ impl Shell {
         self.conversation_notice = None;
         window.focus(&self.root_focus, cx);
         cx.notify();
+    }
+
+    /// The file as the draft has it, with where it is scrolled to.
+    fn file_view(&self) -> Option<(factory_yaml::View, gpui::ScrollHandle)> {
+        let place = self.state.desk.place.as_ref()?;
+        let line = self.shown_factory()?;
+        let draft = &line.draft;
+        let name = place.rsplit('/').next().unwrap_or(place);
+        let problems = draft.problems().iter().map(|problem| {
+            let at = problem.line.and_then(|at| at.checked_sub(1));
+            (at, problem.message.clone().into())
+        });
+        let picked = draft.picked.as_ref().and_then(canvas::Place::step);
+        let committed = line.committed.as_deref();
+        let view = factory_yaml::View {
+            project: name.to_string().into(),
+            text: draft.text().to_string().into(),
+            caret: draft.caret,
+            caret_dark: self.blink.dark() || self.field.is_some() || self.palette_open,
+            line: draft.line().clone(),
+            shared: draft.shared(),
+            picked: draft.picked.clone(),
+            picked_lines: picked.and_then(|id| draft.step_lines(id)),
+            problems: problems.collect(),
+            branch: self.tree.as_ref().and_then(|tree| tree.branch.clone()),
+            changed: committed.map(|old| writing::changed(old, draft.text())),
+            unsaved: draft.unsaved(),
+            ..Default::default()
+        };
+        Some((view, line.page.clone()))
     }
 
     /// The canvas as the draft has it, with where it is scrolled to.
@@ -951,16 +1169,15 @@ impl Shell {
             Command::ShowAll => cx.unhide_other_apps(),
             Command::Quit => cx.quit(),
             Command::CloseWindow => window.remove_window(),
-            Command::Undo | Command::Redo
-                if self.screen == Screen::Factory && self.field.is_none() =>
+            Command::Undo
+            | Command::Redo
+            | Command::Cut
+            | Command::Copy
+            | Command::Paste
+            | Command::SelectAll
+                if self.screen.is_factory() && self.field.is_none() && !self.palette_open =>
             {
-                if let Some(line) = self.factory() {
-                    match command {
-                        Command::Undo => line.draft.undo(),
-                        _ => line.draft.redo(),
-                    };
-                }
-                cx.notify();
+                self.edit_factory(command, cx)
             }
             Command::Paste
             | Command::Undo
@@ -2382,9 +2599,10 @@ impl Render for Shell {
             .track_focus(&self.root_focus)
             // While a field types - a search, the prompt, the palette -
             // the Edit menu's keys are the field's (issue #3947).
-            .when(self.field.is_some() || self.palette_open, |root| {
-                root.key_context("TextField")
-            })
+            .when(
+                self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile,
+                |root| root.key_context("TextField"),
+            )
             .on_action(cx.listener(|this, action: &MenuCommand, window, cx| {
                 this.run_menu(action.0, window, cx)
             }))
@@ -2398,6 +2616,10 @@ impl Render for Shell {
                         })
                     }
                     Screen::Terminal | Screen::Overview | Screen::Factory => None,
+                    Screen::FactoryFile => self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
+                        added: tree.added,
+                        removed: tree.removed,
+                    }),
                     Screen::Fleet => self
                         .healthy
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
@@ -2432,6 +2654,10 @@ impl Render for Shell {
                             factory(view, flow, file, &on).into_any_element()
                         }
                         // The project went away under it.
+                        None => div().into_any_element(),
+                    },
+                    Screen::FactoryFile => match self.file_view() {
+                        Some((view, page)) => factory_yaml(&view, &page, &on).into_any_element(),
                         None => div().into_any_element(),
                     },
                     Screen::Fleet => div()
@@ -2642,7 +2868,9 @@ impl Render for Shell {
                         this.show(this.session, window, cx);
                         true
                     }
-                    (_, Screen::Factory) => this.factory_key(event, window, cx),
+                    (_, Screen::Factory | Screen::FactoryFile) => {
+                        this.factory_key(event, window, cx)
+                    }
                     (_, Screen::Overview | Screen::Fleet) => false,
                 };
                 if taken {
@@ -4182,5 +4410,88 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(screen(&shell, cx), Screen::Terminal);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file's editor: the keys, the mouse, the Edit menu and the canvas
+    /// all work on the one draft.
+    #[gpui::test]
+    fn what_is_typed_in_the_file_is_on_the_canvas(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::canvas::Place;
+        use spiral_core::projects::ProjectFolder;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.bind_keys(spiral_gpui::menus::keys());
+        });
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            shell.act_on_factory(super::factory::Act::ShowFile, cx);
+        });
+        cx.run_until_parked();
+        let text = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory();
+                line.map(|line| line.draft.text().to_string())
+                    .unwrap_or_default()
+            })
+        };
+        let start = text(&shell, cx);
+        assert!(start.contains("  - id: merge\n"));
+        // A step written by hand, at the end of the steps.
+        shell.update(cx, |shell, cx| {
+            let at = start.find("done:").unwrap_or_default();
+            shell.act_on_factory(super::factory::Act::Point(at, false), cx);
+        });
+        cx.simulate_keystrokes("enter up");
+        cx.simulate_input("  - id: soak");
+        cx.simulate_keystrokes("enter tab");
+        cx.simulate_input("block: flow.wait");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("for: 10m");
+        let written = text(&shell, cx);
+        assert!(written.contains("  - id: soak\n    block: flow.wait\n    for: 10m\n"));
+        shell.update(cx, |shell, _| {
+            let line = shell.factory().map(|line| &line.draft);
+            assert!(line.is_some_and(|draft| draft.line().step("soak").is_some()));
+        });
+        // Select all, copy, erase, paste: the same file.
+        cx.simulate_keystrokes("cmd-a cmd-c backspace");
+        assert_eq!(text(&shell, cx), "");
+        cx.simulate_keystrokes("cmd-v");
+        assert_eq!(text(&shell, cx), written);
+        cx.simulate_keystrokes("cmd-z cmd-z");
+        assert_eq!(text(&shell, cx), written);
+        // The mouse: a click in "version: 1", then a drag over one line.
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("cmd-up");
+        cx.simulate_mouse_down(at(343.0, 212.0), left, none);
+        cx.simulate_mouse_move(at(380.0, 230.0), left, none);
+        cx.simulate_mouse_move(at(343.0, 230.0), left, none);
+        cx.simulate_mouse_up(at(343.0, 230.0), left, none);
+        shell.update(cx, |shell, _| {
+            let line = shell
+                .factory()
+                .map(|line| line.draft.selected().to_string());
+            assert_eq!(line.as_deref(), Some("version: 1\n"));
+        });
+        // Escape goes back to the canvas, with the step the caret was in.
+        shell.update(cx, |shell, cx| {
+            let at = written.find("for: 10m").unwrap_or_default();
+            shell.act_on_factory(super::factory::Act::Point(at, false), cx);
+        });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        shell.update(cx, |shell, _| {
+            let picked = shell.factory().and_then(|line| line.draft.picked.clone());
+            assert_eq!(picked, Some(Place::Step("soak".into())));
+        });
     }
 }

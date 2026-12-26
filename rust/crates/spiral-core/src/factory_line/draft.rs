@@ -4,6 +4,7 @@
 use super::canvas::{self, New, Place};
 use super::check::read;
 use super::edit::Layout;
+use super::writing::{self, Caret, Key, Move};
 use super::{parse, Line, Problem};
 
 /// The lines every project can start from, by what `template` calls them.
@@ -28,6 +29,10 @@ pub struct Draft {
     line: Line,
     problems: Vec<Problem>,
     pub picked: Option<Place>,
+    pub caret: Caret,
+    /// Letters are being typed or erased one after the other, up to here:
+    /// the next one joins the same step back.
+    run: Option<usize>,
 }
 
 /// The template a line names, or the first one.
@@ -97,6 +102,7 @@ impl Draft {
             self.line = line;
         }
         self.text = text;
+        self.caret.fit(&self.text);
         let id = self.picked.as_ref().and_then(Place::step);
         if id.is_some_and(|id| self.line.step(id).is_none()) {
             self.picked = None;
@@ -108,20 +114,112 @@ impl Draft {
         if text == self.text {
             return;
         }
-        self.past.push(std::mem::take(&mut self.text));
+        self.past.push(self.text.clone());
         if self.past.len() > KEPT {
             self.past.remove(0);
         }
         self.future.clear();
+        self.moved_to(text);
+    }
+
+    /// Put `text` in place, with the caret behind what is new in it.
+    fn moved_to(&mut self, text: String) {
+        let at = writing::after(&self.text, &text);
+        self.run = None;
         self.put(text);
+        self.caret = Caret::new(at, at);
+        self.caret.fit(&self.text);
+    }
+
+    /// A key in the file's editor. Letters typed in a row are one step back.
+    pub fn press(&mut self, key: Key) {
+        let mut caret = self.caret;
+        let text = caret.press(&self.text, &key);
+        if text == self.text {
+            self.caret = caret;
+            return;
+        }
+        let small = match &key {
+            Key::Type(typed) => typed.chars().count() == 1,
+            Key::Erase(to) => matches!(to, Move::Left | Move::Right),
+            _ => false,
+        };
+        let joins = small && self.run == Some(self.caret.at) && self.caret.selection().is_empty();
+        if joins {
+            self.future.clear();
+            self.put(text);
+        } else {
+            self.change(text);
+        }
+        self.caret = caret;
+        self.run = small.then_some(caret.at);
+        self.pick_at_caret();
+    }
+
+    /// Move the caret; the canvas picks the card it now stands in.
+    pub fn go(&mut self, to: Move, stretch: bool) {
+        self.caret.go(&self.text, to, stretch);
+        self.run = None;
+        self.pick_at_caret();
+    }
+
+    /// Put the caret at a place of the text: a click, or a drag.
+    pub fn point(&mut self, at: usize, stretch: bool) {
+        self.caret = Caret::new(at, if stretch { self.caret.anchor } else { at });
+        self.caret.fit(&self.text);
+        self.run = None;
+        self.pick_at_caret();
+    }
+
+    /// Select the word at a place, or its whole line.
+    pub fn take(&mut self, at: usize, line: bool) {
+        self.point(at, false);
+        let at = self.caret.at;
+        self.caret.take(&self.text, at, line);
+    }
+
+    pub fn select_all(&mut self) {
+        self.caret = Caret::new(self.text.len(), 0);
+        self.run = None;
+    }
+
+    pub fn selected(&self) -> &str {
+        self.text.get(self.caret.selection()).unwrap_or_default()
+    }
+
+    /// Pick a card, with the caret at the line it stands on.
+    pub fn pick(&mut self, place: Place) {
+        self.picked = Some(place);
+        if let Some(at) = self.picked_line() {
+            let before = self.text.split_inclusive('\n').take(at);
+            let at = before.map(str::len).sum();
+            self.caret = Caret::new(at, at);
+            self.run = None;
+        }
+    }
+
+    /// The lines, from 0, of the step the caret stands in.
+    pub fn step_lines(&self, id: &str) -> Option<std::ops::Range<usize>> {
+        let at = self.line.steps.iter().position(|step| step.id == id)?;
+        Layout::of(&self.text).step_lines(at)
+    }
+
+    fn pick_at_caret(&mut self) {
+        // While the text cannot be read, its lines and the cards differ.
+        if self.problems.is_empty() || parse(&self.text).is_ok() {
+            let (line, _) = writing::place_of(&self.text, self.caret.at);
+            let step = Layout::of(&self.text).step_at(line);
+            let step = step.and_then(|at| self.line.steps.get(at));
+            self.picked = step.map(|step| Place::Step(step.id.clone()));
+        }
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(text) = self.past.pop() else {
             return false;
         };
-        self.future.push(std::mem::take(&mut self.text));
-        self.put(text);
+        self.future.push(self.text.clone());
+        self.moved_to(text);
         true
     }
 
@@ -129,8 +227,8 @@ impl Draft {
         let Some(text) = self.future.pop() else {
             return false;
         };
-        self.past.push(std::mem::take(&mut self.text));
-        self.put(text);
+        self.past.push(self.text.clone());
+        self.moved_to(text);
         true
     }
 
@@ -143,6 +241,7 @@ impl Draft {
         let picked = self.picked.take();
         *self = Draft {
             picked,
+            caret: self.caret,
             ..Draft::open(disk)
         };
         // Drops a picked step the new file does not have.

@@ -52,6 +52,13 @@ pub enum Act {
     OwnLine,
     Save,
     FoldPanel,
+    /// Open the file's editor, or go back to the canvas.
+    ShowFile,
+    ShowCanvas,
+    /// Put the caret at a place in the file; `true` stretches the selection.
+    Point(usize, bool),
+    /// Select the word there; `true` takes the whole line.
+    Take(usize, bool),
 }
 
 /// What the mouse carries.
@@ -760,23 +767,38 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .items_center()
         .gap(px(10.0))
         .h(px(33.0))
-        .px(px(14.0))
-        .bg(rgb(SURFACE2))
-        .font_family(FONT_MONO)
-        .text_size(px(LABEL_SIZE))
-        .line_height(px(16.0))
+        .pl(px(14.0))
         .child(
             div()
                 .text_color(rgb(TEXT))
                 .child(spiral_core::factory_line::FILE_NAME),
         )
-        .child(div().text_color(rgb(state.1)).child(state.0))
-        .child(
+        .child(div().text_color(rgb(state.1)).child(state.0));
+    let head = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .pr(px(14.0))
+        .bg(rgb(SURFACE2))
+        .font_family(FONT_MONO)
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(16.0))
+        .child(div().flex_1().child(acts(
+            "factory-panel",
+            on,
+            act(Act::FoldPanel),
+            Feel::Fitted(0.0),
+            head,
+        )))
+        .child(acts(
+            "factory-open-file",
+            on,
+            act(Act::ShowFile),
+            Feel::Words,
             div()
-                .ml_auto()
                 .text_color(rgb(TEXT_MUTED))
                 .child("Canvas ⇄ YAML round-trip"),
-        );
+        ));
     let foot = match &view.problem {
         Some(problem) => (problem.clone(), WARNING),
         None => (
@@ -796,13 +818,7 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .bg(rgb(SURFACE1))
         // What lies under the panel takes no click through it.
         .occlude()
-        .child(acts(
-            "factory-panel",
-            on,
-            act(Act::FoldPanel),
-            Feel::Fitted(0.0),
-            head,
-        ))
+        .child(head)
         .when(!view.folded, |panel| {
             panel
                 .child(

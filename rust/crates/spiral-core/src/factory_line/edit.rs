@@ -231,6 +231,18 @@ impl Layout {
         self.starts.get(index).map(|line| line + 1)
     }
 
+    /// The step a line, from 0, belongs to.
+    pub fn step_at(&self, line: usize) -> Option<usize> {
+        let before = self.starts.iter().take_while(|start| **start <= line);
+        before.count().checked_sub(1).filter(|_| line < self.end)
+    }
+
+    /// The lines, from 0, a step takes up.
+    pub fn step_lines(&self, index: usize) -> Option<std::ops::Range<usize>> {
+        let start = *self.starts.get(index)?;
+        Some(start..self.starts.get(index + 1).copied().unwrap_or(self.end))
+    }
+
     fn read(lines: &[String]) -> Layout {
         let key = lines
             .iter()

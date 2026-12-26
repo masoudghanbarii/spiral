@@ -505,21 +505,41 @@ pub fn reply_line(color: u32, runs: Vec<(SharedString, run_log::Emphasis)>) -> S
 
 /// One line of text in several colors.
 pub fn colored(family: &'static str, weight: u16, runs: Vec<(SharedString, u32)>) -> StyledText {
-    let mut font = gpui::font(family);
-    font.weight = gpui::FontWeight(weight as f32);
-    let text: String = runs.iter().map(|(words, _)| words.as_ref()).collect();
-    StyledText::new(text).with_runs(
-        runs.iter()
-            .map(|(words, color)| TextRun {
-                len: words.len(),
-                font: font.clone(),
-                color: rgb(*color).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            })
-            .collect(),
+    set(
+        weight,
+        runs.iter().map(|(words, color)| (words, family, *color)),
     )
+}
+
+/// The same with a font for each run, for code named in a sentence.
+pub fn mixed(runs: Vec<(SharedString, &'static str, u32)>) -> StyledText {
+    set(
+        400,
+        runs.iter()
+            .map(|(words, family, color)| (words, *family, *color)),
+    )
+}
+
+fn set<'a>(
+    weight: u16,
+    runs: impl Iterator<Item = (&'a SharedString, &'static str, u32)>,
+) -> StyledText {
+    let mut text = String::new();
+    let runs = runs.map(|(words, family, color)| {
+        text.push_str(words);
+        let mut font = gpui::font(family);
+        font.weight = gpui::FontWeight(weight as f32);
+        TextRun {
+            len: words.len(),
+            font,
+            color: rgb(color).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    });
+    let runs = runs.collect();
+    StyledText::new(text).with_runs(runs)
 }
 
 /// A count over what it counts, one of a row of equal cards.

@@ -4,8 +4,6 @@ use std::time::Duration;
 
 use gpui::{Context, Task, Window};
 
-use crate::fields::Edit;
-
 /// How long the caret stays lit, and then dark.
 pub const BLINK: Duration = Duration::from_millis(530);
 
@@ -20,13 +18,14 @@ pub struct Typing<F> {
 }
 
 impl<F> Typing<F> {
-    /// The keyboard types into `field`, which holds `text`.
-    pub fn new(field: F, text: &str, edit: Option<&Edit>) -> Self {
+    /// The keyboard types into `field`, which holds `text`, at `caret`: its
+    /// place, and where the selection began.
+    pub fn new(field: F, text: &str, caret: Option<(usize, usize)>) -> Self {
         Self {
             field,
             text: text.to_string(),
-            caret: edit.map_or(0, |edit| edit.caret),
-            anchor: edit.map_or(0, |edit| edit.anchor),
+            caret: caret.map_or(0, |(caret, _)| caret),
+            anchor: caret.map_or(0, |(_, anchor)| anchor),
         }
     }
 }

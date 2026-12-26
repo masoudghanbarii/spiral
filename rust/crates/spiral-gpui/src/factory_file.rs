@@ -16,6 +16,19 @@ pub fn read(dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// The file as the project's last commit has it.
+pub fn committed(dir: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(["show", &format!("HEAD:./{FILE_NAME}")])
+        .output()
+        .ok()?;
+    let text = output.status.success().then_some(output.stdout)?;
+    String::from_utf8(text).ok()
+}
+
 /// Put `text` in the file, whole or not at all: an agent may read it at any
 /// moment. A link goes on pointing where it did.
 pub fn write(dir: &Path, text: &str) -> io::Result<()> {
