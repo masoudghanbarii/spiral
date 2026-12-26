@@ -8,18 +8,12 @@ date: 2026-12-24
 
 # Sleep-state visuals for parked and sleeping workspaces
 
-Parked workspaces read as *asleep* at a glance: the glyph is a moon (`🌙`)
-and the whole row — glyph, title, meta and state label — drops to one flat
-55 % opacity (`kit::SLEEP_DIM`), applied once on the row div so it never
-compounds down the children. `state_parts()` returns the dim flag, so
-glyph, label and dim flip in the same fold and the same render pass: no
-stale `⚡` frame, and waking removes all three at once. `Failed`,
-`RolledBack` and `Interrupted` keep `⚡` and the bright `ERROR` treatment —
-sleeping plus failing stays attention-bright; only `Parked` dims.
+The core's `spiral-core::app::glyph()` gives `Parked` its own moon (`🌙`), and
+the egui app shows it. `StateGroup::Attention` still drives counts, filtering
+and fleet urgency; only the glyph differs. `Failed`, `RolledBack` and
+`Interrupted` keep `⚡`.
 
-`spiral-core::app::glyph()` splits `Parked` into its own `🌙` arm;
-`StateGroup::Attention` still drives counts, filtering and fleet urgency —
-only the painted glyph is the moon. The gallery gains a parked badge and a
-dimmed parked row for the snapshot gate. The exported frame `fleet.html`
-draws `⚡ parked`; issue #1579 governs the sleep paint (Kite re-export is a
-separate change; see PR Decisions).
+**Changed 25 December 2026:** the owner asked for the app to match Kite 1:1, so
+the GPUI Fleet screen paints parked as the frames draw it: `⚡` in the warning
+color, at full strength, with the label "parked". The 55 % row dim
+(`kit::SLEEP_DIM`) is gone.

@@ -5500,6 +5500,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "objc2-foundation 0.3.2",
  "serde",
  "spiral-core",
  "spiral-exec",

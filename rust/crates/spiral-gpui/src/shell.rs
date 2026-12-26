@@ -2,32 +2,150 @@
 //! stream-health slot), the vertical tabs panel, the Fleet sidebar, the work
 //! items and Inspector zones, and the command palette.
 
-use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, list, px, rgb, FollowMode, ListAlignment, ListState, SharedString};
+use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
+use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
-use spiral_core::run_log::{Card, Tone};
-use spiral_core::state::{ItemState, ItemView, RunChild};
+use spiral_core::run_log::{self, Card, Tone};
+use spiral_core::span::ItemRef;
+use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::{
-    block_card, compact_button, fleet_agent_row, mono_chip, session_tab, BlockCard, ButtonKind,
-    FleetAgent, SessionTab,
+    block_card, colored, compact_button, fleet_agent_row, line_of, mono_chip, session_tab,
+    BlockCard, BlockLine, ButtonKind, FleetAgent, SessionTab,
 };
+use crate::menus;
 use crate::theme::{
     ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER,
     BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR,
-    FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, LABEL_SIZE, ON_GOLD, RADIUS_LG, RADIUS_MD,
-    SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT,
+    FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD, RADIUS_LG,
+    RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, SURFACE3, TEXT,
     TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
+use spiral_core::settings_tabs::SettingsTab;
 
-const MENUS: [&str; 9] = [
-    "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
+/// The names in the title bar. File and Help have no menu drawn yet.
+pub(crate) const MENUS: [&str; 10] = [
+    "Spiral", "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
 ];
+
+/// What a click in the shell asks for. The painters only report it; the
+/// window turns it into a core message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellAction {
+    /// Type into a search field.
+    Edit(Field),
+    ToggleAgent(String),
+    Select(ItemRef),
+    /// Open or close a row's run drill-down (issue #1545).
+    ToggleExpanded(ItemRef),
+    CycleStage,
+    CycleSort,
+    CloseInspector,
+    /// Leave the New agent conversation screen (← ESC).
+    LeaveConversation,
+    OpenSettings,
+    OpenTab(SettingsTab),
+    /// Turn a Settings toggle over.
+    Flip(&'static str),
+    OpenSettingsFile,
+    /// A control or a menu line that has nothing behind it yet.
+    NotBuilt(&'static str),
+    /// Open the menu under this name, or close the one that is open.
+    OpenMenu(Option<&'static str>),
+    Menu(menus::Command),
+    /// Show the session the tabs panel's first card names.
+    OpenSession,
+    /// The Fleet screen, over every agent.
+    OpenFleet,
+    /// Show one agent's work items.
+    OpenAgent(String),
+    StopCommand,
+    OpenChangelog,
+    CloseNotice,
+    /// Stop the agent's reply.
+    StopReply,
+}
+
+/// The shell's text fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The title bar's search, over the work items.
+    Items,
+    /// The Fleet sidebar's search, over the agents.
+    Agents,
+    /// The New agent conversation screen's prompt.
+    Prompt,
+    /// The Terminal's command line.
+    Command,
+    /// The Settings side list's search.
+    Settings,
+}
+
+/// Where the painters send their [`ShellAction`]s.
+pub type OnAction = Rc<dyn Fn(ShellAction, &mut Window, &mut App)>;
+
+/// The window as the frames draw it, edge included, for the snapshots. In
+/// the app the edge is macOS's own.
+pub(crate) fn framed() -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(GROUND))
+}
+
+/// The snapshot subjects' handler: a picture does nothing.
+pub(crate) fn inert() -> OnAction {
+    Rc::new(|_, _, _| {})
+}
+
+/// The snapshot subjects' palette pick: a picture does nothing.
+pub(crate) fn inert_pick() -> OnPick {
+    Rc::new(|_, _, _| {})
+}
+
+/// Make an element send one action when clicked.
+pub(crate) fn acts(
+    id: impl Into<gpui::ElementId>,
+    on: &OnAction,
+    action: ShellAction,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let on = on.clone();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on(action.clone(), window, cx))
+        .child(content)
+}
+
+/// A search field's text and whether the keyboard types into it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchText {
+    pub text: String,
+    pub active: bool,
+}
+
+impl SearchText {
+    /// The text with a caret while typing, or the placeholder.
+    pub(crate) fn shown(&self, placeholder: &str) -> (String, u32) {
+        match (self.active, self.text.is_empty()) {
+            (true, _) => (format!("{}▏", self.text), TEXT),
+            (false, true) => (placeholder.to_string(), TEXT_MUTED),
+            (false, false) => (self.text.clone(), TEXT),
+        }
+    }
+}
 
 /// What the title bar's right-hand slot reports for the current screen.
 #[derive(Clone)]
@@ -35,14 +153,30 @@ pub enum TitleBarStatus {
     /// Working-tree changes: additions in success, deletions in error.
     Diff { added: u32, removed: u32 },
     /// Background ingest health and the age of the newest ingested span.
-    Stream {
-        healthy: bool,
-        last_ingest: Option<u64>,
-    },
+    Stream { healthy: bool },
 }
 
+/// Who puts the window buttons in the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chrome {
+    /// The frame's three dots, for the previews.
+    Drawn,
+    /// macOS floats its own over the bar, which also drags the window.
+    Native,
+}
+
+/// The frame's three 12px dots with their 8px gaps.
+const WINDOW_BUTTONS_WIDTH: f32 = 52.0;
+
 /// Window title bar: traffic lights, menus, centered global search, status.
-pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
+pub fn title_bar(
+    chrome: Chrome,
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    menu: Option<&'static str>,
+    on: &OnAction,
+) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("Search sessions, agents, files…");
     div()
         .flex()
         .flex_row()
@@ -55,49 +189,137 @@ pub fn title_bar(status: Option<TitleBarStatus>) -> impl IntoElement {
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
         .font_family(FONT_UI)
-        .child(
-            div()
+        .when(chrome == Chrome::Native, |bar| {
+            bar.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+        })
+        .child(match chrome {
+            Chrome::Native => div().w(px(WINDOW_BUTTONS_WIDTH)).flex_shrink_0(),
+            Chrome::Drawn => div()
                 .flex()
                 .flex_row()
                 .gap(px(SPACE_S2))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_CLOSE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_MINIMIZE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_ZOOM))),
-        )
+        })
         .child(
             div()
                 .flex()
                 .flex_row()
-                .gap(px(18.0))
+                // The frame's 18px, less the half pixel each name is rounded up.
+                .gap(px(17.5))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT_SOFT))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                        .text_color(rgb(TEXT))
-                        .child("Spiral"),
-                )
-                .children(MENUS.into_iter().map(|menu| div().child(menu))),
+                .children(MENUS.into_iter().map(|name| menu_name(name, menu, on))),
         )
         .child(
             div()
                 .ml_auto()
                 .mr_auto()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(340.0))
-                .h(px(28.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(SURFACE2))
-                .text_size(px(LABEL_SIZE))
-                .text_color(rgb(TEXT_MUTED))
-                .child("Search sessions, agents, files…"),
+                // A press here types; it never drags the window.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(acts(
+                    "search-items",
+                    on,
+                    ShellAction::Edit(Field::Items),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(340.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                        .bg(rgb(SURFACE2))
+                        .text_size(px(LABEL_SIZE))
+                        .text_color(rgb(search_color))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(search_text),
+                )),
         )
-        .when_some(status, |bar, status| bar.child(status_slot(status)))
+        // Empty, the slot still keeps its gap from the search.
+        .child(div().children(status.map(status_slot)))
+}
+
+/// A menu's name in the title bar, with the menu under it while it is open.
+/// A name with no frame of its own — File and Help — is drawn disabled
+/// (issue #3953) until its menu arrives as a frame.
+fn menu_name(name: &'static str, open: Option<&'static str>, on: &OnAction) -> impl IntoElement {
+    let label = div().when(name == "Spiral", |label| {
+        label
+            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+            .text_color(rgb(TEXT))
+    });
+    let label = label.child(name);
+    let Some(menu) = menus::menu(name) else {
+        return label
+            .text_color(rgb(TEXT_MUTED))
+            .opacity(crate::theme::ALPHA_DISABLED)
+            .into_any_element();
+    };
+    let is_open = open == Some(name);
+    div()
+        .relative()
+        // A press here opens the menu; it never drags the window.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(acts(
+            name,
+            on,
+            ShellAction::OpenMenu((!is_open).then_some(name)),
+            label,
+        ))
+        .when(is_open, |place| {
+            place.child(
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top(px(28.0))
+                        .left(px(-10.0))
+                        .occlude()
+                        .child(menus::panel(menu, on)),
+                )
+                .with_priority(1),
+            )
+        })
+        .into_any_element()
+}
+
+/// While a menu is open, a press anywhere beside it closes it.
+pub fn menu_backdrop(on: &OnAction) -> impl IntoElement {
+    let on = on.clone();
+    gpui::deferred(
+        div()
+            .id("menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on(ShellAction::OpenMenu(None), window, cx);
+            }),
+    )
+}
+
+/// What the last click has to say, over the lower right of any screen.
+pub fn toast(title: SharedString, body: SharedString, on: &OnAction) -> impl IntoElement {
+    gpui::deferred(
+        div()
+            .absolute()
+            .right(px(24.0))
+            .bottom(px(24.0))
+            .w(px(380.0))
+            .occlude()
+            .child(notice((title, body), on)),
+    )
 }
 
 fn status_slot(status: TitleBarStatus) -> impl IntoElement {
@@ -114,55 +336,65 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
             .text_color(rgb(TEXT_SOFT))
             .child(div().text_color(rgb(SUCCESS)).child(format!("+{added}")))
             .child(div().text_color(rgb(ERROR)).child(format!("-{removed}"))),
-        TitleBarStatus::Stream {
-            healthy,
-            last_ingest,
-        } => {
+        TitleBarStatus::Stream { healthy } => {
             let (label, color) = if healthy {
                 ("● stream healthy", SUCCESS)
             } else {
                 ("● stream offline", ERROR)
             };
-            let slot = slot.text_color(rgb(color)).child(label);
-            match last_ingest {
-                Some(seconds) => slot.child(
-                    div()
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(format!("· ingest {seconds}s ago")),
-                ),
-                None => slot,
-            }
+            slot.text_color(rgb(color)).child(label)
         }
     }
 }
 
-/// The current repository's working-tree diff, read once at startup with
-/// `git diff --numstat HEAD`. Returns `None` outside a repository or when
-/// git cannot report; the bar then leaves the slot empty rather than invent
-/// a count.
-pub fn working_tree_diff() -> Option<TitleBarStatus> {
-    let output = Command::new("git")
-        .args(["diff", "--numstat", "HEAD"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let (added, removed) = parse_numstat(&String::from_utf8_lossy(&output.stdout));
-    Some(TitleBarStatus::Diff { added, removed })
+/// The folder a new conversation works in, as git sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkingTree {
+    /// The folder, with the home folder as `~`.
+    pub path: SharedString,
+    /// `None` on a detached head.
+    pub branch: Option<SharedString>,
+    pub files: usize,
+    pub added: u32,
+    pub removed: u32,
 }
 
-/// The current branch, shown under the active session tab.
-pub fn current_branch() -> Option<SharedString> {
-    let output = Command::new("git")
-        .args(["branch", "--show-current"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!branch.is_empty()).then(|| branch.into())
+/// Read `dir`'s branch and its changes since the last commit. `None` when
+/// git cannot report; the screen then leaves them out rather than invent a
+/// count.
+pub fn working_tree(dir: &Path) -> Option<WorkingTree> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let changes = git(&["diff", "--numstat", "HEAD"])?;
+    let branch = git(&["branch", "--show-current"])?;
+    let (added, removed) = parse_numstat(&changes);
+    let path = std::env::var_os("HOME")
+        .and_then(|home| {
+            dir.strip_prefix(home)
+                .ok()
+                .map(|rest| Path::new("~").join(rest))
+        })
+        .unwrap_or_else(|| dir.to_path_buf());
+    Some(WorkingTree {
+        path: path.display().to_string().into(),
+        branch: Some(branch.trim())
+            .filter(|branch| !branch.is_empty())
+            .map(|branch| branch.to_string().into()),
+        files: changes.lines().count(),
+        added,
+        removed,
+    })
 }
 
 /// Sum `--numstat` rows. Binary rows use `-`, which counts as zero lines.
@@ -183,7 +415,7 @@ fn parse_numstat(text: &str) -> (u32, u32) {
 /// Vertical session tabs panel (SPR-2592): 240px, 12px padding, 8px gap.
 /// `session` is the active conversation; `settings` is the Settings card
 /// under its own quiet group label.
-pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoElement {
+pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -196,14 +428,38 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
         .child(
+            // The frame's "Search tabs… ＋" (SPR-2592): the one search there
+            // is, then the new agent pane (issue #3953). The 3px gap is
+            // what the frame's single space took.
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
                 .py(px(4.0))
                 .px(px(2.0))
                 .text_size(px(LABEL_SIZE))
+                .line_height(px(17.0))
                 .text_color(rgb(TEXT_MUTED))
-                .child("Search tabs… ＋"),
+                .child(acts(
+                    "search-tabs",
+                    on,
+                    ShellAction::Menu(menus::Command::Palette),
+                    "Search tabs…",
+                ))
+                .child(acts(
+                    "new-agent-pane",
+                    on,
+                    ShellAction::Menu(menus::Command::NewConversation),
+                    "＋",
+                )),
         )
-        .child(session_tab(session))
+        .child(acts(
+            "session-tab",
+            on,
+            ShellAction::OpenSession,
+            session_tab(session),
+        ))
         .child(
             div()
                 .mt(px(8.0))
@@ -212,20 +468,50 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab) -> impl IntoEleme
                 .text_color(rgb(TEXT_MUTED))
                 .child("Settings"),
         )
-        .child(session_tab(settings))
+        .child(acts(
+            "settings-tab",
+            on,
+            ShellAction::OpenSettings,
+            session_tab(settings),
+        ))
+}
+
+/// An age in words the way the feed line reads it: `45s`, `5m 3s`,
+/// `2h 38m`, `13d 4h` (issue #3951). Two units, and none of the small
+/// one when it is zero.
+pub fn age_words(age: u64) -> String {
+    if age < 60 {
+        return format!("{age}s");
+    }
+    let days = age / 86_400;
+    let hours = (age % 86_400) / 3_600;
+    let minutes = (age % 3_600) / 60;
+    let seconds = age % 60;
+    let (big, big_part, small, small_part) = if days > 0 {
+        ("d", days, "h", hours)
+    } else if hours > 0 {
+        ("h", hours, "m", minutes)
+    } else {
+        ("m", minutes, "s", seconds)
+    };
+    if small_part > 0 {
+        format!("{big_part}{big} {small_part}{small}")
+    } else {
+        format!("{big_part}{big}")
+    }
 }
 
 /// Fleet sidebar (SPR-2592): 260px, agent rows with glyph + label status,
 /// and the two-line stream/stage footer from the Fleet frame.
 pub fn fleet_sidebar(
     agents: &[FleetAgent],
-    active: usize,
-    building: u32,
-    verifying: u32,
-    queued: u32,
+    (building, verifying, queued): (u32, u32, u32),
     healthy: Option<bool>,
     ingest_age: Option<u64>,
+    search: &SearchText,
+    on: &OnAction,
 ) -> impl IntoElement {
+    let (search_text, search_color) = search.shown("⌕ Search agents…");
     let mut list = div()
         .flex()
         .flex_col()
@@ -247,7 +533,10 @@ pub fn fleet_sidebar(
                 .pt(px(2.0))
                 .pb(px(8.0))
                 .px(px(4.0))
-                .child(
+                .child(acts(
+                    "open-fleet",
+                    on,
+                    ShellAction::OpenFleet,
                     div()
                         .font_family(crate::theme::FONT_DISPLAY)
                         .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
@@ -255,7 +544,7 @@ pub fn fleet_sidebar(
                         .line_height(px(19.0))
                         .text_color(rgb(TEXT))
                         .child("Fleet"),
-                )
+                ))
                 .child(
                     div()
                         .py(px(2.0))
@@ -270,28 +559,41 @@ pub fn fleet_sidebar(
                         .child(format!("{} agents", agents.len())),
                 ),
         )
-        .child(
+        .child(acts(
+            "search-agents",
+            on,
+            ShellAction::Edit(Field::Agents),
             div()
                 .mt(px(8.0))
                 .py(px(9.0))
                 .px(px(12.0))
                 .rounded(px(RADIUS_MD))
                 .border_1()
-                .border_color(rgb(BORDER_STRONG))
+                .border_color(rgb(if search.active {
+                    GOLD400
+                } else {
+                    BORDER_STRONG
+                }))
                 .bg(rgb(SURFACE2))
                 .font_family(FONT_MONO)
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(search_color))
                 .mb(px(8.0))
-                .child("⌕ Search agents…"),
-        );
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(search_text),
+        ));
     for (index, agent) in agents.iter().enumerate() {
-        let mut row = agent.clone();
-        row.active = index == active;
-        list = list.child(fleet_agent_row(&row));
+        list = list.child(acts(
+            ("agent", index),
+            on,
+            ShellAction::ToggleAgent(agent.name.to_string()),
+            fleet_agent_row(agent),
+        ));
     }
-    if !agents.is_empty() {
+    // A search that finds no agent must not hide the feed's health.
+    if healthy.is_some() || !agents.is_empty() {
         list = list.child(
             div()
                 .flex()
@@ -304,29 +606,36 @@ pub fn fleet_sidebar(
                 .text_color(rgb(TEXT_SOFT))
                 .line_height(px(19.0))
                 .child({
-                    let (label, color) = match healthy {
-                        Some(true) => ("● stream healthy", SUCCESS),
-                        Some(false) => ("● stream offline", ERROR),
-                        None => ("○ stream unknown", TEXT_MUTED),
+                    let (glyph, label, color) = match healthy {
+                        Some(true) => ("●", " stream healthy", SUCCESS),
+                        Some(false) => ("●", " stream offline", ERROR),
+                        None => ("○", " stream unknown", TEXT_MUTED),
                     };
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(4.0))
-                        .child(div().text_color(rgb(color)).child(label))
-                        .when_some(ingest_age, |line, age| {
-                            line.child(format!("· ingest {age}s ago"))
-                        })
+                    let age = ingest_age.map(|age| format!(" · ingest {} ago", age_words(age)));
+                    colored(
+                        FONT_UI,
+                        400,
+                        vec![
+                            (glyph.into(), color),
+                            (label.into(), TEXT_SOFT),
+                            (age.unwrap_or_default().into(), TEXT_SOFT),
+                        ],
+                    )
                 })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .child(div().text_color(rgb(crate::theme::GOLD400)).child("●"))
-                        .child(format!(" {building} building · "))
-                        .child(div().text_color(rgb(crate::theme::INFO)).child("●"))
-                        .child(format!(" {verifying} verifying · ○ {queued} queued")),
-                ),
+                .child(colored(
+                    FONT_UI,
+                    400,
+                    vec![
+                        // The frame's own indent.
+                        (" ●".into(), crate::theme::GOLD400),
+                        (format!(" {building} building · ").into(), TEXT_SOFT),
+                        ("●".into(), crate::theme::INFO),
+                        (
+                            format!(" {verifying} verifying · ○ {queued} queued").into(),
+                            TEXT_SOFT,
+                        ),
+                    ],
+                )),
         );
     }
     list
@@ -356,17 +665,23 @@ impl Render for TabsPanelPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Diff {
-                added: 996,
-                removed: 104,
-            })))
+            .child(title_bar(
+                Chrome::Drawn,
+                Some(TitleBarStatus::Diff {
+                    added: 996,
+                    removed: 104,
+                }),
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(tabs_panel(&session, &settings)),
+                    .child(tabs_panel(&session, &settings, &inert())),
             )
     }
 }
@@ -415,8 +730,7 @@ impl Render for FleetSidebarPreview {
             FleetAgent {
                 name: "claude-sonnet".into(),
                 shortcut: "⌘5".into(),
-                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
-                glyph: "🌙".into(),
+                glyph: "⚡".into(),
                 glyph_color: crate::theme::WARNING,
                 detail: "parked · spiral#115".into(),
                 active: false,
@@ -427,17 +741,27 @@ impl Render for FleetSidebarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+            .child(title_bar(
+                Chrome::Drawn,
+                Some(TitleBarStatus::Stream { healthy: true }),
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2))),
+                    .child(fleet_sidebar(
+                        &agents,
+                        (1, 1, 1),
+                        Some(true),
+                        Some(2),
+                        &SearchText::default(),
+                        &inert(),
+                    )),
             )
     }
 }
@@ -465,17 +789,72 @@ impl Render for TitleBarPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(self.status.clone()))
+            .child(title_bar(
+                Chrome::Drawn,
+                self.status.clone(),
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
     }
 }
 
-/// The state's paint triple, plus whether the row sleeps (issue #1579):
-/// glyph, label and dim all come from the same fold, so a state flip
-/// turns all three in one render pass. The dim flag is `true` only for
-/// the parked state — the moon paints a parked item asleep.
-fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32, bool) {
+/// A card with a sentence and a way to close it.
+pub(crate) fn notice(
+    (title, body): (SharedString, SharedString),
+    on: &OnAction,
+) -> impl IntoElement {
+    notice_card().child(message(title, body)).child(acts(
+        "close-notice",
+        on,
+        ShellAction::CloseNotice,
+        div().text_color(rgb(TEXT_MUTED)).child("✕"),
+    ))
+}
+
+pub(crate) fn notice_card() -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_S4))
+        .w_full()
+        .mt(px(SPACE_S4))
+        .py(px(14.0))
+        .px(px(SPACE_S4))
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+}
+
+pub(crate) fn message(title: SharedString, body: SharedString) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .child(
+            div()
+                .text_size(px(CODE_SIZE))
+                .line_height(px(line_of(CODE_SIZE, 16.0, &title)))
+                .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(LABEL_SIZE))
+                .line_height(px(15.0))
+                .text_color(rgb(TEXT_MUTED))
+                .child(body),
+        )
+}
+
+/// The state's paint triple: glyph, label and color come from the same fold,
+/// so a state flip turns all three in one render pass.
+pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
     let Some(state) = state else {
-        return ("○", "—".to_string(), TEXT_MUTED, false);
+        return ("○", "—".to_string(), TEXT_MUTED);
     };
     let color = match state {
         ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
@@ -494,16 +873,13 @@ fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32, bool) {
         ItemState::Failed | ItemState::RolledBack => ERROR,
         ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
     };
-    // A parked item sleeps (issue #1579): moon glyph + dimmed row. The
-    // dim is applied exactly once, on the row itself — never compounded
-    // down the children.
-    let dim = matches!(state, ItemState::Parked);
-    (
-        spiral_core::app::glyph(state),
-        state.as_name().replace('_', " "),
-        color,
-        dim,
-    )
+    // The Fleet frames draw a parked item with the attention glyph; the
+    // core's moon (issue #1579) stays in the egui app.
+    let glyph = match state {
+        ItemState::Parked => "⚡",
+        _ => spiral_core::app::glyph(state),
+    };
+    (glyph, state.as_name().replace('_', " "), color)
 }
 
 /// Position on the frame's linear lifecycle; `None` for states that leave
@@ -553,6 +929,37 @@ fn block_of(card: &Card) -> BlockCard {
         Tone::Muted => ("○", TEXT_MUTED, TEXT_MUTED, BORDER),
         Tone::Plain => ("●", TEXT, TEXT_MUTED, BORDER),
     };
+    let lines = if card.markdown {
+        // The agent's Markdown (issue #3954): its runs, and the fenced
+        // lines whole.
+        let said: Vec<String> = card.lines.iter().map(|(_, line)| line.clone()).collect();
+        run_log::reply_markdown(&said)
+            .into_iter()
+            .map(|line| {
+                if line.code {
+                    BlockLine::Code(
+                        line.runs
+                            .into_iter()
+                            .next()
+                            .map(|(_, words)| words.into())
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    BlockLine::Prose(
+                        line.runs
+                            .into_iter()
+                            .map(|(how, words)| (words.into(), how))
+                            .collect(),
+                    )
+                }
+            })
+            .collect()
+    } else {
+        card.lines
+            .iter()
+            .map(|(tone, line)| BlockLine::Plain(vec![(line.clone().into(), line_color(*tone))]))
+            .collect()
+    };
     BlockCard {
         glyph: glyph.into(),
         title: card.title.clone().into(),
@@ -560,11 +967,7 @@ fn block_of(card: &Card) -> BlockCard {
         meta: card.meta.clone().into(),
         meta_color,
         border,
-        lines: card
-            .lines
-            .iter()
-            .map(|(tone, line)| (line.clone().into(), line_color(*tone)))
-            .collect(),
+        lines,
     }
 }
 
@@ -624,6 +1027,25 @@ impl PaneScroll {
     }
 }
 
+/// A pane's cards, `pad` from both sides. It fills what is left of a column.
+pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> impl IntoElement {
+    list(scroll.list.clone(), move |index, _, _| {
+        // The list can ask for a row that has just left.
+        match view.cards.get(index) {
+            Some(card) => div()
+                .w_full()
+                .px(px(pad))
+                .pt(px(if index == 0 { 40.0 } else { 0.0 }))
+                .pb(px(30.0))
+                .child(block_card(block_of(card)))
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    })
+    .flex_1()
+    .min_h(px(0.0))
+}
+
 /// The conversation or the diff in the Work items list's place: a header that leads
 /// back, then the Terminal blocks frame's cards.
 pub fn pane_panel(
@@ -642,23 +1064,7 @@ pub fn pane_panel(
             .child(view.empty)
             .into_any_element()
     } else {
-        let cards = view.clone();
-        list(scroll.list.clone(), move |index, _, _| {
-            // The list can ask for a row that has just left.
-            match cards.cards.get(index) {
-                Some(card) => div()
-                    .w_full()
-                    .px(px(32.0))
-                    .pt(px(if index == 0 { 24.0 } else { 0.0 }))
-                    .pb(px(14.0))
-                    .child(block_card(block_of(card)))
-                    .into_any_element(),
-                None => div().into_any_element(),
-            }
-        })
-        .flex_1()
-        .min_h(px(0.0))
-        .into_any_element()
+        card_list(view.clone(), scroll, 32.0).into_any_element()
     };
     let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
     let back = match on_close {
@@ -723,45 +1129,6 @@ pub fn pane_panel(
         .child(body)
 }
 
-/// A work row: the core view plus the title the screen already has.
-/// `children` and `expanded` carry the run drill-down (issue #1545):
-/// the child entities the core derived from the span stream, and
-/// whether the row's chevron currently shows them.
-pub struct WorkItemRow {
-    pub view: ItemView,
-    pub title: SharedString,
-    pub elapsed: Option<SharedString>,
-    /// The newest command block; `None` until a source records one.
-    pub latest_block: Option<LatestBlock>,
-    /// The run's child entities (issue #1545): agent attempts, model
-    /// fallback steps, verification stages. Painted under the row only
-    /// while `expanded`; the row itself stays a direct affordance.
-    pub children: Vec<RunChild>,
-    /// Whether the row's drill-down is expanded.
-    pub expanded: bool,
-}
-
-impl WorkItemRow {
-    /// A row with the drill-down closed and no children painted — the
-    /// shape every test and preview builds. The ingest replaces
-    /// `children` with the derived ones.
-    pub fn new(
-        view: ItemView,
-        title: SharedString,
-        elapsed: Option<SharedString>,
-        latest_block: Option<LatestBlock>,
-    ) -> Self {
-        Self {
-            view,
-            title,
-            elapsed,
-            latest_block,
-            children: Vec::new(),
-            expanded: false,
-        }
-    }
-}
-
 /// The child's display line: kind, phase and attempt. The indeterminate
 /// marker (issue #1545, pitfall 2) is not a child — a run whose only
 /// trace is the parent's active state, with no child span to resolve it
@@ -811,23 +1178,11 @@ pub struct LatestBlock {
     pub result: Option<(SharedString, SharedString)>,
 }
 
-/// The shared drill-down toggle (issue #1545): one callback per row,
-/// shared so every row's kit listener stays a plain `Fn`.
-pub type DrilldownToggle = std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>;
-
 /// The assign/stop actions (issue #3783): the shell builds each with
 /// `cx.listener` and the kit paints them read-only-shaped. Rc-shared so the
 /// kit's listeners stay plain `Fn`.
 pub type DeskAction = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
-/// One row's paint callback for the kit's chevron (issue #1545).
-type RowToggle = Box<dyn Fn(&mut gpui::Window, &mut gpui::App) + 'static>;
-
-/// Work-items zone: header plus the kit row for each item. `on_toggle`
-/// flips the row at `index`'s drill-down (issue #1545); `None` paints
-/// the rows read-only (the gallery). The header's assign button (issue
-/// #3783) reads its words and its click from the caller: `on_assign` of
-/// `None` paints it dimmed and inert (a pending action, an offline agent).
 /// The header's assign button (issue #3783): dynamic words, one click.
 /// On `None` it paints dimmed and inert — a pending action never sends.
 fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<gpui::Div> {
@@ -850,12 +1205,47 @@ fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<g
     }
 }
 
+/// The Work items zone's inputs: rows and words, already decided by the core.
+pub struct WorkItems<'a> {
+    pub rows: Rc<Vec<DeskRow>>,
+    pub selected: Option<&'a ItemRef>,
+    pub stage: &'a str,
+    pub sort: &'a str,
+    /// Said in place of the rows while there are none.
+    pub empty: &'a str,
+    /// Holds one entry per row; [`items_list`] and [`keep_place`] make it so.
+    pub scroll: &'a ListState,
+}
+
+/// A closed row's height: two 15px lines, 11px padding twice, one hairline.
+/// The list reckons with it for rows it has not measured yet.
+const ROW_HEIGHT: f32 = 53.0;
+
+/// The Work items list's scroll state for `count` rows.
+pub fn items_list(count: usize) -> ListState {
+    ListState::new(count, ListAlignment::Top, px(400.0)).with_uniform_item_height(px(ROW_HEIGHT))
+}
+
+/// New rows in the same list: measure them again, and stay where it was.
+pub fn keep_place(scroll: &ListState, count: usize) {
+    let mut top = scroll.logical_scroll_top();
+    scroll.reset_with_uniform_height(count, px(ROW_HEIGHT));
+    if top.item_ix >= count {
+        top.item_ix = count.saturating_sub(1);
+        top.offset_in_item = px(0.0);
+    }
+    scroll.scroll_to(top);
+}
+
+/// Work-items zone: header plus the kit row for each item. The header's
+/// assign button (issue #3783) reads its words and its click from the
+/// caller: `on_assign` of `None` paints it dimmed and inert (a pending
+/// action, nothing selected).
 pub fn work_items_panel(
-    rows: &[WorkItemRow],
-    active: usize,
-    on_toggle: Option<DrilldownToggle>,
+    view: WorkItems,
     assign_label: &str,
     on_assign: Option<DeskAction>,
+    on: &OnAction,
 ) -> impl IntoElement {
     let panel = div()
         .flex()
@@ -888,91 +1278,61 @@ pub fn work_items_panel(
                         .flex_row()
                         .items_center()
                         .gap(px(SPACE_S2))
-                        .child(mono_chip("All stages ⌄".into()))
-                        .child(mono_chip("Sort: stage ⌄".into()))
+                        .child(acts(
+                            "stage",
+                            on,
+                            ShellAction::CycleStage,
+                            mono_chip(format!("{} ⌄", view.stage).into()),
+                        ))
+                        .child(acts(
+                            "sort",
+                            on,
+                            ShellAction::CycleSort,
+                            mono_chip(format!("Sort: {} ⌄", view.sort).into()),
+                        ))
                         .child(assign_button(assign_label, on_assign)),
                 ),
         );
-    // The rows scroll on their own, so a long list never hides the footer.
-    let mut list = div()
-        .id("work-items-list")
-        .flex()
-        .flex_col()
+    let count = view.rows.len();
+    // The rows scroll on their own, so a long list never hides the footer,
+    // and only those in view are built: a fleet holds thousands. One entry
+    // is an item with its open drill-down.
+    let items = if count == 0 {
+        div()
+            .flex_1()
+            .py(px(14.0))
+            .px(px(18.0))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(view.empty.to_string())
+            .into_any_element()
+    } else {
+        let rows = view.rows.clone();
+        let selected = view.selected.cloned();
+        let on = on.clone();
+        list(view.scroll.clone(), move |index, _, _| {
+            // The list can ask for a row that has just left.
+            let Some(row) = rows.get(index) else {
+                return div().into_any_element();
+            };
+            let click = on.clone();
+            let item = row.item.clone();
+            div()
+                .id(("work-item", index))
+                .flex()
+                .flex_col()
+                .w_full()
+                .cursor_pointer()
+                .child(work_row(row, selected.as_ref() == Some(&row.item), &on))
+                .children(child_rows(row))
+                .on_click(move |_, window, cx| click(ShellAction::Select(item.clone()), window, cx))
+                .into_any_element()
+        })
         .flex_1()
         .min_h(px(0.0))
-        .overflow_y_scroll();
-    for (index, row) in rows.iter().enumerate() {
-        let (glyph, label, color, dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| {
-                format!(
-                    "{}#{} · {}/{}",
-                    item.repo, item.issue, item.owner, item.repo
-                )
-            })
-            .unwrap_or_else(|| "—".into());
-        // Issue #1545: the expander is a direct row affordance (pitfall
-        // 3) — the chevron on the row itself, never an overflow menu.
-        // An indeterminate run (pitfall 2) carries no child spans, so
-        // the row resolves to one named marker row instead of a
-        // falsely-busy aggregate.
-        let expandable = !row.children.is_empty() || row.view.indeterminate;
-        // Each row captures the shared toggle and its own index, so the
-        // kit row's listener stays a plain `Fn` over a `'static` closure
-        // (the listener is stored as an `Rc<dyn Fn>`).
-        let on_toggle: RowToggle = match on_toggle.as_ref() {
-            Some(on_toggle) => {
-                let on_toggle = on_toggle.clone();
-                Box::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
-                    on_toggle(index, window, cx)
-                })
-            }
-            None => Box::new(|_window: &mut gpui::Window, _cx: &mut gpui::App| {}),
-        };
-        list = list
-            .child(crate::kit::work_item_row(
-                glyph.into(),
-                color,
-                row.title.clone(),
-                issue.into(),
-                label.into(),
-                row.elapsed.clone(),
-                index == active,
-                dim,
-                expandable,
-                row.expanded,
-                move |window: &mut gpui::Window, cx: &mut gpui::App| (on_toggle)(window, cx),
-            ))
-            .when(row.expanded && expandable, |mut list| {
-                if row.children.is_empty() && row.view.indeterminate {
-                    // The indeterminate marker (pitfall 2): a run with
-                    // no child spans still resolves to one named row,
-                    // never to an empty or falsely-busy expansion.
-                    let (_, state_label, _, _) = state_parts(row.view.state);
-                    list = list.child(crate::kit::work_item_child_row(
-                        "◌".into(),
-                        TEXT_MUTED,
-                        "Indeterminate · no child spans".into(),
-                        format!("run — · {state_label}").into(),
-                    ));
-                }
-                for child in &row.children {
-                    let (line, meta) = child_line(child);
-                    let glyph_color = child_glyph_color(child);
-                    list = list.child(crate::kit::work_item_child_row(
-                        "⌄".into(),
-                        glyph_color,
-                        line,
-                        meta,
-                    ));
-                }
-                list
-            });
-    }
-    panel.child(list).child(
+        .into_any_element()
+    };
+    panel.child(items).child(
         div()
             .flex_shrink_0()
             .py(px(12.0))
@@ -980,67 +1340,126 @@ pub fn work_items_panel(
             .border_t_1()
             .border_color(rgb(BORDER))
             .text_size(px(CAPTION_SIZE))
+            .line_height(px(14.0))
             .text_color(rgb(TEXT_MUTED))
             .child(format!(
-                "{} items · queue → building → verifying → review → merged → released · ⌘P command palette",
-                rows.len()
+                "{count} {} · queue → building → verifying → review → merged → released · ⌘P command palette",
+                if count == 1 { "item" } else { "items" }
             )),
     )
 }
 
+/// The kit row for one item. Issue #1545: the expander is a direct row
+/// affordance (pitfall 3), the chevron on the row itself.
+fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
+    let (glyph, label, color) = state_parts(row.state);
+    let item = row.item.clone();
+    let on = on.clone();
+    crate::kit::work_item_row(
+        glyph.into(),
+        color,
+        row.title.clone().into(),
+        format!(
+            "{}#{} · {}/{}",
+            item.repo, item.issue, item.owner, item.repo
+        )
+        .into(),
+        label.into(),
+        row.elapsed.clone().map(Into::into),
+        selected,
+        row.expandable(),
+        row.expanded,
+        move |window, cx| on(ShellAction::ToggleExpanded(item.clone()), window, cx),
+    )
+}
+
+/// The rows under an open drill-down (issue #1545); none while it is closed.
+fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
+    if !row.expanded || !row.expandable() {
+        return Vec::new();
+    }
+    if row.children.is_empty() {
+        // The indeterminate marker (pitfall 2): a run with no child spans
+        // still resolves to one named row, never to an empty or
+        // falsely-busy expansion.
+        let (_, label, _) = state_parts(row.state);
+        return vec![crate::kit::work_item_child_row(
+            "◌".into(),
+            TEXT_MUTED,
+            "Indeterminate · no child spans".into(),
+            format!("run — · {label}").into(),
+        )
+        .into_any_element()];
+    }
+    row.children
+        .iter()
+        .map(|child| {
+            let (line, meta) = child_line(child);
+            crate::kit::work_item_child_row("⌄".into(), child_glyph_color(child), line, meta)
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// What the Inspector's buttons say and do; `None` paints the button inert,
+/// or for `stop` leaves it out.
+#[derive(Default)]
+pub struct InspectorActions {
+    /// Opens the run-log pane in the Work items list's place.
+    pub conversation: Option<(SharedString, DeskAction)>,
+    /// Opens the change pane (issue #3787).
+    pub diff: Option<(SharedString, DeskAction)>,
+    /// Ends the live run (issue #3783).
+    pub stop: Option<(SharedString, DeskAction)>,
+}
+
+/// The core's Details rows with what was last read of the item's change
+/// (issue #3787) put in their places.
+fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'static str, String)> {
+    let mut details = view.details.clone();
+    let mut put = |name: &'static str, value: Option<String>| {
+        if value.is_none() {
+            return;
+        }
+        match details.iter_mut().find(|(known, _)| *known == name) {
+            Some(row) => row.1 = value,
+            None => details.push((name, value)),
+        }
+    };
+    put("Branch", change.and_then(|change| change.branch.clone()));
+    put("Diff", change.map(Change::summary));
+    put(
+        "Pull request",
+        change
+            .and_then(|change| change.pull.as_ref())
+            .map(|pull| format!("#{}", pull.number)),
+    );
+    details
+        .into_iter()
+        .map(|(name, value)| (name, value.unwrap_or_else(|| "—".into())))
+        .collect()
+}
+
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
-/// `stop` (issue #3783): the Inspector's stop affordance — `None` while
-/// nothing runs on the shown issue. `conversation` opens the run-log pane
-/// in the Work items list's place; `log_block` is the followed log's newest
-/// card, shown in its place of the row's recorded block. `diff` opens the
-/// change pane (issue #3787); `change` is what was last read of it.
+/// `log_block` is the followed log's newest card, shown in place of the
+/// recorded `block`; `change` is what was last read of the item's change.
 pub fn inspector(
-    row: &WorkItemRow,
-    stop: Option<(gpui::SharedString, DeskAction)>,
-    conversation: Option<(gpui::SharedString, DeskAction)>,
-    diff: Option<(gpui::SharedString, DeskAction)>,
-    change: Option<&Change>,
+    view: &InspectorView,
+    block: Option<&LatestBlock>,
     log_block: Option<&Card>,
+    change: Option<&Change>,
+    actions: InspectorActions,
+    on: &OnAction,
 ) -> impl IntoElement {
-    let view = &row.view;
-    let (glyph, label, color, _dim) = state_parts(view.state);
-    let issue = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}#{}", item.repo, item.issue))
-        .unwrap_or_else(|| "—".into());
-    let repo = view
-        .item
-        .as_ref()
-        .map(|item| format!("{}/{}", item.owner, item.repo))
-        .unwrap_or_else(|| "—".into());
-    // The frame's seven rows, `—` where the trace has no value yet. The real
-    // facts the frame does not draw follow only when the trace carries them.
-    let mut details: Vec<(&str, String)> = vec![
-        ("Issue", issue),
-        ("Agent", view.agent.clone().unwrap_or_else(|| "—".into())),
-        (
-            "Branch",
-            change
-                .and_then(|change| change.branch.clone())
-                .unwrap_or_else(|| "—".into()),
-        ),
-        ("Worktree", "—".into()),
-        (
-            "Diff",
-            change.map(Change::summary).unwrap_or_else(|| "—".into()),
-        ),
-        ("Stream", "—".into()),
-        ("Tokens", "—".into()),
-    ];
-    details.extend(view.last_ts.clone().map(|ts| ("Last activity", ts)));
-    let pull = change
-        .and_then(|change| change.pull.as_ref())
-        .map(|pull| pull.number)
-        .or(view.pr);
-    details.extend(pull.map(|pr| ("Pull request", format!("#{pr}"))));
-    details.extend(view.head_sha.clone().map(|sha| ("Head", sha)));
+    let InspectorActions {
+        conversation,
+        diff,
+        stop,
+    } = actions;
+    let (glyph, label, color) = state_parts(view.state);
+    let item = &view.item;
+    let details = inspector_details(view, change);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -1081,14 +1500,17 @@ pub fn inspector(
                     )
                     .child(div().flex_1().child(stage.clone()))
                     .when_some(
-                        row.elapsed.clone().filter(|_| index == rank),
-                        |line, elapsed| {
+                        match index == rank {
+                            true => view.elapsed.as_ref().map(|for_| format!("{for_} elapsed")),
+                            false => view.reached.get(index).cloned(),
+                        },
+                        |line, said| {
                             line.child(
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(CAPTION_SIZE))
                                     .text_color(rgb(TEXT_MUTED))
-                                    .child(format!("{elapsed} elapsed")),
+                                    .child(said),
                             )
                         },
                     ),
@@ -1142,12 +1564,15 @@ pub fn inspector(
                         .line_height(px(19.0))
                         .child("Inspector"),
                 )
-                .child(
+                .child(acts(
+                    "close-inspector",
+                    on,
+                    ShellAction::CloseInspector,
                     div()
                         .line_height(px(19.0))
                         .text_color(rgb(TEXT_MUTED))
                         .child("✕"),
-                ),
+                )),
         )
         .child(
             div()
@@ -1155,7 +1580,7 @@ pub fn inspector(
                 .text_size(px(BODY_SIZE))
                 .font_weight(gpui::FontWeight(crate::theme::HEADING_WEIGHT as f32))
                 .line_height(px(20.0))
-                .child(row.title.clone()),
+                .child(view.title.clone()),
         )
         .child(
             div()
@@ -1164,14 +1589,9 @@ pub fn inspector(
                 .mt(px(4.0))
                 .font_family(FONT_MONO)
                 .text_size(px(CAPTION_SIZE))
-                .line_height(px(15.0))
+                .line_height(px(14.0))
                 .text_color(rgb(TEXT_MUTED))
-                .child(
-                    view.item
-                        .as_ref()
-                        .map(|item| format!("{repo}#{} · ", item.issue))
-                        .unwrap_or_else(|| format!("{repo} · ")),
-                )
+                .child(format!("{item} · "))
                 .child(
                     div()
                         .text_color(rgb(color))
@@ -1225,7 +1645,7 @@ pub fn inspector(
         )
         .child(match log_block {
             Some(card) => block_card(block_of(card)).into_any_element(),
-            None => latest_block(row.latest_block.as_ref()).into_any_element(),
+            None => latest_block(block).into_any_element(),
         })
         .child(
             div()
@@ -1338,7 +1758,59 @@ fn latest_block(block: Option<&LatestBlock>) -> impl IntoElement {
 
 /// Snapshot subject: the Fleet / Work items / Inspector layout with the
 /// frame's eight work items and five agents.
-pub struct ThreeZonePreview;
+pub struct ThreeZonePreview {
+    /// Opens the building row's run drill-down, which the Kite frame does
+    /// not draw. Closed, the preview is the frame's own content.
+    pub drilldown: bool,
+    /// Without it, the picture is the "Inspector — detail" frame.
+    pub sidebar: bool,
+}
+
+/// The Fleet frames' five agents.
+pub(crate) fn preview_agents() -> Vec<FleetAgent> {
+    vec![
+        FleetAgent {
+            name: "claude-opus".into(),
+            shortcut: "⌘1".into(),
+            glyph: "●".into(),
+            glyph_color: crate::theme::GOLD400,
+            detail: "building · spiral#131".into(),
+            active: true,
+        },
+        FleetAgent {
+            name: "codex".into(),
+            shortcut: "⌘2".into(),
+            glyph: "●".into(),
+            glyph_color: crate::theme::INFO,
+            detail: "verifying · spiral#140".into(),
+            active: false,
+        },
+        FleetAgent {
+            name: "opencode-glm".into(),
+            shortcut: "⌘3".into(),
+            glyph: "○".into(),
+            glyph_color: TEXT_MUTED,
+            detail: "queued · spiral#122".into(),
+            active: false,
+        },
+        FleetAgent {
+            name: "deepseek-flash".into(),
+            shortcut: "⌘4".into(),
+            glyph: "✓".into(),
+            glyph_color: SUCCESS,
+            detail: "merged · spiral#118".into(),
+            active: false,
+        },
+        FleetAgent {
+            name: "claude-sonnet".into(),
+            shortcut: "⌘5".into(),
+            glyph: "⚡".into(),
+            glyph_color: crate::theme::WARNING,
+            detail: "parked · spiral#115".into(),
+            active: false,
+        },
+    ]
+}
 
 impl Render for ThreeZonePreview {
     fn render(
@@ -1346,161 +1818,141 @@ impl Render for ThreeZonePreview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        use spiral_core::span::ItemRef;
-        let make = |issue: u64, state: ItemState| ItemView {
-            item: ItemRef::parse(&format!("masoudghanbarii/spiral#{issue}")).ok(),
+        let row = |issue: u64, state: ItemState, title: &str, elapsed: Option<&str>| DeskRow {
+            item: ItemRef {
+                owner: "masoudghanbarii".into(),
+                repo: "spiral".into(),
+                issue,
+            },
+            title: title.into(),
             state: Some(state),
-            ..Default::default()
+            elapsed: elapsed.map(Into::into),
+            children: Vec::new(),
+            expanded: false,
+            indeterminate: false,
         };
-        let row =
-            |view: ItemView, title: &str, elapsed: Option<&str>, block: Option<LatestBlock>| {
-                let mut row = WorkItemRow::new(view, title.into(), elapsed.map(Into::into), block);
-                // Snapshot subject: show one expanded row with its derived
-                // children (issue #1545 drill-down).
-                if row.view.item.as_ref().is_some_and(|item| item.issue == 131) {
-                    row.expanded = true;
-                    row.children = vec![
-                        RunChild {
-                            id: "0a1b2c3d4e5f6071".into(),
-                            run: 3,
-                            phase: "build".into(),
-                            kind: "run_started".into(),
-                            attempt: 1,
-                            started_at: "2026-12-24T10:00:00Z".into(),
-                            ended_at: Some("2026-12-24T10:00:41Z".into()),
-                        },
-                        RunChild {
-                            id: "0a1b2c3d4e5f6072".into(),
-                            run: 3,
-                            phase: "build".into(),
-                            kind: "model_retry".into(),
-                            attempt: 2,
-                            started_at: "2026-12-24T10:00:42Z".into(),
-                            ended_at: None,
-                        },
-                    ];
-                }
-                row
-            };
-        let rows = vec![
+        use ItemState::*;
+        let mut rows = vec![
+            row(122, Queued, "Fix release gate token validator", None),
             row(
-                make(122, ItemState::Queued),
-                "Fix release gate token validator",
-                None,
-                None,
-            ),
-            row(
-                {
-                    let mut view = make(131, ItemState::Building);
-                    view.agent = Some("claude-opus".into());
-                    view
-                },
+                131,
+                Building,
                 "GPUI shell spike: window + tabs",
                 Some("03:12"),
-                Some(LatestBlock {
-                    command: "cargo build -p spiral-gpui".into(),
-                    output: vec![" Compiling gpui v0.3.0".into()],
-                    result: Some(("Finished".into(), "dev profile in 41.2s".into())),
-                }),
             ),
             row(
-                make(140, ItemState::Verifying),
+                140,
+                Verifying,
                 "Design token codegen from tokens.json",
                 Some("01:47"),
-                None,
             ),
-            row(
-                make(141, ItemState::ReviewPending),
-                "Component kit + gallery view",
-                None,
-                None,
-            ),
-            row(
-                make(118, ItemState::Merged),
-                "egui inspector parity checklist",
-                None,
-                None,
-            ),
-            row(
-                make(115, ItemState::Parked),
-                "SSH remote device-host transport",
-                None,
-                None,
-            ),
-            row(
-                make(132, ItemState::Failed),
-                "CI gate failure on pricing work",
-                None,
-                None,
-            ),
-            row(
-                make(109, ItemState::Released),
-                "Release v2026.12.21",
-                None,
-                None,
-            ),
+            row(141, ReviewPending, "Component kit + gallery view", None),
+            row(118, Merged, "egui inspector parity checklist", None),
+            row(115, Parked, "SSH remote device-host transport", None),
+            row(132, Failed, "CI gate failure on pricing work", None),
+            row(109, Released, "Release v2026.12.21", None),
         ];
-        let agents = vec![
-            FleetAgent {
-                name: "claude-opus".into(),
-                shortcut: "⌘1".into(),
-                glyph: "●".into(),
-                glyph_color: crate::theme::GOLD400,
-                detail: "building · spiral#131".into(),
-                active: true,
+        // One expanded row with its derived children (issue #1545 drill-down).
+        rows[1].expanded = self.drilldown;
+        let children = vec![
+            RunChild {
+                id: "0a1b2c3d4e5f6071".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "run_started".into(),
+                attempt: 1,
+                started_at: "2026-12-24T10:00:00Z".into(),
+                ended_at: Some("2026-12-24T10:00:41Z".into()),
             },
-            FleetAgent {
-                name: "codex".into(),
-                shortcut: "⌘2".into(),
-                glyph: "●".into(),
-                glyph_color: crate::theme::INFO,
-                detail: "verifying · spiral#140".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "opencode-glm".into(),
-                shortcut: "⌘3".into(),
-                glyph: "○".into(),
-                glyph_color: TEXT_MUTED,
-                detail: "queued · spiral#122".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "deepseek-flash".into(),
-                shortcut: "⌘4".into(),
-                glyph: "✓".into(),
-                glyph_color: SUCCESS,
-                detail: "merged · spiral#118".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "claude-sonnet".into(),
-                shortcut: "⌘5".into(),
-                // Parked sleeps (issue #1579): the moon glyph, never ⚡.
-                glyph: "🌙".into(),
-                glyph_color: crate::theme::WARNING,
-                detail: "parked · spiral#115".into(),
-                active: false,
+            RunChild {
+                id: "0a1b2c3d4e5f6072".into(),
+                run: 3,
+                phase: "build".into(),
+                kind: "model_retry".into(),
+                attempt: 2,
+                started_at: "2026-12-24T10:00:42Z".into(),
+                ended_at: None,
             },
         ];
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(GROUND))
-            .child(title_bar(Some(TitleBarStatus::Stream {
-                healthy: true,
-                last_ingest: Some(2),
-            })))
+        // The frames' rows have no runs to unfold.
+        if self.drilldown {
+            rows[1].children = children;
+        }
+        let agent = Some("claude-opus".to_string());
+        let detail = InspectorView {
+            item: rows[1].item.clone(),
+            title: rows[1].title.clone(),
+            state: rows[1].state,
+            elapsed: rows[1].elapsed.clone(),
+            reached: vec!["21:02".into(), "21:03".into()],
+            agent: agent.clone(),
+            details: vec![
+                ("Issue", Some("spiral#131".into())),
+                ("Agent", agent),
+                ("Branch", Some("feat/gpui-shell".into())),
+                ("Worktree", Some(".wt-gpui-shell".into())),
+                ("Diff", Some("+996 -104 · 29 files".into())),
+                ("Stream", Some("healthy · 2s ago".into())),
+                ("Tokens", Some("gold = moving".into())),
+            ],
+        };
+        let verifying = rows[2].item.clone();
+        let block = LatestBlock {
+            command: "cargo build -p spiral-gpui".into(),
+            output: vec![" Compiling gpui v0.3.0".into()],
+            result: Some(("Finished".into(), "dev profile in 41.2s".into())),
+        };
+        let agents = preview_agents();
+        framed()
+            .child(title_bar(
+                Chrome::Drawn,
+                self.sidebar
+                    .then_some(TitleBarStatus::Stream { healthy: true }),
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(fleet_sidebar(&agents, 0, 1, 1, 1, Some(true), Some(2)))
-                    .child(work_items_panel(&rows, 1, None, "+ Assign", None))
-                    .child(inspector(&rows[1], None, None, None, None, None)),
+                    .children(self.sidebar.then(|| {
+                        fleet_sidebar(
+                            &agents,
+                            (1, 1, 1),
+                            Some(true),
+                            Some(2),
+                            &SearchText::default(),
+                            &inert(),
+                        )
+                    }))
+                    .child(work_items_panel(
+                        WorkItems {
+                            scroll: &items_list(rows.len()),
+                            rows: Rc::new(rows),
+                            selected: Some(if self.sidebar {
+                                &detail.item
+                            } else {
+                                &verifying
+                            }),
+                            stage: "All stages",
+                            sort: "stage",
+                            empty: "",
+                        },
+                        "+ Assign",
+                        Some(Rc::new(|_, _, _| {})),
+                        &inert(),
+                    ))
+                    .child(inspector(
+                        &detail,
+                        Some(&block),
+                        None,
+                        None,
+                        InspectorActions::default(),
+                        &inert(),
+                    )),
             )
     }
 }
@@ -1523,6 +1975,7 @@ impl Render for ConversationPreview {
                 .iter()
                 .map(|(tone, line)| (*tone, line.to_string()))
                 .collect(),
+            markdown: false,
         };
         let view = PaneView {
             pane: Pane::Conversation,
@@ -1566,7 +2019,13 @@ impl Render for ConversationPreview {
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None))
+            .child(title_bar(
+                Chrome::Drawn,
+                None,
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
@@ -1582,6 +2041,15 @@ pub enum PaletteAction {
     Fleet,
     Work,
     Inspector,
+    /// Open the New agent conversation screen.
+    NewConversation,
+    /// Type into the work items search.
+    Search,
+    /// Open the Terminal screen.
+    Terminal,
+    /// Open the Fleet screen.
+    Overview,
+    Settings,
     Close,
     /// Put `agent-ready` on the Inspector's issue (issue #3783).
     Assign,
@@ -1614,37 +2082,42 @@ pub fn palette_entries(
             entries.push(("Stop run", "⌘⏎", PaletteAction::StopRun));
         }
     }
+    entries.push((
+        "New agent conversation",
+        "⌘N",
+        PaletteAction::NewConversation,
+    ));
+    entries.push(("Terminal", "", PaletteAction::Terminal));
+    entries.push(("Fleet overview", "", PaletteAction::Overview));
+    entries.push(("Settings", "⌘,", PaletteAction::Settings));
+    entries.push(("Search work items", "⌘F", PaletteAction::Search));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries
 }
 
-/// A palette command (SPR-2594). The stub ships only commands the shell can
-/// actually perform; more arrive with their screens.
-pub struct PaletteCommand {
-    pub label: SharedString,
-    pub shortcut: SharedString,
-}
-
-/// Command palette overlay: scrim, query row, filtered command list.
-/// Filtering is case-insensitive; `selected` is an index into the filtered
-/// list, clamped here.
+/// The palette's commands for `query`. Filtering is case-insensitive;
+/// `selected` is an index into the filtered list, clamped by the painter.
 pub fn matching_commands<'a>(
-    commands: &'a [PaletteCommand],
     query: &str,
-) -> Vec<&'a PaletteCommand> {
+    entries: &'a [(SharedString, SharedString, PaletteAction)],
+) -> Vec<&'a (SharedString, SharedString, PaletteAction)> {
     let needle = query.to_lowercase();
-    commands
+    entries
         .iter()
-        .filter(|command| command.label.to_lowercase().contains(&needle))
+        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
         .collect()
 }
+
+/// Where a palette pick goes — a row's click as much as ⏎ (issue #3950).
+pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 
 pub fn command_palette(
     query: &str,
     selected: usize,
-    commands: &[PaletteCommand],
+    entries: &[(SharedString, SharedString, PaletteAction)],
+    pick: &OnPick,
 ) -> impl IntoElement {
-    let filtered = matching_commands(commands, query);
+    let filtered = matching_commands(query, entries);
     let selected = selected.min(filtered.len().saturating_sub(1));
     let mut list = div().flex().flex_col().py(px(4.0));
     if filtered.is_empty() {
@@ -1657,8 +2130,11 @@ pub fn command_palette(
                 .child("No commands"),
         );
     } else {
-        for (index, command) in filtered.iter().enumerate() {
+        for (index, (label, shortcut, action)) in filtered.iter().enumerate() {
+            let on_pick = pick.clone();
+            let action = *action;
             let row = div()
+                .id(("palette-row", index))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1667,13 +2143,16 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT))
-                .child(command.label.clone())
+                .cursor_pointer()
+                // A click runs the row under it, as ⏎ does (issue #3950).
+                .on_click(move |_, window, cx| on_pick(action, window, cx))
+                .child(label.clone())
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(CAPTION_SIZE))
                         .text_color(rgb(TEXT_MUTED))
-                        .child(command.shortcut.clone()),
+                        .child(shortcut.clone()),
                 );
             list = list.child(if index == selected {
                 row.bg(rgb(GOLD400).opacity(ALPHA_GOLD_WASH))
@@ -1692,6 +2171,12 @@ pub fn command_palette(
         .items_center()
         .bg(rgb(GROUND).opacity(0.55))
         .block_mouse_except_scroll()
+        // A click outside the palette closes it (issue #3950); the
+        // panel's press is its own, so it never reaches the backdrop.
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let close = pick.clone();
+            move |_, window, cx| close(PaletteAction::Close, window, cx)
+        })
         .child(
             div()
                 .mt(px(96.0))
@@ -1701,6 +2186,7 @@ pub fn command_palette(
                 .border_color(rgb(BORDER_STRONG))
                 .bg(rgb(SURFACE2))
                 .overflow_hidden()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
@@ -1731,104 +2217,59 @@ impl Render for PalettePreview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let commands: Vec<PaletteCommand> = palette_entries(true, false, false)
-            .into_iter()
-            .map(|(label, shortcut, _)| PaletteCommand {
-                label: label.into(),
-                shortcut: shortcut.into(),
-            })
-            .collect();
+        let entries: Vec<(SharedString, SharedString, PaletteAction)> =
+            palette_entries(true, false, false)
+                .into_iter()
+                .map(|(label, shortcut, action)| (label.into(), shortcut.into(), action))
+                .collect();
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(GROUND))
-            .child(title_bar(None))
-            .child(command_palette("", 0, &commands))
+            .child(title_bar(
+                Chrome::Drawn,
+                None,
+                &SearchText::default(),
+                None,
+                &inert(),
+            ))
+            .child(command_palette("", 0, &entries, &inert_pick()))
     }
 }
 
-/// Fleet rows from the ingested work items, one per `ItemView.agent`. The
-/// row shows that agent's newest item by trace timestamp; extra items are
-/// counted in the detail. A missing agent stays "unassigned".
-pub fn fleet_agents(rows: &[WorkItemRow]) -> Vec<FleetAgent> {
-    fn agent_for(row: &WorkItemRow) -> FleetAgent {
-        let (glyph, label, color, _dim) = state_parts(row.view.state);
-        let issue = row
-            .view
-            .item
-            .as_ref()
-            .map(|item| format!("{}#{}", item.repo, item.issue))
-            .unwrap_or_else(|| "—".into());
-        FleetAgent {
-            name: row
-                .view
-                .agent
-                .clone()
-                .unwrap_or_else(|| "unassigned".into())
-                .into(),
-            shortcut: "".into(),
-            glyph: glyph.into(),
-            glyph_color: color,
-            detail: format!("{label} · {issue}").into(),
-            active: false,
-        }
-    }
-
-    type Key = Option<(u64, u64, u64, u64, u64, u64, u64)>;
-    let mut by_agent: BTreeMap<String, (FleetAgent, usize, Key)> = BTreeMap::new();
-    for row in rows {
-        let name = row
-            .view
-            .agent
-            .clone()
-            .unwrap_or_else(|| "unassigned".into());
-        let key = row
-            .view
-            .last_ts
-            .as_deref()
-            .and_then(spiral_core::span::ts_key);
-        by_agent
-            .entry(name)
-            .and_modify(|(agent, count, newest)| {
-                *count += 1;
-                if key > *newest {
-                    *agent = agent_for(row);
-                    *newest = key;
-                }
-            })
-            .or_insert_with(|| (agent_for(row), 1, key));
-    }
-    by_agent
-        .into_values()
-        .map(|(mut agent, count, _)| {
-            if count > 1 {
-                agent.detail = format!("{} · {count} items", agent.detail).into();
+/// The kit's sidebar rows for the core's agents. `active` is the agent the
+/// Work items are filtered to.
+pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgent> {
+    agents
+        .iter()
+        .map(|agent| {
+            let (glyph, label, color) = state_parts(agent.state);
+            let issue = agent
+                .item
+                .as_ref()
+                .map(|item| format!("{}#{}", item.repo, item.issue))
+                .unwrap_or_else(|| "—".into());
+            let mut detail = format!("{label} · {issue}");
+            if agent.count > 1 {
+                detail.push_str(&format!(" · {} items", agent.count));
             }
-            agent
+            FleetAgent {
+                name: agent.name.clone().into(),
+                shortcut: "".into(),
+                glyph: glyph.into(),
+                glyph_color: color,
+                detail: detail.into(),
+                active: active == Some(agent.name.as_str()),
+            }
         })
         .collect()
 }
 
-/// Building / verifying / queued counts for the Fleet footer.
-pub fn fleet_counts(rows: &[WorkItemRow]) -> (u32, u32, u32) {
-    let mut building = 0;
-    let mut verifying = 0;
-    let mut queued = 0;
-    for row in rows {
-        match row.view.state {
-            Some(ItemState::Building) => building += 1,
-            Some(ItemState::Verifying) => verifying += 1,
-            Some(ItemState::Queued) => queued += 1,
-            _ => {}
-        }
-    }
-    (building, verifying, queued)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::age_words;
     use super::parse_numstat;
 
     #[test]
@@ -1838,109 +2279,129 @@ mod tests {
     }
 
     #[test]
+    fn an_age_reads_in_two_units_not_bare_seconds() {
+        // Issue #3951: "9519s ago" says nothing; "2h 38m ago" reads.
+        assert_eq!(age_words(2), "2s");
+        assert_eq!(age_words(59), "59s");
+        assert_eq!(age_words(60), "1m");
+        assert_eq!(age_words(61), "1m 1s");
+        assert_eq!(age_words(183), "3m 3s");
+        assert_eq!(age_words(3_600), "1h");
+        assert_eq!(age_words(9_519), "2h 38m");
+        assert_eq!(age_words(1_122_988), "12d 23h");
+    }
+
+    #[test]
     fn numstat_empty_is_zero() {
         assert_eq!(parse_numstat(""), (0, 0));
     }
 
     #[test]
     fn palette_filters_case_insensitively() {
-        let commands = [
-            super::PaletteCommand {
-                label: "Focus Fleet".into(),
-                shortcut: "⌘1".into(),
-            },
-            super::PaletteCommand {
-                label: "Close palette".into(),
-                shortcut: "esc".into(),
-            },
-        ];
-        assert_eq!(super::matching_commands(&commands, "").len(), 2);
-        assert_eq!(super::matching_commands(&commands, "FLEET").len(), 1);
-        assert_eq!(super::matching_commands(&commands, "zzz").len(), 0);
+        let entries = [(
+            "Focus Fleet".to_string().into(),
+            "⌘1".to_string().into(),
+            super::PaletteAction::Fleet,
+        )];
+        assert_eq!(super::matching_commands("", &entries).len(), 1);
+        assert_eq!(super::matching_commands("FLEET", &entries).len(), 1);
+        assert_eq!(super::matching_commands("zzz", &entries).len(), 0);
     }
 
     #[test]
-    fn fleet_groups_by_agent_and_shows_the_newest_item() {
-        use spiral_core::span::ItemRef;
-        use spiral_core::state::{ItemState, ItemView};
-        let row = |issue: u64, state: ItemState, ts: &str| super::WorkItemRow {
-            view: ItemView {
-                item: ItemRef::parse(&format!("o/r#{issue}")).ok(),
-                state: Some(state),
-                agent: Some("claude-opus".into()),
-                last_ts: Some(ts.into()),
-                ..Default::default()
-            },
-            title: format!("item {issue}").into(),
-            elapsed: None,
-            latest_block: None,
-            children: Vec::new(),
-            expanded: false,
+    fn the_agents_reply_arrives_with_its_markdown_read() {
+        use super::{Tone, TEXT_SOFT};
+        let said = |text: &str| super::Card {
+            title: "agent".into(),
+            meta: String::new(),
+            tone: Tone::Plain,
+            lines: vec![(Tone::Plain, text.to_string())],
+            markdown: true,
         };
-        let rows = [
-            row(10, ItemState::Merged, "2026-12-23T01:00:00Z"),
-            row(11, ItemState::Building, "2026-12-23T02:00:00Z"),
-        ];
-        let agents = super::fleet_agents(&rows);
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0].glyph.as_ref(), "●");
-        assert!(agents[0].detail.contains("building"));
-        assert!(agents[0].detail.contains("2 items"));
+        let block = super::block_of(&said("Done. **Bold** and `code`."));
+        let crate::kit::BlockLine::Prose(runs) = &block.lines[0] else {
+            panic!("the reply carries its emphasis");
+        };
+        let how: Vec<_> = runs.iter().map(|(_, emphasis)| *emphasis).collect();
+        assert_eq!(
+            how,
+            [
+                spiral_core::run_log::Emphasis::Plain,
+                spiral_core::run_log::Emphasis::Bold,
+                spiral_core::run_log::Emphasis::Plain,
+                spiral_core::run_log::Emphasis::Code,
+                spiral_core::run_log::Emphasis::Plain,
+            ]
+        );
+        // The tool's lines stay the flat runs of color they always were.
+        let ran = super::Card {
+            markdown: false,
+            ..said("No rule")
+        };
+        assert_eq!(
+            super::block_of(&ran).lines,
+            [super::BlockLine::Plain(vec![(
+                "No rule".to_string().into(),
+                TEXT_SOFT
+            )])]
+        );
     }
 
-    // ---- Issue #1579: sleep-state visuals for parked workspaces. ----
-
-    /// A parked state paints the moon glyph and a dim, never ⚡ and a
-    /// bright row; a failed state stays bright (the attention glyph).
     #[test]
-    fn state_parts_fold_the_sleep_and_attention_paints() {
-        use spiral_core::state::ItemState;
-
-        // Parked: moon + dim, one flat layer.
-        let (glyph, label, color, dim) = super::state_parts(Some(ItemState::Parked));
-        assert_eq!(glyph, "🌙", "a parked item sleeps under the moon");
-        assert_eq!(label, "parked");
-        assert_eq!(color, crate::theme::WARNING, "the WARNING token");
-        assert!(dim, "the parked row dims");
-
-        // Failed: bright attention, no dim.
-        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Failed));
-        assert_eq!(glyph, "⚡", "failed keeps the bright attention glyph");
-        assert_eq!(color, crate::theme::ERROR);
-        assert!(!dim, "failed is not sleep");
-
-        // Interrupted: WARNING but awake.
-        let (glyph, _label, color, dim) = super::state_parts(Some(ItemState::Interrupted));
-        assert_eq!(glyph, "⚡");
-        assert_eq!(color, crate::theme::WARNING);
-        assert!(!dim, "interrupted is not sleep");
-
-        // Live states never sleep.
-        for state in [
-            ItemState::Building,
-            ItemState::Verifying,
-            ItemState::Merged,
-            ItemState::Queued,
-        ] {
-            let (_glyph, _label, _color, dim) = super::state_parts(Some(state));
-            assert!(!dim, "{state:?} does not sleep");
-        }
+    fn fleet_rows_name_the_stage_the_issue_and_the_count() {
+        use spiral_core::desk::DeskAgent;
+        let agents = [DeskAgent {
+            name: "claude-opus".into(),
+            state: Some(spiral_core::state::ItemState::Building),
+            item: spiral_core::span::ItemRef::parse("o/r#11").ok(),
+            count: 2,
+        }];
+        let rows = super::fleet_agents(&agents, Some("claude-opus"));
+        assert_eq!(rows[0].glyph.as_ref(), "●");
+        assert_eq!(rows[0].detail.as_ref(), "building · r#11 · 2 items");
+        assert!(rows[0].active);
+        assert!(!super::fleet_agents(&agents, None)[0].active);
     }
 
-    /// The glyph, label and dim all derive from the same state, so a
-    /// parked fold turns all three in one render pass — no stale
-    /// sleeping indicator can outlive the fold.
     #[test]
-    fn sleep_paint_flips_with_the_fold_in_one_pass() {
+    fn a_read_change_fills_the_inspectors_dashes() -> Result<(), Box<dyn std::error::Error>> {
+        use spiral_core::desk::InspectorView;
+        use spiral_core::run_diff::Change;
+        let view = InspectorView {
+            item: spiral_core::span::ItemRef::parse("o/r#11")?,
+            title: "Fix".into(),
+            state: None,
+            elapsed: None,
+            reached: Vec::new(),
+            agent: None,
+            details: vec![("Branch", None), ("Pull request", Some("#7".into()))],
+        };
+        let dashes = super::inspector_details(&view, None);
+        assert_eq!(dashes[0], ("Branch", "—".to_string()));
+        let change = Change {
+            branch: Some("fix/gate".into()),
+            ..Default::default()
+        };
+        let filled = super::inspector_details(&view, Some(&change));
+        assert_eq!(filled[0], ("Branch", "fix/gate".to_string()));
+        // The change names no pull request, so the trace's one stays.
+        assert_eq!(filled[1], ("Pull request", "#7".to_string()));
+        Ok(())
+    }
+
+    /// The Fleet frames give parked and failed the same glyph; the color and
+    /// the label tell them apart.
+    #[test]
+    fn parked_and_failed_paint_as_the_frame_draws_them() {
         use spiral_core::state::ItemState;
-        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Parked));
-        assert_eq!(glyph, "🌙");
-        assert_eq!(label, "parked");
-        assert!(dim);
-        let (glyph, label, _color, dim) = super::state_parts(Some(ItemState::Building));
-        assert_eq!(glyph, "●");
-        assert_eq!(label, "building");
-        assert!(!dim);
+        assert_eq!(
+            super::state_parts(Some(ItemState::Parked)),
+            ("⚡", "parked".to_string(), crate::theme::WARNING)
+        );
+        assert_eq!(
+            super::state_parts(Some(ItemState::Failed)),
+            ("⚡", "failed".to_string(), crate::theme::ERROR)
+        );
     }
 
     /// Pitfall 3 (issue #1545): the expander is a direct row
@@ -1983,10 +2444,14 @@ mod tests {
         // The ingest mapping: children ride the row directly — no menu,
         // no hop — and the row starts collapsed.
         let children = derive_children(&spans);
-        let row = super::WorkItemRow {
+        let mut row = super::DeskRow {
+            item: item.clone(),
+            title: "item 1545".into(),
+            state: view.state,
+            elapsed: None,
             children,
             expanded: false,
-            ..super::WorkItemRow::new(view.clone(), "item 1545".into(), None, None)
+            indeterminate: view.indeterminate,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
         // Every child names the span that carries it — the traceable
@@ -2016,11 +2481,11 @@ mod tests {
             crate::theme::TEXT_SOFT
         );
         // The row starts collapsed: the chevron is painted, the
-        // children are not (the toggle flips `expanded` on the row).
-        assert!(!row.expanded);
-        // The panel's `expandable` flag derives from exactly the row's
-        // own fields — a direct affordance needs no other input.
-        assert!(!row.children.is_empty() || row.view.indeterminate);
+        // children are not until `expanded` flips.
+        assert!(row.expandable());
+        assert!(super::child_rows(&row).is_empty());
+        row.expanded = true;
+        assert_eq!(super::child_rows(&row).len(), 3);
         assert!(!view.indeterminate, "a resolved run is not indeterminate");
     }
 }

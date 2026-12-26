@@ -119,6 +119,7 @@ fn pull_card(pull: &PullFacts) -> Card {
         meta: meta.join(" · "),
         tone: if failed > 0 { Tone::Bad } else { Tone::Plain },
         lines,
+        markdown: false,
     }
 }
 
@@ -203,6 +204,7 @@ impl File {
             meta,
             tone: Tone::Plain,
             lines: self.lines,
+            markdown: false,
         }
     }
 }
