@@ -1,9 +1,10 @@
-//! The native macOS menu bar (issue #3946), beside the drawn menus.
+//! The native macOS menu bar: the only place the running app shows its
+//! menus. The window's title bar draws none.
 //!
-//! The drawn menus of [`super::items`] are the Kite frames' design: they
-//! stand in the window's title bar. Every wired line of theirs also
-//! stands in this system bar, with the same words and the same ⌘, carried
-//! as a [`MenuCommand`]; a line nothing handles yet stands in neither.
+//! The menus of [`super::items`] are the Kite frames' design. Every wired
+//! line of theirs stands in this system bar, carried as a [`MenuCommand`];
+//! a line nothing handles yet is left out. File and Help have no frame, so
+//! their lines are written here.
 //! The bar is what gives the printed shortcuts their life: macOS turns a
 //! bound item's key equivalent into a real system shortcut, and a click
 //! dispatches the same command into the window. The keys come from
@@ -11,46 +12,72 @@
 
 use gpui::{App, Menu, MenuItem};
 
-use super::{command, MenuCommand, MENUS};
+use super::{command, menu, MenuCommand};
 
-/// The bar: the app menu first, as macOS wants it, then the frames'
-/// menus in the order the frames stack them, each reduced to its wired
-/// lines.
+/// The groups of the menus whose lines are chosen here, a separator
+/// between each two.
+const SPIRAL: &[&[&str]] = &[
+    &["About Spiral"],
+    &["Invite People…", "⚙ Settings…", "Privacy Policy…"],
+    &["Hide Spiral", "Hide Others", "Show All"],
+    &["Quit Spiral"],
+];
+const FILE: &[&[&str]] = &[
+    &["New Agent Conversation", "Open Terminal"],
+    &["Open Settings File"],
+    &["Close Window"],
+];
+const HELP: &[&[&str]] = &[
+    &["Spiral Documentation", "Keyboard Shortcuts"],
+    &["View Latest Changelog", "Report an Issue…"],
+];
+
+/// The bar, in the order the frames' title bar names the menus: the app
+/// menu first, as macOS wants it.
 pub fn bar() -> Vec<Menu> {
-    let mut bar = Vec::new();
-    let app = MENUS.iter().find(|menu| menu.name == "Spiral");
-    if let Some(menu) = app {
-        let mut items = vec![wired_item("About Spiral")];
-        items.push(MenuItem::separator());
-        for line in ["Invite People…", "⚙ Settings…", "Privacy Policy…"] {
-            items.push(wired_item(line));
-        }
-        items.push(MenuItem::separator());
-        for line in ["Hide Spiral", "Hide Others", "Show All"] {
-            items.push(wired_item(line));
-        }
-        items.push(MenuItem::separator());
-        items.push(wired_item("Quit Spiral"));
-        bar.push(Menu::new(menu.name).items(items));
-    }
-    for menu in MENUS.iter().filter(|menu| menu.name != "Spiral") {
-        let items: Vec<MenuItem> = menu
-            .items
-            .iter()
-            .map(|item| item.label)
-            .filter(|label| command(label).is_some())
-            .map(wired_item)
-            .collect();
+    crate::shell::MENUS
+        .into_iter()
+        .map(|name| {
+            let items = match name {
+                "Spiral" => grouped(SPIRAL),
+                "File" => grouped(FILE),
+                "Help" => grouped(HELP),
+                _ => menu(name)
+                    .into_iter()
+                    .flat_map(|menu| menu.items)
+                    .filter(|item| command(item.label).is_some())
+                    .map(|item| wired_item(item.label))
+                    .collect(),
+            };
+            Menu::new(name).items(items)
+        })
+        .filter(|menu| !menu.items.is_empty())
+        .collect()
+}
+
+fn grouped(groups: &[&[&'static str]]) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for group in groups {
         if !items.is_empty() {
-            bar.push(Menu::new(menu.name).items(items));
+            items.push(MenuItem::separator());
         }
+        items.extend(group.iter().copied().map(wired_item));
     }
-    bar
+    items
+}
+
+/// A line's words without the glyph the frames draw before them: a system
+/// menu has its own place for icons and check marks.
+fn words(label: &str) -> &str {
+    label.trim_start_matches(['⚙', '✓', ' '])
 }
 
 /// One menu line that does something, carried as its command.
 fn wired_item(label: &'static str) -> MenuItem {
-    MenuItem::action(label, MenuCommand(command(label).expect("a wired line")))
+    MenuItem::action(
+        words(label),
+        MenuCommand(command(label).expect("a wired line")),
+    )
 }
 
 /// Bind the bar's and the fields' keys. The keymap is one with the bar:
@@ -77,34 +104,44 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_names_the_drawn_menus_the_shell_shows() {
+    fn the_bar_shows_every_menu_in_the_frames_order() {
         let bar = bar();
-        assert_eq!(
-            bar.first().unwrap().name.as_ref(),
-            "Spiral",
-            "the app menu leads"
-        );
+        let names: Vec<_> = bar.iter().map(|menu| menu.name.as_ref()).collect();
+        assert_eq!(names, crate::shell::MENUS);
         for menu in &bar {
-            assert!(
-                MENUS.iter().any(|drawn| drawn.name == menu.name.as_ref()),
-                "{} stands on no frame",
-                menu.name
-            );
-            assert!(!menu.items.is_empty(), "{} stands empty", menu.name);
-            for label in labels(menu) {
-                assert!(
-                    command(label).is_some(),
-                    "{label} stands on the bar doing nothing"
-                );
-            }
+            assert!(!labels(menu).is_empty(), "{} stands empty", menu.name);
         }
+    }
+
+    #[test]
+    fn file_and_help_have_their_lines() {
+        let bar = bar();
+        let of = |name: &str| labels(bar.iter().find(|menu| menu.name.as_ref() == name).unwrap());
+        assert_eq!(
+            of("File"),
+            [
+                "New Agent Conversation",
+                "Open Terminal",
+                "Open Settings File",
+                "Close Window"
+            ]
+        );
+        assert_eq!(
+            of("Help"),
+            [
+                "Spiral Documentation",
+                "Keyboard Shortcuts",
+                "View Latest Changelog",
+                "Report an Issue…"
+            ]
+        );
     }
 
     #[test]
     fn the_app_menu_carries_the_system_lifelines() {
         let bar = bar();
         let labels = labels(bar.first().unwrap());
-        for wanted in ["About Spiral", "⚙ Settings…", "Hide Spiral", "Quit Spiral"] {
+        for wanted in ["About Spiral", "Settings…", "Hide Spiral", "Quit Spiral"] {
             assert!(
                 labels.contains(&wanted),
                 "{wanted} stands on no app menu: {labels:?}"
@@ -113,12 +150,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_line_and_its_drawn_line_do_the_same_thing() {
+    fn a_bar_line_does_what_its_frame_line_does() {
         for menu in bar() {
-            let drawn = MENUS
-                .iter()
-                .find(|drawn| drawn.name == menu.name.as_ref())
-                .expect("the bar names drawn menus");
+            let Some(drawn) = super::menu(&menu.name) else {
+                continue;
+            };
             for item in &menu.items {
                 let MenuItem::Action { name, action, .. } = item else {
                     continue;
@@ -128,24 +164,19 @@ mod tests {
                     .downcast_ref::<MenuCommand>()
                     .expect("bar lines carry commands")
                     .0;
-                assert_eq!(
-                    Some(carried),
-                    command(name),
-                    "{name} does another thing on the bar than in the window"
-                );
-                assert!(
-                    drawn.items.iter().any(|line| line.label == name.as_ref()),
-                    "{name} stands on no drawn {} menu",
-                    menu.name
-                );
+                let line = drawn
+                    .items
+                    .iter()
+                    .find(|line| words(line.label) == name.as_ref())
+                    .unwrap_or_else(|| panic!("{name} stands on no {} frame", menu.name));
+                assert_eq!(Some(carried), command(line.label), "{name}");
             }
         }
     }
 
-    /// The bar carries every key-bound command; ⌘W is the window's own
-    /// key by the Mac's habit, printed by no drawn line.
+    /// The bar carries every key-bound command.
     #[test]
-    fn every_bound_command_but_close_window_stands_on_the_bar() {
+    fn every_bound_command_stands_on_the_bar() {
         let carried: Vec<Command> = bar()
             .iter()
             .flat_map(|menu| {
@@ -169,7 +200,7 @@ mod tests {
                 .expect("keys binds commands")
                 .0;
             assert!(
-                command == Command::CloseWindow || carried.contains(&command),
+                carried.contains(&command),
                 "{command:?} is bound but stands on no bar"
             );
         }

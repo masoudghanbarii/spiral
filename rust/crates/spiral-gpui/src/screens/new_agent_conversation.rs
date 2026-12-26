@@ -365,7 +365,6 @@ impl Render for Preview {
                     removed: 104,
                 }),
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(new_agent_conversation(
