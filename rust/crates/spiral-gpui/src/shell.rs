@@ -51,11 +51,9 @@ pub enum ShellAction {
     LeaveConversation,
     OpenSettings,
     OpenTab(SettingsTab),
-    /// Turn a Settings toggle over.
-    Flip(&'static str),
     OpenSettingsFile,
-    /// A control or a menu line that has nothing behind it yet.
-    NotBuilt(&'static str),
+    /// A control, a line or a switch that has nothing behind it yet.
+    NotBuilt(std::borrow::Cow<'static, str>),
     /// Open the menu under this name, or close the one that is open.
     OpenMenu(Option<&'static str>),
     Menu(menus::Command),
