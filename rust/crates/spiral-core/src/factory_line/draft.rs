@@ -145,18 +145,21 @@ impl Draft {
             _ => false,
         };
         let joins = small && self.run == Some(self.caret.at) && self.caret.selection().is_empty();
+        let mut run = small.then_some(caret.at);
         if joins {
             self.future.clear();
             // What was typed is erased again: there is nothing to go back over.
             if self.past.last() == Some(&text) {
                 self.past.pop();
+                // The next letter begins a step of its own.
+                run = None;
             }
             self.put(text);
         } else {
             self.change(text);
         }
         self.caret = caret;
-        self.run = small.then_some(caret.at);
+        self.run = run;
         self.pick_at_caret();
     }
 
