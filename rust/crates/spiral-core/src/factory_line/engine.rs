@@ -773,6 +773,31 @@ impl<'a> Run<'a> {
         self.turns[turn].out.values.get(field).map(String::as_str)
     }
 
+    /// The steps at work now, by id, each in a word.
+    pub fn doing(&self) -> BTreeMap<String, String> {
+        let on = self.turns.iter();
+        let on = on.filter(|turn| turn.state == State::Running);
+        on.map(|turn| {
+            let step = &self.line.steps[turn.step];
+            let word = match (turn.undoes, step.block.as_str()) {
+                (Some(_), _) => "taking back".into(),
+                (_, "agent.coding") => "building".into(),
+                (_, "agent.review") => "reviewing".into(),
+                (_, "agent.docs") => "writing".into(),
+                (_, "gate.ci") => "checking".into(),
+                (_, "integration.merge") => "merging".into(),
+                (_, "integration.release") => "releasing".into(),
+                (_, "flow.approval") => {
+                    format!("asks {}", step.text("who").unwrap_or("owner"))
+                }
+                (_, "flow.wait") => "waiting".into(),
+                _ => "running".into(),
+            };
+            (step.id.clone(), word)
+        })
+        .collect()
+    }
+
     /// A value written `step.field`, as a step's words may hold it in
     /// `{{ }}`.
     pub fn filled(&self, text: &str) -> String {

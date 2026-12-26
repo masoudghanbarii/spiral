@@ -13,6 +13,8 @@ use gpui::{
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba,
     ScrollHandle, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
+use spiral_core::connectors::grants::{self, Reached};
+use spiral_core::connectors::{Connection, Reach};
 use spiral_core::factory_line::canvas::Place;
 use spiral_core::factory_line::draft::Draft;
 use spiral_core::factory_line::writing::{self, Caret, Part};
@@ -58,6 +60,14 @@ pub struct View {
     pub live_lines: Vec<Range<usize>>,
     /// What each running step is doing.
     pub live: BTreeMap<String, SharedString>,
+    /// The steps that go no further by themselves, and why.
+    pub held: BTreeMap<String, SharedString>,
+    /// There is a run whose proof can be saved.
+    pub ran: bool,
+    /// What each step may touch: whether it may now, and its words. The list
+    /// shows in the steps' place.
+    pub scopes: Vec<(SharedString, Vec<(bool, SharedString)>)>,
+    pub scopes_shown: bool,
     /// What is wrong, each with its line from 0.
     pub problems: Vec<(Option<usize>, SharedString)>,
     pub branch: Option<SharedString>,
@@ -88,6 +98,21 @@ pub fn factory_yaml(view: &View, scroll: &ScrollHandle, on: &OnAction) -> impl I
                 .child(file(view, scroll, on)),
         )
         .child(facts(view, on))
+}
+
+/// What each step may touch, for the list.
+pub fn scopes_of(all: &[Reached]) -> Vec<(SharedString, Vec<(bool, SharedString)>)> {
+    let rows = all.iter().map(|row| {
+        let needs = row.needs.iter().map(|need| {
+            let lack = row.blocked.iter().find(|lack| lack.need == *need);
+            match lack {
+                Some(lack) => (false, lack.to_string().into()),
+                None => (true, need.to_string().into()),
+            }
+        });
+        (row.step.clone().into(), needs.collect())
+    });
+    rows.collect()
 }
 
 fn header(view: &View, on: &OnAction) -> impl IntoElement {
@@ -519,9 +544,24 @@ fn facts(view: &View, on: &OnAction) -> impl IntoElement {
         ui(" grants the step, the file holds no key.", TEXT_SOFT),
     ]);
     let steps = view.line.steps.iter().enumerate();
-    let steps: Vec<_> = steps
-        .map(|(at, step)| step_row(view, at, step, on))
-        .collect();
+    let steps: Vec<_> = match view.scopes_shown {
+        true => view
+            .scopes
+            .iter()
+            .map(|row| scope_row(row).into_any_element())
+            .collect(),
+        false => steps
+            .map(|(at, step)| step_row(view, at, step, on).into_any_element())
+            .collect(),
+    };
+    let (list, about) = match (view.scopes_shown, view.scopes.is_empty()) {
+        (false, _) => ("STEPS → TRACE", "Each step id is a node in the run trace."),
+        (true, false) => (
+            "STEPS → SCOPES",
+            "What each step may touch in this project.",
+        ),
+        (true, true) => ("STEPS → SCOPES", "No step of this line touches a service."),
+    };
     div()
         .flex()
         .flex_col()
@@ -558,14 +598,25 @@ fn facts(view: &View, on: &OnAction) -> impl IntoElement {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
-                .child(title("STEPS → TRACE", 4.0))
+                .child(title(list, 4.0))
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
                         .mb(px(6.0))
                         .text_size(px(CAPTION_SIZE))
                         .line_height(px(CAPTION_LINE))
                         .text_color(rgb(TEXT_MUTED))
-                        .child("Each step id is a node in the run trace."),
+                        .child(div().flex_1().min_w(px(0.0)).child(about))
+                        .when(view.ran && !view.scopes_shown, |line| {
+                            line.child(acts(
+                                "yaml-proof",
+                                on,
+                                ShellAction::Factory(Act::SaveProof),
+                                Feel::Fitted(RADIUS_CONTROL),
+                                div().text_color(rgb(TEXT_SOFT)).child("Save proof"),
+                            ))
+                        }),
                 )
                 .child(
                     div()
@@ -576,15 +627,49 @@ fn facts(view: &View, on: &OnAction) -> impl IntoElement {
                         .children(steps),
                 ),
         )
-        .child(card().flex_shrink_0().child(secrets))
+        .child(acts(
+            "yaml-scopes",
+            on,
+            ShellAction::Factory(Act::Scopes),
+            Feel::Fitted(RADIUS_MD),
+            card().flex_shrink_0().child(secrets),
+        ))
+}
+
+fn scope_row((step, needs): &(SharedString, Vec<(bool, SharedString)>)) -> impl IntoElement {
+    div()
+        .py(px(6.0))
+        .px(px(8.0))
+        .line_height(px(16.0))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(LABEL_SIZE))
+                .text_color(rgb(TEXT))
+                .child(step.clone()),
+        )
+        .children(needs.iter().map(|(may, words)| {
+            let (sign, color) = match may {
+                true => ("✓", SUCCESS),
+                false => ("■", WARNING),
+            };
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(7.0))
+                .text_size(px(CAPTION_SIZE))
+                .text_color(rgb(if *may { TEXT_MUTED } else { WARNING }))
+                .child(div().flex_shrink_0().text_color(rgb(color)).child(sign))
+                .child(div().flex_1().min_w(px(0.0)).child(words.clone()))
+        }))
 }
 
 fn step_row(view: &View, at: usize, step: &Step, on: &OnAction) -> impl IntoElement {
     let live = view.live.get(&step.id);
-    let color = if live.is_some() { GOLD500 } else { TEXT_MUTED };
-    let state = match live {
-        Some(live) => format!("● {live}").into(),
-        None => waits_for(step),
+    let (state, color) = match (view.held.contains_key(&step.id), live) {
+        (true, _) => ("■ blocked".into(), WARNING),
+        (false, Some(live)) => (format!("● {live}").into(), GOLD500),
+        (false, None) => (waits_for(step), TEXT_MUTED),
     };
     let row = div()
         .flex()
@@ -701,6 +786,8 @@ steps:
 /// a picked step and a file that cannot run.
 pub struct Preview {
     pub wrong: bool,
+    /// The steps' scopes, some granted and some not.
+    pub scopes: bool,
 }
 
 impl Render for Preview {
@@ -722,6 +809,20 @@ impl Render for Preview {
             view.caret_dark = false;
             view.picked_lines = draft.step_lines("mark-ready");
             view.problems = vec![(Some(20), "There is no step `review-drafts`.".into())];
+        }
+        if self.scopes {
+            let connected = |scopes: &[&str]| Connection {
+                scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+                reach: Reach::Shared,
+                ..Connection::default()
+            };
+            let all = [
+                ("github".to_string(), connected(&["github-pr"])),
+                ("slack".to_string(), connected(&["slack-post"])),
+            ];
+            let rows = grants::reach(draft.line(), "github", "", &all.into());
+            view.scopes = scopes_of(&rows);
+            view.scopes_shown = true;
         }
         view.text = draft.text().to_string().into();
         view.caret = draft.caret;

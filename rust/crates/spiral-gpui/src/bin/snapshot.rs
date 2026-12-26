@@ -27,11 +27,13 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 21] = [
+const PIECES: [&str; 23] = [
     "settings-connect-github",
     "settings-connectors",
     "factory-yaml",
     "factory-yaml-wrong",
+    "factory-yaml-scopes",
+    "factory-live",
     "factory-busy",
     "factory-blueprint",
     "gallery",
@@ -102,8 +104,28 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "main-terminal-blocks" => open(cx, terminal::Preview),
         "fleet" => open(cx, fleet::Preview),
         "factory-blueprint" => open(cx, factory::Preview),
-        "factory-yaml" => open(cx, factory_yaml::Preview { wrong: false }),
-        "factory-yaml-wrong" => open(cx, factory_yaml::Preview { wrong: true }),
+        "factory-yaml" => open(
+            cx,
+            factory_yaml::Preview {
+                wrong: false,
+                scopes: false,
+            },
+        ),
+        "factory-yaml-scopes" => open(
+            cx,
+            factory_yaml::Preview {
+                wrong: false,
+                scopes: true,
+            },
+        ),
+        "factory-live" => open(cx, factory::LivePreview),
+        "factory-yaml-wrong" => open(
+            cx,
+            factory_yaml::Preview {
+                wrong: true,
+                scopes: false,
+            },
+        ),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
         "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),

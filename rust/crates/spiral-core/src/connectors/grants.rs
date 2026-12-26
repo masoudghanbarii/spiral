@@ -13,6 +13,16 @@ pub struct Need {
     pub scope: String,
 }
 
+impl std::fmt::Display for Need {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let known = manifest(self.connector);
+        let name = known.map_or(self.connector, |known| &known.name);
+        let scope = known.and_then(|known| known.scope(&self.scope));
+        let scope = scope.map_or(self.scope.as_str(), |scope| &scope.name);
+        write!(f, "{name}: {scope}")
+    }
+}
+
 /// Why a need is not met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lack {
@@ -36,14 +46,13 @@ impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let known = manifest(self.need.connector);
         let name = known.map_or(self.need.connector, |known| &known.name);
-        let scope = known.and_then(|known| known.scope(&self.need.scope));
-        let scope = scope.map_or(self.need.scope.as_str(), |scope| &scope.name);
+        let need = &self.need;
         match self.lack {
-            Lack::NotConnected => write!(f, "Connect {name}: {scope}"),
+            Lack::NotConnected => write!(f, "Connect {need}"),
             Lack::Expired => write!(f, "Reconnect {name}"),
             Lack::NotHere => write!(f, "Allow {name} in this project"),
-            Lack::NotGranted => write!(f, "Grant {name}: {scope}"),
-            Lack::Unknown => write!(f, "No connector has the scope `{scope}`"),
+            Lack::NotGranted => write!(f, "Grant {need}"),
+            Lack::Unknown => write!(f, "No connector has the scope `{}`", need.scope),
         }
     }
 }

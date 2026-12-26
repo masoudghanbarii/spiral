@@ -55,6 +55,10 @@ pub enum Act {
     /// Open the file's editor, or go back to the canvas.
     ShowFile,
     ShowCanvas,
+    /// Turn the file's list of steps to what each may touch, or back.
+    Scopes,
+    /// Save the newest run's proof where the person says.
+    SaveProof,
     /// Put the caret at a place in the file; `true` stretches the selection.
     Point(usize, bool),
     /// Select the word there; `true` takes the whole line.
@@ -104,6 +108,10 @@ pub struct View {
     pub folded: bool,
     /// What each running step is doing.
     pub live: BTreeMap<String, SharedString>,
+    /// The steps that go no further by themselves, and why.
+    pub held: BTreeMap<String, SharedString>,
+    /// How each trigger does, and whether it works.
+    pub heard: Vec<(bool, SharedString)>,
     /// The criteria a run has proven.
     pub proven: BTreeSet<String>,
 }
@@ -528,9 +536,12 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
     let card: &Card = &view.canvas.cards[at];
     let live = card.place.step().and_then(|id| view.live.get(id));
     let live = live.filter(|_| matches!(card.place, Place::Step(_)));
+    let held = card.place.step().and_then(|id| view.held.get(id));
+    let held = held.filter(|_| matches!(card.place, Place::Step(_)));
     let strong = card.kind.starts_with("◆ FLOW · ") || card.place == Place::Done;
     let picked = view.picked.as_ref() == Some(&card.place);
     let edge = match (live, picked, strong) {
+        _ if held.is_some() => WARNING,
         (Some(_), _, _) => GOLD600,
         (None, true, _) => TEXT_SOFT,
         (None, false, true) => BORDER_STRONG,
@@ -545,7 +556,7 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
         .border_color(rgb(edge))
         .rounded(px(CARD_RADIUS))
         .bg(rgb(if strong { SURFACE3 } else { SURFACE2 }))
-        .child(kind_line(card, live))
+        .child(kind_line(card, live, held.is_some()))
         .child(
             div()
                 .mt(px(5.0))
@@ -574,6 +585,14 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
             let badge = pill(words, BADGE_SIZE, 23.0).px(px(7.0)).bg(rgb(SURFACE1));
             div().flex().flex_row().mt(px(8.0)).child(badge)
         }))
+        .when(card.place == Place::Trigger, |look| {
+            look.children(
+                view.heard
+                    .iter()
+                    .map(|(works, words)| note(if *works { "●" } else { "■" }, words, *works)),
+            )
+        })
+        .when_some(held, |look, why| look.child(note("■", why, false)))
         .when(!card.criteria.is_empty(), |look| {
             look.child(div().h(px(6.0))).children(
                 card.criteria.iter().map(|(name, words)| {
@@ -606,7 +625,17 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
     pressed(part, CARD_RADIUS, act(Act::Pick(place)), on)
 }
 
-fn kind_line(card: &Card, live: Option<&SharedString>) -> impl IntoElement {
+/// What there is to say about a card now, below what it is.
+fn note(sign: &str, words: &SharedString, well: bool) -> impl IntoElement {
+    div()
+        .mt(px(5.0))
+        .text_size(px(NOTE_SIZE))
+        .line_height(px(NOTE_LINE))
+        .text_color(rgb(if well { TEXT_MUTED } else { WARNING }))
+        .child(format!("{sign} {words}"))
+}
+
+fn kind_line(card: &Card, live: Option<&SharedString>, held: bool) -> impl IntoElement {
     let set = |words: &'static str| {
         Letters {
             family: FONT_UI,
@@ -629,14 +658,18 @@ fn kind_line(card: &Card, live: Option<&SharedString>) -> impl IntoElement {
         .flex()
         .flex_row()
         .child(div().flex_1().min_w(px(0.0)).child(set(card.kind)))
-        .when_some(live.cloned(), |line, live| {
+        .when(live.is_some() || held, |line| {
+            let (words, color) = match live.filter(|_| !held) {
+                Some(live) => (format!("● {live}"), GOLD500),
+                None => ("■ blocked".to_string(), WARNING),
+            };
             line.child(
                 div()
                     .flex_shrink_0()
                     .text_size(px(BADGE_SIZE))
                     .line_height(px(12.0))
-                    .text_color(rgb(GOLD500))
-                    .child(format!("● {live}")),
+                    .text_color(rgb(color))
+                    .child(words),
             )
         })
 }
@@ -932,6 +965,45 @@ impl Render for BusyPreview {
             problem: problem.map(|problem| problem.message.clone().into()),
             problems: draft.problems().len(),
             folded: true,
+            ..View::default()
+        };
+        let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());
+        framed_screen(None, factory(&view, &flow, &file, &inert()))
+    }
+}
+
+/// Snapshot subject: a run that waits, and triggers that do well and badly.
+pub struct LivePreview;
+
+impl Render for LivePreview {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        const LINE: &str = "version: 1
+name: live
+trigger:
+  - {type: issue, source: jira, every: 2m}
+  - {type: webhook, event: deployed}
+steps:
+  - {id: build, block: agent.coding, output: draft-pr}
+  - {id: tests, block: gate.ci}
+  - {id: tell, block: notify.slack, channel: \"#shipped\", message: hi}
+done:
+  criteria: [tests-green, slack-notified]
+";
+        let draft = spiral_core::factory_line::draft::Draft::open(Some(LINE.into()));
+        let view = View {
+            project: "website".into(),
+            canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
+            columns: 4,
+            origin: draft.origin().into(),
+            text: draft.text().to_string().into(),
+            folded: true,
+            live: BTreeMap::from([("tests".into(), "checking".into())]),
+            held: BTreeMap::from([("tell".into(), "Connect Slack: Messages · write".into())]),
+            heard: vec![
+                (true, "Looks every 2 min".into()),
+                (false, "Not looked yet".into()),
+            ],
+            proven: ["tests-green".to_string()].into(),
             ..View::default()
         };
         let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());

@@ -386,6 +386,17 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("sesame-key"), "{}", path.display());
     }
+    let home = shop.at.path().join("home");
+    let proof = shown::proof(&home, &id)?;
+    assert!(proof.whole() && proof.outcome == "done" && proof.project == "o/r");
+    assert!(proof.criteria.iter().all(|one| one.stands == "met"));
+    let acted = |scope: &str| proof.actions.iter().any(|one| one.scope == scope);
+    assert!(acted("github-release") && acted("slack-post"));
+    let folder = shop.at.path().display().to_string();
+    assert!(!proof.json().contains(&folder), "no path of this computer");
+    let shown = shown::shown(&home, &shop.project, &read(SHIP)?);
+    assert_eq!((shown.proven.len(), shown.live.len()), (5, 0));
+    assert!(shown.scopes.iter().all(|row| row.blocked.is_empty()));
     // The same delivery again is the same run, and it is over.
     assert_eq!(shop.begin(SHIP)?, id);
     let again = shop.runner.drive(&id, &patience())?;
@@ -412,6 +423,13 @@ fn a_step_without_its_grant_waits_for_it() -> Try {
     let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(seen, ["Connect Slack: Messages · write"]);
     assert_eq!(shop.services.asked("chat"), 0);
+    // Nobody drives it now; what it lacks still shows.
+    let home = shop.at.path().join("home");
+    let line = read(&shop.runner.runs().yaml(&id).map_err(words)?)?;
+    let shown = shown::shown(&home, &shop.project, &line);
+    let held = shown.held.get("tell").map(String::as_str);
+    assert_eq!(held, Some("Connect Slack: Messages · write"));
+    assert!(shown.live.is_empty() && !shown.scopes[0].blocked.is_empty());
     shop.connect("slack", &["slack-post"])?;
     let ended = shop.runner.drive(&id, &patience())?;
     assert_eq!(ended.map(|(how, _)| how), Some(How::Done));
