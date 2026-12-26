@@ -18,7 +18,7 @@ use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
-use spiral_exec::github::GhCli;
+use spiral_exec::github::{GhCli, GitHub};
 
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
@@ -173,6 +173,13 @@ struct Shell {
     /// (issue #3949): `(ok, text, the unix seconds it stops after)` - it
     /// goes away in its own row once its time has passed.
     notice: Option<(bool, String, u64)>,
+    /// The GitHub client the desk effects talk to and the issue agent's
+    /// folder they act on, when something handed them fakes (issue #3943):
+    /// `None` is the production pair — the `gh` client and the folder the
+    /// machine names. Tests set both, so the window's own actions can be
+    /// waited on in CI without `gh` or the real folder.
+    desk_gh: Option<fn() -> Box<dyn GitHub + Send>>,
+    desk_dir: Option<std::path::PathBuf>,
     /// The payload this process was launched with (issue #1517), held
     /// until the first ingest lands - navigation needs the row list -
     /// then applied.
@@ -330,6 +337,8 @@ impl Shell {
             pending: std::collections::BTreeSet::new(),
             stop_armed: None,
             notice: None,
+            desk_gh: None,
+            desk_dir: None,
             pending_payload: None,
             follow: Follow::default(),
             review: Review::default(),
@@ -1422,7 +1431,10 @@ impl Shell {
             })
             .ok();
         });
-        let _: Task<()> = task;
+        // Detached, not dropped (issue #3943): the callback is what resets
+        // `reading` and paints the chunk; a dropped task is cancelled at
+        // once and "Reading the run log…" never left.
+        task.detach();
     }
 
     /// Read what the Inspector item changed when it is due (issue #3787): a
@@ -1483,7 +1495,10 @@ impl Shell {
             })
             .ok();
         });
-        let _: Task<()> = task;
+        // Detached, not dropped (issue #3943): the callback is what resets
+        // `reading` and sets the change; a dropped task is cancelled at
+        // once and "Reading the change…" never left.
+        task.detach();
     }
 
     /// Open the Inspector item's pull request on GitHub, or its issue.
@@ -1660,10 +1675,31 @@ impl Shell {
     }
 
     fn run_desk(&mut self, effect: DeskEffect, cx: &mut Context<Self>) {
+        self.run_effect(
+            self.desk_gh.unwrap_or(|| Box::new(GhCli::default())),
+            self.desk_dir.clone(),
+            effect,
+            cx,
+        );
+    }
+
+    /// Send one desk effect to the background executor — `gh`, built *there*
+    /// so a fake (issue #3943) never crosses a thread boundary — and say the
+    /// outcome in its notice once it lands. The task is **detached** (issue
+    /// #3943): a dropped task this executor cancels at once, which used to
+    /// end the action before its result could clear `pending` and say what
+    /// happened, so every desk click froze its own button for good.
+    fn run_effect(
+        &mut self,
+        gh: impl FnOnce() -> Box<dyn GitHub + Send> + Send + 'static,
+        dir: Option<std::path::PathBuf>,
+        effect: DeskEffect,
+        cx: &mut Context<Self>,
+    ) {
         let task = cx.spawn(async move |this, cx| {
             let msg = cx
                 .background_executor()
-                .spawn(async move { desk::run(&GhCli::default(), effect) })
+                .spawn(async move { desk::run(gh().as_ref(), dir.as_deref(), effect) })
                 .await;
             let DeskMsg::ActionFinished { item, result } = msg;
             this.update(cx, |this, cx| {
@@ -1676,7 +1712,7 @@ impl Shell {
             })
             .ok();
         });
-        let _: Task<()> = task;
+        task.detach();
     }
 }
 
@@ -2458,8 +2494,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_ingest_from, Field, Screen, Shell};
+    use super::{desk, read_ingest_from, Field, Pane, Screen, Shell};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use spiral_core::serde_json::json;
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
     use spiral_core::state::{ItemState, ItemView};
     use spiral_store::trace::TraceStore;
@@ -3038,6 +3075,225 @@ mod tests {
         )));
         assert!(!super::feed_is_fresh(Some(9_519)));
         assert!(super::feed_is_fresh(None));
+    }
+
+    // The desk actions' waits (issue #3943): the actions used to hand the
+    // executor a task and drop it — gpui cancels a dropped task at once, so
+    // nothing ever landed: flags stuck and the result never showed. These
+    // wait for each action's own result, over a fake GitHub client and the
+    // issue agent's folder sandboxed in the test's own temporary folder, so
+    // CI runs them without `gh` (labels) or the machine's real folder.
+
+    use spiral_exec::github::{FakeGitHub, GitHub};
+
+    /// The issue agent's own folder, sandboxed: the registry and the queue
+    /// the desk facts read are written here, never to the machine's folder.
+    fn desk_home(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("spiral-desk-3943-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let created = std::fs::create_dir_all(dir.join("state"));
+        assert!(
+            created.is_ok(),
+            "the sandboxed agent folder {dir:?}: {created:?}"
+        );
+        dir
+    }
+
+    /// The run registry entry the facts read: run `pid` on `o/r#<issue>`.
+    fn register(dir: &std::path::Path, run: &str, pid: u32, issue: u64) {
+        let entry = json!({"repo": "no-such-owner/r", "issue": issue, "pid": pid,
+                           "wall_start": 0.0, "log": "/dev/null"});
+        let written = std::fs::write(
+            dir.join("state/run_registry.json"),
+            spiral_core::serde_json::to_vec(&json!({run: entry})).unwrap(),
+        );
+        assert!(written.is_ok(), "the run registry of {dir:?}: {written:?}");
+    }
+
+    /// A process in its own group whose words carry the issue's prefix; the
+    /// run the desk's own stop reads alive and ends. It dies only when the
+    /// stop ends its group — like desk.rs's own stop test starts it.
+    fn desk_victim(item: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 60 & wait", item])
+            .process_group(0)
+            .spawn()
+            .expect("the run's process for the stop test")
+    }
+
+    fn the_facts(dir: &std::path::Path) -> desk::DeskFacts {
+        super::desk::read_facts_from(dir).expect("the sandboxed desk facts")
+    }
+
+    #[gpui::test]
+    fn the_second_stop_click_ends_the_run_and_says_so(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = desk_home("stop");
+        let mut child = desk_victim("issue-3-1");
+        register(&dir, "7", child.id(), 3);
+        let item = item(3);
+        shell.update(cx, |shell, cx| {
+            shell.facts = the_facts(&dir);
+            shell.desk_gh = Some(|| Box::new(FakeGitHub::default()) as Box<dyn GitHub + Send>);
+            shell.desk_dir = Some(dir.clone());
+            shell.state.selected = Some(item.clone());
+            shell.stop(cx);
+        });
+        // The first click arms: its words are said, and nothing is sent.
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                matches!(shell.stop_armed, Some((7, 3, _))),
+                "the second click is still expected"
+            );
+            let (ok, text, _) = shell.notice.as_ref().expect("the stop's words");
+            assert!(*ok && text.contains("stop again"), "{text}");
+        });
+        // The second click sends the stop and waits for its result: the
+        // process is gone, the wait is taken off the button, and the run's
+        // outcome is said for good.
+        shell.update(cx, |shell, cx| shell.stop(cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.pending.is_empty(), "the stop is over");
+            let (ok, text, _) = shell.notice.as_ref().expect("the run's outcome");
+            assert!(
+                *ok && text.contains("Stopped run 7 on no-such-owner/r#3"),
+                "{text}"
+            );
+        });
+        let ended = child.wait();
+        assert!(ended.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn run_next_moves_the_item_to_the_front_and_says_so(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        // Two in the queue: the issue is second, so the click on the row is
+        // "Run next", and the front of the queue is written once.
+        let dir = desk_home("front");
+        // A run on the OTHER queued issue, so the issue itself is free:
+        // the queue read is what makes its click a run-next.
+        register(&dir, "7", 4242, 9);
+        let queue = vec![
+            json!({"repo": "no-such-owner/r", "num": 9}),
+            json!({"repo": "no-such-owner/r", "num": 3}),
+        ];
+        let written = std::fs::write(
+            dir.join("state/queue.json"),
+            spiral_core::serde_json::to_vec(&queue).unwrap(),
+        );
+        assert!(written.is_ok(), "the queue of {dir:?}: {written:?}");
+        let item = item(3);
+        shell.update(cx, |shell, cx| {
+            shell.facts = the_facts(&dir);
+            shell.desk_dir = Some(dir.clone());
+            shell.state.selected = Some(item.clone());
+            shell.assign(cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.pending.is_empty(), "the run-next is over");
+            let (ok, text, _) = shell.notice.as_ref().expect("the run-next's outcome");
+            assert!(
+                *ok && text.contains("no-such-owner/r#3 runs next"),
+                "{text}"
+            );
+        });
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("state/control"))
+            .expect("the control folder")
+            .map(|file| file.expect("a control file").path())
+            .collect();
+        assert_eq!(paths.len(), 1, "one control file");
+        let op: spiral_core::serde_json::Value =
+            spiral_core::serde_json::from_slice(&std::fs::read(paths.pop().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(
+            op,
+            json!({"op": "front", "repo": "no-such-owner/r", "num": 3}),
+            "the item stands at the queue's front"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn assign_puts_the_ready_label_and_says_so(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let item = item(3);
+        // No queue and no run the facts know: the click is "+ Assign", and
+        // the label is put on the fake GitHub, not the machine's.
+        shell.update(cx, |shell, cx| {
+            shell.desk_gh = Some(|| Box::new(FakeGitHub::default()) as Box<dyn GitHub + Send>);
+            shell.state.selected = Some(item.clone());
+            shell.assign(cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.pending.is_empty(), "the assignment is over");
+            let (ok, text, _) = shell.notice.as_ref().expect("the assignment's outcome");
+            assert!(*ok && text.contains("labelled agent-ready"), "{text}");
+        });
+    }
+
+    #[gpui::test]
+    fn the_conversation_pane_arrives_when_its_read_is_over(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        // The item the pane is over: no log the machine knows, so the read
+        // answers "there is none" — the wait is what must end.
+        shell.update(cx, |shell, cx| {
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Conversation, cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.follow.reading, "the log read is over");
+            assert!(shell.follow.read, "the log's answer arrived");
+            let pane = shell.pane_view.as_ref().expect("the pane");
+            assert_eq!(
+                pane.empty, "No run log for this item",
+                "the pane is no longer saying it reads"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_diff_pane_arrives_when_its_read_is_over(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        // A run in the sandbox, whose worktree holds no git repo: the diff's
+        // read answers with what happened (nothing to read there), and the
+        // wait is what must end.
+        let dir = desk_home("diff");
+        let worktree = dir.join("worktree");
+        let created = std::fs::create_dir_all(&worktree);
+        assert!(created.is_ok(), "the empty worktree: {created:?}");
+        register(&dir, "7", 4242, 3);
+        // pid 4242 need not exist: the diff reads the worktree, not the run.
+        shell.update(cx, |shell, cx| {
+            shell.facts = the_facts(&dir);
+            shell.state.selected = Some(item(3));
+            shell.follow.item = Some(item(3));
+            shell.follow.log.worktree = Some(worktree.to_string_lossy().into_owned());
+            shell.toggle_pane(Pane::Diff, cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.review.reading, "the diff read is over");
+            assert!(shell.review.read.is_some(), "the diff's answer arrived");
+            assert!(shell.review.change.is_none(), "nothing changed in it");
+            let pane = shell.pane_view.as_ref().expect("the pane");
+            assert_eq!(
+                pane.empty, "No worktree or pull request for this item",
+                "the pane is no longer saying it reads"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

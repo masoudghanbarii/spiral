@@ -1134,9 +1134,16 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#3946): panicking_calls 6668 -> 6680 for the printed menu
 # keys' and the field caret's tests; measured on the merged tree;
 # every other limit is untouched.
+# Ratchet (#3943): panicking_calls 6668 -> 6683 for the desk actions'
+# result tests on the gpui window (issue #3943, +15 over its 6649
+# baseline, stacked on master's own 6668); every other limit is
+# untouched.
+# Ratchet (#3943, merged tree): the merge with master's #3946 tests counts
+# 6695, so the limit follows that measurement; every other limit is
+# untouched.
 name = "panicking_calls"
-limit = 6680
-since = "2026-12-26T10:00:34Z"
+limit = 6695
+since = "2026-12-26T16:30:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

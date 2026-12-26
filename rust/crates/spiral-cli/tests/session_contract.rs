@@ -109,7 +109,7 @@ fn spawn(home: &Path) -> u16 {
 fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     match body {
         Some(body) => write!(

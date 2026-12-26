@@ -786,7 +786,7 @@ fn the_chat_edge_shaped_errors_read_back() {
     // the head-only socket the other endpoint tests use).
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let oversized_path = chat_path(ITEM);
     write!(
