@@ -1,0 +1,26 @@
+id = "mcp"
+name = "MCP servers"
+
+[[scopes]]
+id = "mcp-call"
+name = "Tools · call"
+short = "call tools"
+about = "Call the tools of the MCP servers you set up on this computer"
+use = "work"
+
+[[blocks]]
+id = "integration.mcp"
+title = "MCP tool"
+about = "Calls a tool of an MCP server"
+group = "more"
+fields = [
+    { name = "server", required = true },
+    { name = "tool", required = true },
+    { name = "input" },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"integration.mcp" = ["mcp-call"]

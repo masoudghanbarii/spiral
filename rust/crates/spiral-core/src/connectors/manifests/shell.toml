@@ -1,0 +1,26 @@
+id = "shell"
+name = "Shell"
+
+[[scopes]]
+id = "shell-run"
+name = "Commands · run"
+short = "run commands"
+about = "Run the commands a line names, as you, in the run's own folder"
+use = "work"
+
+[[blocks]]
+id = "local.shell"
+title = "Shell command"
+about = "Runs a command on this computer"
+group = "more"
+fields = [
+    { name = "run", required = true },
+    { name = "minutes" },
+    { name = "changes", words = ["drop", "keep"] },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"local.shell" = ["shell-run"]

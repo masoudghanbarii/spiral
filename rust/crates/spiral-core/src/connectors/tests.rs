@@ -58,7 +58,7 @@ fn the_page_opens_on_the_first_rows_and_tells_the_rest() {
     assert_eq!(page[3].hint, "GitHub Actions ✓ · GitLab CI · Jenkins");
     assert!(page[3].rows.is_empty());
     let total: usize = page.iter().map(|section| section.count).sum();
-    assert_eq!((total, 9), counts());
+    assert_eq!((total, 17), counts());
     assert_eq!(standing(&connected()), (2, 1));
     let folds = Folds::from([("CI/CD", Fold::Open), ("SOURCE CONTROL", Fold::Closed)]);
     let page = sections(&connected(), Filter::All, "", &folds);
@@ -93,7 +93,7 @@ fn a_manifests_blocks_are_in_the_palette_the_checks_and_the_schema() {
         .flat_map(|shelf| shelf.items.iter().map(|(_, title)| *title))
         .collect();
     let specs: Vec<&BlockSpec> = manifests().iter().flat_map(|one| &one.blocks).collect();
-    assert_eq!(specs.len(), 3);
+    assert_eq!(specs.len(), 12);
     for spec in specs {
         let (kind, name) = spec.id.split_once('.').unwrap_or_default();
         assert!(is_name(kind) && is_name(name), "{}", spec.id);

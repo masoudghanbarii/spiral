@@ -1,0 +1,25 @@
+id = "local-git"
+name = "Local Git"
+
+[[scopes]]
+id = "local-git"
+name = "Branches · write"
+short = "write branches"
+about = "Merge a run's work into your own checkout, and tag it"
+use = "work"
+
+[[blocks]]
+id = "local.git"
+title = "Local Git"
+about = "Merges or tags here, no remote"
+group = "more"
+fields = [
+    { name = "action", words = ["merge", "tag"], required = true },
+    { name = "text" },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"local.git" = ["local-git"]

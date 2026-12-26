@@ -68,6 +68,8 @@ pub enum Flow {
     Pkce,
     /// Only with a key the person made.
     None,
+    /// Something on this computer: the person allows it, and no key exists.
+    Local,
 }
 
 /// How a key is shown to the service.
@@ -80,6 +82,8 @@ pub enum Header {
     Basic,
     /// The bare key, when a person made it.
     Plain,
+    /// The key stays here and signs what goes out.
+    Signed,
 }
 
 /// How to reach a service and prove who asks. Addresses, never a key.
@@ -99,14 +103,19 @@ pub struct Auth {
     pub within: String,
     /// The name of the scopes' field.
     pub scopes: Option<String>,
+    #[serde(default)]
     pub api: String,
-    /// What to ask to see whether a key works.
+    /// What to ask to see whether a key works. Empty where nobody knows what
+    /// an address answers.
+    #[serde(default)]
     pub check: String,
     /// The check's words, for a service that takes questions.
     pub query: Option<String>,
     /// Where in the check's answer the account's name stands.
+    #[serde(default)]
     pub account: String,
     /// Where a person makes a key.
+    #[serde(default)]
     pub page: String,
     #[serde(default)]
     pub header: Header,
@@ -178,7 +187,7 @@ pub struct FieldSpec {
     pub required: bool,
 }
 
-const MANIFESTS: [&str; 9] = [
+const MANIFESTS: [&str; 17] = [
     include_str!("manifests/github.toml"),
     include_str!("manifests/github-actions.toml"),
     include_str!("manifests/github-issues.toml"),
@@ -188,6 +197,14 @@ const MANIFESTS: [&str; 9] = [
     include_str!("manifests/slack.toml"),
     include_str!("manifests/jira.toml"),
     include_str!("manifests/linear.toml"),
+    include_str!("manifests/shell.toml"),
+    include_str!("manifests/local-tests.toml"),
+    include_str!("manifests/docker.toml"),
+    include_str!("manifests/folders.toml"),
+    include_str!("manifests/local-git.toml"),
+    include_str!("manifests/mcp.toml"),
+    include_str!("manifests/rest.toml"),
+    include_str!("manifests/webhook-out.toml"),
 ];
 
 /// Every connector that exists. The blocks and words keep this order.

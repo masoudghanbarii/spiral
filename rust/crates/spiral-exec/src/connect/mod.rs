@@ -49,6 +49,8 @@ pub enum Trip {
         every: u64,
         until: Instant,
     },
+    /// Nothing to open: it is on this computer.
+    Here,
     /// Open the page; it comes back by itself.
     Browser {
         page: String,
@@ -63,16 +65,22 @@ impl Trip {
     pub fn page(&self) -> &str {
         match self {
             Trip::Device { page, .. } | Trip::Browser { page, .. } => page,
+            Trip::Here => "",
         }
     }
 
     pub fn code(&self) -> Option<&str> {
         match self {
             Trip::Device { code, .. } => Some(code),
-            Trip::Browser { .. } => None,
+            Trip::Browser { .. } | Trip::Here => None,
         }
     }
 }
+
+/// The connector whose account is the folder a person chose.
+pub const FOLDERS: &str = "folders";
+/// Where a signed message shows its signature.
+pub(crate) const SIGNATURE: &str = "X-Spiral-Signature";
 
 /// Everything a connection needs, behind doors a test can put its own in.
 #[derive(Clone)]
@@ -166,6 +174,10 @@ impl Connector {
         Connector::new(home, Arc::new(vault::Keychain), Arc::new(http::Curl))
     }
 
+    pub(crate) fn http(&self) -> &dyn Http {
+        &*self.http
+    }
+
     pub fn vault(&self) -> &dyn Vault {
         &*self.vault
     }
@@ -192,7 +204,11 @@ impl Connector {
     /// Whether a sign-in in the browser can begin.
     pub fn signs_in(&self, id: &str, host: Option<&str>) -> bool {
         let flow = known(id).map(|(_, auth)| auth.flow);
-        flow.is_ok_and(|flow| flow != Flow::None) && self.app(id, host).is_some()
+        match flow {
+            Ok(Flow::Local) => true,
+            Ok(Flow::Device | Flow::Pkce) => self.app(id, host).is_some(),
+            Ok(Flow::None) | Err(_) => false,
+        }
     }
 
     /// Begin a sign-in in the browser.
@@ -201,6 +217,9 @@ impl Connector {
         let host = host_of(auth, wish.host.as_deref())?;
         if auth.flow == Flow::None {
             return Err(format!("{} takes a key you make yourself.", one.name));
+        }
+        if auth.flow == Flow::Local {
+            return Ok(Trip::Here);
         }
         let app = self
             .app(&wish.id, host.as_deref())
@@ -273,6 +292,7 @@ impl Connector {
         let app = self.app(&wish.id, host.as_deref()).unwrap_or_default();
         let token = auth.at(&auth.token, host.as_deref());
         let answer = match trip {
+            Trip::Here => return self.allow(wish),
             Trip::Device {
                 device,
                 mut every,
@@ -320,9 +340,45 @@ impl Connector {
         self.keep(wish, host, key, until, false, stop)
     }
 
+    /// Allow something on this computer.
+    fn allow(&self, wish: &Wish) -> Result<Connection, String> {
+        let (one, _) = known(&wish.id)?;
+        let mut account = "this computer".to_string();
+        if wish.id == FOLDERS {
+            let folder = Path::new(wish.account.trim());
+            let whole = folder.canonicalize().ok().filter(|_| folder.is_absolute());
+            let whole = whole.filter(|folder| folder.is_dir() && folder.parent().is_some());
+            let Some(whole) = whole else {
+                return Err("Say which folder, with its whole path.".into());
+            };
+            account = whole.display().to_string();
+        }
+        let connection = Connection {
+            reach: wish.reach.clone(),
+            scopes: asked(one, wish)?,
+            account,
+            checked: now(),
+            ..Connection::default()
+        };
+        let _turn = self.turn(&wish.id)?;
+        self.note(&wish.id, connection)
+    }
+
+    /// Write a connection down.
+    fn note(&self, id: &str, connection: Connection) -> Result<Connection, String> {
+        connections::change(&self.home, |all| {
+            all.insert(id.to_string(), connection.clone())
+        })
+        .map_err(|error| format!("The connection was not saved: {error}"))?;
+        Ok(connection)
+    }
+
     /// Connect with a key the person made.
     pub fn with_key(&self, wish: &Wish, key: &str) -> Result<Connection, String> {
-        let (_, auth) = known(&wish.id)?;
+        let (one, auth) = known(&wish.id)?;
+        if auth.flow == Flow::Local {
+            return Err(format!("{} needs no key.", one.name));
+        }
         let host = host_of(auth, wish.host.as_deref())?;
         let key = key.trim();
         if key.is_empty() || key.contains(char::is_whitespace) {
@@ -368,12 +424,7 @@ impl Connector {
         let (one, auth) = known(&wish.id)?;
         let mut connection = Connection {
             reach: wish.reach.clone(),
-            scopes: one
-                .scopes
-                .iter()
-                .map(|scope| scope.id.clone())
-                .filter(|scope| wish.scopes.contains(scope))
-                .collect(),
+            scopes: asked(one, wish)?,
             account: wish.account.trim().to_string(),
             host,
             by_hand,
@@ -381,12 +432,14 @@ impl Connector {
             checked: now(),
             ..Connection::default()
         };
-        if connection.scopes.is_empty() {
-            return Err("Choose at least one thing Spiral may do.".into());
-        }
-        let answer = self.send(auth, &connection, &key, check(auth))?;
-        let account = account_in(auth, &answer)
-            .ok_or_else(|| format!("{} does not accept this key.", one.name))?;
+        let account = match auth.check.is_empty() {
+            true => connection.host.clone().unwrap_or_default(),
+            false => {
+                let answer = self.send(auth, &connection, &key, check(auth))?;
+                account_in(auth, &answer)
+                    .ok_or_else(|| format!("{} does not accept this key.", one.name))?
+            }
+        };
         connection.account = account;
         let _turn = self.turn(&wish.id)?;
         // Cancelled while the service answered: nothing is kept.
@@ -394,11 +447,7 @@ impl Connector {
             return Err(STOPPED.into());
         }
         self.vault.set(&wish.id, &key)?;
-        connections::change(&self.home, |all| {
-            all.insert(wish.id.clone(), connection.clone())
-        })
-        .map_err(|error| format!("The connection was not saved: {error}"))?;
-        Ok(connection)
+        self.note(&wish.id, connection)
     }
 
     /// One change of a connection's key at a time, also between programs: a
@@ -416,7 +465,9 @@ impl Connector {
     /// Take the key away, then forget the connection.
     pub fn disconnect(&self, id: &str) -> Result<(), String> {
         let _turn = self.turn(id)?;
-        self.vault.remove(id)?;
+        if known(id)?.1.flow != Flow::Local {
+            self.vault.remove(id)?;
+        }
         connections::change(&self.home, |all| all.remove(id))
             .map(|_| ())
             .map_err(|error| format!("The connection was not removed: {error}"))
@@ -437,6 +488,10 @@ impl Connector {
     /// Ask whether a connection still works, and write down the answer.
     pub fn check(&self, id: &str) -> Result<bool, String> {
         let (one, auth) = known(id)?;
+        if auth.check.is_empty() {
+            self.connection(id)?;
+            return Ok(true);
+        }
         let answer = self.ask(id, check(auth))?;
         // Trouble at the service says nothing about the key.
         if !answer.ok() {
@@ -552,6 +607,12 @@ impl Connector {
         let api = auth.at(&auth.api, connection.host.as_deref());
         request.url = format!("{api}{}", request.url);
         let shown = match (auth.header, connection.by_hand) {
+            (Header::Signed, _) => {
+                let body = request.body.as_deref().unwrap_or("");
+                let signed = sign(&key.key, body.as_bytes());
+                request.headers.push((SIGNATURE.into(), signed));
+                String::new()
+            }
             (Header::Basic, _) => {
                 format!(
                     "Basic {}",
@@ -561,7 +622,9 @@ impl Connector {
             (Header::Plain, true) => key.key.clone(),
             _ => format!("Bearer {}", key.key),
         };
-        request.headers.push(("Authorization".into(), shown));
+        if !shown.is_empty() {
+            request.headers.push(("Authorization".into(), shown));
+        }
         if !request.headers.iter().any(|(name, _)| name == "Accept") {
             request
                 .headers
@@ -594,6 +657,16 @@ impl Connector {
 
 fn back() -> String {
     format!("http://localhost:{PORT}{BACK}")
+}
+
+/// The scopes a person asked for, as far as the connector has them.
+fn asked(one: &Manifest, wish: &Wish) -> Result<Vec<String>, String> {
+    let all = one.scopes.iter().map(|scope| scope.id.clone());
+    let asked: Vec<String> = all.filter(|scope| wish.scopes.contains(scope)).collect();
+    match asked.is_empty() {
+        true => Err("Choose at least one thing Spiral may do.".into()),
+        false => Ok(asked),
+    }
 }
 
 /// The request that shows whether a key works.
