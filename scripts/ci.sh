@@ -144,7 +144,11 @@ check_snapshot() {
     settings-billing-and-usage settings-profiles menu-view"
   dir="$(mktemp -d)"
   ( cd rust/crates/spiral-gpui && cargo build -q --bin snapshot --bin snapshot_diff ) || return 1
-  local bin=rust/crates/spiral-gpui/target/debug
+  # The binaries land where cargo's target directory resolves: the runner
+  # exports CARGO_TARGET_DIR (the persistent cache), so the in-crate
+  # default path misses them and every subject diffs with a missing file.
+  local bin
+  bin="$( cd rust/crates/spiral-gpui && cargo metadata -q --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' )/debug"
   # shellcheck disable=SC2086
   printf '%s\n' $names | xargs -P 4 -I{} "$bin/snapshot" {} "$dir/{}.png" || rc=1
   for name in $names; do
