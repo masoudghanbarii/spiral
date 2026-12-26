@@ -46,6 +46,9 @@ pub struct Health {
     /// The issues it knows. `None` before its first look.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known: Option<BTreeSet<String>>,
+    /// The service's own mark for its last answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 fn path(home: &Path) -> PathBuf {

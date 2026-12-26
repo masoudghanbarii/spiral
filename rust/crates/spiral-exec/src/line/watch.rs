@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use spiral_core::connectors::grants::{intake, lacking};
-use spiral_core::factory_line::engine::{Run, State, What};
+use spiral_core::factory_line::engine::{Event, Run, State, What};
 use spiral_core::factory_line::triggers::{issues, pace, told, unfit, Cron, Issue, Look, Trigger};
 use spiral_core::factory_line::FILE_NAME;
 use spiral_core::intake::verify_signature;
@@ -69,6 +69,9 @@ pub fn secret(vault: &dyn Vault, project: &str) -> Result<String, String> {
     Ok(key.key)
 }
 
+/// The issues of a look, and the service's tag for them.
+type Found = (Vec<Issue>, Option<String>);
+
 /// What a webhook brought.
 struct Message {
     event: String,
@@ -107,13 +110,14 @@ impl Watcher {
             say(&format!("No webhooks: port {PORT} is not free ({error})."));
         }
         std::thread::scope(|scope| {
+            let mut over = BTreeSet::new();
             let mut on: BTreeMap<String, std::thread::ScopedJoinHandle<()>> = BTreeMap::new();
             while !stop() {
                 for line in self.look(now(), offset()) {
                     say(&line);
                 }
                 on.retain(|_, run| !run.is_finished());
-                for id in self.waiting() {
+                for id in self.waiting(&mut over) {
                     if on.len() >= MOST || on.contains_key(&id) {
                         continue;
                     }
@@ -147,21 +151,27 @@ impl Watcher {
     }
 
     /// The runs of watched projects that are not over, oldest first.
-    fn waiting(&self) -> Vec<String> {
+    /// `over` keeps those that are, so nobody reads them again.
+    fn waiting(&self, over: &mut BTreeSet<String>) -> Vec<String> {
         let watched = watches::read(self.home()).unwrap_or_default();
         let on = |project: &str| watched.get(project).is_some_and(|one| one.on);
         let mut all = self.runner.runs().all();
         all.reverse();
         all.retain(|run| run.parent.is_none() && on(&run.project));
-        let over = |id: &str| {
+        let mut open: Vec<String> = all.into_iter().map(|run| run.id).collect();
+        open.retain(|id| {
+            if over.contains(id) {
+                return false;
+            }
             let events = self.runner.runs().events(id).unwrap_or_default();
-            matches!(
-                events.last().map(|event| &event.what),
-                Some(What::Ended { .. })
-            )
-        };
-        let open = all.into_iter().filter(|run| !over(&run.id));
-        open.map(|run| run.id).collect()
+            let ended = |one: &Event| matches!(one.what, What::Ended { .. });
+            let ended = events.iter().any(ended);
+            if ended {
+                over.insert(id.clone());
+            }
+            !ended
+        });
+        open
     }
 
     /// Look at every trigger whose time has come, and begin the runs.
@@ -172,8 +182,12 @@ impl Watcher {
         };
         let mut said = Vec::new();
         for (project, one) in watched.into_iter().filter(|(_, one)| one.on) {
+            let before = one.clone();
             let (next, words) = self.project(&project, one, at, offset);
             said.extend(words);
+            if next == before {
+                continue;
+            }
             let kept = watches::change(self.home(), |all| {
                 // Turned off or hooked in the meantime: that stays.
                 if let Some(now) = all.get_mut(&project) {
@@ -218,17 +232,33 @@ impl Watcher {
             drop(soon);
             if called || at >= health.next {
                 let was = health.why.clone();
-                let hooked = watched.hooked.is_some();
+                // A webhook that has been silent for a day may be gone.
+                let hooked = watched.hooked.is_some_and(|last| at < last + 86_400);
+                let looked = health.looked;
                 let starts = self.trigger(project, &trigger, &mut health, hooked, at, offset);
                 for start in starts {
-                    let what = start.item.clone().unwrap_or_else(|| key.clone());
+                    let item = start.item.clone();
+                    let what = item.clone().unwrap_or_else(|| key.clone());
                     match self.runner.begin(Path::new(project), &yaml, start) {
                         Ok((id, true)) => {
                             health.started = Some(at);
+                            if let Trigger::Issue { source, .. } = &trigger {
+                                for need in intake(source) {
+                                    self.runner.found(&id, need.connector, &need.scope);
+                                }
+                            }
                             said.push(format!("{project}: {what} starts run {id}."));
                         }
                         Ok((_, false)) => {}
-                        Err(why) => health.why = Some(why),
+                        Err(why) => {
+                            // The next look comes upon it again.
+                            match (&mut health.known, &item) {
+                                (Some(known), Some(item)) => drop(known.remove(item)),
+                                _ => health.looked = looked,
+                            }
+                            health.tag = None;
+                            health.why = Some(why);
+                        }
                     }
                 }
                 if health.why != was {
@@ -282,15 +312,20 @@ impl Watcher {
             } => {
                 let found = match unfit(source, label.as_deref()) {
                     Some(why) => Err(why),
-                    None => self.issues(project, source, label.as_deref(), health.known.as_ref()),
+                    None => self.issues(project, source, label.as_deref(), health),
                 };
                 let (look, starts) = match found {
                     Err(why) => {
                         health.why = Some(redact(&why));
                         (Look::Refused, Vec::new())
                     }
-                    Ok(all) => {
+                    Ok(None) => {
                         health.why = None;
+                        (Look::Same, Vec::new())
+                    }
+                    Ok(Some((all, tag))) => {
+                        health.why = None;
+                        health.tag = tag;
                         let first = health.known.is_none();
                         let known = health.known.get_or_insert_default();
                         let mut new = Vec::new();
@@ -327,14 +362,16 @@ impl Watcher {
     }
 
     /// The open issues that may start this project's line. A look that comes
-    /// upon a page of known ones goes no further back.
+    /// upon a page of known ones goes no further back. `None` when the service
+    /// says nothing changed since the last tag; the new tag comes with them.
     fn issues(
         &self,
         project: &str,
         source: &str,
         label: Option<&str>,
-        known: Option<&BTreeSet<String>>,
-    ) -> Result<Vec<Issue>, String> {
+        before: &Health,
+    ) -> Result<Option<Found>, String> {
+        let known = before.known.as_ref();
         let all = connections::read(self.home()).map_err(|error| error.to_string())?;
         let needs = intake(source);
         let Some(connector) = needs.first().map(|need| need.connector) else {
@@ -358,11 +395,22 @@ impl Watcher {
         };
         let mut found = Vec::new();
         let mut next: Option<String> = None;
+        let mut tag = None;
         for page in 1..=PAGES {
-            let request = question(source, &repo, label, page, next.as_deref());
+            let mut request = question(source, &repo, label, page, next.as_deref());
+            let old = before.tag.as_ref().filter(|_| page == 1 && known.is_some());
+            if let Some(old) = old {
+                request.headers.push(("If-None-Match".into(), old.clone()));
+            }
             let answer = self.connector.ask(connector, request)?;
+            if answer.status == 304 {
+                return Ok(None);
+            }
             if !answer.ok() {
                 return Err(format!("{source} answered {}.", answer.status));
+            }
+            if page == 1 {
+                tag = answer.header("etag").map(str::to_string);
             }
             let answer = answer.json();
             if let Some(why) = answer["errors"][0]["message"].as_str() {
@@ -377,7 +425,7 @@ impl Watcher {
                 break;
             }
         }
-        Ok(found)
+        Ok(Some((found, tag)))
     }
 
     // Webhooks.
@@ -603,3 +651,7 @@ fn offset() -> i64 {
     };
     text.ok().and_then(read).unwrap_or(0)
 }
+
+#[cfg(test)]
+#[path = "watch_tests.rs"]
+mod tests;

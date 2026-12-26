@@ -177,6 +177,21 @@ impl Runner {
         Ok((about.id, fresh))
     }
 
+    /// Write to the trace with which connector and scope a run's work was
+    /// found.
+    fn found(&self, id: &str, connector: &str, scope: &str) {
+        let (Ok(about), Ok(yaml)) = (self.runs.about(id), self.runs.yaml(id)) else {
+            return;
+        };
+        let mut attrs = attrs(&about, &yaml);
+        attrs.insert("connector".into(), json!(connector));
+        attrs.insert("scope".into(), json!(scope));
+        attrs.insert("action".into(), json!("find the issue"));
+        let span = span_id("line-action", &format!("{id} {connector} {scope} found"));
+        let kind = "line.action".to_string();
+        self.span(&about, about.started, span, Stage::Intake, kind, attrs);
+    }
+
     /// Run it until it ends or `stop` says so. `None` when it was stopped.
     pub fn drive(
         &self,

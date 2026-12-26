@@ -8,11 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiral_core::factory_line::engine::{Event, How, Run, State, What};
+use spiral_core::factory_line::triggers::Trigger;
 use spiral_core::factory_line::FILE_NAME;
 use spiral_core::redact::redact;
-use spiral_exec::connect::{now, Connector};
+use spiral_exec::connect::{now, project_of, Connector};
+use spiral_exec::line::watch::{self, Watcher};
 use spiral_exec::line::{hands::Real, read, Runner, Start};
 use spiral_store::trace::spiral_home;
+use spiral_store::watches;
 
 pub const USAGE: &str = "       spiral factory line run [--file spiral.factory.yaml] [--project <dir>] [--item <item>] [--delivery <id>] [--prompt <words>]
        spiral factory line go <run>
@@ -21,10 +24,14 @@ pub const USAGE: &str = "       spiral factory line run [--file spiral.factory.y
        spiral factory line answer <run> <step> yes|no [--as <name>]
        spiral factory line waive <run> <criterion> --why <words> [--as <name>]
        spiral factory line hear <run> <event>
+       spiral factory line watch [list | on [<dir>] | off [<dir>] | hook [<dir>]]
 
 `run` starts the project's line and stays until it ends; without --prompt it
 reads the prompt from stdin. The same --delivery twice is one run. A run that
-was cut off goes on with `go`. Exits 0 when the run is done, 1 when it failed
+was cut off goes on with `go`. `watch on` lets a project's line start by
+itself; `watch` stays, looks for issues, keeps the schedules, hears webhooks
+and sees the runs through; `hook` shows a project's webhook address on this
+computer, and the secret that signs its messages. Exits 0 when the run is done, 1 when it failed
 or something is wrong, 2 on usage";
 
 fn runner() -> Runner {
@@ -86,7 +93,7 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
         "run" => &["file", "project", "item", "delivery", "prompt"],
         "answer" => &["as"],
         "waive" => &["as", "why"],
-        "go" | "runs" | "show" | "hear" => &[],
+        "go" | "runs" | "show" | "hear" | "watch" => &[],
         _ => return None,
     };
     let usage = |why: &str| {
@@ -125,6 +132,10 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
             })?;
             Ok(0)
         }),
+        ("watch", words) => match watch(runner, words) {
+            Some(done) => done,
+            None => return usage("that is not how it goes"),
+        },
         ("hear", [id, event]) => {
             let event = event.to_string();
             runner.say(id, |_| Ok(What::Heard { event })).map(|()| 0)
@@ -135,6 +146,72 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
         eprintln!("spiral factory line {verb}: {}", redact(&why));
         1
     }))
+}
+
+/// `None` when the words are not known.
+fn watch(runner: Runner, words: &[&str]) -> Option<Result<i32, String>> {
+    let home = spiral_home();
+    let turn = |on: bool, dir: &str| -> Result<i32, String> {
+        let project = project_of(Path::new(dir))?;
+        if on {
+            let file = Path::new(&project).join(FILE_NAME);
+            let yaml = std::fs::read_to_string(&file)
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            if Trigger::all(&read(&yaml)?).is_empty() {
+                return Err(
+                    "This line starts only with a prompt. Add an issue, schedule or webhook trigger."
+                        .into(),
+                );
+            }
+        }
+        watches::change(&home, |all| {
+            all.entry(project.clone()).or_default().on = on;
+        })
+        .map_err(|error| error.to_string())?;
+        println!("{project}: {}", if on { "watched" } else { "not watched" });
+        Ok(0)
+    };
+    Some(match words {
+        [] => Watcher::new(runner, Connector::system(home))
+            .run(&|| false, &|line| println!("{line}"))
+            .map(|()| 0),
+        ["list"] => watched(&home),
+        ["on"] => turn(true, "."),
+        ["on", dir] => turn(true, dir),
+        ["off"] => turn(false, "."),
+        ["off", dir] => turn(false, dir),
+        ["hook"] => webhook(&home, "."),
+        ["hook", dir] => webhook(&home, dir),
+        _ => return None,
+    })
+}
+
+fn watched(home: &Path) -> Result<i32, String> {
+    for (project, one) in watches::read(home).map_err(|error| error.to_string())? {
+        println!("{project}  {}", if one.on { "on" } else { "off" });
+        for (key, health) in one.triggers.iter().filter(|_| one.on) {
+            let why = health.why.as_deref().unwrap_or("works");
+            println!("  {key}  {} · {why}", health.mode);
+        }
+        for why in one.why.iter().filter(|_| one.on) {
+            println!("  {why}");
+        }
+    }
+    Ok(0)
+}
+
+fn webhook(home: &Path, dir: &str) -> Result<i32, String> {
+    let project = project_of(Path::new(dir))?;
+    let connector = Connector::system(home.into());
+    let secret = watch::secret(connector.vault(), &project)?;
+    println!(
+        "address  http://127.0.0.1:{}/hooks/{}",
+        watch::PORT,
+        watch::hook(&project)
+    );
+    println!("secret   {secret}");
+    println!("Only this computer reaches the address; a service needs a tunnel or a relay to it.");
+    Ok(0)
 }
 
 /// The newest round of a step and how it stands.
