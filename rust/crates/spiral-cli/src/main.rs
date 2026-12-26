@@ -172,6 +172,14 @@ fn serve_cmd(flags: &[String]) {
             eprint!("{}", serve::refusal_message(&host));
             std::process::exit(2);
         }
+        Err(StartError::PortBindFailed { port, reason }) => {
+            eprintln!(
+                "spiral serve: failed to bind to port {}: {} \
+                 (the port may be in use or require elevated privileges)",
+                port, reason
+            );
+            std::process::exit(1);
+        }
         Err(StartError::OSError(msg)) => {
             eprintln!("spiral serve: OSError: {}", msg);
             std::process::exit(1);
