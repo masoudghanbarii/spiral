@@ -8,11 +8,10 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb};
 
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
-use super::settings::settings_card;
-use crate::kit::{block_card, mono_chip, BlockCard, BlockLine, SessionTab};
+use crate::kit::{block_card, mono_chip, BlockCard, BlockLine};
 use crate::shell::{
-    card_list, framed, inert, tabs_panel, title_bar, Chrome, Field, OnAction, PaneScroll, PaneView,
-    SearchText, ShellAction, WorkingTree,
+    card_list, framed_screen, inert, Field, OnAction, PaneScroll, PaneView, SearchText,
+    ShellAction, WorkingTree,
 };
 use crate::theme::{
     BORDER, FONT_UI, GOLD400, GOLD600, INFO, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT, WARNING,
@@ -30,42 +29,15 @@ pub struct View {
     pub running: bool,
 }
 
-/// The tabs panel's card for the terminal, `busy` while a command runs.
-pub fn session_card(tree: Option<&WorkingTree>, busy: bool) -> SessionTab {
-    let branch = tree.and_then(|tree| tree.branch.as_deref());
-    let title = match (branch, tree) {
-        (Some(branch), Some(tree)) => format!("{branch} - {}", tree.path),
-        (None, Some(tree)) => tree.path.to_string(),
-        _ => "Terminal".to_string(),
-    };
-    SessionTab {
-        glyph: "●".into(),
-        title: title.into(),
-        busy,
-        shortcut: "⌘1".into(),
-        detail: branch.map(|branch| format!("⎇ {branch}").into()),
-    }
-}
-
 pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let body = match &view.blocks {
         Some(blocks) => card_list(blocks.clone(), scroll, 32.0).into_any_element(),
         None => div().flex_1().into_any_element(),
     };
-    layout(
-        view,
-        body,
-        session_card(view.tree.as_ref(), view.running),
-        on,
-    )
+    layout(view, body, on)
 }
 
-fn layout(
-    view: &View,
-    body: gpui::AnyElement,
-    session: SessionTab,
-    on: &OnAction,
-) -> impl IntoElement {
+fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElement {
     let chips = tree_chips(view.tree.as_ref())
         .when_some(view.healthy, |chips, healthy| {
             chips.child(mono_chip(
@@ -82,33 +54,25 @@ fn layout(
         });
     div()
         .flex()
-        .flex_row()
+        .flex_col()
         .flex_1()
-        .min_h(px(0.0))
+        .min_w(px(0.0))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(tabs_panel(&session, &settings_card(), on))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(body)
-                .child(prompt_bar(
-                    [
-                        "? for help",
-                        "/ for commands",
-                        "⌃R command search",
-                        "⌘P command palette",
-                    ],
-                    "Run a command or ask the agent…",
-                    &view.prompt,
-                    Field::Command,
-                    chips,
-                    on,
-                )),
-        )
+        .child(body)
+        .child(prompt_bar(
+            [
+                "? for help",
+                "/ for commands",
+                "⌃R command search",
+                "⌘P command palette",
+            ],
+            "Run a command or ask the agent…",
+            &view.prompt,
+            Field::Command,
+            chips,
+            on,
+        ))
 }
 
 /// Snapshot subject: the whole frame, with its own content.
@@ -175,16 +139,6 @@ impl Render for Preview {
             .gap(px(30.0))
             .children(blocks.into_iter().map(block_card))
             .into_any_element();
-        let session = session_card(
-            Some(&WorkingTree {
-                path: "~/repositories".into(),
-                branch: Some("master".into()),
-                files: 0,
-                added: 0,
-                removed: 0,
-            }),
-            false,
-        );
         let view = View {
             tree: Some(WorkingTree {
                 path: "~/repositories/spiral".into(),
@@ -196,13 +150,6 @@ impl Render for Preview {
             healthy: Some(true),
             ..View::default()
         };
-        framed()
-            .child(title_bar(
-                Chrome::Drawn,
-                None,
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(layout(&view, body, session, &inert()))
+        framed_screen(None, layout(&view, body, &inert()))
     }
 }

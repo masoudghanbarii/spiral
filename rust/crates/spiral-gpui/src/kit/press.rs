@@ -275,13 +275,13 @@ mod tests {
                 continue;
             }
             // A press by itself is for what is no part to click: the zones
-            // that take the focus, the window's drag, and the palette's
-            // backdrop. A new one is weighed here.
+            // that take the focus, the window's drag, and the backdrops of
+            // the palette and the logo's menu. A new one is weighed here.
             let presses =
                 code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
             let known = match path.rsplit('/').next() {
                 Some("main.rs") => 3,
-                Some("shell.rs") => 4,
+                Some("shell.rs") => 7,
                 _ => 0,
             };
             assert_eq!(presses, known, "{path} answers a bare mouse press");

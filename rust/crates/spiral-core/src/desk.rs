@@ -177,12 +177,24 @@ pub struct Desk {
     pub sort: SortBy,
     /// Only this agent's items; `None` shows every agent.
     pub agent: Option<String>,
-    /// The Fleet sidebar's search text.
-    pub agent_query: String,
     /// The work items whose run drill-down is open (issue #1545), keyed
     /// by item - the list re-orders between ingests, so indices are no
     /// key, and the full item ref keeps two repos' issue numbers apart.
     pub expanded: BTreeSet<ItemRef>,
+    /// The Projects sidebar's search text.
+    pub project_query: String,
+    /// The projects a click opened or closed, by `owner/repo`.
+    pub open_projects: BTreeMap<String, bool>,
+    /// The projects with a folder on this machine, by `owner/repo`.
+    pub folders: BTreeMap<String, crate::projects::ProjectFolder>,
+    /// The project new sessions start in, as `folders` names it.
+    pub place: Option<String>,
+    /// The project that is the folder Spiral works in.
+    pub home: Option<String>,
+    /// `folders` has been read. Until then nobody knows what is missing.
+    pub folders_read: bool,
+    /// The window's own conversations and Terminals.
+    pub own: Vec<crate::projects::OwnSession>,
 }
 
 /// One message to the desk.
@@ -204,9 +216,11 @@ pub enum DeskMsg {
     CycleSort,
     /// Filter to one agent; the same agent again clears the filter.
     ToggleAgent(String),
-    SetAgentQuery(String),
     /// Open or close one item's run drill-down (issue #1545).
     ToggleExpanded(ItemRef),
+    SetProjectQuery(String),
+    /// Open or close one project of the sidebar.
+    ToggleProject(String),
 }
 
 /// Fold one desk message into the state.
@@ -242,11 +256,17 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
                 Some(agent)
             };
         }
-        DeskMsg::SetAgentQuery(query) => state.desk.agent_query = query,
         DeskMsg::ToggleExpanded(item) => {
             if !state.desk.expanded.insert(item.clone()) {
                 state.desk.expanded.remove(&item);
             }
+        }
+        DeskMsg::SetProjectQuery(query) => state.desk.project_query = query,
+        DeskMsg::ToggleProject(key) => {
+            let open = crate::projects::projects(state)
+                .iter()
+                .any(|project| project.key == key && project.open);
+            state.desk.open_projects.insert(key, !open);
         }
     }
     Vec::new()
@@ -284,7 +304,7 @@ pub fn feed_status(state: &AppState) -> FeedStatus {
     FeedStatus { healthy, age }
 }
 
-fn repo_of(item: &ItemRef) -> String {
+pub(crate) fn repo_of(item: &ItemRef) -> String {
     format!("{}/{}", item.owner, item.repo)
 }
 
@@ -574,7 +594,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
     })
 }
 
-/// One Fleet sidebar row: an agent, its newest item and how many it has.
+/// An agent, its newest item and how many it has.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeskAgent {
     pub name: String,
@@ -586,14 +606,10 @@ pub struct DeskAgent {
 /// Every agent with items, live ones first, then by name.
 pub fn agents(state: &AppState) -> Vec<DeskAgent> {
     type Newest = (bool, Option<(u64, u64, u64, u64, u64, u64, u64)>);
-    let needle = state.desk.agent_query.to_lowercase();
     let queue = QueueIndex::new(state);
     let mut by_name: BTreeMap<String, (DeskAgent, Newest)> = BTreeMap::new();
     for view in &state.items {
         let name = agent_of(state, view).unwrap_or_else(|| UNASSIGNED.to_string());
-        if !name.to_lowercase().contains(&needle) {
-            continue;
-        }
         let live = view
             .item
             .as_ref()
@@ -620,21 +636,6 @@ pub fn agents(state: &AppState) -> Vec<DeskAgent> {
     let mut agents: Vec<_> = by_name.into_values().collect();
     agents.sort_by_key(|(_, (live, _))| !live);
     agents.into_iter().map(|(agent, _)| agent).collect()
-}
-
-/// Building / verifying / queued counts for the sidebar footer.
-pub fn counts(state: &AppState) -> (u32, u32, u32) {
-    let queue = QueueIndex::new(state);
-    let mut counts = (0, 0, 0);
-    for view in &state.items {
-        match state_with(state, &queue, view) {
-            Some(ItemState::Building) => counts.0 += 1,
-            Some(ItemState::Verifying) => counts.1 += 1,
-            Some(ItemState::Queued) => counts.2 += 1,
-            _ => {}
-        }
-    }
-    counts
 }
 
 /// One row of the Fleet screen: an agent and what it is on.
@@ -798,7 +799,11 @@ mod tests {
                 Some(ItemState::Merged),
             ]
         );
-        assert_eq!(counts(&state), (1, 0, 1));
+        let counted = overview(&state);
+        assert_eq!(
+            (counted.building, counted.verifying, counted.queued),
+            (1, 0, 1)
+        );
         assert_eq!(queue_position(&state, &item(4)), Some(1));
     }
 
@@ -867,13 +872,11 @@ mod tests {
 
     #[test]
     fn agents_group_items_and_lead_with_the_live_one() {
-        let mut state = desk_state();
+        let state = desk_state();
         let found = agents(&state);
         assert_eq!(found[0].name, "qwen4");
         assert_eq!(found[0].item, Some(item(1)));
         assert_eq!((found[1].name.as_str(), found[1].count), (UNASSIGNED, 4));
-        send(&mut state, DeskMsg::SetAgentQuery("QWEN".into()));
-        assert_eq!(agents(&state).len(), 1);
     }
 
     #[test]

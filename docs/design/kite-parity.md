@@ -1,17 +1,20 @@
-# Kite parity (25 December 2026)
+# Kite parity (26 December 2026)
 
 Every page of the Kite file "Spiral" against the app, drawn at 1440×900 with the frame's own content.
 "Differs" is the share of pixels more than 24/255 off in red, green or blue. The text is drawn by macOS in the
 app and by Chrome in the pictures of the frames, so it is never 0.
 
+The first five are measured against the frames of 26 December, which have the Projects sidebar and the logo's
+menu. The settings rows still stand for the frames before that: those pages move to a window of their own.
+
 | Page | Differs |
 |---|---|
 | design-system-components | 7.53% |
-| fleet | 1.14% |
-| fleet-work-items-inspector | 2.07% |
-| inspector-detail | 1.62% |
-| main-new-agent-conversation | 0.99% |
-| main-terminal-blocks | 1.00% |
+| fleet | 1.31% |
+| fleet-work-items-inspector | 2.71% |
+| inspector-detail | 2.45% |
+| main-new-agent-conversation | 1.76% |
+| main-terminal-blocks | 2.09% |
 | menu-ai | 0.80% |
 | menu-blocks | 0.63% |
 | menu-drive | 0.48% |
@@ -55,6 +58,8 @@ from the exported frames by `scripts/gen_settings.py`; `scripts/ci.sh` fails whe
 
 - Settings: toggles turn over in the window but change nothing and are not kept. Lists, amounts,
   addresses and names are the frames' samples. Every other control says it isn't built.
+- Projects sidebar: adding a project, a project's skills and factory, and the three shared rows.
+- The logo's menu: Log out. There is no account to leave.
 - Menus: 35 of the 107 lines work; the rest say they aren't built. File and Help have no frame.
 - Lifecycle times, branch, worktree, diff, stream and tokens in the Inspector: the feed does not tell them.
 - The Terminal runs one command at a time without a real terminal, so full-screen programs do not work.
@@ -68,4 +73,5 @@ from the exported frames by `scripts/gen_settings.py`; `scripts/ci.sh` fails whe
   (#86A98F). The app follows the variables.
 - 6px corners, 13px text, 26px and 17px titles and the white knob are used in the frames but are not
   Kite variables. They are in `design/tokens.json`.
+- Live dots: the Projects sidebar draws gold500, every list gold400. Each is as drawn.
 - The app icon: the frame's spiral is larger and thicker than `design/assets/AppIcon.icns`. Not changed.

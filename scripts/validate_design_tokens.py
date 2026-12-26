@@ -41,6 +41,9 @@ EXPECTED = {
         "chromeZoom": "#4ADE80",
         # The Settings toggle's knob, drawn plain white in every frame.
         "knob": "#FFFFFF",
+        # The Spiral mark, as the Kite branding frame draws it.
+        "logoGround": "#050506", "logoSquare": "#6B7280",
+        "logoMark": "#FFFFFF",
     },
     "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08,
               "disabled": 0.5},
