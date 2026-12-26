@@ -10173,6 +10173,7 @@ mod tests {
                         offline_queue: Vec::new(),
                         notifications_enabled: false,
                         tree_collapsed: BTreeSet::new(),
+                        dashboard_port: None,
                     }),
                     Effect::SaveUserState(vec![
                         crate::user_state::Upsert {
