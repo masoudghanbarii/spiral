@@ -2,16 +2,20 @@
 //! of the project's line and see it through, look at the runs, and give a run
 //! a person's word.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use spiral_core::factory_line::engine::{Event, How, Run, State, What};
-use spiral_core::factory_line::FILE_NAME;
+use spiral_core::factory_line::{Line, FILE_NAME};
 use spiral_core::redact::redact;
 use spiral_exec::connect::{now, Connector};
 use spiral_exec::line::{hands::Real, read, Runner, Start};
+use spiral_store::line_runs::Blocked;
 use spiral_store::trace::spiral_home;
 
 pub const USAGE: &str = "       spiral factory line run [--file spiral.factory.yaml] [--project <dir>] [--item <item>] [--delivery <id>] [--prompt <words>]
@@ -26,6 +30,41 @@ pub const USAGE: &str = "       spiral factory line run [--file spiral.factory.y
 reads the prompt from stdin. The same --delivery twice is one run. A run that
 was cut off goes on with `go`. Exits 0 when the run is done, 1 when it failed
 or something is wrong, 2 on usage";
+
+/// Set for the program that does the work while another one holds it.
+const HELD: &str = "SPIRAL_LINE_HELD";
+
+/// Run `spiral factory line <args>` as a program of its own that lives as long
+/// as this one: Ctrl-C, a closed window or a kill ends this one, its stdin
+/// closes, and it stops the agents and leaves the run whole.
+fn held(args: &[&str]) -> Result<i32, String> {
+    let words = |error: std::io::Error| error.to_string();
+    let mut command = Command::new(std::env::current_exe().map_err(words)?);
+    command
+        .args(["factory", "line"])
+        .args(args)
+        .env(HELD, "1")
+        .stdin(Stdio::piped());
+    // Ctrl-C is for this one alone.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().map_err(words)?;
+    // Waiting would close it.
+    let _line = child.stdin.take();
+    let status = child.wait().map_err(words)?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Says when whoever holds this program is gone.
+fn let_go() -> Arc<AtomicBool> {
+    let gone = Arc::new(AtomicBool::new(false));
+    let tell = gone.clone();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        tell.store(true, Ordering::Relaxed);
+    });
+    gone
+}
 
 fn runner() -> Runner {
     let home = spiral_home();
@@ -100,7 +139,8 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
     let runner = runner();
     let done = match (verb, asked.words.as_slice()) {
         ("run", []) => begin(&runner, &asked),
-        ("go", [id]) => drive(&runner, id),
+        ("go", [id]) if std::env::var_os(HELD).is_some() => drive(&runner, id),
+        ("go", [id]) => held(&["go", id]),
         ("runs", []) => {
             list(&runner);
             Ok(0)
@@ -176,41 +216,20 @@ fn begin(runner: &Runner, asked: &Asked) -> Result<i32, String> {
     if !fresh {
         println!("This delivery has its run already.");
     }
-    drive(runner, &id)
+    held(&["go", &id])
 }
 
 /// See a run through, saying what happens as it does.
 fn drive(runner: &Runner, id: &str) -> Result<i32, String> {
     println!("run {id}");
-    let yaml = runner.runs().yaml(id).map_err(|error| error.to_string())?;
-    let line = read(&yaml)?;
+    let gone = let_go();
     let ended = std::thread::scope(|scope| {
-        let driving = scope.spawn(|| runner.drive(id, &|| false));
-        let (mut told, mut blocked) = (0, Default::default());
+        let driving = scope.spawn(|| runner.drive(id, &|| gone.load(Ordering::Relaxed)));
+        let mut told = Told::new();
         loop {
             let over = driving.is_finished();
-            let events = runner.runs().events(id).unwrap_or_default();
-            for event in events.iter().skip(told) {
-                if let Some(text) = line_of(event) {
-                    println!("{}", redact(&text));
-                }
-                if let What::Started { step, .. } = &event.what {
-                    let asks = line.step(step).filter(|one| one.block == "flow.approval");
-                    if let Some(asks) = asks {
-                        let who = asks.text("who").unwrap_or("owner");
-                        let what = asks.text("ask").unwrap_or("Go on?");
-                        println!("  {who}: {}", redact(what));
-                        println!("  spiral factory line answer {id} {step} yes|no");
-                    }
-                }
-            }
-            told = events.len();
-            let now = runner.runs().blocked(id);
-            if now != blocked {
-                for (step, why) in &now {
-                    println!("■ {step} is blocked: {}", why.join(". "));
-                }
-                blocked = now;
+            for (id, name) in family(runner, id) {
+                tell(runner, &id, &name, told.entry(id.clone()).or_default());
             }
             if over {
                 break driving
@@ -223,6 +242,81 @@ fn drive(runner: &Runner, id: &str) -> Result<i32, String> {
     Ok(match ended {
         Some((How::Done, _)) => 0,
         _ => 1,
+    })
+}
+
+/// How far each run was told: its events, and what it waits for.
+type Told = BTreeMap<String, (usize, Blocked)>;
+
+/// The run and the runs that are parts of it, each with what goes before its
+/// lines.
+fn family(runner: &Runner, id: &str) -> Vec<(String, String)> {
+    let runs = runner.runs();
+    let line = runs.yaml(id).ok().and_then(|yaml| read(&yaml).ok());
+    let mut all = vec![(id.to_string(), String::new())];
+    // Only these run other lines; to look at every run costs something.
+    let calls = |line: Line| line.steps.iter().any(|step| step.text("line").is_some());
+    if !line.is_some_and(calls) {
+        return all;
+    }
+    let known = runs.all();
+    let mut at = 0;
+    while let Some((parent, before)) = all.get(at).cloned() {
+        // Oldest first, as they began.
+        let parts = known.iter().rev();
+        let parts = parts.filter(|one| one.parent.as_ref() == Some(&parent));
+        all.extend(parts.map(|one| (one.id.clone(), format!("{before}{}: ", one.line))));
+        at += 1;
+    }
+    all
+}
+
+/// Say what is new in one run.
+fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked)) {
+    let events = runner.runs().events(id).unwrap_or_default();
+    let line = runner
+        .runs()
+        .yaml(id)
+        .ok()
+        .and_then(|yaml| read(&yaml).ok());
+    for event in events.iter().skip(told.0) {
+        if let Some(text) = line_of(event) {
+            println!("{name}{}", redact(&text));
+        }
+        let What::Started { step, .. } = &event.what else {
+            continue;
+        };
+        let asks = line.as_ref().and_then(|line| line.step(step));
+        if let Some(asks) = asks.filter(|one| one.block == "flow.approval") {
+            let who = asks.text("who").unwrap_or("owner");
+            let what = asks.text("ask").unwrap_or("Go on?");
+            println!("  {who}: {}", redact(what));
+            println!("  spiral factory line answer {id} {step} yes|no");
+        }
+    }
+    told.0 = events.len();
+    let now = runner.runs().blocked(id);
+    if now != told.1 {
+        for (step, why) in &now {
+            println!("■ {name}{step} is blocked: {}", why.join(". "));
+        }
+        told.1 = now;
+    }
+}
+
+/// Whether a person must say yes or no before the run goes on.
+fn asks(runner: &Runner, id: &str, events: &[Event]) -> bool {
+    let line = runner
+        .runs()
+        .yaml(id)
+        .ok()
+        .and_then(|yaml| read(&yaml).ok());
+    line.is_some_and(|line| {
+        let run = Run::of(&line, events);
+        let mut turns = run.turns.iter();
+        turns.any(|turn| {
+            turn.state == State::Running && line.steps[turn.step].block == "flow.approval"
+        })
     })
 }
 
@@ -293,6 +387,7 @@ fn list(runner: &Runner) {
         let state = match events.last().map(|event| &event.what) {
             Some(What::Ended { how, .. }) => word(*how),
             _ if !runner.runs().blocked(&about.id).is_empty() => "blocked",
+            _ if asks(runner, &about.id, &events) => "asks",
             _ => "open",
         };
         let prompt = about.prompt.lines().next().unwrap_or("");

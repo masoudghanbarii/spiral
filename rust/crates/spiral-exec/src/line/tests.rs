@@ -65,6 +65,8 @@ struct Services {
     pulls: Mutex<Vec<Value>>,
     releases: Mutex<BTreeMap<String, Value>>,
     said: Mutex<Vec<Value>>,
+    /// Requests that begin so are done, and answered with a 502 once.
+    lost: Mutex<Vec<&'static str>>,
 }
 
 impl Services {
@@ -146,16 +148,28 @@ impl Services {
                     json!({ "sha": commit }),
                 )
             }
+            ("GET", path) if path.contains("/git/ref/tags/") => {
+                let tag = path.rsplit('/').next().unwrap_or("");
+                releases.get(tag).map_or((404, Value::Null), |one| {
+                    let object = json!({ "type": "commit", "sha": one["sha"] });
+                    (200, json!({ "object": object }))
+                })
+            }
             ("GET", "/repos/o/r/releases/latest") => (200, json!({ "tag_name": "v1.2.9" })),
             ("GET", path) if path.contains("/releases/tags/") => {
                 let tag = path.rsplit('/').next().unwrap_or("");
                 releases
                     .get(tag)
+                    .filter(|one| one["html_url"].is_string())
                     .map_or((404, Value::Null), |one| (200, one.clone()))
             }
             ("POST", "/repos/o/r/releases") => {
                 let tag = body["tag_name"].as_str().unwrap_or("").to_string();
-                let one = json!({ "html_url": format!("https://github.com/o/r/releases/{tag}") });
+                // A tag that is there stays where it is.
+                let at = releases.get(&tag).map(|one| one["sha"].clone());
+                let at = at.unwrap_or_else(|| body["target_commitish"].clone());
+                let url = format!("https://github.com/o/r/releases/{tag}");
+                let one = json!({ "html_url": url, "sha": at });
                 releases.insert(tag, one.clone());
                 (201, one)
             }
@@ -174,7 +188,13 @@ impl Http for Services {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.push(format!("{} {path}", request.method));
         drop(asked);
-        let (status, answer) = self.answer(request.method, path, &body);
+        let (mut status, answer) = self.answer(request.method, path, &body);
+        let mut lost = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+        let whole = format!("{} {path}", request.method);
+        if let Some(at) = lost.iter().position(|one| whole.starts_with(one)) {
+            lost.remove(at);
+            status = 502;
+        }
         Ok(Response {
             status,
             headers: Vec::new(),
@@ -409,6 +429,229 @@ fn a_merge_wants_the_code_that_was_reviewed() -> Try {
     Ok(())
 }
 
+const HEAD: &str = "version: 1\nname: x\ntrigger: {type: prompt}\n";
+
+impl Shop {
+    fn end(&self, yaml: &str) -> Result<(String, How, String), String> {
+        let id = self.begin(&format!("{HEAD}{yaml}"))?;
+        let ended = self.runner.drive(&id, &patience())?;
+        let (how, why) = ended.ok_or("it hangs")?;
+        Ok((id, how, why))
+    }
+
+    fn rewrite_agent(&self, name: &str, script: &str) -> Try {
+        let path = self.at.path().join("home/agents.toml");
+        let text = std::fs::read_to_string(&path).map_err(words)?;
+        let from = text.find(&format!("[agents.{name}]")).ok_or("no agent")?;
+        let to = text[from + 1..].find("[agents.").map(|at| from + 1 + at);
+        let command = json!(["/bin/sh", "-c", script]);
+        let new = format!(
+            "[agents.{name}]\nprogram = \"custom\"\nread-only = true\ncommand = {command}\n"
+        );
+        let rest = &text[to.unwrap_or(text.len())..];
+        write(&path, &format!("{}{new}{rest}", &text[..from]))
+    }
+
+    fn origin(&self) -> PathBuf {
+        self.at.path().join("origin.git")
+    }
+}
+
+const TO_MERGE: &str = "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: ready, block: gate.mark-ready}\n";
+
+#[test]
+fn a_merge_by_hand_of_other_code_does_not_count() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let asks = format!("{TO_MERGE}  - {{id: ask, block: flow.approval, who: Ada}}\n  - {{id: ship, block: integration.merge}}\n  - {{id: out, block: integration.release}}\n");
+    let id = shop.begin(&format!("{HEAD}{asks}"))?;
+    let until = || {
+        shop.runner.runs().events(&id).is_ok_and(|all| {
+            all.iter()
+                .any(|one| matches!(&one.what, What::Started { step, .. } if step == "ask"))
+        })
+    };
+    assert_eq!(shop.runner.drive(&id, &until)?, None);
+    {
+        let mut pulls = shop
+            .services
+            .pulls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        pulls[0]["state"] = json!("closed");
+        pulls[0]["merged_at"] = json!("now");
+        pulls[0]["head"] = json!({ "sha": "other" });
+        pulls[0]["merge_commit_sha"] = json!("other");
+    }
+    shop.runner
+        .say(&id, |run| run.answered("ask", 1, "Ada", true))?;
+    let (how, why) = shop.runner.drive(&id, &patience())?.ok_or("it hangs")?;
+    assert!(
+        how == How::Failed && why.contains("was merged at other"),
+        "{why}"
+    );
+    assert_eq!(shop.services.asked("POST /repos/o/r/releases"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_taken_version_is_left_to_its_owner() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    {
+        let mut releases = shop
+            .services
+            .releases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        releases.insert("v1.2.10".into(), json!({ "sha": "other", "html_url": "x" }));
+        // Only a tag, without a release.
+        releases.insert("v1.2.11".into(), json!({ "sha": "other" }));
+    }
+    let (id, how, why) = shop.end(&format!("{TO_MERGE}  - {{id: ship, block: integration.merge}}\n  - {{id: out, block: integration.release}}\n"))?;
+    assert_eq!(how, How::Done, "{why}");
+    let version = shop.values(&id, "out")?.remove("version");
+    assert_eq!(version.as_deref(), Some("v1.2.12"));
+    Ok(())
+}
+
+#[test]
+fn new_code_makes_old_checks_old() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let (id, how, why) = shop.end("steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: ci, block: gate.ci}\n  - {id: words, block: agent.docs}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge, requires: [tests-green]}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let commit = shop
+        .values(&id, "words")?
+        .remove("commit")
+        .unwrap_or_default();
+    assert_ne!(shop.values(&id, "ci")?.get("checked"), Some(&commit));
+    let asked = format!("/commits/{commit}/check-runs");
+    assert!(
+        shop.services.asked(&asked) > 0,
+        "the merged code was checked"
+    );
+    Ok(())
+}
+
+#[test]
+fn what_may_have_gone_out_is_not_sent_again() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let lost = |what| {
+        let mut lost = shop
+            .services
+            .lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        lost.push(what);
+    };
+    lost("POST /api/chat.postMessage");
+    let after =
+        |step: &str| format!("{TO_MERGE}  - {{id: ship, block: integration.merge}}\n  - {step}\n");
+    let (_, how, why) = shop.end(&after(
+        "{id: tell, block: notify.slack, channel: \"#a\", message: hi}",
+    ))?;
+    assert!(
+        how == How::Failed && why.contains("Look whether it arrived"),
+        "{why}"
+    );
+    assert_eq!(shop.services.asked("chat.postMessage"), 1);
+    Ok(())
+}
+
+#[test]
+fn documentation_that_did_not_go_out_goes_out_later() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.rewrite_agent("claude", r#"grep -q 'Bring the project' && { [ -f docs.md ] || echo note > docs.md; echo ok; exit 0; }; echo step >> code.txt"#)?;
+    let line = format!("limits: {{rounds: 3, minutes: 60}}\n{TO_MERGE}  - {{id: ship, block: integration.merge}}\n  - {{id: words, block: agent.docs}}\n  - {{id: again, block: flow.error-handler, catches: [words], then: words}}\n");
+    let id = shop.begin(&format!("{HEAD}{line}"))?;
+    // The first pull request is the change's own.
+    let until = || shop.services.asked("PUT /repos/o/r/pulls/1/merge") > 0;
+    let _ = shop.runner.drive(&id, &until)?;
+    let mut lost = shop
+        .services
+        .lost
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    lost.push("POST /repos/o/r/pulls");
+    drop(lost);
+    let (how, why) = shop.runner.drive(&id, &patience())?.ok_or("it hangs")?;
+    assert_eq!(how, How::Done, "{why}");
+    assert!(shop.values(&id, "words")?.contains_key("docs-pr"));
+    let events = shop.runner.runs().events(&id).map_err(words)?;
+    let failed = |one: &&Event| matches!(&one.what, What::Failed { step, .. } if step == "words");
+    assert_eq!(events.iter().filter(failed).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_amended_commit_and_a_secret_stay_in() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let said = shop.at.path().join("said");
+    write(&said, &format!("Used {secret}\n"))?;
+    let script = format!("cat >/dev/null; echo step >> code.txt; git add -A; if [ -f .git ] && [ \"$(git log --format=%s -1)\" = first ]; then git commit -qm one; else git commit -q --amend -m two; fi; cat '{}'", said.display());
+    shop.rewrite_agent("claude", &script)?;
+    let (id, how, why) = shop.end("limits: {rounds: 3, minutes: 60}\nsteps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: look, block: agent.review, agent: review-agent}\n  - {id: ok, block: flow.condition, when: look.verdict == approved, yes: tell, no: build}\n  - {id: tell, block: notify.slack, channel: \"#a\", message: \"{{build.summary}}\"}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let branch = shop
+        .values(&id, "build")?
+        .remove("branch")
+        .unwrap_or_default();
+    let log = git(&shop.origin(), &["log", "--format=%s", &branch])?;
+    assert_eq!(log, "Add a line\none\nfirst", "nothing was rewritten");
+    let pulls = shop
+        .services
+        .pulls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let said = shop
+        .services
+        .said
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let events = shop
+        .runner
+        .runs()
+        .folder(&id)
+        .map_err(words)?
+        .join("events.jsonl");
+    let events = std::fs::read_to_string(events).map_err(words)?;
+    assert!(!format!("{pulls:?}{said:?}{events}").contains(&secret));
+    Ok(())
+}
+
+#[test]
+fn a_server_that_never_answers_does_not_hold_a_stop() -> Try {
+    let shop = shop()?;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").map_err(words)?;
+    let address = silent.local_addr().map_err(words)?;
+    git(
+        &shop.project,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("http://{address}/o/r.git"),
+        ],
+    )?;
+    let id = shop.begin(&format!(
+        "{HEAD}steps:\n  - {{id: build, block: agent.coding}}\n"
+    ))?;
+    let begun = std::time::Instant::now();
+    let stop = || begun.elapsed() > Duration::from_secs(1);
+    assert_eq!(shop.runner.drive(&id, &stop)?, None);
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        begun.elapsed()
+    );
+    Ok(())
+}
+
 /// Hands that answer from a list and count what they did.
 #[derive(Default)]
 struct Fake {
@@ -453,8 +696,6 @@ fn faked(slow: &[&'static str]) -> Result<(tempfile::TempDir, Arc<Fake>, Runner)
     let runner = Runner::new(at.path().join("home"), fake.clone());
     Ok((at, fake, runner))
 }
-
-const HEAD: &str = "version: 1\nname: x\ntrigger: {type: prompt}\n";
 
 fn start(delivery: &str) -> Start {
     Start {

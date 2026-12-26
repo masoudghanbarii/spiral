@@ -32,6 +32,10 @@ const LONGEST: Duration = Duration::from_secs(2 * 3600);
 /// How long checks may take, and how long none may show up.
 const CHECKS: Duration = Duration::from_secs(3 * 3600);
 const NO_CHECKS: Duration = Duration::from_secs(180);
+/// How long checks must stay green: some show up later than others.
+const SETTLED: Duration = Duration::from_secs(30);
+/// How many versions a release looks through for a free one.
+const VERSIONS: usize = 20;
 
 /// The hands that do real work.
 pub struct Real {
@@ -39,6 +43,8 @@ pub struct Real {
     /// The last answers of the services, by address, with their ETag: asking
     /// again costs nothing while nothing changed.
     seen: Mutex<BTreeMap<String, (String, Value)>>,
+    /// Since when a commit's checks are green.
+    green: Mutex<BTreeMap<String, Instant>>,
     /// How long a second of waiting is, for the tests.
     pub(super) second: Duration,
 }
@@ -48,6 +54,7 @@ impl Real {
         Real {
             connector,
             seen: Mutex::default(),
+            green: Mutex::default(),
             second: Duration::from_secs(1),
         }
     }
@@ -86,7 +93,7 @@ impl Hands for Real {
         let code = Code::of(&desk)?;
         let by = work.about.code.clone();
         match fact {
-            "ci-green" | "tests-green" => Ok(match code.checks(&commit)? {
+            "ci-green" | "tests-green" => Ok(match desk.settled(&code, &commit)? {
                 Checks::Green => Some((true, by)),
                 Checks::Red(_) => Some((false, by)),
                 Checks::Pending | Checks::None => None,
@@ -277,7 +284,15 @@ impl Desk<'_> {
         let failed = |error: std::io::Error| Trouble::failed(error.to_string());
         let dir = self.work.folder.join("sent");
         std::fs::create_dir_all(&dir).map_err(failed)?;
-        let mark = dir.join(format!("{}-{}", self.work.step.id, self.work.round));
+        let mark = |round: u32| dir.join(format!("{}-{round}", self.work.step.id));
+        // Also one that an earlier try left open: that may have arrived.
+        let open = |round| std::fs::read_to_string(mark(round)).is_ok_and(|text| text.is_empty());
+        if (1..self.work.round).any(open) {
+            return Err(Trouble::for_good(
+                "An earlier try may have gone out. Look whether it arrived.",
+            ));
+        }
+        let mark = mark(self.work.round);
         match std::fs::read_to_string(&mark) {
             Ok(text) if text == "done" => return Ok(()),
             Ok(_) => {
@@ -289,6 +304,12 @@ impl Desk<'_> {
         }
         match go() {
             Ok(()) => std::fs::write(&mark, "done").map_err(failed),
+            // Another try could say it twice.
+            Err((true, Trouble::Failed { why, tokens, .. })) => Err(Trouble::Failed {
+                why: format!("{why} Look whether it arrived."),
+                for_good: true,
+                tokens,
+            }),
             Err((true, trouble)) => Err(trouble),
             Err((false, trouble)) => {
                 std::fs::remove_file(&mark).map_err(failed)?;
@@ -335,7 +356,8 @@ impl Desk<'_> {
     fn tree(&self) -> Result<Tree, Trouble> {
         let about = self.work.about;
         let project = Path::new(&about.project);
-        Tree::of(self.work.folder, project, &about.line, &about.id).map_err(Trouble::failed)
+        let name = (&*about.line, &*about.id);
+        Tree::of(self.work.folder, project, name, self.work.stop).map_err(Trouble::failed)
     }
 
     fn task<'b>(&'b self, instructions: &'b Option<String>) -> Task<'b> {
@@ -398,8 +420,9 @@ impl Desk<'_> {
         let prompt = work::coding(self.task(&instructions), self.work.missing, &self.remarks());
         let said = self.agent(May::Write, &tree.dir, &prompt)?;
         let spent = |trouble| with_tokens(trouble, said.tokens);
-        tree.keep(&work::title(&self.work.about.prompt))
-            .map_err(|why| spent(Trouble::failed(why)))?;
+        let title = work::title(&self.work.about.prompt);
+        let kept = tree.keep(&title).and_then(|()| tree.onward(&title));
+        kept.map_err(|why| spent(Trouble::failed(why)))?;
         let commit = tree.head().map_err(Trouble::failed)?;
         if commit == before {
             let why = format!("The agent changed nothing. It said: {}", first(&said.text));
@@ -508,11 +531,17 @@ impl Desk<'_> {
             }
             None => tree,
         };
-        let before = at.head().map_err(Trouble::failed)?;
+        // What the line knows of, not what lies here: an earlier try may
+        // have written documentation that never went out.
+        let before = match merged {
+            Some(_) => at.base.clone(),
+            None => self.value("commit").unwrap_or_else(|| at.base.clone()),
+        };
         let said = self.agent(May::Write, &at.dir, &prompt)?;
         let spent = |trouble| with_tokens(trouble, said.tokens);
-        at.keep(&format!("docs: {}", work::title(&self.work.about.prompt)))
-            .map_err(|why| spent(Trouble::failed(why)))?;
+        let title = format!("docs: {}", work::title(&self.work.about.prompt));
+        let kept = at.keep(&title).and_then(|()| at.onward(&title));
+        kept.map_err(|why| spent(Trouble::failed(why)))?;
         let changed = at.head().map_err(Trouble::failed)? != before;
         let mut out = self.of(&at, &said)?;
         if merged.is_some() {
@@ -588,13 +617,32 @@ impl Desk<'_> {
             .ok_or_else(|| Trouble::for_good("No step of this run wrote code."))
     }
 
+    /// How the checks stand, green only once they have been so for a while.
+    fn settled(&self, code: &Code, commit: &str) -> Result<Checks, Trouble> {
+        let checks = code.checks(commit)?;
+        let mut green = self
+            .hands
+            .green
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if checks != Checks::Green {
+            green.remove(commit);
+            return Ok(checks);
+        }
+        let since = *green.entry(commit.into()).or_insert_with(Instant::now);
+        Ok(match since.elapsed() >= self.long(SETTLED) {
+            true => Checks::Green,
+            false => Checks::Pending,
+        })
+    }
+
     fn checks(&self) -> Result<Outcome, Trouble> {
         let commit = self.commit()?;
         let code = Code::of(self)?;
         let begun = Instant::now();
         let mut wait = 10;
         loop {
-            match code.checks(&commit)? {
+            match self.settled(&code, &commit)? {
                 Checks::Green => {
                     let mut out = self.outcome(&self.work.about.code);
                     out.values.insert("checked".into(), commit);
@@ -633,6 +681,11 @@ impl Desk<'_> {
         let code = Code::of(self)?;
         let pull = self.pull(&code, For::Pull)?;
         code.mark_ready(&pull)?;
+        // A pull request that is ready may get checks a draft did not.
+        let green = self.hands.green.lock();
+        green
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&pull.head);
         let mut out = self.outcome(&self.work.about.code);
         told(&mut out, &pull);
         Ok(out)
@@ -643,15 +696,18 @@ impl Desk<'_> {
         let code = Code::of(self)?;
         let pull = self.pull(&code, For::Code)?;
         let mut made = pull.made.clone();
+        // Also when somebody merged it by hand: what goes on from here must
+        // be what this run knows.
+        self.agreed(&commit)?;
+        if pull.head != commit {
+            let why = format!(
+                "The pull request {} at {}, but this run knows {commit}.",
+                if pull.merged { "was merged" } else { "stands" },
+                pull.head
+            );
+            return Err(Trouble::for_good(why));
+        }
         if !pull.merged {
-            self.agreed(&commit)?;
-            if pull.head != commit {
-                let why = format!(
-                    "The pull request stands at {}, but this run reviewed {commit}.",
-                    pull.head
-                );
-                return Err(Trouble::for_good(why));
-            }
             if pull.draft {
                 let why = "The pull request is a draft. Put `gate.mark-ready` before the merge.";
                 return Err(Trouble::for_good(why));
@@ -697,14 +753,25 @@ impl Desk<'_> {
         // The version is chosen once, so a second try finds the first.
         let note = self.work.folder.join("version");
         let failed = |error: std::io::Error| Trouble::failed(error.to_string());
-        let version = match std::fs::read_to_string(&note) {
-            Ok(version) => version,
-            Err(_) => {
-                let version = next_version(code.latest()?.as_deref()).map_err(Trouble::for_good)?;
-                std::fs::write(&note, &version).map_err(failed)?;
-                version
-            }
+        let next = |last: Option<&str>| -> Result<String, Trouble> {
+            let version = next_version(last).map_err(Trouble::for_good)?;
+            std::fs::write(&note, &version).map_err(failed)?;
+            Ok(version)
         };
+        let mut version = match std::fs::read_to_string(&note) {
+            Ok(version) if !version.is_empty() => version,
+            _ => next(code.latest()?.as_deref())?,
+        };
+        // A tag that stands at other code is somebody else's version.
+        let mut looked = 0;
+        while code.tagged(&version)?.is_some_and(|at| at != commit) {
+            looked += 1;
+            if looked == VERSIONS {
+                let why = format!("The versions up to {version} are taken.");
+                return Err(Trouble::for_good(why));
+            }
+            version = next(Some(&version))?;
+        }
         let url = match code.released(&version)? {
             Some(url) => url,
             None => {
@@ -712,6 +779,11 @@ impl Desk<'_> {
                 code.release(&version, &commit, &notes)?
             }
         };
+        // Another run may have made the tag in between.
+        if code.tagged(&version)?.is_some_and(|at| at != commit) {
+            let why = format!("The tag {version} stands at other code than this run merged.");
+            return Err(Trouble::failed(why));
+        }
         let mut out = self.outcome(&self.work.about.code);
         out.values.insert("version".into(), version);
         out.values.insert("url".into(), url);
