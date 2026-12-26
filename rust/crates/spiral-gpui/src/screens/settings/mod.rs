@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
 use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
+use crate::kit::press::{link_text, Feel};
 use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem, SessionTab,
@@ -21,8 +22,8 @@ use crate::shell::{
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY,
     FONT_MONO, FONT_UI, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
-    RADIUS_LG, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1,
-    TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3,
+    SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 #[rustfmt::skip]
@@ -345,6 +346,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
             "settings-search",
             on,
             ShellAction::Edit(Field::Settings),
+            Feel::Field,
             div()
                 .pt(px(4.0))
                 .pb(px(12.0))
@@ -383,6 +385,11 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                             ("settings-tab", tab as usize),
                             on,
                             ShellAction::OpenTab(tab),
+                            if tab == view.tab {
+                                Feel::Gold(RADIUS_CONTROL)
+                            } else {
+                                Feel::Fitted(RADIUS_CONTROL)
+                            },
                             nav_item(
                                 tab.label().into(),
                                 if grouped {
@@ -401,6 +408,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
             "settings-file",
             on,
             ShellAction::OpenSettingsFile,
+            Feel::Fitted(RADIUS_MD),
             compact_button(
                 "⌘ Open settings file".into(),
                 ButtonKind::Secondary,
@@ -451,21 +459,11 @@ impl Painter<'_> {
                 line,
                 room,
                 lines,
-            } => {
-                let words = words(*face, *line, lines, self.version);
-                let link = lines
-                    .iter()
-                    .flat_map(|line| line.iter())
-                    .find(|run| run.1 == Ink::Link);
-                place
-                    .when(flex, |place| place.min_w(px(0.0)))
-                    .when_some(*room, |place, room| place.max_w(px(room)))
-                    .child(match link {
-                        Some(run) => self.unbuilt(run.2.into(), words).into_any_element(),
-                        None => words.into_any_element(),
-                    })
-                    .into_any_element()
-            }
+            } => place
+                .when(flex, |place| place.min_w(px(0.0)))
+                .when_some(*room, |place, room| place.max_w(px(room)))
+                .child(self.words(*face, *line, lines))
+                .into_any_element(),
             Part::Group {
                 layout,
                 card,
@@ -478,12 +476,24 @@ impl Painter<'_> {
                 let on = *on;
                 let name = toggle_name(id);
                 place
-                    .child(self.unbuilt(Cow::Owned(name), switch(on)))
+                    .child(self.unbuilt(
+                        Cow::Owned(name),
+                        if on {
+                            Feel::Gold(RADIUS_LG)
+                        } else {
+                            Feel::Fitted(RADIUS_LG)
+                        },
+                        switch(on),
+                    ))
                     .into_any_element()
             }
             Part::Select(choice) => place
                 .flex_shrink_0()
-                .child(self.unbuilt((*choice).into(), select((*choice).into())))
+                .child(self.unbuilt(
+                    (*choice).into(),
+                    Feel::Fitted(RADIUS_MD),
+                    select((*choice).into()),
+                ))
                 .into_any_element(),
             Part::Input { width, text } => {
                 let field = text_box((*text).into());
@@ -504,7 +514,14 @@ impl Painter<'_> {
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
-                let button = self.unbuilt((*label).into(), button((*label).into()));
+                let button = self.unbuilt(
+                    (*label).into(),
+                    match look {
+                        Look::Primary => Feel::Gold(RADIUS_MD),
+                        _ => Feel::Fitted(RADIUS_MD),
+                    },
+                    button((*label).into()),
+                );
                 if flex {
                     // In a row whose items stretch, the button does too.
                     let place = place.flex().flex_row().flex_shrink_0();
@@ -581,47 +598,73 @@ impl Painter<'_> {
     }
 
     /// A control the app has nothing behind yet: a click says so.
-    fn unbuilt(&self, label: Cow<'static, str>, content: impl IntoElement) -> impl IntoElement {
+    fn unbuilt(
+        &self,
+        label: Cow<'static, str>,
+        feel: Feel,
+        content: impl IntoElement,
+    ) -> impl IntoElement {
         let id = self.count.get();
         self.count.set(id + 1);
         acts(
             ("settings-control", id),
             self.on,
             ShellAction::NotBuilt(label),
+            feel,
             content,
         )
     }
-}
 
-fn words(
-    face: Face,
-    line: Option<f32>,
-    lines: &'static [&'static [Run]],
-    version: Option<&str>,
-) -> impl IntoElement {
-    div()
-        .text_size(px(face.size()))
-        .children(lines.iter().map(|runs| {
-            let height = line.unwrap_or_else(|| {
-                let tall = |run: &Run| line_of(run.0.size(), face.line(), run.2);
-                runs.iter().map(tall).fold(face.line(), f32::max)
-            });
-            let line = div().min_h(px(height)).line_height(px(height));
-            if runs.iter().all(|run| run.0.size() == face.size()) {
-                line.child(one_size(runs, version))
-            } else {
-                // Text of several sizes stands on one baseline.
-                line.flex().flex_row().children(runs.iter().map(|run| {
-                    div()
-                        .relative()
-                        .top(px(face.baseline() - run.0.baseline()))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(run.0.size()))
-                        .child(one_size(std::slice::from_ref(run), version))
-                }))
-            }
-        }))
+    fn words(
+        &self,
+        face: Face,
+        line: Option<f32>,
+        lines: &'static [&'static [Run]],
+    ) -> impl IntoElement {
+        div()
+            .text_size(px(face.size()))
+            .children(lines.iter().map(|runs| {
+                let height = line.unwrap_or_else(|| {
+                    let tall = |run: &Run| line_of(run.0.size(), face.line(), run.2);
+                    runs.iter().map(tall).fold(face.line(), f32::max)
+                });
+                let line = div().min_h(px(height)).line_height(px(height));
+                if runs.iter().all(|run| run.0.size() == face.size()) {
+                    line.child(self.linked(runs))
+                } else {
+                    // Text of several sizes stands on one baseline.
+                    line.flex().flex_row().children(runs.iter().map(|run| {
+                        div()
+                            .relative()
+                            .top(px(face.baseline() - run.0.baseline()))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(run.0.size()))
+                            .child(self.linked(std::slice::from_ref(run)))
+                    }))
+                }
+            }))
+    }
+
+    /// One line's text; the link in it, where there is one, can be clicked.
+    fn linked(&self, runs: &'static [Run]) -> AnyElement {
+        let text = one_size(runs, self.version);
+        let Some(at) = runs.iter().position(|run| run.1 == Ink::Link) else {
+            return text.into_any_element();
+        };
+        let start: usize = runs[..at]
+            .iter()
+            .map(|run| said(run.2, self.version).len())
+            .sum();
+        let label = runs[at].2;
+        let id = self.count.get();
+        self.count.set(id + 1);
+        let on = self.on.clone();
+        link_text(id, text, start..start + label.len(), move |window, cx| {
+            on(ShellAction::NotBuilt(label.into()), window, cx)
+        })
+        .into_any_element()
+    }
 }
 
 /// What the frames say of the app itself, put right for the running one.

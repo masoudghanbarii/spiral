@@ -6,9 +6,12 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb};
 use spiral_core::settings_tabs::SettingsTab;
 
+use crate::kit::press::Feel;
 use crate::kit::{menu_item, menu_panel};
 use crate::shell::{acts, inert, OnAction, ShellAction};
-use crate::theme::{CONTROL_LINE, CONTROL_SIZE, FONT_UI, GROUND, RADIUS_LG, TEXT, TITLE_WEIGHT};
+use crate::theme::{
+    CONTROL_LINE, CONTROL_SIZE, FONT_UI, GROUND, RADIUS_CONTROL, RADIUS_LG, TEXT, TITLE_WEIGHT,
+};
 
 #[rustfmt::skip]
 mod items;
@@ -190,6 +193,7 @@ pub fn panel(menu: &'static Menu, on: &OnAction) -> impl IntoElement {
                     ("menu-item", at),
                     on,
                     ShellAction::Menu(command),
+                    Feel::Fitted(RADIUS_CONTROL),
                     menu_item(item.label.into(), item.hint.into(), true),
                 )
                 .into_any_element(),

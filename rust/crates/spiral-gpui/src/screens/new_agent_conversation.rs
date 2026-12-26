@@ -12,6 +12,7 @@ use gpui::{div, px, rgb, SharedString};
 
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
 use super::settings::settings_card;
+use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind, SessionTab};
 use crate::shell::{
     acts, card_list, framed, inert, message, notice, notice_card, tabs_panel, title_bar, Chrome,
@@ -111,6 +112,7 @@ fn header(back: &SharedString, title: &str, on: &OnAction) -> impl IntoElement {
             "leave-conversation",
             on,
             ShellAction::LeaveConversation,
+            Feel::Words,
             div()
                 .flex()
                 .flex_row()
@@ -201,6 +203,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                     "latest-updates",
                     on,
                     ShellAction::OpenChangelog,
+                    Feel::Words,
                     div()
                         .flex()
                         .flex_row()
@@ -220,6 +223,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                     "changelog",
                     on,
                     ShellAction::OpenChangelog,
+                    Feel::Words,
                     "View changelog ↗",
                 )),
         )
