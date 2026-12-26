@@ -103,26 +103,27 @@ mod tests {
     use std::path::Path;
 
     /// Every source file of the crate, tests cut off.
-    fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).expect("the crate's sources") {
-            let path = entry.expect("an entry").path();
+    fn sources(dir: &Path, found: &mut Vec<(String, String)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
             if path.is_dir() {
-                sources(&path, found);
+                sources(&path, found)?;
             } else if path.extension().is_some_and(|kind| kind == "rs") {
-                let text = std::fs::read_to_string(&path).expect("a source file");
+                let text = std::fs::read_to_string(&path)?;
                 let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
                 found.push((path.display().to_string(), code.to_string()));
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn everything_that_takes_a_click_answers_the_mouse() {
+    fn everything_that_takes_a_click_answers_the_mouse() -> std::io::Result<()> {
         let mut found = Vec::new();
         sources(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             &mut found,
-        );
+        )?;
         assert!(found.len() > 10, "the sources were not found");
         for (path, code) in found {
             if path.ends_with("kit/press.rs") {
@@ -135,5 +136,6 @@ mod tests {
                 );
             }
         }
+        Ok(())
     }
 }
