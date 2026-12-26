@@ -10,6 +10,8 @@ pub mod catalog_store;
 pub mod chat_store;
 pub mod checkpoint_store;
 pub mod corrupted;
+/// Crash reports on this machine: one text file per panic, never sent.
+pub mod crash;
 pub mod credentials;
 pub mod credentials_secure;
 pub mod credit_ledger;

@@ -413,8 +413,8 @@ fn the_stage_body_contract_refuses_before_anything_touches() {
     let home = unique("body-home");
     let it = item("masoudghanbarii/spiral#188");
     seed_started(&home, &it, 1, "2026-01-01T10:00:00Z");
-    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
     let server = Server::start(&root, &home);
+    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
 
     // A non-object body.
     let (status, payload) = server.post("/api/stage_action", serde_json::json!([1, 2]), &[]);
@@ -483,8 +483,8 @@ fn a_held_state_lock_is_the_live_409() {
     let home = unique("409-home");
     let it = item("masoudghanbarii/spiral#188");
     seed_started(&home, &it, 1, "2026-01-01T10:00:00Z");
-    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
     let server = Server::start(&root, &home);
+    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
 
     let lock_dir = home.join("state-locks");
     std::fs::create_dir_all(&lock_dir).unwrap();
@@ -559,8 +559,8 @@ fn a_cross_scope_caller_is_the_live_403() {
     let home = unique("scope-home");
     let it = item("masoudghanbarii/spiral#188");
     seed_started(&home, &it, 1, "2026-01-01T10:00:00Z");
-    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
     let server = Server::start(&root, &home);
+    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
 
     // `write:stage` keeps the route open; the move scope refuses the
     // authority (a presented list never falls back to `move:*`).
@@ -596,8 +596,8 @@ fn a_stale_caller_is_the_live_403_stale_run() {
     let it = item("masoudghanbarii/spiral#188");
     seed_started(&home, &it, 1, "2026-01-01T10:00:00Z");
     seed_started(&home, &it, 2, "2026-01-01T10:02:00Z");
-    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
     let server = Server::start(&root, &home);
+    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
 
     let (status, payload) = server.post(
         "/api/stage_action",
@@ -620,8 +620,8 @@ fn the_mode_off_gate_is_the_live_403() {
     let home = unique("mode-off-home");
     let it = item("masoudghanbarii/spiral#188");
     seed_started(&home, &it, 1, "2026-01-01T10:00:00Z");
-    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
     let server = Server::start(&root, &home);
+    let before = TraceStore::open(&home).unwrap().read_item(&it).spans;
 
     let (status, payload) = server.post(
         "/api/stage_action",

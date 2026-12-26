@@ -7,6 +7,7 @@ Standard library only. Portable: every project-specific value (areas, product
 paths, exempt paths) lives in docs/features/config.yml.
 
     scripts/check_feature_record.py                       # in CI (reads the event)
+    scripts/check_feature_record.py                       # by hand: the branch
     scripts/check_feature_record.py --changed-files f --body-file b   # local
     scripts/check_feature_record.py --self-test
 """
@@ -54,6 +55,23 @@ def changed_files_from_event(event, root):
         if out is not None and out.returncode == 0:
             return [line.strip() for line in out.stdout.splitlines() if line.strip()]
     return None
+
+
+def local_branch(root, base="origin/master"):
+    """What this checkout's pull request would carry, before it is pushed:
+    (changed files, text that may hold the opt-out), or None when unknown."""
+    fork = _run(["git", "-C", root, "merge-base", base, "HEAD"])
+    if fork is None or fork.returncode != 0:
+        return None
+    since = fork.stdout.strip()
+    diff = _run(["git", "-C", root, "diff", "--name-only", since])
+    new = _run(["git", "-C", root, "ls-files", "--others", "--exclude-standard"])
+    log = _run(["git", "-C", root, "log", "--format=%B", since + "..HEAD"])
+    if any(out is None or out.returncode != 0 for out in (diff, new, log)):
+        return None
+    changed = [line for out in (diff, new) for line in out.stdout.splitlines() if line]
+    # CI reads the description only; a commit message stands in for it here.
+    return changed, log.stdout
 
 
 def opt_out_reason(body):
@@ -179,8 +197,12 @@ def main(argv):
     else:
         event_path = args.event_path or os.environ.get("GITHUB_EVENT_PATH", "")
         if not event_path or not os.path.isfile(event_path):
-            print("feature records: not a pull_request event — skipping")
-            return 0
+            branch = None if os.environ.get("GITHUB_ACTIONS") else local_branch(root)
+            if branch is None:
+                print("feature records: not a pull_request event — skipping")
+                return 0
+            return check(root, config, *branch, skip_index=args.skip_index,
+                         local=True)
         with open(event_path, "r", encoding="utf-8") as fh:
             event = json.load(fh)
         if (event.get("pull_request") is None
@@ -193,6 +215,11 @@ def main(argv):
             return fail("feature records: could not determine the PR's changed files "
                         "(gh API and git diff both failed) — failing closed")
 
+    return check(root, config, changed, body, skip_index=args.skip_index)
+
+
+def check(root, config, changed, body, skip_index=False, local=False):
+    """The gate's decision over the changed files and the description."""
     product = [name for name in changed if fr.is_product_path(name, config)]
     if product:
         new_records = fr.new_feature_records(changed, root)
@@ -203,7 +230,9 @@ def main(argv):
                     "feature records: this PR changes product code but adds no "
                     "docs/features/<issue>-<slug>.md record.",
                     "Add one (see docs/features/README.md) or put "
-                    "`no-feature-record: <reason>` in the description.",
+                    "`no-feature-record: <reason>` in the description"
+                    + (" (and in a commit message, for this local check)."
+                       if local else "."),
                     "Product files changed:",
                     *["  " + name for name in product])
             print("feature records: opted out — %s" % reason)
@@ -216,7 +245,7 @@ def main(argv):
     else:
         print("feature records: no product code changed — no record required")
 
-    if not args.skip_index:
+    if not skip_index:
         return check_index(root, fr.iter_records(root))
     return 0
 

@@ -44,6 +44,8 @@ plist="$bundle/Contents/Info.plist"
 plutil -replace CFBundleName -string "Spiral Dev" "$plist"
 plutil -replace CFBundleDisplayName -string "Spiral Dev" "$plist"
 plutil -replace CFBundleIdentifier -string "$identifier" "$plist"
+# This shell has no --self-check to answer.
+plutil -remove SpiralSelfCheck "$plist"
 # The plist is part of the signature.
 codesign --force --deep --sign - "$bundle"
 

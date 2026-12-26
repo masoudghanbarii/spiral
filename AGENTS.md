@@ -75,6 +75,18 @@ State, messages and view models stay in `spiral-core::app`. The UI crate paints 
 models and turns input into messages; it contains no filtering, sorting, grouping or
 decision logic.
 
+## Releasing
+
+- After your pull request is merged, ship it: `scripts/release.sh preview`. Ship as often as
+  you like. If it says the commit is already out, that preview is your release.
+- `release.yml` builds the preview and installs it on the owner's machine. It is live when
+  `git merge-base --is-ancestor <your merge commit> deployed` holds after
+  `git fetch -f origin tag deployed`; a newer preview may have carried it,
+  and then the release run of yours is cancelled. That is not a failure.
+- **Never publish a stable release** (`vX.Y.Z`): no `scripts/release.sh stable`, no
+  `gh release create`. Users get one a week, from `stable.yml`. An issue does not wait for
+  it: a live preview is shipped.
+
 ## Definition of done
 
 The named frame is implemented with kit components and tokens, its snapshot is within

@@ -13956,10 +13956,19 @@ fn spawn_event_writer(
             pipeline.wait(Duration::from_millis(EVENT_WATCH_POLL_MS * 4));
             match writer.drain(&mut transport) {
                 Ok(DrainOutcome::Sent { .. }) => continue,
-                Ok(DrainOutcome::Ended)
-                | Ok(DrainOutcome::Fenced)
-                | Ok(DrainOutcome::Disconnected) => return,
-                Err(_) => return,
+                // A disconnecting client stops its stream (issue #3915):
+                // the subscription is released, so nothing stays live
+                // after the socket is gone. A Fenced writer stays put —
+                // its session was taken over, not abandoned.
+                Ok(DrainOutcome::Disconnected) => {
+                    pipeline.cancel(writer.session(), Some("peer disconnected"));
+                    return;
+                }
+                Ok(DrainOutcome::Ended) | Ok(DrainOutcome::Fenced) => return,
+                Err(_) => {
+                    pipeline.cancel(writer.session(), Some("stream failed"));
+                    return;
+                }
             }
         }
     });
@@ -14881,5 +14890,90 @@ mod redaction_tests {
         assert!(text.contains("[REDACTED]") && !text.contains("Q1w2E3r4T5y6"));
         assert_eq!(header_length, wrote, "the header: {head:?}");
         assert_eq!(header_length, body_text.len(), "the body: {body_text:?}");
+    }
+}
+
+/// The run-stream cancellation at the loopback seam (issue #3915): real
+/// loopback sockets, the real writer thread, the serve side's own
+/// disconnect release.
+#[cfg(test)]
+mod run_stream_tests {
+    use super::*;
+
+    /// A disconnecting client stops its stream: the writer thread
+    /// observes the dead socket at its next drain and releases the
+    /// session — no live subscription is left behind, and the pipeline
+    /// stays open for a fresh one.
+    #[test]
+    fn a_dead_peer_releases_its_run_stream_subscription() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|error| format!("the loopback listener: {error}"));
+        let listener = match listener {
+            Ok(listener) => listener,
+            Err(report) => panic!("{report}"),
+        };
+        let port = listener.local_addr().map(|addr| addr.port()).unwrap_or(0);
+        if port == 0 {
+            panic!("the loopback listener answered no port");
+        }
+        let pipeline = RunEventPipeline::create("masoudghanbarii/spiral#41", 8);
+        // The client connects; the serve side accepts and registers the
+        // writer thread the registration would spawn.
+        let connect = std::net::TcpStream::connect(("127.0.0.1", port))
+            .map_err(|error| format!("the client socket: {error}"));
+        let client = match connect {
+            Ok(client) => client,
+            Err(report) => panic!("{report}"),
+        };
+        let accept = listener
+            .accept()
+            .map_err(|error| format!("the serve socket: {error}"));
+        let (server, _) = match accept {
+            Ok(accepted) => accepted,
+            Err(report) => panic!("{report}"),
+        };
+        let server = Arc::new(Mutex::new(server));
+        let acquired = pipeline.acquire("conn-1", None);
+        let Acquired::Active { writer, replay } = acquired else {
+            panic!("expected an active writer on the fresh session");
+        };
+        if !replay.is_empty() {
+            panic!("a fresh session replays nothing");
+        }
+        spawn_event_writer(pipeline.clone(), writer, &server);
+        assert_eq!(pipeline.subscriptions(), 1);
+        pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 0 }), false);
+        // The client disconnects: the socket is gone from its side.
+        let shutdown = client
+            .shutdown(std::net::Shutdown::Both)
+            .map_err(|error| format!("the client's disconnect: {error}"));
+        match shutdown {
+            Ok(()) => {}
+            Err(report) => panic!("{report}"),
+        }
+        drop(client);
+        // One more event forces the writer's next drain onto the dead
+        // socket: the first write may still land in the kernel's socket
+        // buffer (a close is a FIN, not a reset), so publish within the
+        // bounded window until the writer's drain observes the dead
+        // peer and the serve side's release runs.
+        let deadline = std::time::Instant::now() + Duration::from_millis(6000);
+        while pipeline.subscriptions() != 0 {
+            if std::time::Instant::now() > deadline {
+                panic!(
+                    "the dead peer's subscription is still live after the bounded wait \
+                     ({} left)",
+                    pipeline.subscriptions()
+                );
+            }
+            let _ = pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 1 }), false);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        // The release leaves the run stream itself intact: producers
+        // keep streaming (a cancel is the consumer's contract only).
+        assert_eq!(
+            pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 2 }), false),
+            spiral_core::run_events::PublishOutcome::Buffered
+        );
     }
 }

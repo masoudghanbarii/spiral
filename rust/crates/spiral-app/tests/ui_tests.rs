@@ -585,7 +585,7 @@ fn the_state_pick_scopes_the_work_items_to_that_state() {
     assert_eq!(harness.state().scope.state, Some(ItemState::Failed));
 
     // Only the failed item is in the scoped set.
-    harness.get_by_label("1 items");
+    harness.get_by_label("1 item");
     assert_eq!(
         harness
             .query_all(By::new().label_contains("r/spiral#1"))
@@ -639,7 +639,7 @@ fn the_group_toggles_filter_the_central_list() {
     harness.run();
 
     assert_eq!(harness.state().filter.group, Some(StateGroup::Done));
-    harness.get_by_label("1 items");
+    harness.get_by_label("1 item");
     assert_eq!(
         harness
             .query_all(By::new().label_contains("r/done#3"))
