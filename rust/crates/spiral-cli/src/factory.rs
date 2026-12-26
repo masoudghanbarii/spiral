@@ -79,6 +79,17 @@ fn check(flags: &[String]) -> i32 {
         Err(code) => return code,
     };
 
+    // The file-shape gate (issue #3914): the raw factory and invariants
+    // documents check against the shared declarations — the shape rules
+    // (one declaration per schema) sit in spiral_core::schema, the same
+    // declarations the derived JSON Schema documents come from. The gate
+    // runs on the raw documents BEFORE the load, so its field-named
+    // verdict rides the report of both outcomes; a readable TOML that
+    // breaks a declared shape reports with the field named, and a file
+    // that cannot be read or parsed into JSON is the loader's error,
+    // never this gate's.
+    let shape_errors = file_shape_errors(&root);
+
     // The load keeps the simplified-loader's migration hints (issue
     // #185): the renames the definition still carries, the credentials
     // omitted, printed with the verdict when the load succeeded.
@@ -95,6 +106,8 @@ fn check(flags: &[String]) -> i32 {
                 Ok(None) => Vec::new(),
                 Err(e) => vec![e],
             };
+            // The shape gate's verdict (computed above, issue #3914).
+            errors.extend(shape_errors);
             // The spec lifecycle's preflight (issue #299): the check
             // verb and the lifecycle API validate through the one
             // `spiral_core::factory_lifecycle` entry point, so a rule
@@ -144,7 +157,11 @@ fn check(flags: &[String]) -> i32 {
             }
         }
         Err(e) => {
-            println!("{}", json!({ "ok": false, "errors": e.errors }));
+            // The shape gate's verdict (computed above, issue #3914)
+            // rides the loader's errors too.
+            let mut errors = e.errors;
+            errors.extend(shape_errors);
+            println!("{}", json!({ "ok": false, "errors": errors }));
             2
         }
     }
@@ -314,6 +331,46 @@ pub(crate) type VerbFlags = (String, Option<String>, Option<String>, bool, bool)
 /// The `--root` extraction shared by `check` and `export`: the one
 /// shared flag parser allowed only `--root` through — a `--strict` or
 /// `--force` on a check is no less a usage error than a `--port`.
+/// The file-shape gate's verdict (issue #3914): the raw `factory.toml`
+/// and `invariants.toml` documents go through the shared declarations in
+/// [`spiral_core::schema`] — one declaration per schema, the same that
+/// derives their JSON Schema documents. Every broken declared shape
+/// reports with the field named (the check's own error idiom); a file
+/// that cannot be read or parsed into JSON is the loader's business and
+/// the gate stays quiet beside it.
+fn file_shape_errors(root: &str) -> Vec<String> {
+    let declarations = [
+        ("factory.toml", spiral_core::schema::factory_file_shape()),
+        (
+            "invariants.toml",
+            spiral_core::schema::invariants_file_shape(),
+        ),
+    ];
+    let mut errors = Vec::new();
+    for (file, declaration) in declarations {
+        let path = Path::new(root).join("factory").join(file);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            // No file (or unreadable): the loader's verdict covers it.
+            continue;
+        };
+        let document = toml::from_str::<toml::Value>(&text)
+            .ok()
+            .and_then(|document| serde_json::to_value(&document).ok());
+        let Some(document) = document else {
+            continue;
+        };
+        if let Err(verdict) = declaration.validate(&document) {
+            match verdict {
+                spiral_core::schema::SchemaError::Mismatch { field, reason, .. } => {
+                    errors.push(format!("{file}: {field}, {reason}"));
+                }
+                other => errors.push(format!("{file}: {other}")),
+            }
+        }
+    }
+    errors
+}
+
 fn check_root(flags: &[String]) -> Result<String, i32> {
     verb_flags(flags, "check", &["root"]).map(|(root, ..)| root)
 }

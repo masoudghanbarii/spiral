@@ -129,3 +129,47 @@ pub struct MigrationReport {
     #[serde(default)]
     pub errors: Vec<String>,
 }
+
+// ----------------------------------- the trace store's schema registry (#3913)
+
+/// The trace store's current schema version (issue #3913): what a fully
+/// initialized store's marker records. v1 is the store before the
+/// attribution fields arrived; v2 added them, backfilled with
+/// [`SOURCE_UNKNOWN`] — the store's one shipped migration.
+pub const TRACE_STORE_SCHEMA_VERSION: u64 = 2;
+
+/// One ordered trace-store migration: the version range it covers and
+/// the idempotent line pass that brings a store from `from` to `to`.
+/// A pass is safe to run repeatedly — a line already in the target
+/// shape is [`LineMigration::Unchanged`], and the pass reports it.
+#[derive(Clone, Copy)]
+pub struct TraceMigration {
+    /// The version a store must be at for this migration to apply.
+    pub from: u64,
+    /// The version the migration leaves the store at.
+    pub to: u64,
+    /// The migration's stable name, in the log and the reports.
+    pub name: &'static str,
+    /// The idempotent line pass.
+    pub pass: fn(&str) -> LineMigration,
+}
+
+impl TraceMigration {
+    /// The forward line pass, at the migration's direction.
+    pub fn run_line(&self, line: &str) -> LineMigration {
+        (self.pass)(line)
+    }
+}
+
+/// The ordered registry (issue #3913): the store climbs from v1 to
+/// [`TRACE_STORE_SCHEMA_VERSION`] by running each entry in order — the
+/// runner applies every entry whose `to` is above the store's recorded
+/// version, so an already-current store runs nothing.
+pub fn trace_migrations() -> Vec<TraceMigration> {
+    vec![TraceMigration {
+        from: 1,
+        to: 2,
+        name: "attribution-fields",
+        pass: backfill_line,
+    }]
+}

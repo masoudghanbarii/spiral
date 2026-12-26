@@ -28,6 +28,7 @@ pub mod ci_poll;
 pub mod cleanup;
 pub mod cmd_safety;
 pub mod commit_attribution;
+pub mod compaction;
 pub mod confidence;
 pub mod confidence_gate;
 pub mod context;
@@ -111,6 +112,7 @@ pub mod platform;
 /// #293): the reference type, the classed errors and the two-layer
 /// validation the issue asks for (definition load and run queue).
 pub mod plugins;
+pub mod plural;
 pub mod pr_import;
 pub mod profiles;
 pub mod provenance;
@@ -148,6 +150,7 @@ pub mod running;
 pub mod scanner;
 pub mod schedule_edit;
 pub mod scheduler;
+pub mod schema;
 pub mod scorecard;
 pub mod settings_fetch;
 pub mod settings_sync;
