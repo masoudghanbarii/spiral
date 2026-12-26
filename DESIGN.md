@@ -96,6 +96,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | goldSelection | 0.14 | Selected row and node gold tint |
 | goldFocusRing | 0.25 | Alpha of the 3px focus ring |
 | goldWash | 0.08 | Hover and progress gold washes |
+| disabled | 0.5 | Opacity of a control that cannot act yet |
 
 ### font
 

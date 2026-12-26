@@ -42,7 +42,8 @@ EXPECTED = {
         # The Settings toggle's knob, drawn plain white in every frame.
         "knob": "#FFFFFF",
     },
-    "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08},
+    "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08,
+              "disabled": 0.5},
     "font": {"display": "Space Grotesk", "ui": "Inter", "mono": "JetBrains Mono"},
     "type": {
         "display": {"size": 32, "line": 36, "weight": 700, "family": "display"},
