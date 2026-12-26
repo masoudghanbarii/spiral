@@ -13,7 +13,7 @@ use gpui_platform::application;
 use spiral_core::agent_conversation::AgentConversation;
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
-use spiral_core::projects;
+use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::{self, SettingsTab};
@@ -37,7 +37,7 @@ use spiral_gpui::shell::{
     DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
     PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
-use spiral_gpui::sidebar::{self, projects_sidebar, OwnSession};
+use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
@@ -116,6 +116,10 @@ struct Away {
     talk: AgentConversation,
     blocks: TerminalBlocks,
     folder_tree: Option<WorkingTree>,
+    /// What was typed there and not sent.
+    prompt: String,
+    command_line: String,
+    history: Vec<String>,
 }
 
 struct Shell {
@@ -147,6 +151,8 @@ struct Shell {
     /// The Terminal's folder, once a command has moved it.
     folder_tree: Option<WorkingTree>,
     _command_task: Option<Task<()>>,
+    /// Reads the folder the last command left the Terminal in.
+    _folder_task: Option<Task<()>>,
     /// The New agent conversation's prompt, kept while another screen shows.
     prompt: String,
     /// The folder a new conversation works in.
@@ -378,6 +384,7 @@ impl Shell {
             let updated = this.update(cx, |this, cx| {
                 let folders = folders.unwrap_or_default();
                 let desk = &mut this.state.desk;
+                desk.folders_read = true;
                 if desk.place.is_none() {
                     desk.place = folders.home;
                 }
@@ -394,76 +401,100 @@ impl Shell {
         }));
     }
 
-    /// The folder new sessions work in: the project's the window is in, else
-    /// the one that holds the issue agent.
+    /// The folder new sessions work in. `None` when the project the window is
+    /// in has none any more.
     fn work_dir(&self) -> Option<std::path::PathBuf> {
-        let desk = &self.state.desk;
-        let place = desk.place.as_ref().and_then(|key| desk.folders.get(key));
-        match place {
-            Some(folder) => Some(folder.path.clone().into()),
-            None => Some(desk::daemon_dir()?.parent()?.to_path_buf()),
-        }
+        let work = || Some(desk::daemon_dir()?.parent()?.to_string_lossy().into_owned());
+        projects::work_folder(&self.state.desk, work()).map(Into::into)
+    }
+
+    /// Say why no session can start in a project.
+    fn refuse(&mut self, project: &str, why: NoStart) {
+        let name = project.rsplit('/').next().unwrap_or(project);
+        self.toast = Some(match why {
+            NoStart::Looking => (
+                "Still looking for your projects".into(),
+                "Try again in a moment.",
+            ),
+            NoStart::NoFolder => (
+                format!("No folder for {name} on this Mac"),
+                "Clone it into the folder that holds the issue agent.",
+            ),
+            NoStart::Busy => (
+                "A session is still at work".into(),
+                "Stop it, or wait for it, before you go to another project.",
+            ),
+        });
     }
 
     /// Bring the window into a project: its conversation and Terminal come
-    /// back, and those of the project it leaves are kept. `false`, with the
-    /// reason said, when it cannot.
-    fn enter(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if self.state.desk.place.as_deref() == Some(key) {
+    /// back with what was typed there, and those of the project it leaves are
+    /// kept. `start` when a session is to start there, which takes a folder.
+    /// `false`, with the reason said, when it cannot.
+    fn enter(&mut self, key: &str, start: bool, cx: &mut Context<Self>) -> bool {
+        self.state.desk.own = self.own_sessions();
+        let desk = &self.state.desk;
+        let may = if start {
+            projects::may_start(desk, key)
+        } else {
+            projects::may_enter(desk, key)
+        };
+        if let Err(why) = may {
+            self.refuse(key, why);
+            return false;
+        }
+        if desk.place.as_deref() == Some(key) {
             return true;
-        }
-        if !self.state.desk.folders.contains_key(key) {
-            let name = key.rsplit('/').next().unwrap_or(key);
-            self.toast = Some((
-                format!("No folder for {name} on this Mac"),
-                "Clone it into the folder that holds the issue agent.",
-            ));
-            return false;
-        }
-        if self.talk.replying() || self.blocks.running() {
-            self.toast = Some((
-                "A session is still at work".into(),
-                "Stop it, or wait for it, before you go to another project.",
-            ));
-            return false;
         }
         let back = self.away.remove(key).unwrap_or_default();
         let left = Away {
             talk: std::mem::replace(&mut self.talk, back.talk),
             blocks: std::mem::replace(&mut self.blocks, back.blocks),
             folder_tree: std::mem::replace(&mut self.folder_tree, back.folder_tree),
+            prompt: std::mem::replace(&mut self.prompt, back.prompt),
+            command_line: std::mem::replace(&mut self.command_line, back.command_line),
+            history: std::mem::replace(&mut self.history, back.history),
         };
         if let Some(place) = self.state.desk.place.replace(key.to_string()) {
             self.away.insert(place, left);
         }
+        self.history_at = None;
+        // The carets of the lines that just changed.
+        self.edits.remove(&Field::Prompt);
+        self.edits.remove(&Field::Command);
         self.talks += 1;
         self.tree = None;
         self.follow_folders(cx);
+        // What was still being read is about the other project.
+        self._folder_task = None;
+        if self.blocks.folder().is_some() {
+            self.read_terminal_folder(cx);
+        }
         self.refresh_talk(cx);
         self.refresh_blocks(cx);
         true
     }
 
-    /// The conversations and Terminals with something in them, by project.
+    /// The conversations and Terminals with something in them.
     fn own_sessions(&self) -> Vec<OwnSession> {
         let mut own = Vec::new();
         let mut add = |project: &str, talk: &AgentConversation, blocks: &TerminalBlocks, here| {
-            let mut session = |name: &str, opens, busy, screen| {
+            let mut session = |name: &str, kind, busy, screen| {
                 own.push(OwnSession {
                     project: project.to_string(),
-                    name: name.to_string().into(),
-                    opens,
+                    kind,
+                    name: name.to_string(),
                     busy,
                     active: here && self.screen == screen,
                 })
             };
             if let Some(title) = talk.title() {
                 let screen = Screen::NewConversation;
-                session(title, Command::Conversation, talk.replying(), screen);
+                session(title, OwnKind::Conversation, talk.replying(), screen);
             }
             if !blocks.is_empty() {
                 let screen = Screen::Terminal;
-                session("Terminal", Command::FocusTerminal, blocks.running(), screen);
+                session("Terminal", OwnKind::Terminal, blocks.running(), screen);
             }
         };
         if let Some(place) = &self.state.desk.place {
@@ -473,6 +504,21 @@ impl Shell {
             add(place, &away.talk, &away.blocks, false);
         }
         own
+    }
+
+    /// Show or hide the Projects sidebar. Keys that went to it go to the
+    /// window once it is gone.
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.left_panel = !self.left_panel;
+        if !self.left_panel {
+            if self.field == Some(Field::Projects) {
+                self.field = self.own_field();
+            }
+            if self.fleet_focus.is_focused(window) {
+                window.focus(&self.root_focus, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// The shell before its first ingest, reading nothing.
@@ -496,6 +542,7 @@ impl Shell {
             blocks_scroll: PaneScroll::default(),
             folder_tree: None,
             _command_task: None,
+            _folder_task: None,
             prompt: String::new(),
             tree: None,
             conversation_notice: None,
@@ -586,12 +633,12 @@ impl Shell {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleProject(key)), cx)
             }
             ShellAction::OpenOwn(project, command) => {
-                if self.enter(&project, cx) {
+                if self.enter(&project, false, cx) {
                     self.run_menu(command, window, cx);
                 }
             }
             ShellAction::NewSession(project) => {
-                if self.enter(&project, cx) {
+                if self.enter(&project, true, cx) {
                     self.show(Screen::NewConversation, window, cx);
                     if !self.talk.is_empty() {
                         self.new_conversation(window, cx);
@@ -684,6 +731,7 @@ impl Shell {
     }
 
     fn run_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.logo_menu = false;
         match command {
             Command::Settings(tab) => {
                 self.settings_tab = tab;
@@ -712,7 +760,7 @@ impl Shell {
             }
             Command::FocusTerminal => self.show(Screen::Terminal, window, cx),
             Command::Find => self.act(ShellAction::Edit(Field::Items), window, cx),
-            Command::TogglePanel => self.left_panel = !self.left_panel,
+            Command::TogglePanel => self.toggle_panel(window, cx),
             Command::Palette => self.open_palette(window, cx),
             Command::NewConversation => self.new_conversation(window, cx),
             Command::Conversation => self.show(Screen::NewConversation, window, cx),
@@ -767,6 +815,7 @@ impl Shell {
     fn terminal_folder(&self) -> Option<std::path::PathBuf> {
         match self.blocks.folder() {
             Some(folder) => Some(folder.into()),
+            None if self.state.desk.place.is_some() => self.work_dir(),
             None => self
                 .work_dir()
                 .or_else(|| std::env::var_os("HOME").map(Into::into)),
@@ -779,6 +828,9 @@ impl Shell {
 
     fn run_command(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.terminal_folder() else {
+            let place = self.state.desk.place.clone().unwrap_or_default();
+            self.refuse(&place, NoStart::NoFolder);
+            cx.notify();
             return;
         };
         self.run_in(&dir, cx);
@@ -883,9 +935,16 @@ impl Shell {
                     break;
                 }
             }
-            let Ok(Some(folder)) = this.update(cx, |this, _| this.terminal_folder()) else {
-                return;
-            };
+            let _ = this.update(cx, |this, cx| this.read_terminal_folder(cx));
+        }));
+    }
+
+    /// Read the folder the last command left the Terminal in.
+    fn read_terminal_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.terminal_folder() else {
+            return;
+        };
+        self._folder_task = Some(cx.spawn(async move |this, cx| {
             let tree = cx
                 .background_executor()
                 .spawn(async move { working_tree(&folder) })
@@ -1027,7 +1086,7 @@ impl Shell {
         let Some(dir) = self.work_dir() else {
             self.say(
                 "No folder to work in",
-                "Spiral works in the folder that holds the issue agent, and found none.",
+                "The project has no folder on this Mac, or Spiral found no issue agent.",
                 cx,
             );
             return;
@@ -2085,6 +2144,7 @@ impl Render for Shell {
         });
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
+        self.state.desk.own = self.own_sessions();
         let search = |field| {
             let text = self.field_text(field).to_string();
             let length = text.chars().count();
@@ -2226,7 +2286,6 @@ impl Render for Shell {
                     &sidebar::View {
                         projects: projects::projects(&self.state),
                         search: search(Field::Projects),
-                        own: self.own_sessions(),
                         items_show: self.screen == Screen::Fleet,
                     },
                     &on,
@@ -2480,8 +2539,7 @@ impl Render for Shell {
                         true
                     }
                     ("\\", _) if command => {
-                        this.left_panel = !this.left_panel;
-                        cx.notify();
+                        this.toggle_panel(window, cx);
                         true
                     }
                     // In the work items, these move between its zones.
@@ -3175,7 +3233,9 @@ mod tests {
                 };
                 desk.folders.insert(key.into(), folder);
             }
+            desk.folders_read = true;
             desk.place = Some("o/a".into());
+            shell.command_line = "rm -rf build".into();
             let own = |shell: &Shell| {
                 let own = shell.own_sessions();
                 own.into_iter()
@@ -3192,12 +3252,32 @@ mod tests {
             assert_eq!(shell.screen, Screen::NewConversation);
             assert_eq!(shell.work_dir(), Some("/no/such/o/b".into()));
             assert!(shell.blocks.is_empty(), "the other project's stay there");
+            assert_eq!(shell.command_line, "", "and so does what was typed");
             assert_eq!(own(shell), [("o/a".to_string(), false)]);
 
             let back = spiral_gpui::menus::Command::FocusTerminal;
             shell.act(ShellAction::OpenOwn("o/a".into(), back), window, cx);
             assert_eq!(shell.screen, Screen::Terminal);
             assert!(!shell.blocks.is_empty());
+            assert_eq!(shell.command_line, "rm -rf build");
+
+            // Its folder goes away: nothing runs in the one around it.
+            shell.state.desk.folders.remove("o/a");
+            assert_eq!(shell.work_dir(), None);
+            assert_eq!(shell.terminal_folder(), None);
+            shell.toast = None;
+            shell.run_command(cx);
+            assert!(!shell.blocks.running());
+            assert!(shell.toast.is_some(), "it says there is no folder");
+            shell.act(ShellAction::NewSession("o/a".into()), window, cx);
+            assert_eq!(shell.screen, Screen::Terminal);
+            shell.act(ShellAction::NewSession("o/b".into()), window, cx);
+            shell.act(ShellAction::OpenOwn("o/a".into(), back), window, cx);
+            assert_eq!(
+                shell.screen,
+                Screen::Terminal,
+                "its Terminal is still there"
+            );
 
             shell.act(ShellAction::NewSession("o/gone".into()), window, cx);
             assert_eq!(shell.state.desk.place.as_deref(), Some("o/a"));

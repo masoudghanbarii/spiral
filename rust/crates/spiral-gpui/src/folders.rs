@@ -18,10 +18,14 @@ pub struct Folders {
 }
 
 /// Look for each project of `known` in the folder of its name under `work`,
-/// the folder Spiral works in. `work` is a project too.
+/// the folder Spiral works in. `work` is a project too, a repository or not.
 pub fn read(work: &Path, known: &[String]) -> Folders {
     let mut folders = Folders::default();
-    if let Some((key, folder)) = project_of(work) {
+    let home = project_of(work).or_else(|| Some((name_of(work)?, folder_at(work, None))));
+    if let Some((key, folder)) = home {
+        // GitHub's names ignore case; the work items' spelling is the key.
+        let same = known.iter().find(|known| known.eq_ignore_ascii_case(&key));
+        let key = same.cloned().unwrap_or(key);
         folders.home = Some(key.clone());
         folders.found.insert(key, folder);
     }
@@ -48,13 +52,20 @@ fn project_of(dir: &Path) -> Option<(String, ProjectFolder)> {
     }
     let key = git(dir, &["config", "--get", "remote.origin.url"])
         .and_then(|url| repo_of(&url))
-        .or_else(|| Some(dir.file_name()?.to_string_lossy().into_owned()))?;
-    let folder = ProjectFolder {
+        .or_else(|| name_of(dir))?;
+    Some((key, folder_at(dir, git(dir, &["branch", "--show-current"]))))
+}
+
+fn name_of(dir: &Path) -> Option<String> {
+    Some(dir.file_name()?.to_string_lossy().into_owned())
+}
+
+fn folder_at(dir: &Path, branch: Option<String>) -> ProjectFolder {
+    ProjectFolder {
         path: dir.to_string_lossy().into_owned(),
-        branch: git(dir, &["branch", "--show-current"]),
+        branch,
         skills: skills_in(dir),
-    };
-    Some((key, folder))
+    }
 }
 
 /// What git prints, or `None` when it fails or prints nothing.
@@ -133,9 +144,20 @@ mod tests {
             std::fs::write(skill.join("SKILL.md"), "")?;
         }
         let folders = read(&work, &["o/spiral".into(), "o/nyx".into(), "o/gone".into()]);
+        git(&work, &["init", "-b", "main"]);
+        git(
+            &work,
+            &["remote", "add", "origin", "git@github.com:O/Seven.git"],
+        );
+        let seven = read(&work, &["o/seven".into()]);
         std::fs::remove_dir_all(&work)?;
-        assert_eq!(folders.home, None, "the work folder is no repository");
-        assert_eq!(folders.found.len(), 1);
+        let name = work
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        assert_eq!(folders.home, name, "no repository, and yet a place");
+        assert_eq!(folders.found.len(), 2);
+        assert_eq!(seven.home.as_deref(), Some("o/seven"), "one project");
+        assert_eq!(seven.found.len(), 1);
         let spiral = &folders.found["o/spiral"];
         assert_eq!((spiral.branch.as_deref(), spiral.skills), (Some("main"), 2));
         Ok(())
