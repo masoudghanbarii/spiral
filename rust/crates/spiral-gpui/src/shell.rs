@@ -29,7 +29,8 @@ use crate::theme::{
 };
 use spiral_core::settings_tabs::SettingsTab;
 
-/// The names in the title bar. File and Help have no menu drawn yet.
+/// The menus' names, as the frames' title bar draws them and the macOS menu
+/// bar stacks them. File and Help have no frame.
 pub(crate) const MENUS: [&str; 10] = [
     "Spiral", "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
 ];
@@ -54,8 +55,6 @@ pub enum ShellAction {
     OpenSettingsFile,
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
-    /// Open the menu under this name, or close the one that is open.
-    OpenMenu(Option<&'static str>),
     Menu(menus::Command),
     /// Show the session the tabs panel's first card names.
     OpenSession,
@@ -236,12 +235,13 @@ pub enum Chrome {
 /// The frame's three 12px dots with their 8px gaps.
 const WINDOW_BUTTONS_WIDTH: f32 = 52.0;
 
-/// Window title bar: traffic lights, menus, centered global search, status.
+/// Window title bar: traffic lights, centered global search, status.
+/// The previews also draw the menus' names, as the frames do; the app has
+/// them in the macOS menu bar.
 pub fn title_bar(
     chrome: Chrome,
     status: Option<TitleBarStatus>,
     search: &SearchText,
-    menu: Option<&'static str>,
     on: &OnAction,
 ) -> impl IntoElement {
     div()
@@ -275,16 +275,18 @@ pub fn title_bar(
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_MINIMIZE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_ZOOM))),
         })
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                // The frame's 18px, less the half pixel each name is rounded up.
-                .gap(px(17.5))
-                .text_size(px(CODE_SIZE))
-                .text_color(rgb(TEXT_SOFT))
-                .children(MENUS.into_iter().map(|name| menu_name(name, menu, on))),
-        )
+        .when(chrome == Chrome::Drawn, |bar| {
+            bar.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    // The frame's 18px, less the half pixel each name is rounded up.
+                    .gap(px(17.5))
+                    .text_size(px(CODE_SIZE))
+                    .text_color(rgb(TEXT_SOFT))
+                    .children(MENUS.into_iter().map(menu_name)),
+            )
+        })
         .child(
             div()
                 .ml_auto()
@@ -317,63 +319,21 @@ pub fn title_bar(
         .child(div().children(status.map(status_slot)))
 }
 
-/// A menu's name in the title bar, with the menu under it while it is open.
-/// A name with no frame of its own - File and Help - is drawn disabled
-/// (issue #3953) until its menu arrives as a frame.
-fn menu_name(name: &'static str, open: Option<&'static str>, on: &OnAction) -> impl IntoElement {
-    let label = div().when(name == "Spiral", |label| {
-        label
-            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-            .text_color(rgb(TEXT))
-    });
-    let label = label.child(name);
-    let Some(menu) = menus::menu(name) else {
-        return label
-            .text_color(rgb(TEXT_MUTED))
-            .opacity(crate::theme::ALPHA_DISABLED)
-            .into_any_element();
-    };
-    let is_open = open == Some(name);
+/// A menu's name in a preview's title bar. File and Help, which have no
+/// frame, are dimmed (issue #3953).
+fn menu_name(name: &'static str) -> impl IntoElement {
     div()
-        .relative()
-        // A press here opens the menu; it never drags the window.
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(acts(
-            name,
-            on,
-            ShellAction::OpenMenu((!is_open).then_some(name)),
-            label,
-        ))
-        .when(is_open, |place| {
-            place.child(
-                gpui::deferred(
-                    div()
-                        .absolute()
-                        .top(px(28.0))
-                        .left(px(-10.0))
-                        .occlude()
-                        .child(menus::panel(menu, on)),
-                )
-                .with_priority(1),
-            )
+        .when(name == "Spiral", |label| {
+            label
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_color(rgb(TEXT))
         })
-        .into_any_element()
-}
-
-/// While a menu is open, a press anywhere beside it closes it.
-pub fn menu_backdrop(on: &OnAction) -> impl IntoElement {
-    let on = on.clone();
-    gpui::deferred(
-        div()
-            .id("menu-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                on(ShellAction::OpenMenu(None), window, cx);
-            }),
-    )
+        .when(menus::menu(name).is_none(), |label| {
+            label
+                .text_color(rgb(TEXT_MUTED))
+                .opacity(crate::theme::ALPHA_DISABLED)
+        })
+        .child(name)
 }
 
 /// What the last click has to say, over the lower right of any screen.
@@ -738,7 +698,6 @@ impl Render for TabsPanelPreview {
                     removed: 104,
                 }),
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(
@@ -811,7 +770,6 @@ impl Render for FleetSidebarPreview {
                 Chrome::Drawn,
                 Some(TitleBarStatus::Stream { healthy: true }),
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(
@@ -859,7 +817,6 @@ impl Render for TitleBarPreview {
                 Chrome::Drawn,
                 self.status.clone(),
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
     }
@@ -1975,7 +1932,6 @@ impl Render for ThreeZonePreview {
                 self.sidebar
                     .then_some(TitleBarStatus::Stream { healthy: true }),
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(
@@ -2089,7 +2045,6 @@ impl Render for ConversationPreview {
                 Chrome::Drawn,
                 None,
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
@@ -2294,7 +2249,6 @@ impl Render for PalettePreview {
                 Chrome::Drawn,
                 None,
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(command_palette(

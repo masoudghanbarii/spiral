@@ -188,7 +188,6 @@ impl Render for Preview {
                 Chrome::Drawn,
                 None,
                 &SearchText::default(),
-                None,
                 &inert(),
             ))
             .child(layout(&view, body, session, &inert()))
