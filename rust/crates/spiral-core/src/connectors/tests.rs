@@ -135,7 +135,9 @@ fn a_manifests_block_cannot_send_the_run_anywhere() {
         read(&format!("{{ name = \"{name}\" }}")).is_ok_and(|spec| blocks::allowed(&spec))
     };
     assert!(allowed("text") && allowed("channel"));
-    for name in ["catches", "then", "on-error", "token", "api-key", "secrets"] {
+    for name in [
+        "catches", "then", "output", "who", "on-error", "token", "api-key", "secrets",
+    ] {
         assert!(!allowed(name), "{name}");
     }
 }

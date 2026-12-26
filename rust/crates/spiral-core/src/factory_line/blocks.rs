@@ -443,19 +443,22 @@ pub fn blocks() -> &'static [Block] {
     &ALL
 }
 
+/// The fields of Spiral's own blocks that a manifest's block may have too:
+/// nothing reads them but the block's own work.
+const SHARED: [&str; 2] = ["action", "text"];
+
 /// Whether a manifest may add this block: its fields hold plain words. None
-/// has a name that means more in Spiral's own blocks, or that asks for a
-/// secret.
+/// has a name of Spiral's own, which could change where a run goes or what
+/// counts as proven, and none asks for a secret.
 pub(crate) fn allowed(spec: &BlockSpec) -> bool {
     let own = || OWN.iter().flat_map(|block| block.fields).chain(COMMON);
     let taken = OWN.iter().any(|block| block.id == spec.id);
     !taken
         && spec.fields.iter().all(|field| {
             let env = field.name.to_ascii_uppercase().replace('-', "_");
-            let plain = |kind| matches!(kind, Kind::Text | Kind::OneOf(_));
-            let common = COMMON.iter().any(|one| one.name == field.name);
-            let special = own().any(|one| one.name == field.name && !plain(one.kind));
-            !common && !special && !is_credential_env_name(&env)
+            let shared = SHARED.contains(&field.name.as_str());
+            let known = own().any(|one| one.name == field.name);
+            (shared || !known) && !is_credential_env_name(&env)
         })
 }
 
