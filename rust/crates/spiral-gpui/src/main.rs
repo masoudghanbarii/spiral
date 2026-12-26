@@ -3164,4 +3164,64 @@ mod tests {
         assert!(!super::feed_is_fresh(Some(9_519)));
         assert!(super::feed_is_fresh(None));
     }
+
+    #[gpui::test]
+    fn the_up_arrow_recalls_the_commands_the_terminal_ran(cx: &mut TestAppContext) {
+        // Issue #3955: ↑ walks back through what ran, newest first, and
+        // presses no command line when nothing has run yet.
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, _| {
+            assert!(!shell.command_back(), "no history leaves ↑ to the output");
+            shell.remember("id");
+            shell.remember("ls");
+            assert!(shell.command_back());
+            assert_eq!(shell.command_line, "ls");
+            assert!(shell.command_back());
+            assert_eq!(shell.command_line, "id");
+            assert!(shell.command_back(), "the oldest command repeats");
+            assert_eq!(shell.command_line, "id");
+        });
+    }
+
+    #[gpui::test]
+    fn the_down_arrow_walks_forward_and_then_to_an_empty_line(cx: &mut TestAppContext) {
+        // Issue #3955: ↓ steps to the newer command, then to the empty
+        // line; with nothing recalled it stays with the output.
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, _| {
+            assert!(!shell.command_forward());
+            shell.remember("id");
+            shell.remember("ls");
+            shell.command_back();
+            shell.command_back();
+            assert_eq!(shell.command_line, "id");
+            assert!(shell.command_forward());
+            assert_eq!(shell.command_line, "ls");
+            assert!(shell.command_forward(), "past the newest, the line empties");
+            assert_eq!(shell.command_line, "");
+            assert!(
+                !shell.command_forward(),
+                "nothing recalled: ↓ is the output's"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_repeated_command_is_not_kept_twice_and_the_history_is_capped(cx: &mut TestAppContext) {
+        // Issue #3955: the same command twice in a row is one entry, and
+        // the list stops at HISTORY_LINES.
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, _| {
+            shell.remember("ls");
+            shell.remember("ls");
+            assert_eq!(shell.history.len(), 1);
+            shell.remember("");
+            assert_eq!(shell.history.len(), 1, "an empty line is not a command");
+            for n in 0..(super::HISTORY_LINES + 5) {
+                shell.remember(&format!("echo {n}"));
+            }
+            assert_eq!(shell.history.len(), super::HISTORY_LINES);
+            assert_eq!(shell.history.last().map(String::as_str), Some("echo 104"));
+        });
+    }
 }
