@@ -21,6 +21,8 @@ pub enum Lack {
     /// Connected, but not for this project.
     NotHere,
     NotGranted,
+    /// No connector has it.
+    Unknown,
 }
 
 /// A need nobody has met, in the words a block shows.
@@ -41,6 +43,7 @@ impl std::fmt::Display for Blocked {
             Lack::Expired => write!(f, "Reconnect {name}"),
             Lack::NotHere => write!(f, "Allow {name} in this project"),
             Lack::NotGranted => write!(f, "Grant {name}: {scope}"),
+            Lack::Unknown => write!(f, "No connector has the scope `{scope}`"),
         }
     }
 }
@@ -64,10 +67,15 @@ pub fn needs(step: &Step, code: &str) -> Vec<Need> {
         if family(one) && !at_home(one) {
             continue;
         }
-        let Some(scopes) = one.needs.get(&step.block) else {
-            continue;
-        };
-        let scopes = scopes.iter().filter(|scope| fits(step, scope));
+        // An agent whose work goes out as a pull request does two blocks' work.
+        let opens = matches!(step.text("output"), Some("draft-pr" | "docs"));
+        let opens = opens.then_some("artifact.draft-pr");
+        let blocks = [Some(step.block.as_str()), opens];
+        let scopes = blocks
+            .into_iter()
+            .flatten()
+            .filter_map(|id| one.needs.get(id));
+        let scopes = scopes.flatten().filter(|scope| fits(step, scope));
         found.extend(scopes.map(|scope| Need {
             connector: &one.id,
             scope: scope.clone(),
@@ -77,12 +85,12 @@ pub fn needs(step: &Step, code: &str) -> Vec<Need> {
         let Some(scope) = word.strip_prefix("scope:") else {
             continue;
         };
-        if let Some(one) = manifests().iter().find(|one| one.scope(scope).is_some()) {
-            found.insert(Need {
-                connector: &one.id,
-                scope: scope.to_string(),
-            });
-        }
+        // One that nobody has stays in the list, so it blocks the step.
+        let one = manifests().iter().find(|one| one.scope(scope).is_some());
+        found.insert(Need {
+            connector: one.map_or("", |one| &one.id),
+            scope: scope.to_string(),
+        });
     }
     found.into_iter().collect()
 }
@@ -98,6 +106,9 @@ fn fits(step: &Step, scope: &str) -> bool {
 /// What stands in the way of a step in `project`.
 pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections) -> Vec<Blocked> {
     let lack = |need: &Need| {
+        if manifest(need.connector).is_none() {
+            return Some(Lack::Unknown);
+        }
         let Some(one) = connections.get(need.connector) else {
             return Some(Lack::NotConnected);
         };
