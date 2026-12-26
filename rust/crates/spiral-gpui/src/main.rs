@@ -13,6 +13,7 @@ use gpui_platform::application;
 use spiral_core::agent_conversation::AgentConversation;
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
+use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::{self, SettingsTab};
@@ -23,6 +24,7 @@ use spiral_exec::github::{GhCli, GitHub};
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
 use spiral_gpui::fields;
+use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::screens::fleet::fleet;
@@ -30,11 +32,12 @@ use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_age
 use spiral_gpui::screens::settings::{self, settings};
 use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
+    age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu,
     palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, Blank,
     DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
     PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
+use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
@@ -107,15 +110,32 @@ enum Screen {
     Fleet,
 }
 
+/// A project's own sessions while the window is in another project.
+#[derive(Default)]
+struct Away {
+    talk: AgentConversation,
+    blocks: TerminalBlocks,
+    folder_tree: Option<WorkingTree>,
+    /// What was typed there and not sent.
+    prompt: String,
+    command_line: String,
+    history: Vec<String>,
+}
+
 struct Shell {
     screen: Screen,
-    /// The session the tabs panel's first card names: the conversation or
-    /// the Terminal, whichever showed last.
+    /// The conversation or the Terminal, whichever showed last.
     session: Screen,
     /// What the last click has to say.
     toast: Option<(String, &'static str)>,
-    /// The panel at the left of the Work items shows.
+    /// The Projects sidebar shows.
     left_panel: bool,
+    /// The logo's menu is open.
+    logo_menu: bool,
+    /// The sessions of the projects the window is not in.
+    away: std::collections::HashMap<String, Away>,
+    /// The projects whose folders were last looked for.
+    known: Vec<String>,
     settings_tab: SettingsTab,
     settings_query: String,
     blocks: TerminalBlocks,
@@ -131,6 +151,8 @@ struct Shell {
     /// The Terminal's folder, once a command has moved it.
     folder_tree: Option<WorkingTree>,
     _command_task: Option<Task<()>>,
+    /// Reads the folder the last command left the Terminal in.
+    _folder_task: Option<Task<()>>,
     /// The New agent conversation's prompt, kept while another screen shows.
     prompt: String,
     /// The folder a new conversation works in.
@@ -314,6 +336,11 @@ impl Shell {
                         this.healthy = Some(feed_is_fresh(age));
                         this.last_ingest = last;
                         this.state.items = views;
+                        let known = projects::known(&this.state);
+                        if this.known != known {
+                            this.known = known;
+                            this.follow_folders(cx);
+                        }
                     }
                     None => this.healthy = Some(false),
                 }
@@ -329,14 +356,43 @@ impl Shell {
             async {}
         })
         .detach();
-        let tree_task = cx.spawn(async move |this, cx| loop {
-            let tree = cx
+        let mut shell = Self {
+            pending_payload: payload,
+            _ingest_task: Some(task),
+            ..Self::idle(cx)
+        };
+        shell.follow_folders(cx);
+        shell
+    }
+
+    /// Read the projects' folders and the working tree of the one the window
+    /// is in, now and every so often from here on.
+    fn follow_folders(&mut self, cx: &mut Context<Self>) {
+        self._tree_task = Some(cx.spawn(async move |this, cx| loop {
+            let Ok((dir, known)) = this.update(cx, |this, _| (this.work_dir(), this.known.clone()))
+            else {
+                return;
+            };
+            let (tree, folders) = cx
                 .background_executor()
-                .spawn(async { working_tree(desk::daemon_dir()?.parent()?) })
+                .spawn(async move {
+                    let folders = desk::daemon_dir()
+                        .and_then(|daemon| Some(folders::read(daemon.parent()?, &known)));
+                    (dir.and_then(|dir| working_tree(&dir)), folders)
+                })
                 .await;
             let updated = this.update(cx, |this, cx| {
-                if this.tree != tree {
-                    this.tree = tree;
+                let folders = folders.unwrap_or_default();
+                let desk = &mut this.state.desk;
+                let changed = this.tree != tree || desk.folders != folders.found;
+                if let Some((old, new)) = projects::take_folders(desk, folders.found, folders.home)
+                {
+                    if let Some(kept) = this.away.remove(&old) {
+                        this.away.entry(new).or_insert(kept);
+                    }
+                }
+                this.tree = tree;
+                if changed {
                     cx.notify();
                 }
             });
@@ -344,13 +400,127 @@ impl Shell {
                 return;
             }
             cx.background_executor().timer(TREE_EVERY).await;
+        }));
+    }
+
+    /// The folder new sessions work in. `None` when the project the window is
+    /// in has none any more.
+    fn work_dir(&self) -> Option<std::path::PathBuf> {
+        let work = || Some(desk::daemon_dir()?.parent()?.to_string_lossy().into_owned());
+        projects::work_folder(&self.state.desk, work()).map(Into::into)
+    }
+
+    /// Say why no session can start in a project.
+    fn refuse(&mut self, project: &str, why: NoStart) {
+        let name = project.rsplit('/').next().unwrap_or(project);
+        self.toast = Some(match why {
+            NoStart::Looking => (
+                "Still looking for your projects".into(),
+                "Try again in a moment.",
+            ),
+            NoStart::NoFolder => (
+                format!("No folder for {name} on this Mac"),
+                "Clone it into the folder that holds the issue agent.",
+            ),
+            NoStart::Busy => (
+                "A session is still at work".into(),
+                "Stop it, or wait for it, before you go to another project.",
+            ),
         });
-        Self {
-            pending_payload: payload,
-            _ingest_task: Some(task),
-            _tree_task: Some(tree_task),
-            ..Self::idle(cx)
+    }
+
+    /// Bring the window into a project: its conversation and Terminal come
+    /// back with what was typed there, and those of the project it leaves are
+    /// kept. `start` when a session is to start there, which takes a folder.
+    /// `false`, with the reason said, when it cannot.
+    fn enter(&mut self, key: &str, start: bool, cx: &mut Context<Self>) -> bool {
+        self.state.desk.own = self.own_sessions();
+        let desk = &self.state.desk;
+        let may = if start {
+            projects::may_start(desk, key)
+        } else {
+            projects::may_enter(desk, key)
+        };
+        if let Err(why) = may {
+            self.refuse(key, why);
+            return false;
         }
+        if desk.place.as_deref() == Some(key) {
+            return true;
+        }
+        let back = self.away.remove(key).unwrap_or_default();
+        let left = Away {
+            talk: std::mem::replace(&mut self.talk, back.talk),
+            blocks: std::mem::replace(&mut self.blocks, back.blocks),
+            folder_tree: std::mem::replace(&mut self.folder_tree, back.folder_tree),
+            prompt: std::mem::replace(&mut self.prompt, back.prompt),
+            command_line: std::mem::replace(&mut self.command_line, back.command_line),
+            history: std::mem::replace(&mut self.history, back.history),
+        };
+        if let Some(place) = self.state.desk.place.replace(key.to_string()) {
+            self.away.insert(place, left);
+        }
+        self.history_at = None;
+        // The carets of the lines that just changed.
+        self.edits.remove(&Field::Prompt);
+        self.edits.remove(&Field::Command);
+        self.talks += 1;
+        self.tree = None;
+        self.follow_folders(cx);
+        // What was still being read is about the other project.
+        self._folder_task = None;
+        if self.blocks.folder().is_some() {
+            self.read_terminal_folder(cx);
+        }
+        self.refresh_talk(cx);
+        self.refresh_blocks(cx);
+        true
+    }
+
+    /// The conversations and Terminals with something in them.
+    fn own_sessions(&self) -> Vec<OwnSession> {
+        let mut own = Vec::new();
+        let mut add = |project: &str, talk: &AgentConversation, blocks: &TerminalBlocks, here| {
+            let mut session = |name: &str, kind, busy, screen| {
+                own.push(OwnSession {
+                    project: project.to_string(),
+                    kind,
+                    name: name.to_string(),
+                    busy,
+                    active: here && self.screen == screen,
+                })
+            };
+            if let Some(title) = talk.title() {
+                let screen = Screen::NewConversation;
+                session(title, OwnKind::Conversation, talk.replying(), screen);
+            }
+            if !blocks.is_empty() {
+                let screen = Screen::Terminal;
+                session("Terminal", OwnKind::Terminal, blocks.running(), screen);
+            }
+        };
+        if let Some(place) = &self.state.desk.place {
+            add(place, &self.talk, &self.blocks, true);
+        }
+        for (place, away) in &self.away {
+            add(place, &away.talk, &away.blocks, false);
+        }
+        own
+    }
+
+    /// Show or hide the Projects sidebar. Keys that went to it go to the
+    /// window once it is gone.
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.left_panel = !self.left_panel;
+        if !self.left_panel {
+            if self.field == Some(Field::Projects) {
+                self.field = self.own_field();
+            }
+            if self.fleet_focus.is_focused(window) {
+                window.focus(&self.root_focus, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// The shell before its first ingest, reading nothing.
@@ -360,6 +530,9 @@ impl Shell {
             session: Screen::NewConversation,
             toast: None,
             left_panel: true,
+            logo_menu: false,
+            away: std::collections::HashMap::new(),
+            known: Vec::new(),
             settings_tab: SettingsTab::default(),
             settings_query: String::new(),
             blocks: TerminalBlocks::default(),
@@ -371,6 +544,7 @@ impl Shell {
             blocks_scroll: PaneScroll::default(),
             folder_tree: None,
             _command_task: None,
+            _folder_task: None,
             prompt: String::new(),
             tree: None,
             conversation_notice: None,
@@ -452,10 +626,38 @@ impl Shell {
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
         self.toast = None;
+        let menu_was_open = std::mem::take(&mut self.logo_menu);
         cx.notify();
         match action {
+            ShellAction::ToggleLogoMenu => self.logo_menu = !menu_was_open,
             ShellAction::Menu(command) => self.run_menu(command, window, cx),
-            ShellAction::OpenSession => self.show(self.session, window, cx),
+            ShellAction::ToggleProject(key) => {
+                self.send(Msg::Desk(core_desk::DeskMsg::ToggleProject(key)), cx)
+            }
+            ShellAction::OpenOwn(project, command) => {
+                if self.enter(&project, false, cx) {
+                    self.run_menu(command, window, cx);
+                }
+            }
+            ShellAction::NewSession(project) => {
+                if self.enter(&project, true, cx) {
+                    self.show(Screen::NewConversation, window, cx);
+                    if !self.talk.is_empty() {
+                        self.new_conversation(window, cx);
+                    }
+                }
+            }
+            ShellAction::OpenItem(item) => {
+                self.show(Screen::Fleet, window, cx);
+                self.close_pane(cx);
+                // What narrows the list must not hide the item it opens.
+                if !self.rows.iter().any(|row| row.item == item) {
+                    self.state.desk.agent = None;
+                    self.state.desk.stage = Default::default();
+                    self.narrow(Msg::SetQuery(String::new()), cx);
+                }
+                self.send(Msg::Select(item), cx);
+            }
             ShellAction::OpenFleet => self.show(Screen::Overview, window, cx),
             ShellAction::OpenAgent(name) => {
                 self.show(Screen::Fleet, window, cx);
@@ -531,6 +733,7 @@ impl Shell {
     }
 
     fn run_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.logo_menu = false;
         match command {
             Command::Settings(tab) => {
                 self.settings_tab = tab;
@@ -559,7 +762,7 @@ impl Shell {
             }
             Command::FocusTerminal => self.show(Screen::Terminal, window, cx),
             Command::Find => self.act(ShellAction::Edit(Field::Items), window, cx),
-            Command::TogglePanel => self.left_panel = !self.left_panel,
+            Command::TogglePanel => self.toggle_panel(window, cx),
             Command::Palette => self.open_palette(window, cx),
             Command::NewConversation => self.new_conversation(window, cx),
             Command::Conversation => self.show(Screen::NewConversation, window, cx),
@@ -612,11 +815,15 @@ impl Shell {
 
     /// The folder the Terminal's next command runs in.
     fn terminal_folder(&self) -> Option<std::path::PathBuf> {
-        match self.blocks.folder() {
-            Some(folder) => Some(folder.into()),
-            None => Some(desk::daemon_dir()?.parent()?.to_path_buf())
-                .or_else(|| std::env::var_os("HOME").map(Into::into)),
+        let work = self.work_dir();
+        if work.is_none() && self.state.desk.place.is_some() {
+            return None;
         }
+        self.blocks
+            .folder()
+            .map(Into::into)
+            .or(work)
+            .or_else(|| std::env::var_os("HOME").map(Into::into))
     }
 
     fn terminal_tree(&self) -> Option<&WorkingTree> {
@@ -625,6 +832,9 @@ impl Shell {
 
     fn run_command(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.terminal_folder() else {
+            let place = self.state.desk.place.clone().unwrap_or_default();
+            self.refuse(&place, NoStart::NoFolder);
+            cx.notify();
             return;
         };
         self.run_in(&dir, cx);
@@ -729,9 +939,16 @@ impl Shell {
                     break;
                 }
             }
-            let Ok(Some(folder)) = this.update(cx, |this, _| this.terminal_folder()) else {
-                return;
-            };
+            let _ = this.update(cx, |this, cx| this.read_terminal_folder(cx));
+        }));
+    }
+
+    /// Read the folder the last command left the Terminal in.
+    fn read_terminal_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.terminal_folder() else {
+            return;
+        };
+        self._folder_task = Some(cx.spawn(async move |this, cx| {
             let tree = cx
                 .background_executor()
                 .spawn(async move { working_tree(&folder) })
@@ -870,16 +1087,16 @@ impl Shell {
             return;
         }
         let daemon = desk::daemon_dir();
-        let Some(dir) = daemon.as_deref().and_then(std::path::Path::parent) else {
+        let Some(dir) = self.work_dir() else {
             self.say(
                 "No folder to work in",
-                "Spiral works in the folder that holds the issue agent, and found none.",
+                "The project has no folder on this Mac, or Spiral found no issue agent.",
                 cx,
             );
             return;
         };
         let program = agent::program(daemon.as_deref());
-        self.ask(&program, dir, fresh, cx);
+        self.ask(&program, &dir, fresh, cx);
     }
 
     fn ask(
@@ -1115,7 +1332,7 @@ impl Shell {
     fn field_text(&self, field: Field) -> &str {
         match field {
             Field::Items => &self.state.filter.query,
-            Field::Agents => &self.state.desk.agent_query,
+            Field::Projects => &self.state.desk.project_query,
             Field::Prompt => &self.prompt,
             Field::Command => &self.command_line,
             Field::Settings => &self.settings_query,
@@ -1126,7 +1343,10 @@ impl Shell {
     fn set_field(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
         let msg = match field {
             Field::Items => Msg::SetQuery(text),
-            Field::Agents => Msg::Desk(core_desk::DeskMsg::SetAgentQuery(text)),
+            Field::Projects => {
+                self.send(Msg::Desk(core_desk::DeskMsg::SetProjectQuery(text)), cx);
+                return;
+            }
             Field::Palette => {
                 self.palette_query = text;
                 cx.notify();
@@ -1250,18 +1470,26 @@ impl Shell {
         }
     }
 
+    /// What the keys type into once a field is done with. The Projects search
+    /// stands beside every screen, so it gives them back to the screen's own.
+    fn field_after(&self, field: Field) -> Option<Field> {
+        (field == Field::Projects)
+            .then(|| self.own_field())
+            .flatten()
+    }
+
     /// One key while a text field is open, as the field means it
     /// (issue #3947). `false` leaves the key to the window's shortcuts.
     fn type_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keys = &event.keystroke;
         match keys.key.as_str() {
             "escape" => {
-                self.field = None;
+                self.field = self.field_after(field);
                 self.set_field(field, String::new(), cx);
                 return true;
             }
             "enter" => {
-                self.field = None;
+                self.field = self.field_after(field);
                 cx.notify();
                 return true;
             }
@@ -1890,6 +2118,15 @@ fn feed_is_fresh(age: Option<u64>) -> bool {
     }
 }
 
+/// The Inspector's Stream row: `healthy · 2s ago`.
+fn stream_words(healthy: Option<bool>, age: Option<u64>) -> Option<String> {
+    let words = if healthy? { "healthy" } else { "offline" };
+    Some(match age {
+        Some(age) => format!("{words} · {} ago", age_words(age)),
+        None => words.to_string(),
+    })
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1911,6 +2148,7 @@ impl Render for Shell {
         });
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
+        self.state.desk.own = self.own_sessions();
         let search = |field| {
             let text = self.field_text(field).to_string();
             let length = text.chars().count();
@@ -1935,11 +2173,18 @@ impl Render for Shell {
                 .conversation_notice
                 .map(|(title, body)| (title.into(), body.into())),
         };
-        let session = match self.session {
-            Screen::Terminal => terminal::session_card(self.terminal_tree(), self.blocks.running()),
-            _ => conversation::session_card(&conversation),
-        };
-        let detail = core_desk::inspector(&self.state);
+        let ingest_age = self
+            .last_ingest
+            .as_deref()
+            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+        let detail = core_desk::inspector(&self.state).map(|mut detail| {
+            for (name, value) in &mut detail.details {
+                if *name == "Stream" {
+                    *value = stream_words(self.healthy, ingest_age);
+                }
+            }
+            detail
+        });
         // Desk actions (issue #3783): the header button, the palette and
         // the Inspector's stop all land on the same `cx.listener` handlers.
         let desk_target = self.desk_target();
@@ -2025,34 +2270,32 @@ impl Render for Shell {
         let fleet_focused = self.fleet_focus.is_focused(window);
         let work_focused = self.work_focus.is_focused(window);
         let inspector_focused = self.inspector_focus.is_focused(window);
-        let ingest_age = self
-            .last_ingest
-            .as_deref()
-            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
         let blank = self.blank();
-        let sidebar = div()
-            .relative()
-            .h_full()
-            .track_focus(&self.fleet_focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.field = None;
-                    window.focus(&this.fleet_focus, cx)
-                }),
-            )
-            .child(fleet_sidebar(
-                &fleet_agents(
-                    &core_desk::agents(&self.state),
-                    self.state.desk.agent.as_deref(),
-                ),
-                core_desk::counts(&self.state),
-                self.healthy,
-                ingest_age,
-                &search(Field::Agents),
-                &on,
-            ))
-            .when(fleet_focused, |zone| zone.child(focus_ring()));
+        let sidebar = self.left_panel.then(|| {
+            div()
+                .relative()
+                .h_full()
+                .track_focus(&self.fleet_focus)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        // A prompt beside it goes on taking the keys.
+                        this.field = this.own_field();
+                        if this.field.is_none() {
+                            window.focus(&this.fleet_focus, cx)
+                        }
+                    }),
+                )
+                .child(projects_sidebar(
+                    &sidebar::View {
+                        projects: projects::projects(&self.state),
+                        search: search(Field::Projects),
+                        items_show: self.screen == Screen::Fleet,
+                    },
+                    &on,
+                ))
+                .when(fleet_focused, |zone| zone.child(focus_ring()))
+        });
         div()
             .relative()
             .flex()
@@ -2086,147 +2329,154 @@ impl Render for Shell {
                 &search(Field::Items),
                 &on,
             ))
-            .child(match self.screen {
-                Screen::NewConversation => {
-                    new_agent_conversation(&conversation, &self.talk_scroll, &on).into_any_element()
-                }
-                Screen::Terminal => terminal(
-                    &terminal::View {
-                        tree: self.terminal_tree().cloned(),
-                        prompt: search(Field::Command),
-                        healthy: self.healthy,
-                        blocks: self.blocks_view.clone(),
-                        running: self.blocks.running(),
-                    },
-                    &self.blocks_scroll,
-                    &on,
-                )
-                .into_any_element(),
-                Screen::Settings => settings(
-                    &settings::View {
-                        version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
-                        tab: self.settings_tab,
-                        search: search(Field::Settings),
-                        session,
-                    },
-                    &on,
-                )
-                .into_any_element(),
-                Screen::Overview => div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .children(self.left_panel.then_some(sidebar))
-                    .child(fleet(&core_desk::overview(&self.state), blank, &on))
+            .child(beside(
+                sidebar,
+                match self.screen {
+                    Screen::NewConversation => {
+                        new_agent_conversation(&conversation, &self.talk_scroll, &on)
+                            .into_any_element()
+                    }
+                    Screen::Terminal => terminal(
+                        &terminal::View {
+                            tree: self.terminal_tree().cloned(),
+                            prompt: search(Field::Command),
+                            healthy: self.healthy,
+                            blocks: self.blocks_view.clone(),
+                            running: self.blocks.running(),
+                        },
+                        &self.blocks_scroll,
+                        &on,
+                    )
                     .into_any_element(),
-                Screen::Fleet => div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .children(self.left_panel.then_some(sidebar))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .h_full()
-                                    .track_focus(&self.work_focus)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.field = None;
-                                            window.focus(&this.work_focus, cx)
-                                        }),
-                                    )
-                                    .child(match &self.pane_view {
-                                        Some(view) => pane_panel(
-                                            view.clone(),
-                                            &self.pane_scroll,
-                                            close_pane,
-                                            open_on_github,
-                                        )
-                                        .into_any_element(),
-                                        None => work_items_panel(
-                                            WorkItems {
-                                                rows: self.rows.clone(),
-                                                selected: self.state.selected.as_ref(),
-                                                stage: self.state.desk.stage.label(),
-                                                sort: self.state.desk.sort.label(),
-                                                blank,
-                                                assigning,
-                                                scroll: &self.list_scroll,
-                                            },
-                                            assign_label,
-                                            on_assign,
-                                            &on,
-                                        )
-                                        .into_any_element(),
-                                    })
-                                    .when(work_focused, |zone| zone.child(focus_ring())),
-                            )
-                            .when_some(detail, |body, view| {
-                                body.child(
+                    Screen::Settings => settings(
+                        &settings::View {
+                            version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
+                            tab: self.settings_tab,
+                            search: search(Field::Settings),
+                        },
+                        &on,
+                    )
+                    .into_any_element(),
+                    Screen::Overview => {
+                        fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
+                    }
+                    Screen::Fleet => div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .child(
                                     div()
                                         .relative()
+                                        .flex_1()
+                                        .min_w(px(0.0))
                                         .h_full()
-                                        .track_focus(&self.inspector_focus)
+                                        .track_focus(&self.work_focus)
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
                                                 this.field = None;
-                                                window.focus(&this.inspector_focus, cx)
+                                                window.focus(&this.work_focus, cx)
                                             }),
                                         )
-                                        .child(inspector(
-                                            &view,
-                                            None,
-                                            log_block.as_ref(),
-                                            change,
-                                            InspectorActions {
-                                                conversation: run_conversation,
-                                                diff,
-                                                stop,
-                                            },
-                                            &on,
-                                        ))
-                                        .when(inspector_focused, |zone| zone.child(focus_ring())),
+                                        .child(match &self.pane_view {
+                                            Some(view) => pane_panel(
+                                                view.clone(),
+                                                &self.pane_scroll,
+                                                close_pane,
+                                                open_on_github,
+                                            )
+                                            .into_any_element(),
+                                            None => work_items_panel(
+                                                WorkItems {
+                                                    rows: self.rows.clone(),
+                                                    selected: self.state.selected.as_ref(),
+                                                    stage: self.state.desk.stage.label(),
+                                                    sort: self.state.desk.sort.label(),
+                                                    agent: self.state.desk.agent.as_deref(),
+                                                    blank,
+                                                    assigning,
+                                                    scroll: &self.list_scroll,
+                                                },
+                                                assign_label,
+                                                on_assign,
+                                                &on,
+                                            )
+                                            .into_any_element(),
+                                        })
+                                        .when(work_focused, |zone| zone.child(focus_ring())),
                                 )
-                            }),
-                    )
-                    // What a desk action came to, in its own row (issue
-                    // #3949): a strip under the list and the Inspector,
-                    // never a column between them, and gone once its time
-                    // has passed.
-                    .when_some(
-                        self.notice
-                            .as_ref()
-                            .map(|(ok, text, _)| (*ok, text.clone())),
-                        |body, (ok, text)| {
-                            body.child(
-                                div()
-                                    .border_t_1()
-                                    .border_color(rgb(BORDER))
-                                    .py(px(8.0))
-                                    .px(px(18.0))
-                                    .font_family(FONT_UI)
-                                    .text_size(px(BODY_SIZE))
-                                    .text_color(rgb(if ok { TEXT } else { GOLD400 }))
-                                    .child(text),
-                            )
-                        },
-                    )
-                    .into_any_element(),
-            })
+                                .when_some(detail, |body, view| {
+                                    body.child(
+                                        div()
+                                            .relative()
+                                            .h_full()
+                                            .track_focus(&self.inspector_focus)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.field = None;
+                                                    window.focus(&this.inspector_focus, cx)
+                                                }),
+                                            )
+                                            .child(inspector(
+                                                &view,
+                                                None,
+                                                log_block.as_ref(),
+                                                change,
+                                                InspectorActions {
+                                                    conversation: run_conversation,
+                                                    diff,
+                                                    stop,
+                                                },
+                                                &on,
+                                            ))
+                                            .when(inspector_focused, |zone| {
+                                                zone.child(focus_ring())
+                                            }),
+                                    )
+                                }),
+                        )
+                        // What a desk action came to, in its own row (issue
+                        // #3949): a strip under the list and the Inspector,
+                        // never a column between them, and gone once its time
+                        // has passed.
+                        .when_some(
+                            self.notice
+                                .as_ref()
+                                .map(|(ok, text, _)| (*ok, text.clone())),
+                            |body, (ok, text)| {
+                                body.child(
+                                    div()
+                                        .border_t_1()
+                                        .border_color(rgb(BORDER))
+                                        .py(px(8.0))
+                                        .px(px(18.0))
+                                        .font_family(FONT_UI)
+                                        .text_size(px(BODY_SIZE))
+                                        .text_color(rgb(if ok { TEXT } else { GOLD400 }))
+                                        .child(text),
+                                )
+                            },
+                        )
+                        .into_any_element(),
+                },
+            ))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
+                if std::mem::take(&mut this.logo_menu) {
+                    cx.notify();
+                    if key == "escape" {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if this.palette_open {
                     match key {
                         "escape" => this.close_palette(),
@@ -2292,9 +2542,8 @@ impl Render for Shell {
                         this.show(Screen::Settings, window, cx);
                         true
                     }
-                    ("\\", Screen::Fleet | Screen::Overview) if command => {
-                        this.left_panel = !this.left_panel;
-                        cx.notify();
+                    ("\\", _) if command => {
+                        this.toggle_panel(window, cx);
                         true
                     }
                     // In the work items, these move between its zones.
@@ -2396,6 +2645,7 @@ impl Render for Shell {
             .when_some(self.toast.clone(), |root, (title, body)| {
                 root.child(toast(title.into(), body.into(), &on))
             })
+            .when(self.logo_menu, |root| root.child(logo_menu(&on)))
             .when(self.palette_open, |root| {
                 let entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -2743,17 +2993,17 @@ mod tests {
     fn the_flow_loader_stands_only_while_the_command_runs(cx: &mut TestAppContext) {
         // Issue #3988.
         use spiral_core::run_log::Tone;
-        use spiral_gpui::screens::terminal::session_card;
         cx.update(gpui_component::init);
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
         let busy = |shell: &Shell| {
             let card = shell.blocks_view.as_ref().map(|view| view.cards[0].tone);
             (
-                session_card(None, shell.blocks.running()).busy,
+                shell.own_sessions().iter().any(|session| session.busy),
                 card == Some(Tone::Live),
             )
         };
         shell.update(cx, |shell, cx| {
+            shell.state.desk.place = Some("spiral".into());
             assert_eq!(busy(shell), (false, false), "nothing runs yet");
             let turn = shell.blocks.start("sleep 9", None, super::now_millis());
             assert!(turn.is_some());
@@ -2929,6 +3179,133 @@ mod tests {
         });
         assert_eq!(screen(&shell, cx), Screen::Fleet);
         assert_eq!(shown(&shell, cx), vec![3]);
+    }
+
+    #[gpui::test]
+    fn a_session_opens_its_item_through_any_filter(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::ToggleAgent("agent-3".into()), window, cx);
+            shell.act(ShellAction::OpenItem(item(1)), window, cx);
+        });
+        assert_eq!(target(&shell, cx), Some(1));
+        assert_eq!(shown(&shell, cx).len(), 3);
+    }
+
+    #[gpui::test]
+    fn the_logos_menu_closes_on_escape_a_click_outside_and_a_pick(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        let open = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.logo_menu);
+        // The logo stands in the bar's right corner, 16px from the edge.
+        let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+        let logo = gpui::point(gpui::px(width - 30.0), gpui::px(22.0));
+        cx.simulate_click(logo, Modifiers::default());
+        assert!(open(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!open(cx));
+        assert_eq!(
+            screen(&shell, cx),
+            Screen::Fleet,
+            "escape closed the menu alone"
+        );
+        cx.simulate_click(logo, Modifiers::default());
+        cx.simulate_click(
+            gpui::point(gpui::px(400.0), gpui::px(500.0)),
+            Modifiers::default(),
+        );
+        assert!(!open(cx));
+        cx.simulate_click(logo, Modifiers::default());
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::NotBuilt("Log out".into()), window, cx)
+        });
+        assert!(!open(cx));
+    }
+
+    #[gpui::test]
+    fn each_project_keeps_its_own_sessions(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            let desk = &mut shell.state.desk;
+            for key in ["o/a", "o/b"] {
+                let folder = ProjectFolder {
+                    path: format!("/no/such/{key}"),
+                    ..Default::default()
+                };
+                desk.folders.insert(key.into(), folder);
+            }
+            desk.folders_read = true;
+            desk.place = Some("o/a".into());
+            shell.command_line = "rm -rf build".into();
+            let own = |shell: &Shell| {
+                let own = shell.own_sessions();
+                own.into_iter()
+                    .map(|session| (session.project, session.busy))
+                    .collect::<Vec<_>>()
+            };
+            assert!(shell.blocks.start("ls", None, 0).is_some());
+            shell.act(ShellAction::NewSession("o/b".into()), window, cx);
+            assert_eq!(shell.state.desk.place.as_deref(), Some("o/a"));
+            assert!(shell.toast.is_some(), "it says a command still runs");
+            shell.stop_command(cx);
+
+            shell.act(ShellAction::NewSession("o/b".into()), window, cx);
+            assert_eq!(shell.screen, Screen::NewConversation);
+            assert_eq!(shell.work_dir(), Some("/no/such/o/b".into()));
+            assert!(shell.blocks.is_empty(), "the other project's stay there");
+            assert_eq!(shell.command_line, "", "and so does what was typed");
+            assert_eq!(own(shell), [("o/a".to_string(), false)]);
+
+            let back = spiral_gpui::menus::Command::FocusTerminal;
+            shell.act(ShellAction::OpenOwn("o/a".into(), back), window, cx);
+            assert_eq!(shell.screen, Screen::Terminal);
+            assert!(!shell.blocks.is_empty());
+            assert_eq!(shell.command_line, "rm -rf build");
+
+            // Its folder goes away: nothing runs in the one around it.
+            shell.state.desk.folders.remove("o/a");
+            assert_eq!(shell.work_dir(), None);
+            assert_eq!(shell.terminal_folder(), None);
+            shell.toast = None;
+            shell.run_command(cx);
+            assert!(!shell.blocks.running());
+            assert!(shell.toast.is_some(), "it says there is no folder");
+            shell.act(ShellAction::NewSession("o/a".into()), window, cx);
+            assert_eq!(shell.screen, Screen::Terminal);
+            shell.act(ShellAction::NewSession("o/b".into()), window, cx);
+            shell.act(ShellAction::OpenOwn("o/a".into(), back), window, cx);
+            assert_eq!(
+                shell.screen,
+                Screen::Terminal,
+                "its Terminal is still there"
+            );
+
+            shell.act(ShellAction::NewSession("o/gone".into()), window, cx);
+            assert_eq!(shell.state.desk.place.as_deref(), Some("o/a"));
+            assert!(shell.toast.is_some(), "it says there is no folder");
+        });
+    }
+
+    #[gpui::test]
+    fn the_projects_search_gives_the_keys_back_to_the_prompt(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::Edit(Field::Projects), window, cx)
+        });
+        cx.simulate_input("nyx");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.state.desk.project_query, "nyx")
+        });
+        cx.simulate_keystrokes("escape");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.state.desk.project_query, "");
+            assert_eq!(shell.field, Some(Field::Prompt));
+        });
     }
 
     #[gpui::test]
