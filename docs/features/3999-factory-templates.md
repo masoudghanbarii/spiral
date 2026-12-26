@@ -1,6 +1,6 @@
 ---
 issue: 3999
-pr: 0
+pr: 4355
 area: factory
 status: shipped
 date: 2026-12-26
