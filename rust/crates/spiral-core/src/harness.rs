@@ -1,0 +1,453 @@
+//! spiral_core::harness - the agent programs Spiral can put to work, and how
+//! to talk to each (issue #3999): Claude Code, Codex, OpenCode, or a command
+//! of the person's own. A program signs in by itself, with the person's own
+//! subscription, or gets a key the person brought.
+//!
+//! `agents.toml` in the Spiral home names them. A repository never can: its
+//! factory file says `agent: reviewer`, and what `reviewer` runs is this
+//! machine's to say.
+//!
+//! ```toml
+//! default = "claude"
+//!
+//! [agents.reviewer]
+//! program = "codex"
+//! model = "gpt-6-sol"
+//!
+//! [agents.local]
+//! program = "custom"
+//! command = ["my-agent", "--stdin"]
+//! key-env = "MY_AGENT_KEY"        # the key itself stands in the keychain
+//!
+//! [projects."/Users/me/shop".agents.reviewer]
+//! program = "claude"
+//! ```
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Program {
+    Claude,
+    Codex,
+    OpenCode,
+    Custom,
+}
+
+impl Program {
+    /// In the order Spiral looks for one when nobody chose.
+    pub const KNOWN: [Program; 3] = [Program::Claude, Program::Codex, Program::OpenCode];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Program::Claude => "Claude Code",
+            Program::Codex => "Codex",
+            Program::OpenCode => "OpenCode",
+            Program::Custom => "Custom",
+        }
+    }
+
+    /// The command's name, and the word a factory line may use for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Program::Claude => "claude",
+            Program::Codex => "codex",
+            Program::OpenCode => "opencode",
+            Program::Custom => "custom",
+        }
+    }
+
+    /// The variable the program reads a brought key from.
+    fn key_env(self) -> Option<&'static str> {
+        match self {
+            Program::Claude => Some("ANTHROPIC_API_KEY"),
+            Program::Codex => Some("CODEX_API_KEY"),
+            Program::OpenCode | Program::Custom => None,
+        }
+    }
+}
+
+/// One agent: a program and how this machine runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Agent {
+    pub program: Program,
+    pub model: Option<String>,
+    /// The whole command of a custom agent. It reads the prompt on stdin and
+    /// answers on stdout.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// The variable a brought key goes to.
+    pub key_env: Option<String>,
+}
+
+impl Agent {
+    pub fn of(program: Program) -> Agent {
+        Agent {
+            program,
+            model: None,
+            command: Vec::new(),
+            key_env: None,
+        }
+    }
+
+    pub fn key_env(&self) -> Option<&str> {
+        self.key_env.as_deref().or(self.program.key_env())
+    }
+}
+
+type Agents = BTreeMap<String, Agent>;
+
+/// `agents.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roster {
+    /// The agent for a step that names none this machine knows.
+    pub default: Option<String>,
+    #[serde(default)]
+    pub agents: Agents,
+    #[serde(default)]
+    pub projects: BTreeMap<String, Own>,
+}
+
+/// What one project does its own way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub default: Option<String>,
+    #[serde(default)]
+    pub agents: Agents,
+}
+
+impl Roster {
+    pub fn parse(text: &str) -> Result<Roster, String> {
+        let roster: Roster = toml::from_str(text).map_err(|error| error.message().to_string())?;
+        let own = roster.projects.values().flat_map(|own| &own.agents);
+        for (name, agent) in roster.agents.iter().chain(own) {
+            let custom = agent.program == Program::Custom;
+            if custom == agent.command.is_empty() {
+                return Err(match custom {
+                    true => format!("`{name}` is custom, so it needs a `command`."),
+                    false => format!("Only a custom agent has a `command`; `{name}` is not one."),
+                });
+            }
+            if agent.command.iter().any(|word| looks_secret(word)) {
+                return Err(format!(
+                    "`{name}` has what looks like a key in its command. Use `key-env`."
+                ));
+            }
+        }
+        Ok(roster)
+    }
+
+    /// The agent a step's word stands for in `project`: its own, this
+    /// machine's, a program by its name, else the default. `installed` says
+    /// which programs are here.
+    pub fn agent(
+        &self,
+        word: Option<&str>,
+        project: &str,
+        installed: &[Program],
+    ) -> Result<(String, Agent), String> {
+        let own = self.projects.get(project);
+        let named = |word: &str| -> Option<(String, Agent)> {
+            let found = own.and_then(|own| own.agents.get(word));
+            let found = found.or_else(|| self.agents.get(word)).cloned();
+            let program = || {
+                let known = Program::KNOWN.iter().find(|one| one.word() == word);
+                known.map(|one| Agent::of(*one))
+            };
+            Some((word.to_string(), found.or_else(program)?))
+        };
+        if let Some(found) = word.and_then(named) {
+            return Ok(found);
+        }
+        let default = own.and_then(|own| own.default.as_deref());
+        if let Some(default) = default.or(self.default.as_deref()) {
+            return named(default)
+                .ok_or_else(|| format!("`{default}`, the default agent, is not in agents.toml."));
+        }
+        let first = Program::KNOWN.iter().find(|one| installed.contains(one));
+        first
+            .map(|one| (one.word().to_string(), Agent::of(*one)))
+            .ok_or_else(|| "No agent is installed. Install Claude Code, Codex or OpenCode.".into())
+    }
+}
+
+fn looks_secret(word: &str) -> bool {
+    crate::redact::redact(word) != word
+}
+
+/// What an agent may do while it works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum May {
+    /// Look at files, and at nothing else.
+    Read,
+    /// Change files in its folder and run commands.
+    Write,
+}
+
+impl Agent {
+    /// The command to run. The prompt goes in on stdin, where no process list
+    /// shows it.
+    pub fn argv(&self, may: May, session: Option<&str>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |words: &[&str]| out.extend(words.iter().map(|word| word.to_string()));
+        match self.program {
+            Program::Claude => {
+                add(&[
+                    "claude",
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                ]);
+                // The person's own connectors are not this agent's.
+                add(&["--strict-mcp-config"]);
+                // The commit is the person's; the trace says who wrote it.
+                add(&[
+                    "--settings",
+                    r#"{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}"#,
+                ]);
+                match may {
+                    May::Read => add(&["--tools", "Read,Grep,Glob"]),
+                    May::Write => {
+                        add(&["--tools", "Read,Grep,Glob,Edit,Write,Bash"]);
+                        add(&["--permission-mode", "acceptEdits", "--allowedTools", "Bash"]);
+                    }
+                }
+                if let Some(session) = session {
+                    add(&["--resume", session]);
+                }
+            }
+            Program::Codex => {
+                add(&["codex", "exec", "--json", "--sandbox"]);
+                add(&[match may {
+                    May::Read => "read-only",
+                    May::Write => "workspace-write",
+                }]);
+            }
+            Program::OpenCode => {
+                add(&["opencode", "run", "--standalone", "--format", "json"]);
+                if may == May::Write {
+                    add(&["--auto"]);
+                }
+                if let Some(session) = session {
+                    add(&["--session", session]);
+                }
+            }
+            Program::Custom => out.extend(self.command.iter().cloned()),
+        }
+        let model = self.model.as_deref();
+        if let Some(model) = model.filter(|_| self.program != Program::Custom) {
+            out.extend(["--model".to_string(), model.to_string()]);
+        }
+        if self.program == Program::Codex {
+            if let Some(session) = session {
+                out.extend(["resume".to_string(), session.to_string()]);
+            }
+            out.push("-".into());
+        }
+        out
+    }
+}
+
+/// What a run of an agent has said so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// Its last whole message.
+    pub text: String,
+    pub session: Option<String>,
+    pub tokens: u64,
+    /// What went wrong, in the program's own words.
+    pub error: Option<String>,
+}
+
+impl Said {
+    /// Take in one line of the program's output.
+    pub fn hear(&mut self, program: Program, line: &str) {
+        if program == Program::Custom {
+            self.text.push_str(line);
+            self.text.push('\n');
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        match program {
+            Program::Claude => self.claude(&event),
+            Program::Codex => self.codex(&event),
+            Program::OpenCode | Program::Custom => self.opencode(&event),
+        }
+    }
+
+    fn claude(&mut self, event: &Value) {
+        if let Some(session) = event["session_id"].as_str() {
+            self.session = Some(session.into());
+        }
+        if event["type"] != "result" {
+            return;
+        }
+        let text = event["result"].as_str().unwrap_or_default().to_string();
+        self.tokens = counted(
+            &event["usage"],
+            &[
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ],
+        );
+        if event["is_error"] == true || event["subtype"] != "success" {
+            let why = event["subtype"].as_str().unwrap_or("It failed.");
+            self.error = Some(if text.is_empty() { why.into() } else { text });
+        } else {
+            self.text = text;
+        }
+    }
+
+    fn codex(&mut self, event: &Value) {
+        match event["type"].as_str() {
+            Some("thread.started") => {
+                self.session = event["thread_id"].as_str().map(str::to_string);
+            }
+            Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                let text = event["item"]["text"].as_str();
+                self.text = text.unwrap_or_default().into();
+            }
+            Some("turn.completed") => {
+                // Cached tokens are part of the input here.
+                self.tokens += counted(&event["usage"], &["input_tokens", "output_tokens"]);
+            }
+            Some("turn.failed") => {
+                let why = event["error"]["message"].as_str();
+                self.error = Some(why.unwrap_or("It failed.").into());
+            }
+            _ => {}
+        }
+    }
+
+    fn opencode(&mut self, event: &Value) {
+        if let Some(session) = event["sessionID"].as_str() {
+            self.session = Some(session.into());
+        }
+        let part = &event["part"];
+        match event["type"].as_str() {
+            Some("text") => self.text = part["text"].as_str().unwrap_or_default().into(),
+            Some("step_finish") => {
+                let tokens = &part["tokens"];
+                self.tokens += counted(tokens, &["input", "output", "reasoning"]);
+                self.tokens += counted(&tokens["cache"], &["read", "write"]);
+            }
+            Some("error") => {
+                let error = &event["error"];
+                let why = error["data"]["message"].as_str().or(error["name"].as_str());
+                self.error = Some(why.unwrap_or("It failed.").into());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn counted(usage: &Value, names: &[&str]) -> u64 {
+    let counts = names.iter().filter_map(|name| usage[*name].as_u64());
+    counts.sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(program: Program, lines: &[&str]) -> Said {
+        let mut said = Said::default();
+        lines.iter().for_each(|line| said.hear(program, line));
+        said
+    }
+
+    #[test]
+    fn each_program_is_heard() {
+        let claude = said(
+            Program::Claude,
+            &[
+                r#"{"type":"system","subtype":"init","session_id":"s"}"#,
+                "not json",
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"ready","session_id":"s","usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":20,"output_tokens":4}}"#,
+            ],
+        );
+        let codex = said(
+            Program::Codex,
+            &[
+                r#"{"type":"thread.started","thread_id":"s"}"#,
+                r#"{"type":"item.completed","item":{"type":"reasoning","text":"hm"}}"#,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"ready"}}"#,
+                r#"{"type":"turn.completed","usage":{"input_tokens":32,"cached_input_tokens":20,"output_tokens":4}}"#,
+            ],
+        );
+        let opencode = said(
+            Program::OpenCode,
+            &[
+                r#"{"type":"text","sessionID":"s","part":{"type":"text","text":"ready"}}"#,
+                r#"{"type":"step_finish","sessionID":"s","part":{"tokens":{"input":12,"output":4,"reasoning":0,"cache":{"read":20,"write":0}}}}"#,
+            ],
+        );
+        let ready = Said {
+            text: "ready".into(),
+            session: Some("s".into()),
+            tokens: 36,
+            error: None,
+        };
+        assert_eq!([&claude, &codex, &opencode], [&ready; 3]);
+        assert_eq!(said(Program::Custom, &["a", "b"]).text, "a\nb\n");
+        let failed = r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#;
+        let failed = said(Program::Claude, &[failed]);
+        assert_eq!(failed.error.as_deref(), Some("error_max_turns"));
+    }
+
+    #[test]
+    fn a_reader_gets_no_way_to_write() {
+        let argv = |program, may| Agent::of(program).argv(may, None).join(" ");
+        for program in Program::KNOWN {
+            let (read, write) = (argv(program, May::Read), argv(program, May::Write));
+            for word in ["Bash", "Edit", "workspace-write", "--auto", "acceptEdits"] {
+                assert!(!read.contains(word), "{read}");
+            }
+            assert_ne!(read, write);
+        }
+        let mut codex = Agent::of(Program::Codex);
+        codex.model = Some("m".into());
+        assert_eq!(
+            codex.argv(May::Read, Some("s")).join(" "),
+            "codex exec --json --sandbox read-only --model m resume s -"
+        );
+    }
+
+    #[test]
+    fn a_step_finds_its_agent() -> Result<(), String> {
+        let roster = Roster::parse(
+            "default = \"mine\"\n[agents.mine]\nprogram = \"custom\"\ncommand = [\"x\"]\n[agents.reviewer]\nprogram = \"codex\"\n[projects.\"/p\".agents.reviewer]\nprogram = \"claude\"\n",
+        )?;
+        let program = |word, project| -> Result<Program, String> {
+            Ok(roster.agent(word, project, &[])?.1.program)
+        };
+        assert_eq!(program(Some("reviewer"), "/p")?, Program::Claude);
+        assert_eq!(program(Some("reviewer"), "/q")?, Program::Codex);
+        assert_eq!(program(Some("opencode"), "/q")?, Program::OpenCode);
+        assert_eq!(program(Some("nobody"), "/q")?, Program::Custom);
+        let none = Roster::default();
+        assert!(none.agent(None, "/q", &[]).is_err());
+        let first = none.agent(None, "/q", &[Program::OpenCode, Program::Codex])?;
+        assert_eq!(first.0, "codex");
+        for wrong in [
+            "[agents.a]\nprogram = \"custom\"",
+            "[agents.a]\nprogram = \"claude\"\ncommand = [\"x\"]",
+            "[agents.a]\nprogram = \"claude\"\nkey = \"x\"",
+            "[agents.a]\nprogram = \"custom\"\ncommand = [\"x\", \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\"]",
+        ] {
+            assert!(Roster::parse(wrong).is_err(), "{wrong}");
+        }
+        Ok(())
+    }
+}

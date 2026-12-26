@@ -71,6 +71,7 @@ pub mod git_identity;
 pub mod governance;
 pub mod graph;
 pub mod grouping;
+pub mod harness;
 pub mod hooks;
 pub mod identity;
 pub mod image_variant;

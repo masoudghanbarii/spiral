@@ -18,6 +18,7 @@
 //! dispatcher-level failure (unknown or missing subcommand) prints one
 //! structured JSON error line on stderr and exits 2 - never the help text.
 
+use spiral_cli::agents;
 use spiral_cli::analyze;
 use spiral_cli::assignment;
 use spiral_cli::automation;
@@ -64,6 +65,7 @@ fn main() {
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
         Some("batch") => std::process::exit(batch::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
+        Some("agents") => std::process::exit(agents::run(&argv[1..])),
         Some("connect") => std::process::exit(connect::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
