@@ -1124,40 +1124,31 @@ reviewers = []
 
 
 
+
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
 limit = 72
-since = "2026-12-25T11:57:18Z"
-# issue #2012: the intake-source config tests add one panicking call, so the
-# ratchet moves 6613 -> 6614; every other limit is untouched.
-#
-# issue #1517: the notification deep-linking tests add six panicking
-# calls (six `.expect(` in the handoff/resolver test modules), so the
-# ratchet moves 6615 -> 6621; every other limit is untouched.
-#
-# issue #3944: the crash-relaunch handoff adds ten panicking calls (the
-# marker-liveness and focus-request tests' `.expect` sites), so the
-# ratchet moves 6621 -> 6631; unsafe_blocks moves 16 -> 17 for the
-# signal-0 liveness probe; every other limit is untouched.
+since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
-# Ratchet (#3943): panicking_calls 6649 -> 6664 for the desk actions'
-# result tests on the gpui window (issue #3943); every other limit is
+# Ratchet (#3943): panicking_calls 6668 -> 6683 for the desk actions'
+# result tests on the gpui window (issue #3943, +15 over its 6649
+# baseline, stacked on master's own 6668); every other limit is
 # untouched.
 name = "panicking_calls"
-limit = 6664
-since = "2026-12-26T15:10:00Z"
+limit = 6683
+since = "2026-12-26T16:30:00Z"
 # Ratchet (#3913): panicking_calls 6621 -> 6640 for the schema
 # initialization's regression verdicts (the migrate contract's fixture
 # and outcome unwraps); every other limit is untouched.
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
-since = "2026-12-25T11:57:18Z"
+since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
 name = "unsafe_blocks"
 limit = 17
-since = "2026-12-25T21:50:00Z"
+since = "2026-12-26T10:00:34Z"
 [confidence_gate]
 mode = "shadow"
 [flags]
