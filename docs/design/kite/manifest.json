@@ -301,6 +301,34 @@
       "file": "frames/branding-logo-app-icon.html",
       "page": "Main window",
       "tier": "Tier 1"
+    },
+    {
+      "frame": "Menu - Spiral logo (top right)",
+      "id": "c2dc3b66-2896-468c-9026-e09ea4990f75",
+      "file": "frames/logo-menu.html",
+      "page": "Menus",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings - Pop-up window",
+      "id": "08d75017-69f0-4adf-95dc-94045834232c",
+      "file": "frames/window-settings.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings - Connectors",
+      "id": "49122225-bf82-4f5b-981c-b3162e07ae59",
+      "file": "frames/connectors.html",
+      "page": "Settings",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Settings - About",
+      "id": "5e839170-6290-4a36-9d78-bb9653907c13",
+      "file": "frames/about.html",
+      "page": "Settings",
+      "tier": "Tier 2"
     }
   ]
 }
