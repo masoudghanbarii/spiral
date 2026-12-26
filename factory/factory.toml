@@ -1131,8 +1131,11 @@ name = "lint_suppressions"
 limit = 72
 since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
+# Ratchet (#3946): panicking_calls 6668 -> 6680 for the printed menu
+# keys' and the field caret's tests; measured on the merged tree;
+# every other limit is untouched.
 name = "panicking_calls"
-limit = 6668
+limit = 6680
 since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

@@ -326,7 +326,6 @@ pub fn settings_card() -> SessionTab {
 }
 
 fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
-    let (words, color) = view.search.shown("⌕ Search");
     let entries = entries(&view.search.text);
     div()
         .flex()
@@ -350,9 +349,9 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                 .px(px(10.0))
                 .text_size(px(CONTROL_SIZE))
                 .line_height(px(CONTROL_LINE))
-                .text_color(rgb(color))
+                .text_color(rgb(TEXT))
                 .truncate()
-                .child(words),
+                .child(view.search.element("⌕ Search", true)),
         ))
         .child(
             div()
