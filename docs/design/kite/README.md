@@ -69,6 +69,10 @@ before image for the font/colour gate. Regenerate into a temp file with
 `cargo run --bin snapshot` in `rust/crates/spiral-gpui`; after the owner approves the
 image, copy it over `snapshots/gallery.png`.
 
+`cargo run --bin snapshot -- all <folder>` draws every screen, settings page and menu;
+`scripts/ci.sh` compares a set of them with the pictures here. How close each one is to its
+frame is in [`../kite-parity.md`](../kite-parity.md).
+
 ## Re-exporting
 
 Export is generated from the Kite MCP `layer_source` output; large frames arrive split across
