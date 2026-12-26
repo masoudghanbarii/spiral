@@ -7,10 +7,10 @@
 pub mod http;
 pub mod vault;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http::{encoded, form, Http, Request, Response};
@@ -80,8 +80,6 @@ pub struct Connector {
     home: PathBuf,
     vault: Arc<dyn Vault>,
     http: Arc<dyn Http>,
-    /// One refresh at a time: the second would hold a key already used up.
-    turn: Arc<Mutex<()>>,
 }
 
 pub fn now() -> u64 {
@@ -160,12 +158,7 @@ fn basic(text: &str) -> String {
 
 impl Connector {
     pub fn new(home: PathBuf, vault: Arc<dyn Vault>, http: Arc<dyn Http>) -> Connector {
-        Connector {
-            home,
-            vault,
-            http,
-            turn: Arc::default(),
-        }
+        Connector { home, vault, http }
     }
 
     /// The person's own keychain and the network.
@@ -319,7 +312,7 @@ impl Connector {
             }
         };
         let (key, until) = self.key_in(auth, &answer, &wish.id)?;
-        self.keep(wish, host, key, until, false)
+        self.keep(wish, host, key, until, false, stop)
     }
 
     /// Connect with a key the person made.
@@ -337,7 +330,7 @@ impl Connector {
             key: key.into(),
             refresh: None,
         };
-        self.keep(wish, host, key, None, true)
+        self.keep(wish, host, key, None, true, &|| false)
     }
 
     fn key_in(&self, auth: &Auth, answer: &Value, id: &str) -> Result<(Key, Option<u64>), String> {
@@ -365,6 +358,7 @@ impl Connector {
         key: Key,
         until: Option<u64>,
         by_hand: bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Connection, String> {
         let (one, auth) = known(&wish.id)?;
         let mut connection = Connection {
@@ -389,6 +383,11 @@ impl Connector {
         let account = account_in(auth, &answer)
             .ok_or_else(|| format!("{} does not accept this key.", one.name))?;
         connection.account = account;
+        let _turn = self.turn(&wish.id)?;
+        // Cancelled while the service answered: nothing is kept.
+        if stop() {
+            return Err(STOPPED.into());
+        }
         self.vault.set(&wish.id, &key)?;
         connections::change(&self.home, |all| {
             all.insert(wish.id.clone(), connection.clone())
@@ -397,8 +396,21 @@ impl Connector {
         Ok(connection)
     }
 
+    /// One change of a connection's key at a time, also between programs: a
+    /// service takes a refresh key once, and the second would lose it.
+    fn turn(&self, id: &str) -> Result<std::fs::File, String> {
+        known(id)?;
+        let words = |error: std::io::Error| format!("The connection cannot be locked: {error}");
+        std::fs::create_dir_all(&self.home).map_err(words)?;
+        let path = self.home.join(format!("connection-{id}.lock"));
+        let file = std::fs::File::create(path).map_err(words)?;
+        file.lock().map_err(words)?;
+        Ok(file)
+    }
+
     /// Take the key away, then forget the connection.
     pub fn disconnect(&self, id: &str) -> Result<(), String> {
+        let _turn = self.turn(id)?;
         self.vault.remove(id)?;
         connections::change(&self.home, |all| all.remove(id))
             .map(|_| ())
@@ -419,8 +431,12 @@ impl Connector {
 
     /// Ask whether a connection still works, and write down the answer.
     pub fn check(&self, id: &str) -> Result<bool, String> {
-        let (_, auth) = known(id)?;
+        let (one, auth) = known(id)?;
         let answer = self.ask(id, check(auth))?;
+        // Trouble at the service says nothing about the key.
+        if !answer.ok() {
+            return Err(format!("{} answered {}.", one.name, answer.status));
+        }
         let works = account_in(auth, &answer).is_some();
         self.mark(id, works)?;
         Ok(works)
@@ -448,15 +464,19 @@ impl Connector {
 
     /// The key as it works now, for a request or one agent's environment.
     pub fn key(&self, id: &str) -> Result<Key, String> {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let soon = |one: &Connection| one.until.is_some_and(|until| until < now() + NEAR);
+        let _turn = match soon(&self.connection(id)?) {
+            true => Some(self.turn(id)?),
+            false => None,
+        };
+        // Read once more: another program may have changed it meanwhile.
         let connection = self.connection(id)?;
         let gone = || format!("`{id}` has no key any more. Reconnect it.");
         let Some(key) = self.vault.get(id)? else {
             self.mark(id, false)?;
             return Err(gone());
         };
-        let near = connection.until.is_some_and(|until| until < now() + NEAR);
-        let (true, Some(refresh)) = (near, &key.refresh) else {
+        let (true, Some(refresh)) = (soon(&connection), &key.refresh) else {
             return Ok(key);
         };
         let (_, auth) = known(id)?;
@@ -470,10 +490,21 @@ impl Connector {
                 ("refresh_token", refresh),
                 ("redirect_uri", &back()),
             ],
-        )?;
-        let Ok((mut next, until)) = self.key_in(auth, &answer, id) else {
-            self.mark(id, false)?;
-            return Err(gone());
+        );
+        let found = answer.and_then(|answer| match self.key_in(auth, &answer, id) {
+            Ok(found) => Ok(Some(found)),
+            Err(_) if refused(&answer) => Ok(None),
+            Err(why) => Err(why),
+        });
+        let (mut next, until) = match found {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.mark(id, false)?;
+                return Err(gone());
+            }
+            // Trouble at the service: the key still works for a while.
+            Err(_) if connection.until.is_some_and(|until| until > now()) => return Ok(key),
+            Err(why) => return Err(why),
         };
         next.refresh = next.refresh.or(key.refresh);
         self.vault.set(id, &next)?;
@@ -549,7 +580,7 @@ impl Connector {
             ],
             body: Some(form(fields)),
         })?;
-        match answer.status >= 500 {
+        match answer.status >= 500 || answer.status == 429 {
             true => Err("The service has a problem. Try again later.".into()),
             false => Ok(answer.json()),
         }
@@ -575,6 +606,19 @@ fn account_in(auth: &Auth, answer: &Response) -> Option<String> {
     let account = answer.json();
     let account = account.pointer(&auth.account)?.as_str()?;
     (answer.ok() && !account.is_empty()).then(|| account.to_string())
+}
+
+/// Whether a service said no to a refresh key itself.
+fn refused(answer: &Value) -> bool {
+    let busy = [
+        "ratelimited",
+        "temporarily_unavailable",
+        "server_error",
+        "slow_down",
+    ];
+    answer["error"]
+        .as_str()
+        .is_some_and(|why| !busy.contains(&why))
 }
 
 /// Why a sign-in did not work, in a person's words. The service's own words
@@ -615,7 +659,7 @@ fn come_back(
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Some(answer) = visitor(stream, state) {
+                if let Some(answer) = visitor(stream, state, stop) {
                     return answer;
                 }
             }
@@ -627,16 +671,34 @@ fn come_back(
     }
 }
 
-fn visitor(mut stream: TcpStream, state: &str) -> Option<Result<String, String>> {
-    let wait = Some(Duration::from_secs(2));
+fn visitor(
+    mut stream: TcpStream,
+    state: &str,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<String, String>> {
     stream.set_nonblocking(false).ok()?;
+    let wait = Some(Duration::from_millis(100));
     stream.set_read_timeout(wait).ok()?;
     stream.set_write_timeout(wait).ok()?;
-    let mut line = String::new();
-    BufReader::new(stream.try_clone().ok()?.take(8192))
-        .read_line(&mut line)
-        .ok()?;
-    let answer = returned(&line, state);
+    // Two seconds for the whole line: one that comes byte by byte must not
+    // hold up the browser or the person who cancels.
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut line = Vec::new();
+    let mut part = [0; 1024];
+    while !line.contains(&b'\n') && line.len() < 8192 {
+        if stop() || Instant::now() >= end {
+            return None;
+        }
+        match stream.read(&mut part) {
+            Ok(0) => break,
+            Ok(count) => line.extend_from_slice(&part[..count]),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return None,
+        }
+    }
+    let line = String::from_utf8_lossy(&line);
+    let line = line.lines().next().unwrap_or("");
+    let answer = returned(line, state);
     let (status, words) = match &answer {
         Some(Ok(_)) => (
             "200 OK",
