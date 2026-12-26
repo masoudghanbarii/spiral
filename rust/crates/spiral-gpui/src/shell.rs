@@ -2185,7 +2185,7 @@ pub fn command_palette(
     entries: &[(SharedString, SharedString, PaletteAction)],
     pick: &OnPick,
 ) -> impl IntoElement {
-    let filtered = matching_commands(query, entries);
+    let filtered = matching_commands(&query.text, entries);
     let selected = selected.min(filtered.len().saturating_sub(1));
     let mut list = div().flex().flex_col().py(px(4.0));
     if filtered.is_empty() {
@@ -2299,7 +2299,12 @@ impl Render for PalettePreview {
                 None,
                 &inert(),
             ))
-            .child(command_palette("", 0, &entries, &inert_pick()))
+            .child(command_palette(
+                &SearchText::default(),
+                0,
+                &entries,
+                &inert_pick(),
+            ))
     }
 }
 

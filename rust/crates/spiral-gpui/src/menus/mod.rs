@@ -170,9 +170,8 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
     ]
 }
 
-    /// An open menu: its panel, as wide as the frame draws it. A line without
-    /// what it does is dimmed, not silent: it is drawn disabled (issue #3953).
-
+/// An open menu: its panel, as wide as the frame draws it. A line without
+/// what it does is dimmed, not silent: it is drawn disabled (issue #3953).
 pub fn panel(menu: &'static Menu, on: &OnAction) -> impl IntoElement {
     menu_panel()
         .w(px(300.0))
@@ -343,11 +342,11 @@ mod tests {
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 35 do something and 72 wait, drawn disabled.
+    /// lines, of which 41 do something and 66 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 35));
+        assert_eq!((all.len(), wired.count()), (107, 41));
     }
 }

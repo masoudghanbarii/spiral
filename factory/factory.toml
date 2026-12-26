@@ -1141,10 +1141,14 @@ since = "2026-12-25T11:57:18Z"
 # ratchet moves 6621 -> 6631; unsafe_blocks moves 16 -> 17 for the
 # signal-0 liveness probe; every other limit is untouched.
 [[quality_budget.metrics]]
+# Ratchet (#3946): panicking_calls 6649 -> 6661 for the printed menu
+# keys' and the field caret's verdict expectations (the field edit
+# model's caret/undo tests and the native bar's line mapping); measured
+# on the merged tree; every other limit is untouched.
 # Ratchet (#3944): panicking_calls 6640 -> 6649 for the relaunch/close
 # regression verdicts on the gpui instance tests; every other limit is untouched.
 name = "panicking_calls"
-limit = 6649
+limit = 6661
 since = "2026-12-25T21:50:00Z"
 # Ratchet (#3913): panicking_calls 6621 -> 6640 for the schema
 # initialization's regression verdicts (the migrate contract's fixture
