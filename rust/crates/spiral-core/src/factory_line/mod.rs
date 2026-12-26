@@ -25,6 +25,7 @@ pub mod evidence;
 pub mod json_schema;
 
 use crate::automation_yaml::{self, Yaml};
+use crate::redact::{redact, REDACTED};
 
 /// The file, at the root of a project's repository.
 pub const FILE_NAME: &str = "spiral.factory.yaml";
@@ -43,9 +44,33 @@ impl Problem {
     pub fn new(line: Option<usize>, message: impl Into<String>) -> Problem {
         Problem {
             line,
-            message: message.into(),
+            // A message quotes the file, and the file may hold a secret.
+            message: hidden(&message.into()),
         }
     }
+}
+
+/// `text` without anything that looks like a secret. An address that lets
+/// whoever has it post is one too.
+pub(crate) fn hidden(text: &str) -> String {
+    const ADDRESSES: [&str; 3] = [
+        "hooks.slack.com/",
+        "discord.com/api/webhooks/",
+        "webhook.office.com/",
+    ];
+    let mut out = redact(text);
+    for address in ADDRESSES {
+        let mut from = 0;
+        while let Some(at) = out[from..].find(address) {
+            let start = from + at + address.len();
+            let rest = &out[start..];
+            let ends = |c: char| c.is_whitespace() || "`'\",]}".contains(c);
+            let end = start + rest.find(ends).unwrap_or(rest.len());
+            out.replace_range(start..end, REDACTED);
+            from = start + REDACTED.len();
+        }
+    }
+    out
 }
 
 impl std::fmt::Display for Problem {
@@ -221,10 +246,26 @@ fn read_step(item: Yaml, at: Option<usize>, problems: &mut Vec<Problem>) -> Opti
 
 /// A key written twice means one of the two would be dropped in silence.
 fn repeated(entries: &Fields, at: Option<usize>, problems: &mut Vec<Problem>) {
-    for (index, (key, _)) in entries.iter().enumerate() {
+    for (index, (key, value)) in entries.iter().enumerate() {
         if entries[..index].iter().any(|(earlier, _)| earlier == key) {
             problems.push(Problem::new(at, format!("`{key}` is written twice.")));
         }
+        // The steps are read one by one, each on its own line.
+        if at.is_some() || key != "steps" {
+            repeated_in(value, at, problems);
+        }
+    }
+}
+
+fn repeated_in(value: &Yaml, at: Option<usize>, problems: &mut Vec<Problem>) {
+    match value {
+        Yaml::Map(entries) => repeated(entries, at, problems),
+        Yaml::Seq(items) => {
+            for item in items {
+                repeated_in(item, at, problems);
+            }
+        }
+        _ => {}
     }
 }
 

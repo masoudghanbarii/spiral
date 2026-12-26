@@ -1,6 +1,7 @@
 //! The published JSON Schema of `spiral.factory.yaml`, derived from the
-//! block table. It says what a file may hold; what only the whole line can
-//! tell (real steps, bounded loops, dead ends) is [`super::check`]'s part.
+//! block table. It says what a file may hold. What takes more than one place
+//! of the file to tell (real steps, questions, names used twice, bounded
+//! loops, dead ends) is [`super::check`]'s part.
 
 use super::blocks::{Block, Field, Kind, Trigger, BLOCKS, COMMON, FACTS, TRIGGERS};
 use super::VERSION;
@@ -10,6 +11,7 @@ use serde_json::{json, Map, Value};
 pub const ID: &str =
     "https://raw.githubusercontent.com/masoudghanbarii/spiral/master/schemas/spiral.factory.v1.json";
 pub const NAME: &str = "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?$";
+pub const RECORDED: &str = "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?\\.[a-z]([a-z0-9-]{0,62}[a-z0-9])?$";
 pub const SPAN: &str = "^[1-9][0-9]*[smhd]$";
 pub const SCOPE: &str = "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$";
 pub const TEMPLATE: &str = "^(own|shared/[a-z]([a-z0-9-]{0,62}[a-z0-9])?)$";
@@ -45,6 +47,7 @@ pub fn schema() -> Value {
                     "criteria": {
                         "type": "array",
                         "minItems": 1,
+                        "uniqueItems": true,
                         "items": { "$ref": "#/$defs/criterion" }
                     }
                 }
@@ -103,9 +106,25 @@ fn trigger(trigger: &Trigger) -> Value {
 
 fn step(block: &Block) -> Value {
     let mut object = object(block.title, block.about, block.fields.iter().chain(COMMON));
-    object["properties"]["id"] = json!({ "$ref": "#/$defs/name" });
+    object["properties"]["id"] = json!({
+        "$ref": "#/$defs/name",
+        "not": { "const": super::check::DONE }
+    });
     object["properties"]["block"] = json!({ "const": block.id });
     require(&mut object, &["id", "block"]);
+    match block.id {
+        "flow.wait" => {
+            object["oneOf"] = json!([
+                { "required": ["for"] },
+                { "required": ["event", "timeout"] }
+            ]);
+        }
+        "flow.join" => {
+            require(&mut object, &["requires"]);
+            object["properties"]["requires"] = json!({ "$ref": "#/$defs/names", "minItems": 2 });
+        }
+        _ => {}
+    }
     object
 }
 
@@ -146,6 +165,7 @@ fn value(kind: Kind) -> Value {
         Kind::Span => json!({ "type": "string", "pattern": SPAN }),
         Kind::Step | Kind::Goes | Kind::Made => json!({ "$ref": "#/$defs/name" }),
         Kind::AllGo | Kind::Needs => json!({ "$ref": "#/$defs/names" }),
+        Kind::Recorded => json!({ "type": "string", "pattern": RECORDED }),
         Kind::Cases => json!({
             "type": "object",
             "minProperties": 1,

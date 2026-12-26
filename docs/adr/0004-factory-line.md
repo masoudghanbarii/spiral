@@ -20,7 +20,13 @@
 5. **Conditions ask about evidence.** A question names a fact Spiral proves or a value a step
    recorded. No model is asked, so the same evidence gives the same way out.
 6. **No secret values.** `secrets` takes `scope:` names. Text that looks like a token fails
-   the check, in comments too, and the message never repeats it.
+   the check, in comments too, and the message never repeats it. A chat webhook address counts
+   as one: whoever has it can post.
+
+7. **`requires` and `on` are waits; `after` is a way in.** A step runs once a way leads to it
+   and every wait has ended. Ways that part meet again with `after`, or with a join that waits
+   for `any`. A line in which some run would wait for good does not pass: every way out is
+   tried by itself, and so is a run in which nothing fails.
 
 `factory/factory.toml` stays as it is. It says how this machine runs agents; the line says how
 a project ships.

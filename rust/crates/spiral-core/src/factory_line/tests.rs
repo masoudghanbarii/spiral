@@ -1,6 +1,6 @@
 use super::check::{edges, read, Way};
 use super::edit::{apply, Edit};
-use super::json_schema::{schema, text, NAME, SCOPE, SPAN, TEMPLATE};
+use super::json_schema::{schema, text, NAME, RECORDED, SCOPE, SPAN, TEMPLATE};
 use super::*;
 use crate::automation_yaml::Yaml;
 use serde_json::Value;
@@ -126,6 +126,18 @@ fn a_secret_never_passes_and_is_never_repeated() {
         assert!(said.contains("looks like a secret"), "{said}");
         assert!(!said.contains(&token));
     }
+    let hook = "https://hooks.slack.com/services/T0/B0/abc";
+    for text in [
+        SAMPLE.replace("tests-green, ", &format!("{token}, ")),
+        SAMPLE.replace("id: announce", &format!("id: {token}")),
+        SAMPLE.replace("agent: claude", &format!("{token}: x")),
+        SAMPLE.replace("#shipped", hook),
+        SAMPLE.replace("agent: claude", &format!("\"{hook}\": x")),
+    ] {
+        let said = said(&text);
+        assert!(said.contains("looks like a secret"), "{said}");
+        assert!(!said.contains(&token) && !said.contains("T0/B0"), "{said}");
+    }
     let named = SAMPLE.replace("secrets: [scope:github-pr]", "github-token: abc");
     assert!(said(&named).contains("would hold a secret"));
     let value = SAMPLE.replace("scope:github-pr", "hunter2");
@@ -166,6 +178,31 @@ fn what_is_wrong_is_said_on_its_line() {
             "  - id: a\n    block: flow.parallel\n    branches: [b, c]\n  - id: b\n    block: gate.ci\n  - id: c\n    block: gate.ci\n",
             "`b` leads nowhere",
         ),
+        // A wait that never ends.
+        (
+            "  - id: q\n    block: flow.condition\n    when: ci-green\n    yes: b\n    no: done\n  - id: b\n    block: gate.ci\n    requires: [c]\n  - id: c\n    block: gate.ci\n    after: b\n",
+            "`b` waits for `c`, which comes only after it",
+        ),
+        (
+            "  - id: a\n    block: gate.ci\n    requires: [merged-pr]\n  - id: b\n    block: integration.merge\n",
+            "`a` waits for `merged-pr`, which comes only after it",
+        ),
+        (
+            "  - id: q\n    block: flow.condition\n    when: ci-green\n    yes: b\n    no: c\n  - id: b\n    block: gate.ci\n  - id: c\n    block: gate.ci\n  - id: d\n    block: flow.join\n    requires: [b, c]\n",
+            "never gets there",
+        ),
+        (
+            "  - id: a\n    block: gate.ci\n    on-error: z\n  - id: z\n    block: gate.ci\n  - id: b\n    block: gate.ci\n    after: a\n    requires: [z]\n",
+            "`b` waits for `z`, which runs only when something fails",
+        ),
+        (
+            "  - id: a\n    block: gate.ci\n    undo: b\n  - id: b\n    block: gate.ci\n    undo: a\n",
+            "starts no step",
+        ),
+        ("  - id: a\n    block: flow.switch\n    value: b.x\n    cases: {x: done}\n    otherwise: done\n", "no step `b` to ask about"),
+        ("  - id: a\n    block: flow.switch\n    value: a.x\n    cases: {x: done, x: a}\n    otherwise: done\n", "`x` is written twice"),
+        ("  - id: a\n    block: gate.ci\ndone:\n  criteria:\n    - name: x\n      when: ghost.tests == passed\n", "no step `ghost`"),
+        ("  - id: a\n    block: gate.ci\ndone:\n  criteria:\n    - name: x\n      when: vibes-good\n", "`vibes-good` is not a fact"),
     ];
     for (steps, wanted) in cases {
         let said = said(&with_steps(steps));
@@ -179,6 +216,15 @@ fn branches_join_and_errors_are_caught() {
     assert_eq!(said(&with_steps(steps)), "");
     let more = steps.replace("wait-for: all", "wait-for: 3");
     assert!(said(&with_steps(&more)).contains("more than the steps"));
+}
+
+#[test]
+fn ways_that_part_meet_again() {
+    let steps = "  - id: q\n    block: flow.condition\n    when: ci-green\n    yes: b\n    no: c\n  - id: b\n    block: gate.ci\n  - id: c\n    block: gate.ci\n";
+    assert!(said(&with_steps(steps)).contains("`b` leads nowhere. Add `after: b`"));
+    assert_eq!(said(&with_steps(&format!("{steps}    after: b\n"))), "");
+    let any = "  - id: d\n    block: flow.join\n    requires: [b, c]\n    wait-for: any\n";
+    assert_eq!(said(&with_steps(&format!("{steps}{any}"))), "");
 }
 
 #[test]
@@ -230,6 +276,49 @@ fn a_new_id_reaches_every_step_that_names_the_old_one() -> Result<(), Problem> {
     let out = apply(SAMPLE, &edit)?;
     assert_eq!(said(&out), "");
     assert!(out.contains("- id: write-code\n") && out.contains("yes: write-code  # loop back"));
+    Ok(())
+}
+
+#[test]
+fn a_new_id_changes_words_and_nothing_around_them() -> Result<(), Problem> {
+    let text = with_steps("  - id: a\n    block: gate.ci\n    # closes a\n  # opens b\n  - id: b\n    block: flow.switch\n    value: a.verdict\n    cases: {a: a, x: done}  # a\n    otherwise: c\n    limits: {rounds: 1, minutes: 1}\n  - id: c\n    block: notify.slack\n    requires:\n      - a  # tests first\n      - b  # then lint\n    channel: a\n    message: a {{a.version}} {{ab.a}}\n") + "done:\n  criteria:\n    - name: a\n      when: a.tests == passed  # a.tests\n";
+    let edit = |from: &str, to: &str| Edit::Rename {
+        id: from.into(),
+        to: to.into(),
+    };
+    let out = apply(&text, &edit("a", "new"))?;
+    let wanted = text
+        .replace("id: a\n", "id: new\n")
+        .replace("value: a.", "value: new.")
+        .replace("{a: a,", "{a: new,")
+        .replace("- a  #", "- new  #")
+        .replace("{{a.version", "{{new.version")
+        .replace("when: a.tests", "when: new.tests");
+    assert_eq!(out, wanted);
+    let gone = apply(&text, &Edit::Remove { id: "b".into() })?;
+    assert!(gone.contains("# closes a") && !gone.contains("# opens b"));
+    let moved = apply(
+        &text,
+        &Edit::Move {
+            id: "a".into(),
+            to: 1,
+        },
+    )?;
+    assert!(
+        moved.contains("gate.ci\n    # closes a\n  - id: c"),
+        "{moved}"
+    );
+
+    let asks = apply(SAMPLE, &edit("changes-requested", "ask"))?;
+    assert_eq!(said(&asks), "");
+    assert!(asks.contains("when: changes-requested"));
+
+    let limits = Edit::Head {
+        key: "limits".into(),
+        value: Some(Yaml::Map(vec![("rounds".into(), Yaml::Int(2))])),
+    };
+    let text = SAMPLE.replace("rounds: 3", "rounds: 3  # enough");
+    assert!(apply(&text, &limits)?.contains("# enough"));
     Ok(())
 }
 
@@ -292,7 +381,10 @@ impl Dice {
         let mut out = String::new();
         for (index, line) in text.lines().enumerate() {
             match self.roll(6) {
-                0 => out.push_str(&format!("  # above {index}, isn't it\n")),
+                0 => {
+                    let deep = " ".repeat(2 + 2 * self.roll(2));
+                    out.push_str(&format!("{deep}# above {index}, isn't it\n"));
+                }
                 1 => out.push('\n'),
                 _ => {}
             }
@@ -402,6 +494,7 @@ fn fits(rule: &Value, value: &Value, root: &Value) -> bool {
         "pattern" => value.as_str().is_some_and(|text| match rule.as_str() {
             Some(NAME) => is_name(text),
             Some(SCOPE) => text.strip_prefix("scope:").is_some_and(is_name),
+            Some(RECORDED) => super::evidence::recorded(text).is_some(),
             Some(SPAN) => super::check::span_seconds(text).is_some(),
             Some(TEMPLATE) => text == "own" || text.strip_prefix("shared/").is_some_and(is_name),
             _ => false,
@@ -409,7 +502,10 @@ fn fits(rule: &Value, value: &Value, root: &Value) -> bool {
         "minLength" => value.as_str().is_none_or(|text| !text.is_empty()),
         "minimum" => value.as_i64() >= rule.as_i64(),
         "maximum" => value.as_i64() <= rule.as_i64(),
-        "minItems" => value.as_array().is_none_or(|items| !items.is_empty()),
+        "minItems" => value
+            .as_array()
+            .is_none_or(|items| items.len() as u64 >= rule.as_u64().unwrap_or(0)),
+        "not" => !fits(rule, value, root),
         "minProperties" => value.as_object().is_none_or(|items| !items.is_empty()),
         "uniqueItems" => value.as_array().is_none_or(|items| {
             (1..items.len()).all(|index| !items[..index].contains(&items[index]))
@@ -490,6 +586,10 @@ fn the_schema_and_the_checks_agree() {
         ("channel: \"#shipped\"", "channel: 5"),
         ("[tests-green, ", "[vibes-good, "),
         ("done:", "finally:"),
+        ("id: build", "id: done"),
+        ("[tests-green, ", "[docs-updated, "),
+        ("block: gate.mark-ready", "block: flow.wait"),
+        ("block: gate.mark-ready", "block: flow.join"),
     ];
     for (from, to) in changes {
         let text = SAMPLE.replacen(from, to, 1);

@@ -439,6 +439,8 @@ pub(crate) fn without_comment(raw: &str) -> &str {
         }
         // Two single quotes in a row are one, and the text goes on.
         let doubled = closed && c == '\'' && before == '\'';
+        // `{"key":"value"}`: after a quoted key the colon needs no space.
+        let keyed = closed && listed && c == ':';
         closed = false;
         if doubled {
             quote = Some(c);
@@ -452,7 +454,7 @@ pub(crate) fn without_comment(raw: &str) -> &str {
             listed = true;
         } else {
             let dash = starts && c == '-';
-            starts = dash || (listed && matches!(c, ',' | '[' | '{'));
+            starts = dash || keyed || (listed && matches!(c, ',' | '[' | '{'));
         }
         before = c;
     }
@@ -906,6 +908,12 @@ mod tests {
             doc.get("map").unwrap().get("b"),
             Some(&Yaml::Str("two".into()))
         );
+        let tight = parse(r##"a: {"k":"x # y"}  # why"##);
+        let tight = tight
+            .as_ref()
+            .ok()
+            .and_then(|map| map.get("a")?.get("k")?.as_str());
+        assert_eq!(tight, Some("x # y"));
     }
 
     #[test]

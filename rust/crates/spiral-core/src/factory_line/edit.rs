@@ -1,6 +1,7 @@
 //! The canvas's changes, made to the text. Only the lines a change is about
 //! are touched: every other byte of the file stays.
 
+use super::blocks::Kind;
 use super::{is_name, parse, Fields, Line, Problem, Step};
 use crate::automation_yaml::{self, Yaml};
 
@@ -111,6 +112,12 @@ fn changed(mut line: Line, edit: &Edit) -> Result<Line, Problem> {
             }
             line.steps[index].id = to.clone();
             for step in &mut line.steps {
+                // Its own id was the question: now it has to be asked.
+                if step.id == *to && step.block == "flow.condition" && step.field("when").is_none()
+                {
+                    step.fields.push(("when".into(), Yaml::Str(id.clone())));
+                    continue;
+                }
                 let block = super::blocks::block(&step.block);
                 for (key, value) in &mut step.fields {
                     let kind = block
@@ -118,6 +125,20 @@ fn changed(mut line: Line, edit: &Edit) -> Result<Line, Problem> {
                         .map(|field| field.kind);
                     if let Some(kind) = kind {
                         renamed(kind, value, id, to);
+                    }
+                }
+            }
+            let done = line.head.iter_mut().find(|(key, _)| key == "done");
+            if let Some((_, Yaml::Map(done))) = done {
+                let criteria = done.iter_mut().find(|(key, _)| key == "criteria");
+                if let Some((_, Yaml::Seq(criteria))) = criteria {
+                    for criterion in criteria {
+                        let Yaml::Map(entries) = criterion else {
+                            continue;
+                        };
+                        for (_, when) in entries.iter_mut().filter(|(key, _)| key == "when") {
+                            renamed(Kind::When, when, id, to);
+                        }
                     }
                 }
             }
@@ -145,8 +166,7 @@ fn set(fields: &mut Fields, key: &str, value: Option<Yaml>) {
 }
 
 /// Put the new id wherever a field names the step.
-fn renamed(kind: super::blocks::Kind, value: &mut Yaml, id: &str, to: &str) {
-    use super::blocks::Kind;
+fn renamed(kind: Kind, value: &mut Yaml, id: &str, to: &str) {
     match (kind, value) {
         (Kind::Step | Kind::Goes, Yaml::Str(name)) if name == id => *name = to.to_string(),
         (Kind::AllGo | Kind::Needs, Yaml::Seq(items)) => {
@@ -159,7 +179,22 @@ fn renamed(kind: super::blocks::Kind, value: &mut Yaml, id: &str, to: &str) {
                 renamed(Kind::Step, step, id, to);
             }
         }
-        (Kind::When, Yaml::Str(question)) => {
+        // `Shipped: {{release.version}}`
+        (Kind::Text, Yaml::Str(text)) => {
+            let mut parts = text.split("{{");
+            let mut out = parts.next().unwrap_or("").to_string();
+            for part in parts {
+                let name = part.trim_start();
+                out.push_str("{{");
+                out.push_str(&part[..part.len() - name.len()]);
+                match name.strip_prefix(id).filter(|rest| rest.starts_with('.')) {
+                    Some(rest) => out.push_str(&format!("{to}{rest}")),
+                    None => out.push_str(name),
+                }
+            }
+            *text = out;
+        }
+        (Kind::When | Kind::Recorded, Yaml::Str(question)) => {
             let words: Vec<String> = question
                 .split(' ')
                 .map(|word| match word.split_once('.') {
@@ -211,6 +246,9 @@ impl Layout {
         };
         for (index, line) in lines.iter().enumerate().skip(key + 1) {
             let Some(indent) = indent_of(line) else {
+                if !layout.starts.is_empty() && closes(line, layout.indent) {
+                    layout.end = index + 1;
+                }
                 continue;
             };
             let dash = line.trim_start().starts_with("- ") || line.trim() == "-";
@@ -233,6 +271,13 @@ fn indent_of(line: &str) -> Option<usize> {
     let text = line.trim_start_matches(' ');
     let bare = text.trim();
     (!bare.is_empty() && !bare.starts_with('#')).then(|| line.len() - text.len())
+}
+
+/// Whether a comment stands deeper than the dashes: it closes the step above
+/// it, and one no deeper opens the step below it.
+fn closes(line: &str, dash: usize) -> bool {
+    let text = line.trim_start_matches(' ');
+    text.starts_with('#') && line.len() - text.len() > dash
 }
 
 /// The plain key a line opens with, past a dash.
@@ -275,10 +320,31 @@ impl File {
                 // The fields first: the step still answers to its old id.
                 let line = parse(&self.lines.concat()).map_err(first)?;
                 for (old, new) in line.steps.iter().zip(&wanted.steps) {
-                    for ((key, was), (_, is)) in old.fields.iter().zip(&new.fields) {
-                        if was != is {
+                    for (key, is) in new
+                        .fields
+                        .iter()
+                        .filter(|(key, is)| old.field(key) != Some(is))
+                    {
+                        let (place, end, indent) = self.field(&old.id, key)?;
+                        let read = |line: &Line| line.step(&old.id)?.field(key).cloned();
+                        if !place.is_some_and(|at| self.reword(at, end, indent, (id, to), is, read))
+                        {
                             self.set_field(&old.id, key, Some(is))?;
                         }
+                    }
+                }
+                for (key, is) in wanted
+                    .head
+                    .iter()
+                    .filter(|(key, is)| line.entry(key) != Some(is))
+                {
+                    let read = |line: &Line| line.entry(key).cloned();
+                    let end = self.lines.len();
+                    if !self
+                        .head(key)
+                        .is_some_and(|at| self.reword(at, end, 0, (id, to), is, read))
+                    {
+                        self.set_head(key, Some(is))?;
                     }
                 }
                 let (start, end) = self.step(id)?;
@@ -309,14 +375,22 @@ impl File {
         let end = layout.starts.get(index + 1).copied().unwrap_or(layout.end);
         let last = (start..end)
             .rev()
-            .find(|at| indent_of(&self.lines[*at]).is_some())
+            .find(|at| {
+                let line = &self.lines[*at];
+                indent_of(line).is_some() || closes(line, layout.indent)
+            })
             .unwrap_or(start);
         Ok((start, last + 1))
     }
 
-    /// The comments right above a step belong to it.
+    /// The comments right above a step belong to it, unless they close the
+    /// step before.
     fn with_comments(&self, start: usize) -> usize {
-        let comment = |at: &usize| self.lines[*at].trim_start().starts_with('#');
+        let dash = indent_of(&self.lines[start]).unwrap_or(0);
+        let comment = |at: &usize| {
+            let line = &self.lines[*at];
+            line.trim_start().starts_with('#') && !closes(line, dash)
+        };
         start - (0..start).rev().take_while(comment).count()
     }
 
@@ -372,7 +446,9 @@ impl File {
         Ok(lines)
     }
 
-    fn set_field(&mut self, id: &str, key: &str, value: Option<&Yaml>) -> Result<(), Problem> {
+    /// Where a step keeps a field, the line after the step, and how far in
+    /// its fields are.
+    fn field(&self, id: &str, key: &str) -> Result<(Option<usize>, usize, usize), Problem> {
         let (start, end) = self.step(id)?;
         let first = &self.lines[start];
         let dash = first.len() - first.trim_start().len();
@@ -383,17 +459,23 @@ impl File {
                 .ok_or_else(refused)?,
             false => dash + 1 + (after.len() - after.trim_start().len()),
         };
-        self.end_last_line();
         let place = (start..end).find(|at| {
             let own = *at == start || indent_of(&self.lines[*at]) == Some(indent);
             own && key_of(&self.lines[*at]) == Some(key)
         });
+        Ok((place, end, indent))
+    }
+
+    fn set_field(&mut self, id: &str, key: &str, value: Option<&Yaml>) -> Result<(), Problem> {
+        let (start, _) = self.step(id)?;
+        let (place, end, indent) = self.field(id, key)?;
+        self.end_last_line();
         match (place, value) {
             (Some(at), Some(value)) => self.replace(at, end, indent, value),
             // The dash holds this field: moving it would rewrite the step.
             (Some(at), None) if at == start => Err(refused()),
             (Some(at), None) => {
-                self.drain_value(at, end, indent);
+                self.drain_value(at, end, indent, false);
                 self.lines.remove(at);
                 Ok(())
             }
@@ -407,16 +489,19 @@ impl File {
         }
     }
 
+    fn head(&self, key: &str) -> Option<usize> {
+        (0..self.lines.len()).find(|at| {
+            indent_of(&self.lines[*at]) == Some(0) && key_of(&self.lines[*at]) == Some(key)
+        })
+    }
+
     fn set_head(&mut self, key: &str, value: Option<&Yaml>) -> Result<(), Problem> {
         self.end_last_line();
         let end = self.lines.len();
-        let place = (0..end).find(|at| {
-            indent_of(&self.lines[*at]) == Some(0) && key_of(&self.lines[*at]) == Some(key)
-        });
-        match (place, value) {
+        match (self.head(key), value) {
             (Some(at), Some(value)) => self.replace(at, end, 0, value),
             (Some(at), None) => {
-                self.drain_value(at, end, 0);
+                self.drain_value(at, end, 0, false);
                 self.lines.remove(at);
                 Ok(())
             }
@@ -440,28 +525,75 @@ impl File {
         indent: usize,
         value: &Yaml,
     ) -> Result<(), Problem> {
-        self.drain_value(at, end, indent);
+        self.drain_value(at, end, indent, true);
         self.lines[at] = with_value(&self.lines[at], &inline(value)?).ok_or_else(refused)?;
         Ok(())
     }
 
-    /// Drop the lines a key's value runs on for; its comments stay.
-    fn drain_value(&mut self, at: usize, end: usize, indent: usize) {
-        let mut next = at + 1;
-        let mut left = end.saturating_sub(next);
-        while left > 0 && next < self.lines.len() {
-            left -= 1;
-            match indent_of(&self.lines[next]) {
-                None => next += 1,
-                Some(deep) => {
-                    let list = deep == indent && self.lines[next].trim_start().starts_with('-');
-                    if deep <= indent && !list {
-                        break;
-                    }
-                    self.lines.remove(next);
+    /// Give the value at `at` the new id where it stands, so a list keeps its
+    /// lines. False, and nothing changed, when that does not give `wanted`.
+    fn reword(
+        &mut self,
+        at: usize,
+        end: usize,
+        indent: usize,
+        (id, to): (&str, &str),
+        wanted: &Yaml,
+        read: impl Fn(&Line) -> Option<Yaml>,
+    ) -> bool {
+        let old = self.lines.clone();
+        // `a.tests` alone first: `a` by itself may be another thing's name.
+        for asked in [true, false] {
+            for at in at..self.value_end(at, end, indent) {
+                let line = &self.lines[at];
+                if indent_of(line).is_none() {
+                    continue;
                 }
+                let from = key_of(line)
+                    .and_then(|_| line.find(':'))
+                    .map_or(0, |at| at + 1);
+                let until = automation_yaml::without_comment(line).len();
+                let value = with_word(&line[from..until], id, to, asked);
+                self.lines[at] = format!("{}{value}{}", &line[..from], &line[until..]);
             }
+            if parse(&self.lines.concat()).is_ok_and(|line| read(&line).as_ref() == Some(wanted)) {
+                return true;
+            }
+            self.lines.clone_from(&old);
         }
+        false
+    }
+
+    /// The line after the last one a key's value runs on for.
+    fn value_end(&self, at: usize, end: usize, indent: usize) -> usize {
+        let mut last = at;
+        for (next, line) in self.lines.iter().enumerate().take(end).skip(at + 1) {
+            let Some(deep) = indent_of(line) else {
+                continue;
+            };
+            let list = deep == indent && line.trim_start().starts_with('-');
+            if deep <= indent && !list {
+                break;
+            }
+            last = next;
+        }
+        last + 1
+    }
+
+    /// Drop the lines a key's value runs on for. The comments between them
+    /// stay, and with `keep` so do the ones beside them, on their own lines.
+    fn drain_value(&mut self, at: usize, end: usize, indent: usize, keep: bool) {
+        let end = self.value_end(at, end, indent);
+        let ending = self.ending;
+        let left = self.lines[at + 1..end].iter().filter_map(|line| {
+            let Some(deep) = indent_of(line) else {
+                return Some(line.clone());
+            };
+            let comment = tail(line).trim_start();
+            (keep && !comment.is_empty()).then(|| format!("{}{comment}{ending}", " ".repeat(deep)))
+        });
+        let left: Vec<String> = left.collect();
+        self.lines.splice(at + 1..end, left);
     }
 }
 
@@ -470,6 +602,22 @@ fn with_value(line: &str, value: &str) -> Option<String> {
     let colon = line.find(':')?;
     let ending = &line[line.trim_end_matches(['\n', '\r']).len()..];
     Some(format!("{}: {value}{}{ending}", &line[..colon], tail(line)))
+}
+
+/// `text` with one whole word in place of another; with `asked`, only where
+/// a dot follows it.
+fn with_word(text: &str, word: &str, new: &str, asked: bool) -> String {
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let inside = named(first);
+        let end = rest.find(|c| named(c) != inside).unwrap_or(rest.len());
+        let fits = &rest[..end] == word && (!asked || rest[end..].starts_with('.'));
+        out.push_str(if fits { new } else { &rest[..end] });
+        rest = &rest[end..];
+    }
+    out
 }
 
 /// The comment at the end of a line, with the spaces before it.

@@ -57,6 +57,8 @@ pub enum Kind {
     Needs,
     /// A question about evidence: `review-draft.verdict == approved`.
     When,
+    /// What a step recorded: `review-draft.verdict`.
+    Recorded,
     /// `value: step` for each way out.
     Cases,
     /// `all`, `any`, or how many.
@@ -231,7 +233,7 @@ pub const BLOCKS: &[Block] = &[
         about: "One way out for each value",
         group: Group::Flow,
         fields: &[
-            needed("value", Kind::Text),
+            needed("value", Kind::Recorded),
             needed("cases", Kind::Cases),
             needed("otherwise", Kind::Goes),
             field("limits", Kind::Limits),

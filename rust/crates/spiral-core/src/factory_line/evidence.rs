@@ -50,6 +50,12 @@ pub fn question(text: &str) -> Result<Question, String> {
         .collect()
 }
 
+/// `review-draft.verdict`: a step, and what it recorded.
+pub fn recorded(text: &str) -> Option<(&str, &str)> {
+    text.split_once('.')
+        .filter(|(step, field)| is_name(step) && is_name(field))
+}
+
 fn clause(text: &str) -> Result<Clause, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     match words.as_slice() {
@@ -62,10 +68,8 @@ fn clause(text: &str) -> Result<Clause, String> {
             holds: false,
         }),
         [subject, op, value] => {
-            let (step, field) = subject
-                .split_once('.')
-                .filter(|(step, field)| is_name(step) && is_name(field))
-                .ok_or_else(|| format!("`{subject}` must be `step.field`."))?;
+            let (step, field) =
+                recorded(subject).ok_or_else(|| format!("`{subject}` must be `step.field`."))?;
             let op = OPS
                 .iter()
                 .find(|(sign, _)| sign == op)

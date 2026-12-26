@@ -56,6 +56,7 @@
         "criteria": {
           "type": "array",
           "minItems": 1,
+          "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/criterion"
           }
@@ -296,7 +297,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "agent.coding"
@@ -367,7 +371,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "agent.review"
@@ -438,7 +445,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "agent.docs"
@@ -506,7 +516,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "integration.code"
@@ -566,7 +579,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "integration.slack"
@@ -631,7 +647,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "integration.jira"
@@ -696,7 +715,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.condition"
@@ -718,7 +740,7 @@
           "properties": {
             "value": {
               "type": "string",
-              "minLength": 1
+              "pattern": "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?\\.[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
             },
             "cases": {
               "type": "object",
@@ -766,7 +788,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.switch"
@@ -820,7 +845,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.parallel"
@@ -834,7 +862,8 @@
           "additionalProperties": false,
           "required": [
             "id",
-            "block"
+            "block",
+            "requires"
           ],
           "properties": {
             "wait-for": {
@@ -864,7 +893,8 @@
               "$ref": "#/$defs/name"
             },
             "requires": {
-              "$ref": "#/$defs/names"
+              "$ref": "#/$defs/names",
+              "minItems": 2
             },
             "after": {
               "$ref": "#/$defs/name"
@@ -885,7 +915,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.join"
@@ -955,7 +988,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.loop"
@@ -1017,13 +1053,29 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.wait"
             }
           },
-          "description": "Waits for a time or an event"
+          "description": "Waits for a time or an event",
+          "oneOf": [
+            {
+              "required": [
+                "for"
+              ]
+            },
+            {
+              "required": [
+                "event",
+                "timeout"
+              ]
+            }
+          ]
         },
         {
           "title": "Human approval",
@@ -1080,7 +1132,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.approval"
@@ -1135,7 +1190,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.sub-line"
@@ -1193,7 +1251,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "flow.error-handler"
@@ -1249,7 +1310,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "gate.ci"
@@ -1305,7 +1369,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "gate.mark-ready"
@@ -1361,7 +1428,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "integration.merge"
@@ -1417,7 +1487,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "artifact.draft-pr"
@@ -1473,7 +1546,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "artifact.docs"
@@ -1529,7 +1605,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "artifact.release-notes"
@@ -1585,7 +1664,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "integration.release"
@@ -1645,7 +1727,10 @@
               "$ref": "#/$defs/name"
             },
             "id": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
             },
             "block": {
               "const": "notify.slack"

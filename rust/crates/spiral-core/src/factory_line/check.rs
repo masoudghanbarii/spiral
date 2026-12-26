@@ -2,10 +2,9 @@
 //! its line, so a person fixes a file in one pass.
 
 use super::blocks::{self, Block, Field, Kind, FACTS, TRIGGERS};
-use super::{evidence, is_name, Line, Problem, Step, VERSION};
+use super::{evidence, hidden, is_name, Line, Problem, Step, VERSION};
 use crate::automation_yaml::Yaml;
 use crate::credential_scopes::is_credential_env_name;
-use crate::redact::redact;
 use std::collections::BTreeSet;
 
 /// The place a run ends; a route may name it, no step may be called it.
@@ -60,7 +59,7 @@ pub fn read(text: &str) -> Result<Line, Vec<Problem>> {
 fn secrets_in(text: &str) -> Vec<Problem> {
     text.lines()
         .enumerate()
-        .filter(|(_, line)| redact(line) != *line)
+        .filter(|(_, line)| hidden(line) != *line)
         .map(|(index, _)| {
             Problem::new(
                 Some(index + 1),
@@ -124,7 +123,7 @@ fn head(line: &Line, problems: &mut Vec<Problem>) {
         }
     }
     if let Some(done) = line.entry(DONE) {
-        for message in done_problems(done) {
+        for message in done_problems(line, done) {
             say(message);
         }
     }
@@ -155,7 +154,7 @@ fn trigger_problems(trigger: &Yaml) -> Vec<String> {
     found
 }
 
-fn done_problems(done: &Yaml) -> Vec<String> {
+fn done_problems(line: &Line, done: &Yaml) -> Vec<String> {
     let mut found = Vec::new();
     let Some(entries) = done.as_map() else {
         return vec!["`done` needs `criteria`.".into()];
@@ -182,9 +181,7 @@ fn done_problems(done: &Yaml) -> Vec<String> {
             }
             Yaml::Map(entries) => {
                 let when = criterion.get("when").and_then(Yaml::as_str).unwrap_or("");
-                if let Err(message) = evidence::question(when) {
-                    found.push(message);
-                }
+                asked(line, when, &mut |message| found.push(message));
                 for (key, _) in entries {
                     if !["name", "when"].contains(&key.as_str()) {
                         found.push(unknown(key, "name, when"));
@@ -247,6 +244,12 @@ fn one_step(line: &Line, index: usize, step: &Step, problems: &mut Vec<Problem>)
         }
         if field.kind == Kind::When {
             asked(line, value.as_str().unwrap_or(""), &mut say);
+        }
+        if field.kind == Kind::Recorded {
+            let asks = value.as_str().and_then(evidence::recorded);
+            if let Some((step, _)) = asks.filter(|(step, _)| line.step(step).is_none()) {
+                say(format!("There is no step `{step}` to ask about."));
+            }
         }
     }
     for field in block.fields.iter().filter(|field| field.required) {
@@ -312,9 +315,14 @@ fn makes(step: &Step) -> Option<&str> {
 
 /// The nearest step before `index` that makes `product`.
 fn maker(line: &Line, index: usize, product: &str) -> Option<usize> {
-    (0..index)
-        .rev()
-        .find(|at| makes(&line.steps[*at]) == Some(product))
+    makers(line, index, product).pop()
+}
+
+/// Every step before `end` that makes `product`, in the file's order.
+fn makers(line: &Line, end: usize, product: &str) -> Vec<usize> {
+    (0..end)
+        .filter(|at| makes(&line.steps[*at]) == Some(product))
+        .collect()
 }
 
 fn names(fields: &[Field]) -> String {
@@ -401,6 +409,10 @@ pub(super) fn value_problem(field: &Field, value: &Yaml) -> Option<String> {
         Kind::When => (
             text.is_some_and(|text| !text.is_empty()),
             "a question about evidence".into(),
+        ),
+        Kind::Recorded => (
+            text.and_then(evidence::recorded).is_some(),
+            "what a step recorded: `step.field`".into(),
         ),
         Kind::Cases => (
             value.as_map().is_some_and(|cases| {
@@ -538,6 +550,13 @@ pub fn edges(line: &Line) -> Vec<Edge> {
                     way: Way::Next,
                 });
             }
+        } else if let Some(from) = after(line, step) {
+            // Ways that part may meet again: `after` is one more way in.
+            edges.push(Edge {
+                from: Some(from),
+                to: Some(index),
+                way: Way::Next,
+            });
         }
         if !side.contains(&index) {
             before = Some(index);
@@ -571,9 +590,12 @@ fn side_of(line: &Line, routed: &[Edge]) -> BTreeSet<usize> {
             .collect();
         let named = named_before(line, index, step);
         let on_side = match sent.is_empty() {
-            false => sent.iter().all(|edge| {
-                edge.way == Way::Error || edge.from.is_some_and(|from| side.contains(&from))
-            }),
+            false => {
+                after(line, step).is_none_or(|from| side.contains(&from))
+                    && sent.iter().all(|edge| {
+                        edge.way == Way::Error || edge.from.is_some_and(|from| side.contains(&from))
+                    })
+            }
             true => !named.is_empty() && named.iter().all(|from| side.contains(from)),
         };
         if on_side {
@@ -585,6 +607,13 @@ fn side_of(line: &Line, routed: &[Edge]) -> BTreeSet<usize> {
 
 fn routes(step: &Step) -> bool {
     blocks::block(&step.block).is_some_and(Block::routes)
+}
+
+/// The step `after` names, unless that one names its own ways out.
+fn after(line: &Line, step: &Step) -> Option<usize> {
+    let id = step.text("after")?;
+    let from = line.steps.iter().position(|step| step.id == id)?;
+    (!routes(&line.steps[from])).then_some(from)
 }
 
 /// The steps this one says it comes after.
@@ -671,11 +700,146 @@ fn shape(line: &Line, problems: &mut Vec<Problem>) {
             problems.push(Problem::new(
                 step.at,
                 format!(
-                    "`{}` leads nowhere. Name it in the step that comes after it.",
-                    step.id
+                    "`{}` leads nowhere. Add `after: {}` to the step that comes after it.",
+                    step.id, step.id
                 ),
             ));
         }
+    }
+    for (index, step) in line.steps.iter().enumerate() {
+        if let Some(id) = step.text("undo") {
+            if line
+                .step(id)
+                .is_some_and(|undo| undo.field("undo").is_some())
+            {
+                problems.push(Problem::new(
+                    step.at,
+                    format!("`{id}` undoes a step, so it cannot have an `undo` itself."),
+                ));
+            }
+        }
+        if index == 0 && !edges.iter().any(|edge| edge.from.is_none()) {
+            problems.push(Problem::new(
+                step.at,
+                "The trigger starts no step: every one waits for a failure.",
+            ));
+        }
+    }
+    if problems.is_empty() {
+        waits(line, &edges, &aside, problems);
+    }
+}
+
+/// What a step waits for: a name, and the steps that can answer to it.
+struct Wait<'a> {
+    name: &'a str,
+    by: Vec<usize>,
+}
+
+fn waits_of<'a>(line: &'a Line, index: usize) -> Vec<Wait<'a>> {
+    let step = &line.steps[index];
+    let all = line.steps.len();
+    let mut waits = Vec::new();
+    for name in step.words("requires") {
+        let by = match line.steps.iter().position(|step| step.id == name) {
+            Some(place) => vec![place],
+            // Proof of these can come from outside the line.
+            None if FACTS.contains(&name) => continue,
+            None => makers(line, all, name),
+        };
+        waits.push(Wait { name, by });
+    }
+    if let Some(name) = step.text("on") {
+        let by = makers(line, index, name);
+        waits.push(Wait { name, by });
+    }
+    waits
+}
+
+/// The steps a run reaches and then waits at for good, when it can take the
+/// arrows `keep` lets through; each with the first name it waits for.
+fn stuck<'a>(
+    line: &'a Line,
+    waits: &[Vec<Wait<'a>>],
+    starts: &BTreeSet<usize>,
+    edges: &[Edge],
+    keep: impl Fn(&Edge) -> bool,
+) -> Vec<(usize, &'a str)> {
+    let mut ran: BTreeSet<usize> = BTreeSet::new();
+    let open: Vec<&Edge> = edges.iter().filter(|edge| keep(edge)).collect();
+    loop {
+        let mut held = Vec::new();
+        let before = ran.len();
+        for (index, step) in line.steps.iter().enumerate() {
+            let reached = starts.contains(&index)
+                || open.iter().any(|edge| {
+                    edge.to == Some(index) && edge.from.is_none_or(|from| ran.contains(&from))
+                });
+            if ran.contains(&index) || !reached {
+                continue;
+            }
+            let missing: Vec<&str> = waits[index]
+                .iter()
+                .filter(|wait| !wait.by.iter().any(|by| ran.contains(by)))
+                .map(|wait| wait.name)
+                .collect();
+            let needed = match step.field("wait-for") {
+                Some(Yaml::Int(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
+                Some(Yaml::Str(word)) if word == "any" => 1,
+                _ => waits[index].len(),
+            };
+            match missing.first() {
+                Some(name) if waits[index].len() - missing.len() < needed => {
+                    held.push((index, *name));
+                }
+                _ => {
+                    ran.insert(index);
+                }
+            }
+        }
+        if ran.len() == before {
+            return held;
+        }
+    }
+}
+
+/// No run may stop at a step whose wait never ends. Every way out is tried
+/// by itself, and so is a run in which nothing fails.
+fn waits(line: &Line, edges: &[Edge], aside: &BTreeSet<usize>, problems: &mut Vec<Problem>) {
+    let waits: Vec<Vec<Wait>> = (0..line.steps.len())
+        .map(|index| waits_of(line, index))
+        .collect();
+    let mut said = BTreeSet::new();
+    let mut say = |found: Vec<(usize, &str)>, why: &str| {
+        for (index, name) in found {
+            if said.insert(index) {
+                let step = &line.steps[index];
+                let message = format!("`{}` waits for `{name}`, {why}", step.id);
+                problems.push(Problem::new(step.at, message));
+            }
+        }
+    };
+    let found = stuck(line, &waits, aside, edges, |_| true);
+    say(found, "which comes only after it.");
+    let sound = stuck(line, &waits, &BTreeSet::new(), edges, |edge| {
+        edge.way != Way::Error
+    });
+    say(sound, "which runs only when something fails.");
+    for edge in edges {
+        let picks = |from: usize| line.steps[from].block != "flow.parallel";
+        let Some(from) = edge.from.filter(|from| picks(*from)) else {
+            continue;
+        };
+        if !matches!(edge.way, Way::Route(_)) {
+            continue;
+        }
+        let found = stuck(line, &waits, aside, edges, |other| {
+            other.from != Some(from) || other.way == Way::Error || other == edge
+        });
+        say(
+            found,
+            "and a run that goes another way never gets there. Use `after`, or a join with `wait-for: any`.",
+        );
     }
 }
 
