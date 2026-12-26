@@ -2,6 +2,7 @@
 //! its line, so a person fixes a file in one pass.
 
 use super::blocks::{self, Block, Field, Kind, FACTS, TRIGGERS};
+use super::runs::{self, needed, Wait};
 use super::{evidence, hidden, is_name, Line, Problem, Step, VERSION};
 use crate::automation_yaml::Yaml;
 use crate::credential_scopes::is_credential_env_name;
@@ -708,6 +709,12 @@ fn shape(line: &Line, problems: &mut Vec<Problem>) {
     }
     for (index, step) in line.steps.iter().enumerate() {
         if let Some(id) = step.text("undo") {
+            if line.steps[..index].iter().any(|step| step.id == id) {
+                problems.push(Problem::new(
+                    step.at,
+                    format!("`{id}` undoes `{}`, so it must stand after it.", step.id),
+                ));
+            }
             if line
                 .step(id)
                 .is_some_and(|undo| undo.field("undo").is_some())
@@ -728,12 +735,6 @@ fn shape(line: &Line, problems: &mut Vec<Problem>) {
     if problems.is_empty() {
         waits(line, &edges, &aside, problems);
     }
-}
-
-/// What a step waits for: a name, and the steps that can answer to it.
-struct Wait<'a> {
-    name: &'a str,
-    by: Vec<usize>,
 }
 
 fn waits_of<'a>(line: &'a Line, index: usize) -> Vec<Wait<'a>> {
@@ -783,11 +784,7 @@ fn stuck<'a>(
                 .filter(|wait| !wait.by.iter().any(|by| ran.contains(by)))
                 .map(|wait| wait.name)
                 .collect();
-            let needed = match step.field("wait-for") {
-                Some(Yaml::Int(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
-                Some(Yaml::Str(word)) if word == "any" => 1,
-                _ => waits[index].len(),
-            };
+            let needed = needed(step, waits[index].len());
             match missing.first() {
                 Some(name) if waits[index].len() - missing.len() < needed => {
                     held.push((index, *name));
@@ -803,8 +800,8 @@ fn stuck<'a>(
     }
 }
 
-/// No run may stop at a step whose wait never ends. Every way out is tried
-/// by itself, and so is a run in which nothing fails.
+/// No run may stop at a step whose wait never ends. What no run gets past, or
+/// none without a failure, is said first: those need other words.
 fn waits(line: &Line, edges: &[Edge], aside: &BTreeSet<usize>, problems: &mut Vec<Problem>) {
     let waits: Vec<Vec<Wait>> = (0..line.steps.len())
         .map(|index| waits_of(line, index))
@@ -825,21 +822,8 @@ fn waits(line: &Line, edges: &[Edge], aside: &BTreeSet<usize>, problems: &mut Ve
         edge.way != Way::Error
     });
     say(sound, "which runs only when something fails.");
-    for edge in edges {
-        let picks = |from: usize| line.steps[from].block != "flow.parallel";
-        let Some(from) = edge.from.filter(|from| picks(*from)) else {
-            continue;
-        };
-        if !matches!(edge.way, Way::Route(_)) {
-            continue;
-        }
-        let found = stuck(line, &waits, aside, edges, |other| {
-            other.from != Some(from) || other.way == Way::Error || other == edge
-        });
-        say(
-            found,
-            "and a run that goes another way never gets there. Use `after`, or a join with `wait-for: any`.",
-        );
+    for stuck in runs::stuck(line, &waits, edges) {
+        say(vec![(stuck.step, stuck.name)], &stuck.why);
     }
 }
 

@@ -115,7 +115,7 @@ fn step(block: &Block) -> Value {
     match block.id {
         "flow.wait" => {
             object["oneOf"] = json!([
-                { "required": ["for"] },
+                { "required": ["for"], "not": { "required": ["event"] } },
                 { "required": ["event", "timeout"] }
             ]);
         }

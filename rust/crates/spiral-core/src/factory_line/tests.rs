@@ -127,6 +127,14 @@ fn a_secret_never_passes_and_is_never_repeated() {
         assert!(!said.contains(&token));
     }
     let hook = "https://hooks.slack.com/services/T0/B0/abc";
+    for other in [
+        "https://HOOKS.slack.com/services/T0",
+        "https://discordapp.com/api/webhooks/1/x",
+    ] {
+        assert!(said(&SAMPLE.replace("#shipped", other)).contains("looks like a secret"));
+    }
+    let about = SAMPLE.replace("or: own", "see https://hooks.slack.com/ for setup");
+    assert_eq!(said(&about), "");
     for text in [
         SAMPLE.replace("tests-green, ", &format!("{token}, ")),
         SAMPLE.replace("id: announce", &format!("id: {token}")),
@@ -199,6 +207,22 @@ fn what_is_wrong_is_said_on_its_line() {
             "  - id: a\n    block: gate.ci\n    undo: b\n  - id: b\n    block: gate.ci\n    undo: a\n",
             "starts no step",
         ),
+        (
+            "  - id: a\n    block: gate.ci\n    on-error: z\n  - id: b\n    block: gate.ci\n  - id: z\n    block: gate.ci\n    requires: [b]\n",
+            "waits for `b`",
+        ),
+        (
+            "  - id: q1\n    block: flow.condition\n    when: ci-green\n    yes: b\n    no: q2\n  - id: b\n    block: gate.ci\n  - id: q2\n    block: flow.condition\n    when: ci-green\n    yes: c\n    no: k\n  - id: c\n    block: gate.ci\n  - id: k\n    block: gate.ci\n  - id: j\n    block: flow.join\n    requires: [b, c]\n    wait-for: any\n    after: k\n",
+            "`j` waits for `b`, and a run that goes another way",
+        ),
+        (
+            "  - id: a\n    block: gate.ci\n    undo: back\n  - id: b\n    block: gate.ci\n  - id: back\n    block: gate.ci\n    requires: [b]\n",
+            "`a` may have to be undone before that",
+        ),
+        (
+            "  - id: a\n    block: gate.ci\n  - id: b\n    block: gate.ci\n    undo: a\n",
+            "so it must stand after it",
+        ),
         ("  - id: a\n    block: flow.switch\n    value: b.x\n    cases: {x: done}\n    otherwise: done\n", "no step `b` to ask about"),
         ("  - id: a\n    block: flow.switch\n    value: a.x\n    cases: {x: done, x: a}\n    otherwise: done\n", "`x` is written twice"),
         ("  - id: a\n    block: gate.ci\ndone:\n  criteria:\n    - name: x\n      when: ghost.tests == passed\n", "no step `ghost`"),
@@ -214,6 +238,22 @@ fn what_is_wrong_is_said_on_its_line() {
 fn branches_join_and_errors_are_caught() {
     let steps = "  - id: split\n    block: flow.parallel\n    branches: [b, c]\n  - id: b\n    block: gate.ci\n    undo: put-back\n  - id: c\n    block: gate.ci\n  - id: both\n    block: flow.join\n    requires: [b, c]\n    wait-for: all\n  - id: caught\n    block: flow.error-handler\n    catches: [b]\n    then: tell\n  - id: tell\n    block: notify.slack\n    channel: x\n    message: y\n  - id: put-back\n    block: gate.ci\n";
     assert_eq!(said(&with_steps(steps)), "");
+    let undone = SAMPLE.replace(
+        "    requires: [review-pr, ci-green]\n",
+        "    requires: [review-pr, ci-green]\n    undo: revert\n",
+    );
+    for wait in ["on: merged-pr", "requires: [merge]"] {
+        let revert = format!("  - id: revert\n    block: agent.coding\n    {wait}\ndone:");
+        let text = undone.replace("done:", &revert);
+        assert_ne!(text, SAMPLE);
+        assert_eq!(said(&text), "", "{wait}");
+    }
+    let caught = "  - id: q\n    block: flow.condition\n    when: ci-green\n    yes: p\n    no: done\n  - id: p\n    block: gate.ci\n  - id: b\n    block: gate.ci\n  - id: h\n    block: flow.error-handler\n    catches: [b]\n    then: tell\n  - id: tell\n    block: gate.ci\n    requires: [p]\n";
+    assert_eq!(said(&with_steps(caught)), "");
+    // A gate that sends the work back holds no branch up for good.
+    let again = "limits: {rounds: 3, minutes: 9}\nsteps:\n  - id: split\n    block: flow.parallel\n    branches: [b, c]\n  - id: b\n    block: gate.ci\n  - id: q\n    block: flow.condition\n    when: ci-green\n    yes: both\n    no: b\n  - id: c\n    block: gate.ci\n    on-error: tell\n  - id: both\n    block: flow.join\n    requires: [q, c]\n    after: c\n  - id: tell\n    block: gate.ci\n";
+    let again = with_steps("").replace("steps:\n", again);
+    assert_eq!(said(&again), "");
     let more = steps.replace("wait-for: all", "wait-for: 3");
     assert!(said(&with_steps(&more)).contains("more than the steps"));
 }
@@ -312,6 +352,12 @@ fn a_new_id_changes_words_and_nothing_around_them() -> Result<(), Problem> {
     let asks = apply(SAMPLE, &edit("changes-requested", "ask"))?;
     assert_eq!(said(&asks), "");
     assert!(asks.contains("when: changes-requested"));
+
+    let above = with_steps("  - id: a\n    block: gate.ci\n  # b comes from ops\n    # and is slow\n  - id: b\n    block: gate.ci\n    note: \"it {{a.x}} and a.y\"\n");
+    let gone = apply(&above, &Edit::Remove { id: "a".into() })?;
+    assert!(gone.contains("ops\n    # and is slow\n  - id: b"), "{gone}");
+    let quoted = apply(&above, &edit("a", "new"))?;
+    assert!(quoted.contains("\"it {{new.x}} and a.y\""), "{quoted}");
 
     let limits = Edit::Head {
         key: "limits".into(),
@@ -590,6 +636,10 @@ fn the_schema_and_the_checks_agree() {
         ("[tests-green, ", "[docs-updated, "),
         ("block: gate.mark-ready", "block: flow.wait"),
         ("block: gate.mark-ready", "block: flow.join"),
+        (
+            "block: gate.mark-ready",
+            "block: flow.wait\n    for: 1m\n    event: x",
+        ),
     ];
     for (from, to) in changes {
         let text = SAMPLE.replacen(from, to, 1);

@@ -373,25 +373,32 @@ impl File {
         }
         let start = layout.starts[index];
         let end = layout.starts.get(index + 1).copied().unwrap_or(layout.end);
-        let last = (start..end)
-            .rev()
-            .find(|at| {
-                let line = &self.lines[*at];
-                indent_of(line).is_some() || closes(line, layout.indent)
-            })
-            .unwrap_or(start);
-        Ok((start, last + 1))
+        Ok((start, self.closed(start, end, layout.indent)))
+    }
+
+    /// The line after a step's last one: what it says, and the comments right
+    /// below that close it. The first one that opens the next step ends them.
+    fn closed(&self, start: usize, end: usize, dash: usize) -> usize {
+        let says = |at: &usize| indent_of(&self.lines[*at]).is_some();
+        let said = (start..end).rev().find(says).unwrap_or(start);
+        let opens = |line: &String| line.trim_start().starts_with('#') && !closes(line, dash);
+        let below = self.lines[said + 1..end].iter();
+        let below = below.take_while(|line| !opens(line));
+        let last = below
+            .enumerate()
+            .filter(|(_, line)| closes(line, dash))
+            .last();
+        said + 1 + last.map_or(0, |(at, _)| at + 1)
     }
 
     /// The comments right above a step belong to it, unless they close the
     /// step before.
     fn with_comments(&self, start: usize) -> usize {
         let dash = indent_of(&self.lines[start]).unwrap_or(0);
-        let comment = |at: &usize| {
-            let line = &self.lines[*at];
-            line.trim_start().starts_with('#') && !closes(line, dash)
-        };
-        start - (0..start).rev().take_while(comment).count()
+        let comment = |at: &usize| self.lines[*at].trim_start().starts_with('#');
+        let above = start - (0..start).rev().take_while(comment).count();
+        let opens = |at: &usize| !closes(&self.lines[*at], dash);
+        (above..start).find(opens).unwrap_or(start)
     }
 
     fn take(&mut self, id: &str) -> Result<Vec<String>, Problem> {
@@ -542,8 +549,8 @@ impl File {
         read: impl Fn(&Line) -> Option<Yaml>,
     ) -> bool {
         let old = self.lines.clone();
-        // `a.tests` alone first: `a` by itself may be another thing's name.
-        for asked in [true, false] {
+        // The narrowest first: `a` by itself may be another thing's name.
+        for asked in [Named::Written, Named::Asked, Named::Anywhere] {
             for at in at..self.value_end(at, end, indent) {
                 let line = &self.lines[at];
                 if indent_of(line).is_none() {
@@ -604,16 +611,30 @@ fn with_value(line: &str, value: &str) -> Option<String> {
     Some(format!("{}: {value}{}{ending}", &line[..colon], tail(line)))
 }
 
-/// `text` with one whole word in place of another; with `asked`, only where
-/// a dot follows it.
-fn with_word(text: &str, word: &str, new: &str, asked: bool) -> String {
+/// Where a word stands for a step.
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    /// `{{a.version}}`
+    Written,
+    /// `a.tests`
+    Asked,
+    Anywhere,
+}
+
+/// `text` with `new` for every `word` that stands by itself as `asked` says.
+fn with_word(text: &str, word: &str, new: &str, asked: Named) -> String {
     let named = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let mut out = String::new();
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         let inside = named(first);
         let end = rest.find(|c| named(c) != inside).unwrap_or(rest.len());
-        let fits = &rest[..end] == word && (!asked || rest[end..].starts_with('.'));
+        let fits = &rest[..end] == word
+            && match asked {
+                Named::Written => rest[end..].starts_with('.') && out.trim_end().ends_with("{{"),
+                Named::Asked => rest[end..].starts_with('.'),
+                Named::Anywhere => true,
+            };
         out.push_str(if fits { new } else { &rest[..end] });
         rest = &rest[end..];
     }

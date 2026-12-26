@@ -441,7 +441,8 @@ pub(crate) fn without_comment(raw: &str) -> &str {
         let doubled = closed && c == '\'' && before == '\'';
         // `{"key":"value"}`: after a quoted key the colon needs no space.
         let keyed = closed && listed && c == ':';
-        closed = false;
+        // The colon may stand apart from the key it closes.
+        closed &= listed && c.is_whitespace();
         if doubled {
             quote = Some(c);
         } else if c.is_whitespace() {
@@ -914,6 +915,8 @@ mod tests {
             .ok()
             .and_then(|map| map.get("a")?.get("k")?.as_str());
         assert_eq!(tight, Some("x # y"));
+        let apart = parse(r##"a: {"k" :"x # y"}"##);
+        assert_eq!(apart.as_ref(), parse(r##"a: {"k": "x # y"}"##).as_ref());
     }
 
     #[test]

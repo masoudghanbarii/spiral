@@ -23,6 +23,7 @@ pub mod check;
 pub mod edit;
 pub mod evidence;
 pub mod json_schema;
+mod runs;
 
 use crate::automation_yaml::{self, Yaml};
 use crate::redact::{redact, REDACTED};
@@ -53,21 +54,26 @@ impl Problem {
 /// `text` without anything that looks like a secret. An address that lets
 /// whoever has it post is one too.
 pub(crate) fn hidden(text: &str) -> String {
-    const ADDRESSES: [&str; 3] = [
+    const ADDRESSES: [&str; 4] = [
         "hooks.slack.com/",
         "discord.com/api/webhooks/",
+        "discordapp.com/api/webhooks/",
         "webhook.office.com/",
     ];
     let mut out = redact(text);
     for address in ADDRESSES {
         let mut from = 0;
-        while let Some(at) = out[from..].find(address) {
+        // Lowered this way, every letter keeps its place.
+        while let Some(at) = out[from..].to_ascii_lowercase().find(address) {
             let start = from + at + address.len();
             let rest = &out[start..];
             let ends = |c: char| c.is_whitespace() || "`'\",]}".contains(c);
             let end = start + rest.find(ends).unwrap_or(rest.len());
-            out.replace_range(start..end, REDACTED);
-            from = start + REDACTED.len();
+            from = end;
+            if end > start {
+                out.replace_range(start..end, REDACTED);
+                from = start + REDACTED.len();
+            }
         }
     }
     out

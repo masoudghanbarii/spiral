@@ -25,8 +25,11 @@
 
 7. **`requires` and `on` are waits; `after` is a way in.** A step runs once a way leads to it
    and every wait has ended. Ways that part meet again with `after`, or with a join that waits
-   for `any`. A line in which some run would wait for good does not pass: every way out is
-   tried by itself, and so is a run in which nothing fails.
+   for `any`. A line in which some run would wait for good does not pass: the check plays the
+   runs that lead to each wait, with every way out and every failure that has an `on-error`.
+   After a failure the line itself stops; only what the failure leads to must go on. A step
+   that undoes another may be called as soon as that one is done. The check stops after 2,000
+   tries for one step, so the engine must still end a wait that nothing can answer.
 
 `factory/factory.toml` stays as it is. It says how this machine runs agents; the line says how
 a project ships.

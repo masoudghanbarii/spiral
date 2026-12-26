@@ -1067,7 +1067,12 @@
             {
               "required": [
                 "for"
-              ]
+              ],
+              "not": {
+                "required": [
+                  "event"
+                ]
+              }
             },
             {
               "required": [
