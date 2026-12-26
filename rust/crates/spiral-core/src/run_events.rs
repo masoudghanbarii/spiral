@@ -25,6 +25,17 @@
 //!   it never publishes again. Replay then hands the new writer everything
 //!   from the acknowledged sequence, in order, or a sync request when the
 //!   requested floor fell out of the bounded ring.
+//! - Cancellation (issue #3915): a consumer detaches through
+//!   [`RunEventPipeline::cancel`] or the writer-side
+//!   [`RunStreamWriter::cancel`]. The operation is explicit, idempotent,
+//!   safe before the first event, between events, after the stream ended,
+//!   and while a producer is mid-emit; the optional reason is opaque
+//!   diagnostic text only, never a handle or a controller. A
+//!   resource-free or fallback writer (the orphaned shape) carries no
+//!   cancel handler at all — cancelling it is a quiet success that
+//!   installs nothing. Cancelling is a stream-contract fact only: the
+//!   span store, the state fold and the scorecards never see it, and the
+//!   cancelled session's subscription is released at once.
 //!
 //! Pure plumbing: no I/O of its own — the transport arrives as two
 //! callbacks (`write`, `flush`), sequences are assigned by the pipeline, and
@@ -32,7 +43,7 @@
 //! unblocked: nothing here reads or writes it.
 
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -186,6 +197,9 @@ struct Inner {
     /// Per-session epochs: a writer is live when its epoch equals its
     /// session's stored one.
     epochs: HashMap<String, u64>,
+    /// The cancelled sessions (issue #3915): a cancelled writer's next
+    /// drain ends quietly and its subscription is released.
+    cancelled: HashSet<String>,
 }
 
 impl RunEventPipeline {
@@ -199,6 +213,7 @@ impl RunEventPipeline {
                 next_seq: 1,
                 closed: false,
                 epochs: HashMap::new(),
+                cancelled: HashSet::new(),
             }),
             available: Condvar::new(),
         })
@@ -275,8 +290,12 @@ impl RunEventPipeline {
             }
         };
         // Fence the session's previous writer by advancing its epoch; a
-        // fresh session enters at 1. A closed pipeline still answers (its
-        // remaining events drain, then the stream ends).
+        // fresh session enters at 1. A cancelled session re-arms here
+        // (issue #3915): the cancellation detached the old writer and
+        // released its subscription, and this acquire is a new live
+        // subscription from its own epoch on. A closed pipeline still
+        // answers (its remaining events drain, then the stream ends).
+        inner.cancelled.remove(session);
         let epoch = inner.epochs.get(session).copied().unwrap_or(0) + 1;
         inner.epochs.insert(session.to_string(), epoch);
         // The replay decision reads the locked ring, then the lock is
@@ -349,6 +368,53 @@ impl RunEventPipeline {
         self.available.notify_all();
     }
 
+    /// Cancel one consumer's subscription on this run's stream (issue
+    /// #3915): the named session's writer ends quietly at its next drain
+    /// ([`DrainOutcome::Ended`] — detached, never Fenced; the session
+    /// was released, not taken over) and its subscription is released at
+    /// once. The pipeline itself stays open: its other writers keep
+    /// streaming, and a fresh acquire of the session re-arms it.
+    ///
+    /// The contract, per issue #3915:
+    ///
+    ///   * idempotent — a second cancel, a concurrent one from another
+    ///     caller, or a cancel after the stream ended are all quiet
+    ///     successes; nothing is double-closed;
+    ///   * safe at any point of the stream's life — before the first
+    ///     event, between events, and while a producer is mid-emit (the
+    ///     one lock is taken briefly and never held across a transport
+    ///     write, so cancelling never blocks or corrupts the producer;
+    ///     the ring's state after a cancel is whatever the producer had
+    ///     put in it);
+    ///   * the optional `reason` is opaque diagnostic text only — callers
+    ///     may cancel with no reason at all, and a reason is never
+    ///     interpreted as a handle or a controller; it rides no state;
+    ///   * cancelling is a stream-contract fact only: the span store,
+    ///     the state fold and the scorecards never read it.
+    pub fn cancel(&self, session: &str, reason: Option<&str>) {
+        let _ = reason;
+        let mut inner = match self.inner.lock() {
+            Ok(inner) => inner,
+            // A poisoned pipeline fails soft: its writers already end
+            // quietly on an unreadable lock.
+            Err(_) => return,
+        };
+        inner.epochs.remove(session);
+        inner.cancelled.insert(session.to_string());
+        drop(inner);
+        self.available.notify_all();
+    }
+
+    /// How many sessions hold a live subscription right now (the
+    /// operators' leak detector, issue #3915): cancel releases its
+    /// session's entry at once.
+    pub fn subscriptions(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|inner| inner.epochs.len())
+            .unwrap_or(0)
+    }
+
     /// Park until an event, a close, or the timeout. The serve writer
     /// loop calls this between drains.
     pub fn wait(&self, timeout: Duration) {
@@ -384,7 +450,12 @@ impl RunStreamWriter {
         }
     }
 
-    fn orphaned(item: &str) -> Self {
+    /// The fallback writer (issue #3915): carries no pipeline — the
+    /// answered shape when the pipeline state is unreadable. A stream
+    /// like this is constructed without any cancel handler: nothing to
+    /// detach, nothing to release, and its cancel
+    /// ([`RunStreamWriter::cancel`]) is a quiet success.
+    pub fn orphaned(item: &str) -> Self {
         let _ = item;
         RunStreamWriter {
             pipeline: None,
@@ -393,7 +464,6 @@ impl RunStreamWriter {
             cursor: 0,
         }
     }
-
     /// The writer's session id.
     pub fn session(&self) -> &str {
         &self.session
@@ -402,6 +472,26 @@ impl RunStreamWriter {
     /// The last sequence this writer delivered.
     pub fn delivered(&self) -> u64 {
         self.cursor
+    }
+
+    /// Cancel this writer's subscription (issue #3915): release it
+    /// through its pipeline — the writer's next drain (a caller's, a
+    /// thread's, or nobody's) is [`DrainOutcome::Ended`], and the
+    /// session holds no subscription after the call.
+    ///
+    /// A resource-free or fallback writer carries **no cancel handler at
+    /// all**: the orphaned shape ([`RunStreamWriter::orphaned`]) has no
+    /// pipeline to release, and its cancel is a quiet success that
+    /// installs nothing — never a type error, never a controller misread
+    /// of the optional reason. Cancelling twice is the same quiet
+    /// success (this writer detaches only once; its session's later
+    /// cancels are idempotent at the pipeline). The reason stays opaque
+    /// diagnostic text ([`RunEventPipeline::cancel`]).
+    pub fn cancel(&mut self, reason: Option<&str>) {
+        let Some(pipeline) = self.pipeline.take() else {
+            return;
+        };
+        pipeline.cancel(&self.session, reason);
     }
 
     /// Deliver the ring events after the cursor to `transport`, batching
@@ -416,6 +506,12 @@ impl RunStreamWriter {
                 Ok(inner) => inner,
                 Err(_) => return Ok(DrainOutcome::Ended),
             };
+            // A cancelled session detaches quietly (issue #3915): its
+            // drain is Ended before any epoch read, so a released
+            // subscription never reads as a takeover.
+            if inner.cancelled.contains(&self.session) {
+                return Ok(DrainOutcome::Ended);
+            }
             if inner.epochs.get(&self.session).copied() != Some(self.epoch) {
                 return Ok(DrainOutcome::Fenced);
             }
@@ -930,5 +1026,215 @@ mod tests {
                 other => panic!("expected an active writer, got {other:?}"),
             }
         }
+    }
+
+    // ---------------------------------------------- cancellation (issue #3915)
+
+    /// A fallback (orphaned) writer carries no cancel handler: cancelling
+    /// it, with or without a reason, is a quiet success that installs
+    /// nothing — no type error, no controller misread of the reason.
+    #[test]
+    fn cancelling_a_fallback_stream_installs_nothing_and_succeeds_quietly() {
+        let mut fallback = RunStreamWriter::orphaned("o/r#21");
+        fallback.cancel(Some("panel closed"));
+        fallback.cancel(None);
+        let mut harness = Harness::new();
+        let outcome = fallback.drain(&mut harness);
+        match outcome {
+            Ok(DrainOutcome::Ended) => {}
+            other => panic!("expected ended, got {other:?}"),
+        }
+        assert!(harness.trail.is_empty(), "nothing was ever written");
+    }
+
+    /// A stream on an item whose trail is empty (nothing ever published)
+    /// cancels quietly, with a reason, and releases its session.
+    #[test]
+    fn cancelling_an_empty_stream_with_a_reason_succeeds_and_releases() {
+        let pipeline = RunEventPipeline::create("o/r#22", 8);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        assert_eq!(pipeline.subscriptions(), 1);
+        let mut harness = Harness::new();
+        // Nothing was ever published: the drain before the cancel is the
+        // empty batch (the stream is live, it is just never fed).
+        match writer.drain(&mut harness) {
+            Ok(DrainOutcome::Sent {
+                events: 0,
+                flushed: false,
+            }) => {}
+            other => panic!("expected an empty batch, got {other:?}"),
+        }
+        writer.cancel(Some("consumer left"));
+        assert_eq!(pipeline.subscriptions(), 0);
+        match writer.drain(&mut harness) {
+            Ok(DrainOutcome::Ended) => {}
+            other => panic!("expected ended after cancel, got {other:?}"),
+        }
+    }
+
+    /// An active run's stream cancels with and without a reason while the
+    /// run is executing: the cancelled writer ends, the pipeline stays
+    /// open (publishes keep flowing), and the reason rides no state.
+    #[test]
+    fn cancelling_an_active_stream_during_a_run_succeeds_with_and_without_a_reason() {
+        let pipeline = RunEventPipeline::create("o/r#23", 64);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_STATE, serde_json::json!({ "state": "building" }), true);
+        // Cancel with no reason at all — a caller may pass nothing.
+        pipeline.cancel("s", None);
+        let mut harness = Harness::new();
+        match writer.drain(&mut harness) {
+            Ok(DrainOutcome::Ended) => {}
+            other => panic!("expected ended, got {other:?}"),
+        }
+        // The pipeline stays open and keeps its producer: publishes are
+        // accepted — a cancel is a consumer contract, never a run-state
+        // close.
+        assert_eq!(
+            pipeline.publish(KIND_SPAN, serde_json::json!({ "n": 1 }), false),
+            PublishOutcome::Buffered
+        );
+        let mut peer = pipeline.acquire("peer", None).expect_writer().remove(0);
+        // A fresh subscription streams from now; the event the ring held
+        // before the acquire is the serve layer's snapshot's past.
+        pipeline.publish(KIND_SPAN, serde_json::json!({ "n": 2 }), false);
+        match peer.drain(&mut harness) {
+            Ok(DrainOutcome::Sent {
+                events: 1,
+                flushed: false,
+            }) => {}
+            other => panic!("expected the peer's one live event, got {other:?}"),
+        }
+        // The same cancel with a diagnostic reason is the quiet success;
+        // idempotent a second time over.
+        peer.cancel(Some("panel closed"));
+        peer.cancel(Some("panel closed"));
+        assert_eq!(pipeline.subscriptions(), 0);
+    }
+
+    /// Cancelling an already-completed stream, and twice over, are quiet
+    /// successes; another session's subscription is never disturbed.
+    #[test]
+    fn cancelling_a_finished_stream_and_twice_are_quiet_successes() {
+        let pipeline = RunEventPipeline::create("o/r#24", 64);
+        let mut gone = pipeline.acquire("s", None).expect_writer().remove(0);
+        let mut peer = pipeline.acquire("peer", None).expect_writer().remove(0);
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        let mut harness = Harness::new();
+        match gone.drain(&mut harness) {
+            Ok(DrainOutcome::Sent { events: 1, .. }) => {}
+            other => panic!("expected the one event, got {other:?}"),
+        }
+        pipeline.close();
+        match gone.drain(&mut harness) {
+            Ok(DrainOutcome::Ended) => {}
+            other => panic!("expected ended after close, got {other:?}"),
+        }
+        // The stream has ended: the cancel is still a quiet success.
+        pipeline.cancel("s", Some("client left"));
+        pipeline.cancel("s", Some("client left"));
+        // The peer session is untouched by its neighbour's cancel.
+        assert_eq!(pipeline.subscriptions(), 1);
+        match peer.drain(&mut harness) {
+            Ok(DrainOutcome::Sent {
+                events: 1,
+                flushed: false,
+            }) => {}
+            other => panic!("expected the peer's one event, got {other:?}"),
+        }
+    }
+
+    /// The writer-side cancel releases the subscription too: a cancelled
+    /// writer ends, the session count drops to zero, and a fresh acquire
+    /// of the same session re-arms it (live again, fenced old shape
+    /// notwithstanding).
+    #[test]
+    fn the_writer_side_cancel_releases_and_a_fresh_acquire_re_arms() {
+        let pipeline = RunEventPipeline::create("o/r#25", 64);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        assert_eq!(pipeline.subscriptions(), 1);
+        writer.cancel(None);
+        assert_eq!(pipeline.subscriptions(), 0);
+        let mut harness = Harness::new();
+        match writer.drain(&mut harness) {
+            Ok(DrainOutcome::Ended) => {}
+            other => panic!("expected ended, got {other:?}"),
+        }
+        // A re-acquired session is live (not cancelled): its own
+        // subscription, its own cursor — a fresh subscription streams
+        // from now, so the ring event predating the acquire is the
+        // snapshot's past, and only what is published live rides.
+        let mut armed = pipeline.acquire("s", None).expect_writer().remove(0);
+        assert_eq!(pipeline.subscriptions(), 1);
+        pipeline.publish(KIND_SPAN, serde_json::json!({ "n": 2 }), false);
+        match armed.drain(&mut harness) {
+            Ok(DrainOutcome::Sent {
+                events: 1,
+                flushed: false,
+            }) => {}
+            other => panic!("expected the re-armed one live event, got {other:?}"),
+        }
+    }
+
+    /// Cancelling while a producer is mid-emit: the one lock taken
+    /// briefly never deadlocks the publisher, and the producer's state
+    /// stays consistent (bounded ring, sequences intact, item preserved).
+    #[test]
+    fn cancelling_concurrent_with_an_emit_never_deadlocks_or_corrupts() {
+        let pipeline = RunEventPipeline::create("o/r#26", 32);
+        let item = pipeline.item().to_string();
+        let background = pipeline.clone();
+        let publisher = std::thread::spawn(move || {
+            for n in 0..400 {
+                let _ = background.publish(KIND_SPAN, serde_json::json!({ "n": n }), false);
+            }
+        });
+        // Two callers cancelling the same session at once, while the
+        // emit runs: idempotent and quiet from both sides.
+        for _ in 0..25 {
+            pipeline.cancel("s", Some("closing"));
+            pipeline.cancel("s", None);
+        }
+        publisher
+            .join()
+            .unwrap_or_else(|_| panic!("the producer finishes under a concurrent cancel"));
+        // The producer's state is consistent: bounded ring, the
+        // newest-sequence read sane, the item's stream still itself.
+        assert!(pipeline.buffered() <= 32);
+        assert!(pipeline.head() >= 400);
+        assert_eq!(pipeline.item(), item.as_str());
+        // A fresh subscriber after everything is live and streams from
+        // now on.
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_SPAN, serde_json::json!({ "n": 400 }), false);
+        let mut harness = Harness::new();
+        match writer.drain(&mut harness) {
+            Ok(DrainOutcome::Sent { events: 1, .. }) => {}
+            other => panic!("expected a live drain, got {other:?}"),
+        }
+    }
+
+    /// Cancellation is a stream-contract fact only: the pipeline's
+    /// producer side (ring, head, publish acceptance) is exactly what it
+    /// was, and the state fold's and the scorecards' source — the span
+    /// store — is never written here (nothing this module carries can
+    /// record a cancel as a run fact).
+    #[test]
+    fn cancel_never_becomes_a_run_state_fact() {
+        let pipeline = RunEventPipeline::create("o/r#27", 8);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_STATE, serde_json::json!({ "state": "building" }), true);
+        let head_before_cancel = pipeline.head();
+        let buffered_before_cancel = pipeline.buffered();
+        writer.cancel(Some("detached"));
+        // The ring, the head and the publish acceptance are unchanged:
+        // no run-state mutation, nothing refused, nothing dropped.
+        assert_eq!(pipeline.head(), head_before_cancel);
+        assert_eq!(pipeline.buffered(), buffered_before_cancel);
+        assert_eq!(
+            pipeline.publish(KIND_SPAN, serde_json::json!({}), false),
+            PublishOutcome::Buffered
+        );
     }
 }

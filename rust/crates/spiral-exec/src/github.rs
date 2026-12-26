@@ -254,7 +254,11 @@ pub trait GitHub {
     /// One issue on `repo`.
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, GhError>;
     /// The newest `limit` published releases of `repo`.
+    /// Previews included: a preview is what ships to the owner's machine.
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError>;
+    /// The tag of the newest stable release of `repo`, the one users are
+    /// offered; `None` when nothing but previews is published.
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError>;
     /// The issues of `repo` touched after `since_ts` (issue #35), in
     /// gh's order, at most a bounded list — the `issue_seen` facts the
     /// ingest folds on the new issues' own items, and the open-again
@@ -983,6 +987,11 @@ pub struct FakeGitHub {
     comments: std::cell::RefCell<Vec<CommentCall>>,
     /// Every label call, in call order (issue #31).
     labels: std::cell::RefCell<Vec<LabelCall>>,
+    /// The teardown-fixture switch (issue #3916): when set, every
+    /// `remove_label` call panics instead of answering — the cleanup
+    /// walk's caught-throw fixture, letting a runner test observe that a
+    /// step which panicked skips nothing. Off on every default fake.
+    remove_label_panic: std::cell::Cell<bool>,
     /// Every assignee call, in call order (issue #41).
     assignees: std::cell::RefCell<Vec<AssigneeCall>>,
     /// The comment bodies per `(repo, issue)` — what `comment()` posted
@@ -1105,6 +1114,14 @@ impl FakeGitHub {
     /// An empty fake that answers nothing but the defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The teardown fixture (issue #3916): set, the fake's
+    /// `remove_label` panics instead of answering. The cleanup walk's
+    /// runner-level regressions observe the later steps through it.
+    pub fn with_remove_label_panic(self) -> Self {
+        self.remove_label_panic.set(true);
+        self
     }
 
     /// Configure the pull request of one branch.
@@ -1574,6 +1591,14 @@ impl GitHub for FakeGitHub {
         Ok(self.releases.get(repo).cloned().unwrap_or_default())
     }
 
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError> {
+        let releases = self.releases(repo, 1)?;
+        Ok(releases
+            .into_iter()
+            .map(|release| release.tag)
+            .find(|tag| !tag.contains("-preview.")))
+    }
+
     /// The repo's issues touched after `since_ts` (issue #35): when
     /// `since_ts` reads as a timestamp, the ones whose `updated_at`
     /// reads after it — an issue without a usable touch stays (the
@@ -1715,6 +1740,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
+        if self.remove_label_panic.get() {
+            std::panic::panic_any("label removal failed");
+        }
         self.fail(repo)?;
         self.labels.borrow_mut().push(LabelCall {
             repo: repo.into(),
@@ -2568,6 +2596,24 @@ impl GitHub for GhCli {
         ];
         let value = self.gh_json(&args)?;
         parse_open_pr_list(&value)
+    }
+
+    fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError> {
+        let args = [
+            "release",
+            "list",
+            "-R",
+            repo,
+            "--limit",
+            "1",
+            "--exclude-drafts",
+            "--exclude-pre-releases",
+            "--json",
+            "tagName,publishedAt",
+        ]
+        .map(String::from);
+        let listed = parse_release_list(&self.gh_json(&args)?)?;
+        Ok(listed.into_iter().next().map(|(tag, _)| tag))
     }
 
     fn releases(&self, repo: &str, limit: usize) -> Result<Vec<Release>, GhError> {

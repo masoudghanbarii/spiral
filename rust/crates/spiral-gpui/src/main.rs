@@ -1073,6 +1073,11 @@ fn focus_ring() -> impl IntoElement {
 const NOTIFY_ARG: &str = "--notify";
 
 fn main() {
+    spiral_store::crash::install(
+        "spiral-gpui",
+        option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        spiral_home(),
+    );
     // The single-instance handshake (issue #1517): a payload-carrying
     // launch checks whether an instance is up — when one is, the
     // payload is forwarded and this process exits without a window;

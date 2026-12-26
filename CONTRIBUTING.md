@@ -29,6 +29,9 @@ description instead:
 no-feature-record: <reason>
 ```
 
+`scripts/ci.sh fast` checks this before you push, against `origin/master`. It cannot
+see the description yet, so put the opt-out line in a commit message as well.
+
 `scripts/check_feature_record.py` enforces both routes; `docs/features/README.md`
 has the field table and examples.
 
@@ -45,6 +48,7 @@ point. Do not weaken a check in `scripts/ci.sh` to make a pull request green.
 ## Commit and release
 
 Commits are conventional (`feat(area):`, `fix(area):`, `docs:`). Merging to
-`master` does not deploy: releases are cut from a green `master` by
-`scripts/release.sh`, and the release pipeline (ADR-0001 D14-D16) proves the
-commit before it goes live.
+`master` does not deploy. `scripts/release.sh preview` ships a green `master` to
+the owner's machine, any number of times a day. Users get a stable release once a
+week, on Wednesday, promoted from a preview that is at least two days old. The
+release pipeline (ADR-0001 D14-D16) proves the commit either way.
