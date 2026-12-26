@@ -43,6 +43,7 @@ fn serve_home(home: &str) -> u16 {
         observability: String::new(),
         auth_token: String::new(),
         factory_root: String::new(),
+        requested_port: 0,
     };
     let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
     let port = httpd.listener.local_addr().unwrap().port();
@@ -397,6 +398,7 @@ fn test_lifecycle_payload_carries_aliases_additively() {
             auth_token: String::new(),
             factory_root: String::new(),
             home: home.clone(),
+            requested_port: 0,
         };
         // The daemon-dir discovery would otherwise pick up the real
         // machine's daemon home; this test owns its sources entirely.

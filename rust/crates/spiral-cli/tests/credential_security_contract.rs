@@ -41,6 +41,7 @@ fn options(token: &str, home: &str) -> Options {
         observability: String::new(),
         home: home.to_string(),
         factory_root: String::new(),
+        requested_port: 0,
     }
 }
 

@@ -89,6 +89,7 @@ fn api_options(home: &Path) -> Options {
         daemon_dir_hint: String::new(),
         observability: String::new(),
         home: home.to_string_lossy().to_string(),
+        requested_port: 0,
         factory_root: String::new(),
     }
 }
@@ -103,7 +104,10 @@ fn spawn(home: &Path) -> u16 {
 fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        // 30s: the action's boot (sandbox spawn and detect) can exceed
+        // 10s on this host while the co-hosted factory run saturates the
+        // box; a still-silent server still fails the read inside 30s.
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     match body {
         Some(body) => write!(

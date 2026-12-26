@@ -75,6 +75,22 @@ State, messages and view models stay in `spiral-core::app`. The UI crate paints 
 models and turns input into messages; it contains no filtering, sorting, grouping or
 decision logic.
 
+## Pull requests: ready means merge
+
+- Open every pull request as a draft (`gh pr create --draft`), and keep it a draft while you
+  work or wait for review.
+- When the work is finished and any required review has passed, run `gh pr ready <n>`. That is
+  the go-ahead to merge, so never do it earlier.
+- Do not merge it, rebase it or wait for CI yourself. The owner's `merge-keeper` service
+  squash-merges a ready pull request once its required checks are green and it is up to date
+  with `master`. It updates branches that fall behind, one at a time.
+- To push more work to a ready pull request, first run `gh pr ready <n> --undo`, then
+  `git pull`: the keeper may have merged `master` into your branch.
+- A red check or a merge conflict is still yours to fix.
+- One pull request per issue: ready ones that close the same issue are held until only one is
+  left ready. The label `do-not-merge` holds any pull request.
+- Do not poll GitHub in a loop: all agents share one hourly API limit.
+
 ## Releasing
 
 - After your pull request is merged, ship it: `scripts/release.sh preview`. Ship as often as

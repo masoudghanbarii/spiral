@@ -219,6 +219,10 @@ pub struct Options {
     /// dist directory plus manifest the server verifies with the same
     /// rules as an embedded one. Env `SPIRAL_CLIENT_DIR` or `--client-dir`.
     pub client_dir: String,
+    /// Explicit user-requested port (issue #1496): when non-zero, the
+    /// server must bind this exact port or fail with a clear error.
+    /// Zero means ephemeral/automatic port selection.
+    pub requested_port: i64,
 }
 
 impl Options {
@@ -237,6 +241,7 @@ impl Options {
             auth_token: String::new(),
             factory_root: String::new(),
             client_dir: String::new(),
+            requested_port: 0,
         }
     }
 
@@ -254,6 +259,43 @@ impl Options {
 
 fn env_get(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
     env(key).filter(|v| !v.is_empty())
+}
+
+/// Read the persisted dashboard port from settings (issue #1496).
+/// Returns `None` when no port is saved or settings can't be read.
+fn read_persisted_port(home: &Path) -> Option<u16> {
+    use spiral_core::serde_json;
+    let settings_path = home.join("settings.json");
+    let text = std::fs::read_to_string(settings_path).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&text).ok()?;
+    settings
+        .get("dashboard_port")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u16::try_from(p).ok())
+}
+
+/// Persist the dashboard port to settings (issue #1496).
+/// Silently ignores write failures - persistence is best-effort.
+fn write_persisted_port(home: &Path, port: u16) {
+    use spiral_core::serde_json;
+    let settings_path = home.join("settings.json");
+
+    // Read existing settings or create empty object
+    let mut settings = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    // Update port field
+    if let Some(obj) = settings.as_object_mut() {
+        obj.insert("dashboard_port".to_string(), serde_json::json!(port));
+
+        // Write back
+        if let Ok(text) = serde_json::to_string_pretty(&settings) {
+            let _ = std::fs::create_dir_all(home);
+            let _ = std::fs::write(settings_path, text);
+        }
+    }
 }
 
 /// CLI flags beat env overrides; missing env falls back to defaults.
@@ -287,6 +329,7 @@ pub fn load_options(
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
         client_dir: env_get(env, "SPIRAL_CLIENT_DIR").unwrap_or_default(),
+        requested_port: 0,
     };
     opts.daemon_dir_hint = opts.daemon_dir.clone(); // Python: hint = args.daemon_dir
 
@@ -324,9 +367,11 @@ pub fn load_options(
         let val = &argv[i];
         match flag {
             "--port" => {
-                opts.port = val
+                let p = val
                     .parse()
-                    .map_err(|_| format!("spiral serve: error: invalid int value: {:?}\n", val))?
+                    .map_err(|_| format!("spiral serve: error: invalid int value: {:?}\n", val))?;
+                opts.port = p;
+                opts.requested_port = p; // explicit user request (issue #1496)
             }
             "--bind" => opts.bind = val.clone(),
             "--ledger" => opts.ledger = val.clone(),
@@ -342,6 +387,17 @@ pub fn load_options(
         }
         i += 1;
     }
+
+    // Issue #1496: if no --port flag was given, check persisted settings.
+    // Precedence: flag > env > settings > default.
+    if opts.requested_port == 0 {
+        let home = resolve_home(&opts);
+        if let Some(saved_port) = read_persisted_port(&home) {
+            opts.port = saved_port as i64;
+            opts.requested_port = saved_port as i64;
+        }
+    }
+
     Ok(opts)
 }
 
@@ -1091,6 +1147,9 @@ pub enum StartError {
     ForeignBind(String),
     /// Python-OSError parity: exit code 1 with the message on stderr.
     OSError(String),
+    /// Port bind failure with a user-requested explicit port (issue #1496):
+    /// exits 1 with a clear error naming the port and the reason.
+    PortBindFailed { port: i64, reason: String },
 }
 
 /// The in-memory pending-event guard of the retry endpoint (issue #115):
@@ -1973,8 +2032,32 @@ impl AgentDashboard {
         for warning in &warnings {
             eprintln!("{warning}");
         }
-        let listener = TcpListener::bind((bind.as_str(), port as u16))
-            .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        let listener = match TcpListener::bind((bind.as_str(), port as u16)) {
+            Ok(l) => l,
+            Err(e) => {
+                // Issue #1496: when the user explicitly requested a port,
+                // a bind failure is a hard error naming the port and reason,
+                // never a silent fallback to ephemeral.
+                if bound_opts.requested_port != 0 {
+                    return Err(StartError::PortBindFailed {
+                        port: bound_opts.requested_port,
+                        reason: e.to_string(),
+                    });
+                }
+                // Ephemeral/default path: fall through to OSError as before.
+                return Err(StartError::OSError(format!("{}", e)));
+            }
+        };
+
+        // Issue #1496: persist the port when it was explicitly requested.
+        // This allows the port to survive restarts without requiring the flag.
+        if bound_opts.requested_port != 0 {
+            let home = resolve_home(&bound_opts);
+            if let Ok(actual_port) = listener.local_addr() {
+                write_persisted_port(&home, actual_port.port());
+            }
+        }
+
         // The credential/session security layer (issue #296): the
         // vault is built whether or not the gate is armed (it stays
         // inert until a token is configured), and the legacy plaintext

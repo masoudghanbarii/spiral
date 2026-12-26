@@ -63,6 +63,7 @@ fn make_options(factory_root: &str, home: &str) -> Options {
         observability: String::new(),
         home: home.to_string(),
         factory_root: factory_root.to_string(),
+        requested_port: 0,
     }
 }
 
