@@ -584,7 +584,14 @@ impl Connector {
         let (one, auth) = known(id)?;
         let key = self.key(id)?;
         let connection = self.connection(id)?;
-        let answer = self.send(auth, &connection, &key, request)?;
+        let mut answer = self.send(auth, &connection, &key, request.clone())?;
+        if answer.status == 401 {
+            // Another program may have renewed the key in the meantime.
+            let newer = self.vault.get(id)?.filter(|newer| newer.key != key.key);
+            if let Some(newer) = newer {
+                answer = self.send(auth, &self.connection(id)?, &newer, request)?;
+            }
+        }
         if answer.status == 401 {
             self.mark(id, false)?;
             return Err(format!(
