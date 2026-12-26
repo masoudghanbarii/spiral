@@ -1,0 +1,438 @@
+//! The Projects sidebar at the left of every screen: each project with its
+//! sessions, agents, skills and factory, and what all projects share.
+//!
+//! What it shows is [`spiral_core::projects`]; this paints it.
+
+use gpui::prelude::*;
+use gpui::{div, px, rgb, SharedString};
+use spiral_core::projects::{agent_name, Project, Session};
+use spiral_core::span::ItemRef;
+use spiral_core::state::ItemState;
+
+use crate::kit::line_of;
+use crate::kit::press::Feel;
+use crate::kit::sidebar::{
+    link_row, new_session, project_card, project_header, project_line, session_row, spaced_label,
+    SessionRow, Trail, CARD_RADIUS,
+};
+use crate::menus::Command;
+use crate::shell::{acts, state_parts, Field, OnAction, SearchText, ShellAction};
+use crate::theme::{
+    BORDER, CAPTION_SIZE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, GOLD500, LABEL_SIZE,
+    RADIUS_CONTROL, RADIUS_MD, SIDEBAR_TITLE_SIZE, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
+    TITLE_WEIGHT,
+};
+
+/// What the sidebar shows.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    pub projects: Vec<Project>,
+    pub search: SearchText,
+    /// The projects' conversations and Terminals in this window, once they
+    /// have something in them.
+    pub own: Vec<OwnSession>,
+    /// The work items show, so the selected one's session is the active one.
+    pub items_show: bool,
+}
+
+/// A session in this window that has no work item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnSession {
+    /// The project it belongs to.
+    pub project: String,
+    pub name: SharedString,
+    pub opens: Command,
+    pub busy: bool,
+    /// Its screen shows.
+    pub active: bool,
+}
+
+pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
+    let rule = |top, bottom| {
+        div()
+            .flex_shrink_0()
+            .mt(px(top))
+            .mb(px(bottom))
+            .mx(px(4.0))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+    };
+    let shared = |id: &'static str, label: &'static str| {
+        acts(
+            id,
+            on,
+            ShellAction::NotBuilt(label.into()),
+            Feel::Fitted(RADIUS_CONTROL),
+            link_row(label, Trail::Onward, 10.0),
+        )
+    };
+    let mut after_open = false;
+    let projects: Vec<_> = view
+        .projects
+        .iter()
+        .enumerate()
+        .map(|(at, project)| {
+            // The frame leaves an open project's card a little more room.
+            let apart = std::mem::replace(&mut after_open, project.open) && !project.open;
+            div()
+                .flex_shrink_0()
+                .when(apart, |row| row.mt(px(4.0)))
+                .child(if project.open {
+                    open_project(at, project, view, on).into_any_element()
+                } else {
+                    acts(
+                        ("project", at),
+                        on,
+                        ShellAction::ToggleProject(project.key.clone()),
+                        Feel::Fitted(RADIUS_MD),
+                        project_line(project.name.clone().into(), sessions_of(project, view)),
+                    )
+                    .into_any_element()
+                })
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .w(px(260.0))
+        .h_full()
+        .py(px(14.0))
+        .px(px(12.0))
+        .flex_shrink_0()
+        .border_r_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .font_family(FONT_UI)
+        .child(header(on))
+        .child(search(&view.search, on))
+        .child(
+            // A long list scrolls; what is shared stays in sight.
+            div()
+                .id("projects")
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
+                .gap(px(4.0))
+                .overflow_y_scroll()
+                .children(projects)
+                .when(view.projects.is_empty(), |list| {
+                    let words = if view.search.text.is_empty() {
+                        "No projects yet"
+                    } else {
+                        "No projects match"
+                    };
+                    list.child(
+                        div()
+                            .px(px(10.0))
+                            .text_size(px(LABEL_SIZE))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(words),
+                    )
+                }),
+        )
+        .child(rule(14.0, 0.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .mt(px(10.0))
+                .mb(px(2.0))
+                .px(px(10.0))
+                .child(spaced_label("SHARED · CROSS-PROJECT")),
+        )
+        .child(shared("shared-agents", "Shared agents"))
+        .child(shared("shared-skills", "Shared skills"))
+        .child(shared("factory-templates", "Factory templates"))
+        .child(
+            div()
+                .flex_shrink_0()
+                .mt_auto()
+                .py(px(10.0))
+                .pl(px(10.0))
+                // The frame's 10px, less what macOS draws these words wider.
+                .pr(px(6.0))
+                .text_size(px(CAPTION_SIZE))
+                .line_height(px(16.0))
+                .text_color(rgb(TEXT_MUTED))
+                .child("Sessions stay inside their project. Agents and skills can be shared."),
+        )
+}
+
+fn header(on: &OnAction) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .pt(px(2.0))
+        .px(px(4.0))
+        .pb(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(SIDEBAR_TITLE_SIZE))
+                .line_height(px(19.0))
+                // Where the frame has the words, a pixel lower than macOS.
+                .relative()
+                .top(px(1.0))
+                .text_color(rgb(TEXT))
+                .child("Projects"),
+        )
+        .child(acts(
+            "new-project",
+            on,
+            ShellAction::NotBuilt("New project".into()),
+            Feel::Fitted(RADIUS_CONTROL),
+            div()
+                .py(px(1.0))
+                .px(px(8.0))
+                .rounded(px(RADIUS_CONTROL))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(SURFACE2))
+                .text_size(px(CONTROL_SIZE))
+                .line_height(px(line_of(CONTROL_SIZE, 16.0, "＋")))
+                .text_color(rgb(TEXT_SOFT))
+                .child("＋"),
+        ))
+}
+
+fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
+    div().flex_shrink_0().mb(px(8.0)).child(acts(
+        "search-projects",
+        on,
+        ShellAction::Edit(Field::Projects),
+        Feel::Field,
+        div()
+            .py(px(6.0))
+            .px(px(10.0))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+            .bg(rgb(SURFACE2))
+            .text_size(px(LABEL_SIZE))
+            .line_height(px(15.0))
+            .text_color(rgb(TEXT))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(search.element("⌕ Search projects", true)),
+    ))
+}
+
+fn own<'a>(project: &'a Project, view: &'a View) -> impl Iterator<Item = &'a OwnSession> {
+    view.own
+        .iter()
+        .filter(|session| session.project == project.key)
+}
+
+fn sessions_of(project: &Project, view: &View) -> usize {
+    project.sessions.len() + own(project, view).count()
+}
+
+fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> impl IntoElement {
+    let own = own(project, view).map(|session| {
+        let row = SessionRow {
+            glyph: "○".into(),
+            color: TEXT_MUTED,
+            name: session.name.clone(),
+            status: if session.busy { "working" } else { "idle" }.into(),
+            item: "".into(),
+            busy: session.busy,
+            active: session.active,
+        };
+        (
+            ShellAction::OpenOwn(session.project.clone(), session.opens),
+            row,
+        )
+    });
+    let items = project.sessions.iter().map(|session| {
+        let open = ShellAction::OpenItem(session.item.clone());
+        (open, row_of(session, view.items_show))
+    });
+    let sessions = own
+        .chain(items)
+        .enumerate()
+        .map(|(row, (action, session))| {
+            acts(
+                SharedString::from(format!("session-{at}-{row}")),
+                on,
+                action,
+                Feel::Fitted(RADIUS_CONTROL),
+                session_row(&session),
+            )
+        });
+    let link = |id: &'static str, action, label, trail| {
+        acts(
+            (id, at),
+            on,
+            action,
+            Feel::Fitted(RADIUS_CONTROL),
+            link_row(label, trail, 8.0),
+        )
+    };
+    let rows = div()
+        .child(
+            div()
+                .my(px(2.0))
+                .px(px(6.0))
+                .child(spaced_label("SESSIONS")),
+        )
+        .children(sessions)
+        .child(acts(
+            ("new-session", at),
+            on,
+            ShellAction::NewSession(project.key.clone()),
+            Feel::Fitted(RADIUS_CONTROL),
+            new_session(),
+        ))
+        .child(
+            div()
+                .mx(px(6.0))
+                .mb(px(4.0))
+                .border_t_1()
+                .border_color(rgb(BORDER)),
+        )
+        .child(link(
+            "project-agents",
+            ShellAction::OpenFleet,
+            "Agents",
+            Trail::Count(project.agents),
+        ))
+        .child(link(
+            "project-skills",
+            ShellAction::NotBuilt("Skills".into()),
+            "Skills",
+            project.skills.map_or(Trail::Bare, Trail::Count),
+        ))
+        .child(link(
+            "project-factory",
+            ShellAction::NotBuilt("Factory".into()),
+            "Factory",
+            Trail::Onward,
+        ));
+    project_card(
+        acts(
+            ("project", at),
+            on,
+            ShellAction::ToggleProject(project.key.clone()),
+            Feel::Fitted(CARD_RADIUS - 6.0),
+            project_header(
+                project.name.clone().into(),
+                project.branch.clone().map(Into::into),
+            ),
+        ),
+        rows,
+    )
+}
+
+fn row_of(session: &Session, items_show: bool) -> SessionRow {
+    let (glyph, status, color) = state_parts(session.state);
+    SessionRow {
+        glyph: glyph.into(),
+        // The sidebar's live dot is one gold darker than the lists'.
+        color: if color == GOLD400 { GOLD500 } else { color },
+        name: agent_name(&session.agent).to_string().into(),
+        status: status.into(),
+        item: format!("#{}", session.item.issue).into(),
+        busy: false,
+        active: session.selected && items_show,
+    }
+}
+
+/// The frames' three projects.
+pub(crate) fn preview() -> View {
+    let session = |repo: &str, issue, agent: &str, state| Session {
+        agent: agent.into(),
+        item: ItemRef {
+            owner: "masoudghanbarii".into(),
+            repo: repo.into(),
+            issue,
+        },
+        state: Some(state),
+        selected: issue == 131,
+    };
+    let closed = |name: &str, sessions: Vec<Session>| Project {
+        key: name.into(),
+        name: name.into(),
+        branch: None,
+        open: false,
+        sessions,
+        agents: 0,
+        skills: None,
+    };
+    let queued = |repo: &str, issue| session(repo, issue, "codex", ItemState::Queued);
+    View {
+        projects: vec![
+            Project {
+                branch: Some("master".into()),
+                open: true,
+                agents: 5,
+                skills: Some(12),
+                ..closed(
+                    "spiral",
+                    vec![
+                        session("spiral", 131, "claude-opus", ItemState::Building),
+                        session("spiral", 140, "codex", ItemState::Verifying),
+                        session("spiral", 122, "opencode-glm", ItemState::Queued),
+                        session("spiral", 118, "deepseek-flash", ItemState::Merged),
+                    ],
+                )
+            },
+            closed(
+                "nyx-protocol",
+                (1..=3).map(|at| queued("nyx-protocol", at)).collect(),
+            ),
+            closed("website", vec![queued("website", 1)]),
+        ],
+        items_show: true,
+        ..View::default()
+    }
+}
+
+/// Snapshot subject: the sidebar under the title bar.
+pub struct Preview;
+
+impl Render for Preview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        crate::shell::framed_screen(None, div())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{preview, row_of, sessions_of, OwnSession};
+    use crate::menus::Command;
+
+    #[test]
+    fn a_session_is_active_only_while_the_work_items_show() {
+        let view = preview();
+        let session = &view.projects[0].sessions[0];
+        assert!(row_of(session, true).active);
+        assert!(!row_of(session, false).active);
+    }
+
+    #[test]
+    fn the_windows_own_sessions_belong_to_one_project() {
+        let mut view = preview();
+        view.own = vec![OwnSession {
+            project: "website".into(),
+            name: "Terminal".into(),
+            opens: Command::FocusTerminal,
+            busy: true,
+            active: false,
+        }];
+        let counts = |view: &super::View| {
+            view.projects
+                .iter()
+                .map(|project| sessions_of(project, view))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&view), [4, 3, 2]);
+    }
+}

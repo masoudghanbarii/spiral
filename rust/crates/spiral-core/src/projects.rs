@@ -15,6 +15,7 @@ use crate::state::ItemState;
 /// What the folder of a project on this machine holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectFolder {
+    pub path: String,
     /// `None` on a detached head.
     pub branch: Option<String>,
     pub skills: usize,
@@ -33,7 +34,7 @@ pub struct Session {
 /// One project, ready to paint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
-    /// `owner/repo`.
+    /// `owner/repo`, or the folder's name when it has no remote.
     pub key: String,
     pub name: String,
     pub branch: Option<String>,
@@ -62,7 +63,8 @@ pub fn agent_name(agent: &str) -> &str {
 }
 
 /// Every project whose name holds the sidebar's search, by name. One whose
-/// row was not clicked is open while it holds the selected item.
+/// row was not clicked is open while it holds the selected item, or, with
+/// nothing selected, while new sessions start in it.
 pub fn projects(state: &AppState) -> Vec<Project> {
     /// Live, then its last word.
     type Rank = (bool, Option<(u64, u64, u64, u64, u64, u64, u64)>);
@@ -103,7 +105,10 @@ pub fn projects(state: &AppState) -> Vec<Project> {
                 .map(|(_, session)| session)
                 .collect();
             let folder = state.desk.folders.get(&key);
-            let holds = |item: &ItemRef| repo_of(item) == key;
+            let in_use = match &state.selected {
+                Some(item) => repo_of(item) == key,
+                None => state.desk.place.as_ref() == Some(&key),
+            };
             Project {
                 name: name_of(&key).to_string(),
                 branch: folder.and_then(|folder| folder.branch.clone()),
@@ -112,7 +117,7 @@ pub fn projects(state: &AppState) -> Vec<Project> {
                     .open_projects
                     .get(&key)
                     .copied()
-                    .unwrap_or_else(|| state.selected.as_ref().is_some_and(holds)),
+                    .unwrap_or(in_use),
                 agents: seen.len(),
                 skills: folder.map(|folder| folder.skills),
                 sessions,
@@ -122,6 +127,14 @@ pub fn projects(state: &AppState) -> Vec<Project> {
         .collect();
     projects.sort_by_key(|project| project.name.to_lowercase());
     projects
+}
+
+/// The repositories of the work items, by name: the projects to look for on
+/// this machine.
+pub fn known(state: &AppState) -> Vec<String> {
+    let items = state.items.iter().filter_map(|view| view.item.as_ref());
+    let keys: BTreeSet<_> = items.map(repo_of).collect();
+    keys.into_iter().collect()
 }
 
 fn name_of(key: &str) -> &str {
@@ -249,6 +262,7 @@ mod tests {
     fn a_folder_gives_its_project_a_branch_and_skills() {
         let mut state = state();
         let folder = ProjectFolder {
+            path: "/work/website".into(),
             branch: Some("main".into()),
             skills: 12,
         };
@@ -258,6 +272,9 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].branch.as_deref(), Some("main"));
         assert_eq!((found[0].skills, found[0].agents), (Some(12), 0));
+        assert!(!found[0].open);
+        state.desk.place = Some("o/website".into());
+        assert!(projects(&state)[0].open, "new sessions start here");
     }
 
     #[test]

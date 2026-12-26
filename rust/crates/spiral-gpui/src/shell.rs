@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
-use spiral_core::desk::{DeskAgent, DeskRow, InspectorView};
+use spiral_core::desk::{DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
@@ -17,21 +17,22 @@ use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::press::{press, Feel};
 use crate::kit::{
-    block_card, colored, compact_button, fleet_agent_row, line_of, loader, mono_chip, session_tab,
-    BlockCard, BlockLine, ButtonKind, FleetAgent, SessionTab,
+    block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
+    BlockLine, ButtonKind,
 };
 use crate::menus;
+use crate::sidebar::{self, projects_sidebar};
 use crate::theme::{
-    ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT,
-    BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM,
-    CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE,
-    ON_GOLD, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS,
-    SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
+    ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
+    CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400,
+    GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD,
+    SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
+    TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 use spiral_core::settings_tabs::SettingsTab;
 
-/// The menus' names, as the frames' title bar draws them and the macOS menu
-/// bar stacks them. File and Help have no frame.
+/// The menus' names, as the macOS menu bar stacks them. File and Help have no
+/// frame.
 pub(crate) const MENUS: [&str; 10] = [
     "Spiral", "File", "Edit", "View", "Tab", "Blocks", "AI", "Drive", "Window", "Help",
 ];
@@ -57,8 +58,16 @@ pub enum ShellAction {
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
     Menu(menus::Command),
-    /// Show the session the tabs panel's first card names.
-    OpenSession,
+    /// Show a session of the Projects sidebar: its work item.
+    OpenItem(ItemRef),
+    /// Open or close a project of the sidebar.
+    ToggleProject(String),
+    /// Show a project's own conversation or Terminal.
+    OpenOwn(String, menus::Command),
+    /// Start a session in this project.
+    NewSession(String),
+    /// Open or close the logo's menu.
+    ToggleLogoMenu,
     /// The Fleet screen, over every agent.
     OpenFleet,
     /// Show one agent's work items.
@@ -75,8 +84,8 @@ pub enum ShellAction {
 pub enum Field {
     /// The title bar's search, over the work items.
     Items,
-    /// The Fleet sidebar's search, over the agents.
-    Agents,
+    /// The Projects sidebar's search.
+    Projects,
     /// The New agent conversation screen's prompt.
     Prompt,
     /// The Terminal's command line.
@@ -269,9 +278,8 @@ pub enum Chrome {
 /// The frame's three 12px dots with their 8px gaps.
 const WINDOW_BUTTONS_WIDTH: f32 = 52.0;
 
-/// Window title bar: traffic lights, centered global search, status.
-/// The previews also draw the menus' names, as the frames do; the app has
-/// them in the macOS menu bar.
+/// Window title bar: traffic lights, centered global search, status, and the
+/// logo that opens the menu.
 pub fn title_bar(
     chrome: Chrome,
     status: Option<TitleBarStatus>,
@@ -283,7 +291,7 @@ pub fn title_bar(
         .flex_row()
         .items_center()
         .gap(px(SPACE_S4))
-        .h(px(44.0))
+        .h(px(TITLE_BAR))
         .px(px(SPACE_S4))
         .flex_shrink_0()
         .border_b_1()
@@ -308,18 +316,6 @@ pub fn title_bar(
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_CLOSE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_MINIMIZE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_ZOOM))),
-        })
-        .when(chrome == Chrome::Drawn, |bar| {
-            bar.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    // The frame's 18px, less the half pixel each name is rounded up.
-                    .gap(px(17.5))
-                    .text_size(px(CODE_SIZE))
-                    .text_color(rgb(TEXT_SOFT))
-                    .children(MENUS.into_iter().map(menu_name)),
-            )
         })
         .child(
             div()
@@ -350,25 +346,92 @@ pub fn title_bar(
                         .child(search.element("Search sessions, agents, files…", true)),
                 )),
         )
-        // Empty, the slot still keeps its gap from the search.
-        .child(div().children(status.map(status_slot)))
+        .children(status.map(status_slot))
+        .child(
+            // Like the search: a press here never drags the window.
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(acts(
+                    "logo-menu",
+                    on,
+                    ShellAction::ToggleLogoMenu,
+                    Feel::Fitted(RADIUS_MD),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(LOGO_BUTTON))
+                        .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(SURFACE2))
+                        .child(logo::mark()),
+                )),
+        )
 }
 
-/// A menu's name in a preview's title bar. File and Help, which have no
-/// frame, are dimmed (issue #3953).
-fn menu_name(name: &'static str) -> impl IntoElement {
-    div()
-        .when(name == "Spiral", |label| {
-            label
-                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                .text_color(rgb(TEXT))
-        })
-        .when(menus::menu(name).is_none(), |label| {
-            label
-                .text_color(rgb(TEXT_MUTED))
-                .opacity(crate::theme::ALPHA_DISABLED)
-        })
-        .child(name)
+const TITLE_BAR: f32 = 44.0;
+const LOGO_BUTTON: f32 = 28.0;
+
+/// The logo's menu, over whatever the window shows. A click outside closes it.
+pub fn logo_menu(on: &OnAction) -> impl IntoElement {
+    let line = |id: &'static str, action, label: &'static str| {
+        acts(
+            id,
+            on,
+            action,
+            Feel::Fitted(RADIUS_CONTROL),
+            menu_item(label.into(), "".into(), true),
+        )
+    };
+    let close = on.clone();
+    gpui::deferred(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                close(ShellAction::ToggleLogoMenu, window, cx)
+            })
+            .child(
+                div()
+                    .absolute()
+                    // The button's right edge, and 8px under the button.
+                    .right(px(SPACE_S4))
+                    .top(px((TITLE_BAR + LOGO_BUTTON) / 2.0 + SPACE_S2))
+                    .w(px(260.0))
+                    .rounded(px(RADIUS_LG))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::black().opacity(0.45),
+                        offset: gpui::point(px(0.0), px(16.0)),
+                        blur_radius: px(40.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        menu_panel()
+                            .child(line(
+                                "menu-settings",
+                                ShellAction::OpenSettings,
+                                "⚙ Settings",
+                            ))
+                            .child(
+                                div()
+                                    .my(px(6.0))
+                                    .mx(px(10.0))
+                                    .border_t_1()
+                                    .border_color(rgb(BORDER)),
+                            )
+                            .child(line(
+                                "menu-log-out",
+                                ShellAction::NotBuilt("Log out".into()),
+                                "Log out",
+                            )),
+                    ),
+            ),
+    )
 }
 
 /// What the last click has to say, over the lower right of any screen.
@@ -395,6 +458,8 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
         .text_size(px(LABEL_SIZE));
     match status {
         TitleBarStatus::Diff { added, removed } => slot
+            // The space between two words.
+            .gap(px(3.0))
             .text_color(rgb(TEXT_SOFT))
             .child(div().text_color(rgb(SUCCESS)).child(format!("+{added}")))
             .child(div().text_color(rgb(ERROR)).child(format!("-{removed}"))),
@@ -474,75 +539,7 @@ fn parse_numstat(text: &str) -> (u32, u32) {
     (added, removed)
 }
 
-/// Vertical session tabs panel (SPR-2592): 240px, 12px padding, 8px gap.
-/// `session` is the active conversation; `settings` is the Settings card
-/// under its own quiet group label.
-pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(SPACE_S2))
-        .w(px(240.0))
-        .h_full()
-        .p(px(12.0))
-        .flex_shrink_0()
-        .border_r_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE1))
-        .child(
-            // The frame's "Search tabs… ＋" (SPR-2592): the one search there
-            // is, then the new agent pane (issue #3953). The 3px gap is
-            // what the frame's single space took.
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(3.0))
-                .py(px(4.0))
-                .px(px(2.0))
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(17.0))
-                .text_color(rgb(TEXT_MUTED))
-                .child(acts(
-                    "search-tabs",
-                    on,
-                    ShellAction::Menu(menus::Command::Palette),
-                    Feel::Words,
-                    "Search tabs…",
-                ))
-                .child(acts(
-                    "new-agent-pane",
-                    on,
-                    ShellAction::Menu(menus::Command::NewConversation),
-                    Feel::Words,
-                    "＋",
-                )),
-        )
-        .child(acts(
-            "session-tab",
-            on,
-            ShellAction::OpenSession,
-            Feel::Fitted(RADIUS_MD),
-            session_tab(session),
-        ))
-        .child(
-            div()
-                .mt(px(8.0))
-                .text_size(px(CAPTION_SIZE))
-                .line_height(px(14.0))
-                .text_color(rgb(TEXT_MUTED))
-                .child("Settings"),
-        )
-        .child(acts(
-            "settings-tab",
-            on,
-            ShellAction::OpenSettings,
-            Feel::Fitted(RADIUS_MD),
-            session_tab(settings),
-        ))
-}
-
-/// An age in words the way the feed line reads it: `45s`, `5m 3s`,
+/// An age in words the way the Inspector's Stream row reads it: `45s`, `5m 3s`,
 /// `2h 38m`, `13d 4h` (issue #3951). Two units, and none of the small
 /// one when it is zero.
 pub fn age_words(age: u64) -> String {
@@ -567,274 +564,51 @@ pub fn age_words(age: u64) -> String {
     }
 }
 
-/// Fleet sidebar (SPR-2592): 260px, agent rows with glyph + label status,
-/// and the two-line stream/stage footer from the Fleet frame.
-pub fn fleet_sidebar(
-    agents: &[FleetAgent],
-    (building, verifying, queued): (u32, u32, u32),
-    healthy: Option<bool>,
-    ingest_age: Option<u64>,
-    search: &SearchText,
-    on: &OnAction,
-) -> impl IntoElement {
-    let mut list = div()
+/// A frame of the app: the title bar, the Projects sidebar with the frames'
+/// own projects, and `content` beside it.
+pub(crate) fn framed_screen(
+    status: Option<TitleBarStatus>,
+    content: impl IntoElement,
+) -> gpui::Div {
+    framed()
+        .child(title_bar(
+            Chrome::Drawn,
+            status,
+            &SearchText::default(),
+            &inert(),
+        ))
+        .child(beside(
+            Some(projects_sidebar(&sidebar::preview(), &inert())),
+            content,
+        ))
+}
+
+/// What stands below the title bar: the sidebar, if it shows, and a screen.
+pub fn beside(sidebar: Option<impl IntoElement>, content: impl IntoElement) -> gpui::Div {
+    div()
         .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .w(px(260.0))
-        .h_full()
-        .py(px(14.0))
-        .px(px(12.0))
-        .flex_shrink_0()
-        .border_r_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE1))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .pt(px(2.0))
-                .pb(px(8.0))
-                .px(px(4.0))
-                .child(acts(
-                    "open-fleet",
-                    on,
-                    ShellAction::OpenFleet,
-                    Feel::Words,
-                    div()
-                        .font_family(crate::theme::FONT_DISPLAY)
-                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                        .text_size(px(SIDEBAR_TITLE_SIZE))
-                        .line_height(px(19.0))
-                        .text_color(rgb(TEXT))
-                        .child("Fleet"),
-                ))
-                .child(
-                    div()
-                        .py(px(2.0))
-                        .px(px(6.0))
-                        .rounded(px(4.0))
-                        .bg(rgb(SURFACE3))
-                        .font_family(BADGE_FAMILY)
-                        .text_size(px(BADGE_SIZE))
-                        .line_height(px(BADGE_LINE))
-                        .font_weight(gpui::FontWeight(BADGE_WEIGHT as f32))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(format!("{} agents", agents.len())),
-                ),
-        )
-        .child(
-            div().my(px(8.0)).child(acts(
-                "search-agents",
-                on,
-                ShellAction::Edit(Field::Agents),
-                Feel::Field,
-                div()
-                    .py(px(9.0))
-                    .px(px(12.0))
-                    .rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(rgb(if search.active {
-                        GOLD400
-                    } else {
-                        BORDER_STRONG
-                    }))
-                    .bg(rgb(SURFACE2))
-                    .font_family(FONT_MONO)
-                    .text_size(px(LABEL_SIZE))
-                    .line_height(px(16.0))
-                    .text_color(rgb(TEXT))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(search.element("⌕ Search agents…", true)),
-            )),
-        );
-    for (index, agent) in agents.iter().enumerate() {
-        list = list.child(acts(
-            ("agent", index),
-            on,
-            ShellAction::ToggleAgent(agent.name.to_string()),
-            Feel::Fitted(RADIUS_MD),
-            fleet_agent_row(agent),
-        ));
-    }
-    // A search that finds no agent must not hide the feed's health.
-    if healthy.is_some() || !agents.is_empty() {
-        list = list.child(
-            div()
-                .flex()
-                .flex_col()
-                .mt_auto()
-                .pt(px(10.0))
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .text_size(px(CAPTION_SIZE))
-                .text_color(rgb(TEXT_SOFT))
-                .line_height(px(19.0))
-                .child({
-                    let (glyph, label, color) = match healthy {
-                        Some(true) => ("●", " stream healthy", SUCCESS),
-                        Some(false) => ("●", " stream offline", ERROR),
-                        None => ("○", " stream unknown", TEXT_MUTED),
-                    };
-                    let age = ingest_age.map(|age| format!(" · ingest {} ago", age_words(age)));
-                    colored(
-                        FONT_UI,
-                        400,
-                        vec![
-                            (glyph.into(), color),
-                            (label.into(), TEXT_SOFT),
-                            (age.unwrap_or_default().into(), TEXT_SOFT),
-                        ],
-                    )
-                })
-                .child(colored(
-                    FONT_UI,
-                    400,
-                    vec![
-                        // The frame's own indent.
-                        (" ●".into(), crate::theme::GOLD400),
-                        (format!(" {building} building · ").into(), TEXT_SOFT),
-                        ("●".into(), crate::theme::INFO),
-                        (
-                            format!(" {verifying} verifying · ○ {queued} queued").into(),
-                            TEXT_SOFT,
-                        ),
-                    ],
-                )),
-        );
-    }
-    list
+        .flex_row()
+        .flex_1()
+        .min_h(px(0.0))
+        .children(sidebar)
+        .child(content)
 }
 
-/// Snapshot subjects for the two panels (evidence against their frames).
-pub struct TabsPanelPreview;
+/// Snapshot subject: the logo's menu, open.
+pub struct LogoMenuPreview;
 
-impl Render for TabsPanelPreview {
+impl Render for LogoMenuPreview {
     fn render(
         &mut self,
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let session = SessionTab {
-            glyph: "●".into(),
-            title: "New agent conversation".into(),
-            busy: false,
-            shortcut: "⌘1".into(),
-            detail: Some("⎇ master".into()),
-        };
-        let settings = SessionTab {
-            glyph: "⚙".into(),
-            title: "Settings".into(),
-            busy: false,
-            shortcut: "⌘2".into(),
-            detail: None,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(GROUND))
-            .child(title_bar(
-                Chrome::Drawn,
-                Some(TitleBarStatus::Diff {
-                    added: 996,
-                    removed: 104,
-                }),
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(tabs_panel(&session, &settings, &inert())),
-            )
+        framed_screen(None, div())
+            .relative()
+            .child(logo_menu(&inert()))
     }
 }
 
-pub struct FleetSidebarPreview;
-
-impl Render for FleetSidebarPreview {
-    fn render(
-        &mut self,
-        _window: &mut gpui::Window,
-        _cx: &mut gpui::Context<Self>,
-    ) -> impl IntoElement {
-        let agents = vec![
-            FleetAgent {
-                name: "claude-opus".into(),
-                shortcut: "⌘1".into(),
-                glyph: "●".into(),
-                glyph_color: crate::theme::GOLD400,
-                detail: "building · spiral#131".into(),
-                active: true,
-            },
-            FleetAgent {
-                name: "codex".into(),
-                shortcut: "⌘2".into(),
-                glyph: "●".into(),
-                glyph_color: crate::theme::INFO,
-                detail: "verifying · spiral#140".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "opencode-glm".into(),
-                shortcut: "⌘3".into(),
-                glyph: "○".into(),
-                glyph_color: TEXT_MUTED,
-                detail: "queued · spiral#122".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "deepseek-flash".into(),
-                shortcut: "⌘4".into(),
-                glyph: "✓".into(),
-                glyph_color: SUCCESS,
-                detail: "merged · spiral#118".into(),
-                active: false,
-            },
-            FleetAgent {
-                name: "claude-sonnet".into(),
-                shortcut: "⌘5".into(),
-                glyph: "⚡".into(),
-                glyph_color: crate::theme::WARNING,
-                detail: "parked · spiral#115".into(),
-                active: false,
-            },
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(GROUND))
-            .child(title_bar(
-                Chrome::Drawn,
-                Some(TitleBarStatus::Stream { healthy: true }),
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(fleet_sidebar(
-                        &agents,
-                        (1, 1, 1),
-                        Some(true),
-                        Some(2),
-                        &SearchText::default(),
-                        &inert(),
-                    )),
-            )
-    }
-}
 /// Snapshot subject: one title-bar state at the top of the window.
 pub struct TitleBarPreview {
     pub status: Option<TitleBarStatus>,
@@ -1330,6 +1104,9 @@ pub struct WorkItems<'a> {
     pub selected: Option<&'a ItemRef>,
     pub stage: &'a str,
     pub sort: &'a str,
+    /// The agent whose items alone show. No frame draws a chip for it, but
+    /// without one the list would not say why it is short.
+    pub agent: Option<&'a str>,
     /// Stands in place of the rows while there are none.
     pub blank: Blank,
     /// The assign button's action is on its way.
@@ -1399,6 +1176,15 @@ pub fn work_items_panel(
                         .flex_row()
                         .items_center()
                         .gap(px(SPACE_S2))
+                        .children(view.agent.map(|agent| {
+                            acts(
+                                "agent-filter",
+                                on,
+                                ShellAction::ToggleAgent(agent.to_string()),
+                                Feel::Fitted(RADIUS_CONTROL),
+                                mono_chip(format!("{agent} ✕").into()),
+                            )
+                        }))
                         .child(acts(
                             "stage",
                             on,
@@ -1896,54 +1682,9 @@ pub struct ThreeZonePreview {
     /// Opens the building row's run drill-down, which the Kite frame does
     /// not draw. Closed, the preview is the frame's own content.
     pub drilldown: bool,
-    /// Without it, the picture is the "Inspector - detail" frame.
-    pub sidebar: bool,
-}
-
-/// The Fleet frames' five agents.
-pub(crate) fn preview_agents() -> Vec<FleetAgent> {
-    vec![
-        FleetAgent {
-            name: "claude-opus".into(),
-            shortcut: "⌘1".into(),
-            glyph: "●".into(),
-            glyph_color: crate::theme::GOLD400,
-            detail: "building · spiral#131".into(),
-            active: true,
-        },
-        FleetAgent {
-            name: "codex".into(),
-            shortcut: "⌘2".into(),
-            glyph: "●".into(),
-            glyph_color: crate::theme::INFO,
-            detail: "verifying · spiral#140".into(),
-            active: false,
-        },
-        FleetAgent {
-            name: "opencode-glm".into(),
-            shortcut: "⌘3".into(),
-            glyph: "○".into(),
-            glyph_color: TEXT_MUTED,
-            detail: "queued · spiral#122".into(),
-            active: false,
-        },
-        FleetAgent {
-            name: "deepseek-flash".into(),
-            shortcut: "⌘4".into(),
-            glyph: "✓".into(),
-            glyph_color: SUCCESS,
-            detail: "merged · spiral#118".into(),
-            active: false,
-        },
-        FleetAgent {
-            name: "claude-sonnet".into(),
-            shortcut: "⌘5".into(),
-            glyph: "⚡".into(),
-            glyph_color: crate::theme::WARNING,
-            detail: "parked · spiral#115".into(),
-            active: false,
-        },
-    ]
+    /// The "Inspector - detail" frame: another row is selected, and the title
+    /// bar has no status.
+    pub detail: bool,
 }
 
 impl Render for ThreeZonePreview {
@@ -2036,58 +1777,43 @@ impl Render for ThreeZonePreview {
             output: vec![" Compiling gpui v0.3.0".into()],
             result: Some(("Finished".into(), "dev profile in 41.2s".into())),
         };
-        let agents = preview_agents();
-        framed()
-            .child(title_bar(
-                Chrome::Drawn,
-                self.sidebar
-                    .then_some(TitleBarStatus::Stream { healthy: true }),
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .children(self.sidebar.then(|| {
-                        fleet_sidebar(
-                            &agents,
-                            (1, 1, 1),
-                            Some(true),
-                            Some(2),
-                            &SearchText::default(),
-                            &inert(),
-                        )
-                    }))
-                    .child(work_items_panel(
-                        WorkItems {
-                            scroll: &items_list(rows.len()),
-                            rows: Rc::new(rows),
-                            selected: Some(if self.sidebar {
-                                &detail.item
-                            } else {
-                                &verifying
-                            }),
-                            stage: "All stages",
-                            sort: "stage",
-                            blank: Blank::default(),
-                            assigning: false,
-                        },
-                        "+ Assign",
-                        Some(Rc::new(|_, _, _| {})),
-                        &inert(),
-                    ))
-                    .child(inspector(
-                        &detail,
-                        Some(&block),
-                        None,
-                        None,
-                        InspectorActions::default(),
-                        &inert(),
-                    )),
-            )
+        let status = (!self.detail).then_some(TitleBarStatus::Stream { healthy: true });
+        framed_screen(
+            status,
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .child(work_items_panel(
+                    WorkItems {
+                        scroll: &items_list(rows.len()),
+                        rows: Rc::new(rows),
+                        selected: Some(if self.detail {
+                            &verifying
+                        } else {
+                            &detail.item
+                        }),
+                        agent: None,
+                        stage: "All stages",
+                        sort: "stage",
+                        blank: Blank::default(),
+                        assigning: false,
+                    },
+                    "+ Assign",
+                    Some(Rc::new(|_, _, _| {})),
+                    &inert(),
+                ))
+                .child(inspector(
+                    &detail,
+                    Some(&block),
+                    None,
+                    None,
+                    InspectorActions::default(),
+                    &inert(),
+                )),
+        )
     }
 }
 
@@ -2200,7 +1926,7 @@ pub fn palette_entries(
     live: bool,
 ) -> Vec<(&'static str, &'static str, PaletteAction)> {
     let mut entries = vec![
-        ("Focus Fleet", "⌘1", PaletteAction::Fleet),
+        ("Focus Projects", "⌘1", PaletteAction::Fleet),
         ("Focus Work items", "⌘2", PaletteAction::Work),
     ];
     if has_inspector {
@@ -2374,34 +2100,6 @@ impl Render for PalettePreview {
     }
 }
 
-/// The kit's sidebar rows for the core's agents. `active` is the agent the
-/// Work items are filtered to.
-pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgent> {
-    agents
-        .iter()
-        .map(|agent| {
-            let (glyph, label, color) = state_parts(agent.state);
-            let issue = agent
-                .item
-                .as_ref()
-                .map(|item| format!("{}#{}", item.repo, item.issue))
-                .unwrap_or_else(|| "-".into());
-            let mut detail = format!("{label} · {issue}");
-            if agent.count > 1 {
-                detail.push_str(&format!(" · {} items", agent.count));
-            }
-            FleetAgent {
-                name: agent.name.clone().into(),
-                shortcut: "".into(),
-                glyph: glyph.into(),
-                glyph_color: color,
-                detail: detail.into(),
-                active: active == Some(agent.name.as_str()),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::parse_numstat;
@@ -2456,12 +2154,12 @@ mod tests {
     #[test]
     fn palette_filters_case_insensitively() {
         let entries = [(
-            "Focus Fleet".to_string().into(),
+            "Focus Projects".to_string().into(),
             "⌘1".to_string().into(),
             super::PaletteAction::Fleet,
         )];
         assert_eq!(super::matching_commands("", &entries).len(), 1);
-        assert_eq!(super::matching_commands("FLEET", &entries).len(), 1);
+        assert_eq!(super::matching_commands("PROJ", &entries).len(), 1);
         assert_eq!(super::matching_commands("zzz", &entries).len(), 0);
     }
 
@@ -2502,22 +2200,6 @@ mod tests {
                 TEXT_SOFT
             )])]
         );
-    }
-
-    #[test]
-    fn fleet_rows_name_the_stage_the_issue_and_the_count() {
-        use spiral_core::desk::DeskAgent;
-        let agents = [DeskAgent {
-            name: "claude-opus".into(),
-            state: Some(spiral_core::state::ItemState::Building),
-            item: spiral_core::span::ItemRef::parse("o/r#11").ok(),
-            count: 2,
-        }];
-        let rows = super::fleet_agents(&agents, Some("claude-opus"));
-        assert_eq!(rows[0].glyph.as_ref(), "●");
-        assert_eq!(rows[0].detail.as_ref(), "building · r#11 · 2 items");
-        assert!(rows[0].active);
-        assert!(!super::fleet_agents(&agents, None)[0].active);
     }
 
     #[test]

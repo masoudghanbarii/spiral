@@ -14,11 +14,9 @@ use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 use crate::kit::press::{link_text, Feel};
 use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
-    ButtonKind, NavItem, SessionTab,
+    ButtonKind, NavItem,
 };
-use crate::shell::{
-    acts, framed, inert, tabs_panel, title_bar, Chrome, Field, OnAction, SearchText, ShellAction,
-};
+use crate::shell::{acts, framed_screen, inert, Field, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY,
     FONT_MONO, FONT_UI, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
@@ -267,11 +265,9 @@ pub struct View {
     pub version: Option<String>,
     pub tab: SettingsTab,
     pub search: SearchText,
-    /// The session the first card of the tabs panel names.
-    pub session: SessionTab,
 }
 
-/// The tabs panel, the side list and the open tab, below the title bar.
+/// The side list and the open tab, beside the Projects sidebar.
 pub fn settings(view: &View, on: &OnAction) -> impl IntoElement {
     layout(view, pages_of(view.tab), on)
 }
@@ -294,10 +290,10 @@ fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoEleme
         .flex()
         .flex_row()
         .flex_1()
-        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .h_full()
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(tabs_panel(&view.session, &settings_card(), on))
         .child(side_list(view, on))
         .child(
             div()
@@ -315,17 +311,6 @@ fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoEleme
                         .collect::<Vec<_>>(),
                 ),
         )
-}
-
-/// The tabs panel's own card for this screen.
-pub fn settings_card() -> SessionTab {
-    SessionTab {
-        glyph: "⚙".into(),
-        title: "Settings".into(),
-        busy: false,
-        shortcut: "⌘2".into(),
-        detail: None,
-    }
 }
 
 fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
@@ -723,22 +708,8 @@ impl Render for Preview {
             version: None,
             tab: self.tab(),
             search: SearchText::default(),
-            session: SessionTab {
-                glyph: "●".into(),
-                title: "New agent conversation".into(),
-                busy: false,
-                shortcut: "⌘1".into(),
-                detail: Some("⎇ master".into()),
-            },
         };
-        framed()
-            .child(title_bar(
-                Chrome::Drawn,
-                None,
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(layout(&view, &[self.0], &inert()))
+        framed_screen(None, layout(&view, &[self.0], &inert()))
     }
 }
 

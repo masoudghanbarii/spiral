@@ -6,18 +6,22 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::press::{posed, Feel, State};
+use crate::kit::sidebar::{
+    link_row, new_session, project_card, project_header, project_line, session_row, spaced_label,
+    SessionRow, Trail,
+};
 use crate::kit::{
-    badge, block_card, button, compact_button, composer_chip, fleet_agent_row, loader, menu_item,
-    menu_panel, mono_chip, nav_item, panel, section_label, select, session_tab, settings_row,
-    slider, stat_card, state_badge, switch, tab_card, text_box, toggle, work_item_child_row,
-    work_item_row, BlockCard, BlockLine, ButtonKind, FleetAgent, NavItem, SessionTab,
+    badge, block_card, button, compact_button, composer_chip, loader, logo, menu_item, menu_panel,
+    mono_chip, nav_item, panel, section_label, select, settings_row, slider, stat_card,
+    state_badge, switch, tab_card, text_box, toggle, work_item_child_row, work_item_row, BlockCard,
+    BlockLine, ButtonKind, NavItem,
 };
 use crate::shell::assign_button;
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,
-    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT,
-    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED,
-    TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GOLD500, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, TEXT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 fn sheet(title: &'static str, about: &'static str) -> gpui::Div {
@@ -287,7 +291,8 @@ impl Render for FrameParts {
                         .child(stat_card("1".into(), "● building".into(), GOLD400))
                         .child(stat_card("1".into(), "⚡ parked".into(), WARNING)),
                 ),
-            );
+            )
+            .child(section("Logo").child(line().child(logo::mark()).child(logo::large())));
         let right = stack()
             .child(
                 section("Menu").child(
@@ -298,27 +303,29 @@ impl Render for FrameParts {
                 ),
             )
             .child(
-                section("Sidebar cards").child(
+                section("Projects sidebar").child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_S2))
+                        .gap(px(SPACE_S1))
                         .w(px(235.0))
-                        .child(session_tab(&SessionTab {
-                            glyph: "●".into(),
-                            title: "New agent conversation".into(),
-                            busy: false,
-                            shortcut: "⌘1".into(),
-                            detail: Some("⎇ master".into()),
-                        }))
-                        .child(fleet_agent_row(&FleetAgent {
-                            name: "claude-opus".into(),
-                            shortcut: "⌘1".into(),
-                            glyph: "●".into(),
-                            glyph_color: GOLD400,
-                            detail: "building · spiral#131".into(),
-                            active: true,
-                        })),
+                        .child(project_card(
+                            project_header("spiral".into(), Some("master".into())),
+                            div()
+                                .child(spaced_label("SESSIONS"))
+                                .child(session_row(&SessionRow {
+                                    glyph: "●".into(),
+                                    color: GOLD500,
+                                    name: "Claude".into(),
+                                    status: "building".into(),
+                                    item: "#131".into(),
+                                    busy: false,
+                                    active: true,
+                                }))
+                                .child(new_session())
+                                .child(link_row("Agents", Trail::Count(5), 8.0)),
+                        ))
+                        .child(project_line("nyx-protocol".into(), 3)),
                 ),
             )
             .child(section("Block").child(block_card(BlockCard {
@@ -391,13 +398,15 @@ impl Render for Loaders {
                     .children(moments(|id, size| loader::flow(id, size, GROUND))),
             )
             .child(
-                section("A session's card").child(div().w(px(216.0)).child(session_tab(
-                    &SessionTab {
+                section("A session of a project").child(div().w(px(211.0)).child(session_row(
+                    &SessionRow {
                         glyph: "●".into(),
-                        title: "New agent conversation".into(),
+                        color: GOLD500,
+                        name: "Claude".into(),
+                        status: "building".into(),
+                        item: "#131".into(),
                         busy: true,
-                        shortcut: "⌘1".into(),
-                        detail: Some("⎇ master".into()),
+                        active: true,
                     },
                 ))),
             )
@@ -453,14 +462,16 @@ impl Render for Answers {
                     .items_start()
                     .gap(px(SPACE_S4))
                     .child(posed(
-                        div().w(px(216.0)).child(session_tab(&SessionTab {
+                        div().w(px(211.0)).child(session_row(&SessionRow {
                             glyph: "●".into(),
-                            title: "New agent conversation".into(),
+                            color: GOLD500,
+                            name: "Claude".into(),
+                            status: "building".into(),
+                            item: "#131".into(),
                             busy: false,
-                            shortcut: "⌘1".into(),
-                            detail: Some("⎇ master".into()),
+                            active: false,
                         })),
-                        fitted(RADIUS_MD),
+                        fitted(RADIUS_CONTROL),
                         state,
                     ))
                     .child(posed(

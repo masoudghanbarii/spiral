@@ -8,10 +8,7 @@ use spiral_core::desk::{Overview, OverviewRow};
 
 use crate::kit::press::Feel;
 use crate::kit::{colored, line_of, loader, mono_chip, stat_card};
-use crate::shell::{
-    acts, fleet_sidebar, framed, inert, preview_agents, state_parts, title_bar, Blank, Chrome,
-    OnAction, SearchText, ShellAction,
-};
+use crate::shell::{acts, framed_screen, inert, state_parts, Blank, OnAction, ShellAction};
 use crate::theme::{
     BORDER, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, INFO, LABEL_SIZE,
     LABEL_WEIGHT, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2, SPACE_S6, SUCCESS, TEXT,
@@ -199,27 +196,44 @@ impl Render for Preview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let agents = preview_agents();
         let said = [
             (
+                "claude-opus",
+                ("●", GOLD400),
                 "GPUI shell spike · spiral#131 · feat/gpui-shell",
                 "building 03:12",
             ),
             (
+                "codex",
+                ("●", INFO),
                 "Token codegen · spiral#140 · running validator",
                 "verifying 01:47",
             ),
-            ("Release gate fix · spiral#122 · waiting for slot", "queued"),
-            ("Inspector parity · spiral#118 · merged 20:41", "idle"),
-            ("SSH transport · spiral#115 · needs decision", "parked"),
+            (
+                "opencode-glm",
+                ("○", TEXT_MUTED),
+                "Release gate fix · spiral#122 · waiting for slot",
+                "queued",
+            ),
+            (
+                "deepseek-flash",
+                ("✓", SUCCESS),
+                "Inspector parity · spiral#118 · merged 20:41",
+                "idle",
+            ),
+            (
+                "claude-sonnet",
+                ("⚡", WARNING),
+                "SSH transport · spiral#115 · needs decision",
+                "parked",
+            ),
         ];
-        let rows = agents
-            .iter()
-            .zip(said)
-            .map(|(agent, (detail, status))| Row {
-                name: agent.name.clone(),
-                glyph: agent.glyph.clone(),
-                color: agent.glyph_color,
+        let rows = said
+            .into_iter()
+            .map(|(name, (glyph, color), detail, status)| Row {
+                name: name.into(),
+                glyph: glyph.into(),
+                color,
                 detail: detail.into(),
                 status: status.into(),
             })
@@ -232,28 +246,6 @@ impl Render for Preview {
             parked: 1,
             rows: Vec::new(),
         };
-        framed()
-            .child(title_bar(
-                Chrome::Drawn,
-                None,
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(fleet_sidebar(
-                        &agents,
-                        (1, 1, 1),
-                        Some(true),
-                        Some(2),
-                        &SearchText::default(),
-                        &inert(),
-                    ))
-                    .child(content(&overview, rows, Blank::default(), &inert())),
-            )
+        framed_screen(None, content(&overview, rows, Blank::default(), &inert()))
     }
 }

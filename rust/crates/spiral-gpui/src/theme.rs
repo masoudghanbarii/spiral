@@ -30,6 +30,9 @@ pub const CHROME_CLOSE: u32 = 0xF87171;
 pub const CHROME_MINIMIZE: u32 = 0xFFC21A;
 pub const CHROME_ZOOM: u32 = 0x4ADE80;
 pub const KNOB: u32 = 0xFFFFFF;
+pub const LOGO_GROUND: u32 = 0x050506;
+pub const LOGO_SQUARE: u32 = 0x6B7280;
+pub const LOGO_MARK: u32 = 0xFFFFFF;
 
 // Alpha (for gold washes and focus rings)
 pub const ALPHA_GOLD_SELECTION: f32 = 0.14;

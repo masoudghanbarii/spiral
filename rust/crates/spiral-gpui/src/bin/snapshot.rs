@@ -21,9 +21,10 @@ use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
 use spiral_gpui::screens::{fleet, new_agent_conversation, terminal};
 use spiral_gpui::shell::{
-    ConversationPreview, FleetSidebarPreview, PalettePreview, TabsPanelPreview, ThreeZonePreview,
-    TitleBarPreview, TitleBarStatus,
+    ConversationPreview, LogoMenuPreview, PalettePreview, ThreeZonePreview, TitleBarPreview,
+    TitleBarStatus,
 };
+use spiral_gpui::sidebar;
 
 const PIECES: [&str; 15] = [
     "gallery",
@@ -32,8 +33,8 @@ const PIECES: [&str; 15] = [
     "answers",
     "title-bar",
     "title-bar-stream",
-    "tabs-panel",
-    "fleet-sidebar",
+    "projects-sidebar",
+    "logo-menu",
     "three-zone",
     "fleet-frame",
     "inspector-detail",
@@ -66,7 +67,7 @@ fn open<V: Render + 'static>(
 }
 
 fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle, Box<dyn Error>> {
-    let zones = |drilldown, sidebar| ThreeZonePreview { drilldown, sidebar };
+    let zones = |drilldown, detail| ThreeZonePreview { drilldown, detail };
     match subject {
         "gallery" => open(cx, Gallery),
         "frame-parts" => open(cx, FrameParts),
@@ -83,11 +84,11 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
             cx,
             TitleBarPreview::new(TitleBarStatus::Stream { healthy: true }),
         ),
-        "tabs-panel" => open(cx, TabsPanelPreview),
-        "fleet-sidebar" => open(cx, FleetSidebarPreview),
-        "three-zone" => open(cx, zones(true, true)),
-        "fleet-frame" => open(cx, zones(false, true)),
-        "inspector-detail" => open(cx, zones(false, false)),
+        "projects-sidebar" => open(cx, sidebar::Preview),
+        "logo-menu" => open(cx, LogoMenuPreview),
+        "three-zone" => open(cx, zones(true, false)),
+        "fleet-frame" => open(cx, zones(false, false)),
+        "inspector-detail" => open(cx, zones(false, true)),
         "conversation" => open(cx, ConversationPreview),
         "new-agent-conversation" => open(cx, new_agent_conversation::Preview),
         "command-palette" => open(cx, PalettePreview),
