@@ -735,9 +735,9 @@ impl Shell {
             let dir = this.update(cx, |this, _| {
                 let shown = this.screen == Screen::Factory;
                 let line = this.factory().filter(|_| shown);
-                line.map(|line| line.dir.clone())
+                line.map(|line| (line.dir.clone(), line.draft.disk().map(str::to_string)))
             });
-            let Ok(Some(dir)) = dir else {
+            let Ok(Some((dir, before))) = dir else {
                 return;
             };
             let from = dir.clone();
@@ -746,7 +746,10 @@ impl Shell {
                 .spawn(async move { factory_file::read(&from) })
                 .await;
             let taken = this.update(cx, |this, cx| {
-                let line = this.factory().filter(|line| line.dir == dir);
+                // A read that a save overtook tells the time before it.
+                let line = this
+                    .factory()
+                    .filter(|line| line.dir == dir && line.draft.disk() == before.as_deref());
                 if let (Some(line), Ok(disk)) = (line, read) {
                     if line.draft.found(disk) {
                         cx.notify();

@@ -573,8 +573,26 @@ pub fn edges(line: &Line) -> Vec<Edge> {
     edges
 }
 
+/// The steps the run reaches while nothing fails, by their place.
+pub(super) fn main_line(line: &Line) -> BTreeSet<usize> {
+    let edges = edges(line);
+    let mut reached = BTreeSet::new();
+    let mut from = vec![None];
+    while let Some(at) = from.pop() {
+        let ways = edges
+            .iter()
+            .filter(|edge| edge.from == at && edge.way != Way::Error);
+        for to in ways.filter_map(|edge| edge.to) {
+            if reached.insert(to) {
+                from.push(Some(to));
+            }
+        }
+    }
+    reached
+}
+
 /// Whether an earlier step sends the run here by name.
-fn sent(edges: &[Edge], index: usize) -> bool {
+pub(super) fn sent(edges: &[Edge], index: usize) -> bool {
     edges
         .iter()
         .any(|edge| edge.to == Some(index) && edge.from.is_some_and(|from| from < index))
