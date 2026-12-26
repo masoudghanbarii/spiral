@@ -50,3 +50,5 @@ metered on tokens and compute; local free and bring-your-own-key.
 - Session UX bar: fluid sessions, bring-your-own subscription.
 
 **Improvement is identity, the differentiator. Others ship software, Spiral ships software and improves how it ships.**
+
+**Spiral is built for humans and agents as co-authors.**
