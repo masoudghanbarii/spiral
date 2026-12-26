@@ -1,6 +1,6 @@
 ---
 issue: 3995
-pr: 0000
+pr: 4340
 area: ui
 status: shipped
 date: 2026-12-26
