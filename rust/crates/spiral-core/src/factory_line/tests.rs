@@ -885,6 +885,15 @@ fn removing_what_a_failure_leads_to_makes_no_other_step_do_its_work() -> Result<
     let place = Place::Step("rescue".into());
     let (out, _) = canvas::add(&text, New::Block("flow.condition"), Some(&place))?;
     assert!(ways(&out)?.contains(&"condition>announce".to_string()));
+    // Nor is it what a loop goes back to.
+    let (out, _) = canvas::add(&text, New::Block("flow.loop"), None)?;
+    assert!(!out.contains("back-to: rescue"));
+    // A drop that left the line failing can be taken out again.
+    let text = format!(
+        "{AFTERS}  - id: s0\n    block: gate.ci\n    undo: s1\n  - id: s1\n    block: gate.ci\n  - id: s2\n    block: gate.ci\n  - id: s3\n    block: flow.join\n    requires: [s0, s1]\n"
+    );
+    assert!(ways(&text).is_err());
+    canvas::remove(&text, "s3")?;
     Ok(())
 }
 

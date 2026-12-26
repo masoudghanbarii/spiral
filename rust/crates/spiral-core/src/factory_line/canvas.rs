@@ -439,7 +439,8 @@ pub fn add(text: &str, new: New, on: Option<&Place>) -> Result<(String, Option<S
             let block = blocks::block(id)
                 .ok_or_else(|| Problem::new(None, format!("There is no block `{id}`.")))?;
             let at = drop_at(&line, on);
-            if block.id == "flow.join" && at < 2 {
+            let main = check::main_line(&line);
+            if block.id == "flow.join" && main.range(..at).count() < 2 {
                 let message = "Join waits for two steps. Drop it behind them.";
                 return Err(Problem::new(None, message));
             }
@@ -447,7 +448,8 @@ pub fn add(text: &str, new: New, on: Option<&Place>) -> Result<(String, Option<S
             let id = step.id.clone();
             let out = follow(text, &line, at, block, step)?;
             // Only a plain step has one way on: the others ask the person.
-            if !block.routes() && !block.stands_aside() {
+            let sound = check::read(text).is_ok();
+            if sound && !block.routes() && !block.stands_aside() {
                 same_line(&line, &out, &id)?;
             }
             Ok((out, Some(id)))
@@ -502,8 +504,11 @@ fn new_step(line: &Line, block: &Block, at: usize) -> Step {
     }
     let word = |text: &str| Yaml::Str(text.into());
     let next = next_on(line, at).map_or(DONE, |step| step.id.as_str());
+    let main = check::main_line(line);
     let before = |back: usize| {
-        let step = at.checked_sub(back).and_then(|at| line.steps.get(at));
+        // A step only a failure leads to is not before this one.
+        let mut steps = (0..at).rev().filter(|index| main.contains(index));
+        let step = steps.nth(back - 1).and_then(|at| line.steps.get(at));
         step.map_or(next, |step| step.id.as_str())
     };
     let mut fields: Vec<(String, Yaml)> = Vec::new();
@@ -746,7 +751,8 @@ pub fn remove(text: &str, id: &str) -> Result<String, Problem> {
         }
     }
     let routes = blocks::block(&line.steps[at].block).is_some_and(Block::routes);
-    if !routes {
+    // A line that does not pass is being put right.
+    if !routes && check::read(text).is_ok() {
         same_line(&line, &out, id)?;
     }
     Ok(out)
