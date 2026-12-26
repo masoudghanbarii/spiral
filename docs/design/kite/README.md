@@ -5,6 +5,9 @@ These files are a read-only export for implementation agents. Kite stays the edi
 a frame change is re-exported in a dedicated PR. Do not edit these files by hand.
 
 Each file in `frames/` is one frame's complete markup as drawn: a `div` fragment with inline styles and `data-id` node ids (not a standalone document).
+Drawings are written as `data-copy`, by the id of their node, and pictures by their address in Kite.
+`about.html` is the page as it is now; `settings-about.html` is the earlier one, which `gen_settings.py`
+reads until the app draws the new page.
 Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping in [`manifest.json`](manifest.json).
 
 ## Tiers
@@ -33,6 +36,7 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 | Menus | Menu - AI | [`frames/menu-ai.html`](frames/menu-ai.html) | Tier 1 |
 | Menus | Menu - Drive | [`frames/menu-drive.html`](frames/menu-drive.html) | Tier 1 |
 | Menus | Menu - Window | [`frames/menu-window.html`](frames/menu-window.html) | Tier 1 |
+| Menus | Menu - Spiral logo (top right) | [`frames/logo-menu.html`](frames/logo-menu.html) | Tier 1 |
 | Settings | Settings - Account | [`frames/settings-account.html`](frames/settings-account.html) | Tier 2 |
 | Settings | Settings - Spiral Agent | [`frames/settings-spiral-agent.html`](frames/settings-spiral-agent.html) | Tier 1 |
 | Settings | Settings - Spiral Agent - Inference | [`frames/settings-spiral-agent-inference.html`](frames/settings-spiral-agent-inference.html) | Tier 1 |
@@ -60,6 +64,9 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 | Settings | Settings - Spiral Drive | [`frames/settings-spiral-drive.html`](frames/settings-spiral-drive.html) | Tier 3 |
 | Settings | Settings - Privacy | [`frames/settings-privacy.html`](frames/settings-privacy.html) | Tier 2 |
 | Settings | Settings - About | [`frames/settings-about.html`](frames/settings-about.html) | Tier 2 |
+| Settings | Settings - Pop-up window | [`frames/window-settings.html`](frames/window-settings.html) | Tier 1 |
+| Settings | Settings - Connectors | [`frames/connectors.html`](frames/connectors.html) | Tier 1 |
+| Settings | Settings - About | [`frames/about.html`](frames/about.html) | Tier 2 |
 
 ## Snapshots
 
