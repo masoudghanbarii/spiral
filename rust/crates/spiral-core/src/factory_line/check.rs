@@ -523,7 +523,11 @@ pub fn edges(line: &Line) -> Vec<Edge> {
                 });
             }
         }
-        for caught in step.words("catches").into_iter().filter_map(place) {
+        let catches = match block.stands_aside() {
+            true => step.words("catches"),
+            false => Vec::new(),
+        };
+        for caught in catches.into_iter().filter_map(place) {
             edges.push(Edge {
                 from: Some(caught),
                 to: Some(from),

@@ -5,6 +5,7 @@
 use std::sync::LazyLock;
 
 use crate::connectors::{self, BlockSpec, Manifest};
+use crate::credential_scopes::is_credential_env_name;
 
 /// Where the palette files a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
@@ -434,11 +435,28 @@ const OWN: &[Block] = &[
 pub fn blocks() -> &'static [Block] {
     static ALL: LazyLock<Vec<Block>> = LazyLock::new(|| {
         let added = connectors::manifests().iter().flat_map(|one| &one.blocks);
+        let added = added.filter(|spec| allowed(spec));
         let mut all: Vec<Block> = OWN.iter().copied().chain(added.map(made)).collect();
         all.sort_by_key(|block| block.group);
         all
     });
     &ALL
+}
+
+/// Whether a manifest may add this block: its fields hold plain words. None
+/// has a name that means more in Spiral's own blocks, or that asks for a
+/// secret.
+pub(crate) fn allowed(spec: &BlockSpec) -> bool {
+    let own = || OWN.iter().flat_map(|block| block.fields).chain(COMMON);
+    let taken = OWN.iter().any(|block| block.id == spec.id);
+    !taken
+        && spec.fields.iter().all(|field| {
+            let env = field.name.to_ascii_uppercase().replace('-', "_");
+            let plain = |kind| matches!(kind, Kind::Text | Kind::OneOf(_));
+            let common = COMMON.iter().any(|one| one.name == field.name);
+            let special = own().any(|one| one.name == field.name && !plain(one.kind));
+            !common && !special && !is_credential_env_name(&env)
+        })
 }
 
 /// A manifest's block as a row of the table. The table is made once and
