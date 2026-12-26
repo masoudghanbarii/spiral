@@ -2,7 +2,7 @@
 //! changes in the file. It keeps nothing the file does not say.
 
 use super::blocks::{self, Block, Group, Kind, BLOCKS, FACTS, TRIGGERS};
-use super::check::{edges, Edge, Way, DONE};
+use super::check::{self, edges, Edge, Way, DONE};
 use super::edit::{apply, Edit};
 use super::{Line, Problem, Step};
 use crate::automation_yaml::Yaml;
@@ -445,11 +445,12 @@ pub fn add(text: &str, new: New, on: Option<&Place>) -> Result<(String, Option<S
             }
             let step = new_step(&line, block, at);
             let id = step.id.clone();
-            let mut out = text.to_string();
-            for edit in follow(&line, at, block, &id) {
-                out = apply(&out, &edit)?;
+            let out = follow(text, &line, at, block, step)?;
+            // Only a plain step has one way on: the others ask the person.
+            if !block.routes() && !block.stands_aside() {
+                same_line(&line, &out, &id)?;
             }
-            Ok((apply(&out, &Edit::Add { at, step })?, Some(id)))
+            Ok((out, Some(id)))
         }
     }
 }
@@ -500,7 +501,7 @@ fn new_step(line: &Line, block: &Block, at: usize) -> Step {
         count += 1;
     }
     let word = |text: &str| Yaml::Str(text.into());
-    let next = line.steps.get(at).map_or(DONE, |step| step.id.as_str());
+    let next = next_on(line, at).map_or(DONE, |step| step.id.as_str());
     let before = |back: usize| {
         let step = at.checked_sub(back).and_then(|at| line.steps.get(at));
         step.map_or(next, |step| step.id.as_str())
@@ -548,41 +549,100 @@ fn new_step(line: &Line, block: &Block, at: usize) -> Step {
     }
 }
 
-/// The step before place `at` may name the one there, and the one there may
-/// name what it comes after. The new step stands between the two.
-fn follow(line: &Line, at: usize, block: &Block, new: &str) -> Vec<Edit> {
-    if block.stands_aside() {
-        return Vec::new();
-    }
-    let next = line.steps.get(at);
-    let mut edits = Vec::new();
-    if let Some(before) = at.checked_sub(1).and_then(|at| line.steps.get(at)) {
-        let named = next.map_or(DONE, |next| next.id.as_str());
-        let known = blocks::block(&before.block);
-        for (key, value) in &before.fields {
-            let kind = known.and_then(|block| block.field(key));
-            let kind = kind.map(|field| field.kind);
-            if key != "on-error" && kind.is_some_and(blocks::is_route) {
-                edits.extend(reroute(before, key, value, named, Some(new)));
+/// The first step from place `at` that the run reaches while nothing fails.
+fn next_on(line: &Line, at: usize) -> Option<&Step> {
+    let main = check::main_line(line);
+    let mut steps = line.steps.iter().enumerate().skip(at);
+    let next = steps.find(|(index, _)| main.contains(index));
+    next.map(|(_, step)| step)
+}
+
+/// The file with `step` at place `at`. The step before may name the one
+/// there, and the one there may name what it comes after: the new step
+/// stands between the two.
+fn follow(
+    text: &str,
+    line: &Line,
+    at: usize,
+    block: &Block,
+    mut step: Step,
+) -> Result<String, Problem> {
+    let mut out = text.to_string();
+    let new = step.id.clone();
+    let next = next_on(line, at).filter(|_| !block.stands_aside());
+    if !block.stands_aside() {
+        let main = check::main_line(line);
+        let before = (0..at).rev().find(|index| main.contains(index));
+        if let Some(before) = before.and_then(|index| line.steps.get(index)) {
+            let named = next.map_or(DONE, |next| next.id.as_str());
+            let known = blocks::block(&before.block);
+            for (key, value) in &before.fields {
+                let kind = known.and_then(|block| block.field(key));
+                let kind = kind.map(|field| field.kind);
+                if key != "on-error" && kind.is_some_and(blocks::is_route) {
+                    if let Some(edit) = reroute(before, key, value, named, Some(&new)) {
+                        out = apply(&out, &edit)?;
+                    }
+                }
             }
         }
     }
-    let names = |next: &&Step| {
-        let ways_in = ["after", "on", "requires"];
-        ways_in.iter().any(|key| next.field(key).is_some())
-    };
-    if let Some(next) = next.filter(names) {
-        // A block with its own ways out names the step already.
-        let value = (!block.routes()).then(|| Yaml::Str(new.into()));
-        if value.is_some() || next.field("after").is_some() {
-            edits.push(Edit::Set {
-                id: next.id.clone(),
-                key: "after".into(),
-                value,
-            });
+    if let Some(next) = next {
+        // What the next step came after, the new one comes after.
+        if let Some(after) = next.field("after") {
+            if step.field("after").is_none() {
+                step.fields.push(("after".into(), after.clone()));
+            }
+        }
+        let set = |value: Option<Yaml>| Edit::Set {
+            id: next.id.clone(),
+            key: "after".into(),
+            value,
+        };
+        if block.routes() {
+            // A block with its own ways out names the step already.
+            if next.field("after").is_some() {
+                out = apply(&out, &set(None))?;
+            }
+        } else {
+            let left = read(&out)?;
+            let index = left.steps.iter().position(|step| step.id == next.id);
+            let ways = edges(&left);
+            let named = ["after", "on", "requires"];
+            let named = named.iter().any(|key| next.field(key).is_some());
+            // The plain way on is not drawn to a step that others name.
+            if named || index.is_some_and(|index| check::sent(&ways, index)) {
+                out = apply(&out, &set(Some(Yaml::Str(new))))?;
+            }
         }
     }
-    edits
+    apply(&out, &Edit::Add { at, step })
+}
+
+/// Refuse a change after which the line still passes but runs other steps:
+/// one cut off, or one that only a failure led to.
+fn same_line(line: &Line, out: &str, but: &str) -> Result<(), Problem> {
+    let Ok(new) = check::read(out) else {
+        // The check says what is wrong, and nothing is saved until then.
+        return Ok(());
+    };
+    let names = |line: &Line| -> Vec<String> {
+        let main = check::main_line(line).into_iter();
+        let main = main.filter_map(|index| line.steps.get(index));
+        let mut names: Vec<String> = main.map(|step| step.id.clone()).collect();
+        names.retain(|name| name != but);
+        names.sort();
+        names
+    };
+    let (old, new) = (names(line), names(&new));
+    let lost = old.iter().find(|name| !new.contains(name));
+    match lost.or_else(|| new.iter().find(|name| !old.contains(name))) {
+        None => Ok(()),
+        Some(name) => Err(Problem::new(
+            None,
+            format!("This would change when `{name}` runs. Take `{name}` out first, or change the file."),
+        )),
+    }
 }
 
 /// `value` with every `old` step replaced by `new`, or left out.
@@ -619,17 +679,30 @@ fn reroute(step: &Step, key: &str, value: &Yaml, old: &str, new: Option<&str>) -
 }
 
 /// The file without a step. What led to it leads to the step after it, and
-/// nothing waits for it any more.
+/// nothing waits for it any more. A failure leads nowhere else: the step it
+/// led to is gone.
 pub fn remove(text: &str, id: &str) -> Result<String, Problem> {
     let line = read(text)?;
     let at = line.steps.iter().position(|step| step.id == id);
     let at = at.ok_or_else(|| Problem::new(None, format!("There is no step `{id}`.")))?;
-    let next = line.steps.get(at + 1).map_or(DONE, |step| step.id.as_str());
+    let ways = edges(&line);
+    let plain = |edge: &&Edge| edge.way == Way::Next;
+    let on = ways.iter().filter(plain);
+    let on: Vec<Option<usize>> = on
+        .filter(|edge| edge.from == Some(at))
+        .map(|edge| edge.to)
+        .collect();
+    let next = match on.first() {
+        Some(to) => to.and_then(|to| line.steps.get(to)),
+        None => next_on(&line, at + 1),
+    };
+    let next = next.map_or(DONE, |step| step.id.as_str());
     let mut out = text.to_string();
     for step in line.steps.iter().filter(|step| step.id != id) {
         for (key, value) in &step.fields {
             let kind = blocks::block(&step.block).and_then(|block| block.field(key));
             let edit = match kind.map(|field| field.kind) {
+                _ if key == "on-error" => reroute(step, key, value, id, None),
                 // A step cannot go to itself.
                 Some(kind) if blocks::is_route(kind) => {
                     let to = if next == step.id { DONE } else { next };
@@ -643,7 +716,40 @@ pub fn remove(text: &str, id: &str) -> Result<String, Problem> {
             }
         }
     }
-    apply(&out, &Edit::Remove { id: id.into() })
+    out = apply(&out, &Edit::Remove { id: id.into() })?;
+    // The steps it led to come after the one that led to it.
+    let mut into = ways.iter().filter(plain);
+    let into = into.rfind(|edge| edge.to == Some(at));
+    let into = into.and_then(|edge| line.steps.get(edge.from?));
+    for to in on.into_iter().flatten().filter_map(|to| line.steps.get(to)) {
+        let Some(before) = into else {
+            continue;
+        };
+        let left = read(&out)?;
+        let place = |id: &str| left.steps.iter().position(|step| step.id == id);
+        let (from, index) = (place(&before.id), place(&to.id));
+        let ways = edges(&left);
+        let led = |edge: &Edge| edge.to == index && edge.way != Way::Error;
+        let there = ways.iter().any(|edge| led(edge) && edge.from == from);
+        if !there
+            && left
+                .steps
+                .iter()
+                .all(|step| step.id != to.id || step.field("after").is_none())
+        {
+            let edit = Edit::Set {
+                id: to.id.clone(),
+                key: "after".into(),
+                value: Some(Yaml::Str(before.id.clone())),
+            };
+            out = apply(&out, &edit)?;
+        }
+    }
+    let routes = blocks::block(&line.steps[at].block).is_some_and(Block::routes);
+    if !routes {
+        same_line(&line, &out, id)?;
+    }
+    Ok(out)
 }
 
 /// The file without the trigger that was added last. A line keeps one.

@@ -232,6 +232,11 @@ impl Draft {
         true
     }
 
+    /// The file as it was last read or written.
+    pub fn disk(&self) -> Option<&str> {
+        self.disk.as_deref()
+    }
+
     /// The file was read again. Unsaved changes stay; without any the text
     /// follows the file. True when something else shows now.
     pub fn found(&mut self, disk: Option<String>) -> bool {

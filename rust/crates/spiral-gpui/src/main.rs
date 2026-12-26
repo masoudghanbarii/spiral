@@ -791,9 +791,9 @@ impl Shell {
             let dir = this.update(cx, |this, _| {
                 let shown = this.screen.is_factory();
                 let line = this.factory().filter(|_| shown);
-                line.map(|line| line.dir.clone())
+                line.map(|line| (line.dir.clone(), line.draft.disk().map(str::to_string)))
             });
-            let Ok(Some(dir)) = dir else {
+            let Ok(Some((dir, before))) = dir else {
                 return;
             };
             let from = dir.clone();
@@ -809,7 +809,9 @@ impl Shell {
                 let (disk, committed) = read;
                 let mut news = line.committed != committed;
                 line.committed = committed;
-                if let Ok(disk) = disk {
+                // A read that a save overtook tells the time before it.
+                let current = line.draft.disk() == before.as_deref();
+                if let (Ok(disk), true) = (disk, current) {
                     news |= line.draft.found(disk);
                 }
                 if news {

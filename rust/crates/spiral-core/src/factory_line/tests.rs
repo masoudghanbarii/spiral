@@ -1,3 +1,4 @@
+use super::canvas::{New, Place};
 use super::check::{edges, read, Way};
 use super::edit::{apply, Edit};
 use super::json_schema::{schema, text, NAME, RECORDED, SCOPE, SPAN, TEMPLATE};
@@ -968,4 +969,72 @@ fn the_changed_lines_are_the_ones_that_changed() {
     assert_eq!(changed("a\nb\nc", "a\nc"), (vec![], 1));
     assert_eq!(changed("a\nb\nc", "a\nB\nc"), (vec![1], 1));
     assert_eq!(changed("", "a\nb"), (vec![0, 1], 0));
+}
+
+const AFTERS: &str = "version: 1
+name: x
+trigger: {type: prompt}
+limits: {rounds: 3, minutes: 9}
+steps:
+";
+
+fn ways(text: &str) -> Result<Vec<String>, Problem> {
+    let line = super::check::read(text).map_err(|mut problems| problems.remove(0))?;
+    let name = |at: Option<usize>| at.map_or("-", |at| line.steps[at].id.as_str());
+    let mut ways: Vec<String> = super::check::edges(&line)
+        .iter()
+        .map(|edge| {
+            let mark = if edge.way == Way::Error { "!" } else { ">" };
+            format!("{}{mark}{}", name(edge.from), name(edge.to))
+        })
+        .collect();
+    ways.sort();
+    Ok(ways)
+}
+
+#[test]
+fn removing_what_a_failure_leads_to_makes_no_other_step_do_its_work() -> Result<(), Problem> {
+    let text = format!(
+        "{AFTERS}  - id: merge\n    block: integration.merge\n    on-error: rescue\n  - id: docs\n    block: agent.docs\n  - id: rescue\n    block: agent.coding\n  - id: announce\n    block: notify.slack\n    channel: c\n    message: m\n"
+    );
+    let out = canvas::remove(&text, "rescue")?;
+    assert_eq!(
+        ways(&out)?,
+        ["->merge", "announce>-", "docs>announce", "merge>docs"]
+    );
+    // Beside the line: a step dropped there still stands on the line.
+    let place = Place::Step("rescue".into());
+    let (out, _) = canvas::add(&text, New::Block("flow.condition"), Some(&place))?;
+    assert!(ways(&out)?.contains(&"condition>announce".to_string()));
+    Ok(())
+}
+
+#[test]
+fn a_step_that_a_failure_also_leads_to_stays_on_the_line() -> Result<(), Problem> {
+    let text = format!(
+        "{AFTERS}  - id: build\n    block: agent.coding\n    on-error: announce\n  - id: tests\n    block: gate.ci\n  - id: green\n    block: flow.condition\n    when: ci-green\n    yes: announce\n    no: build\n  - id: announce\n    block: notify.slack\n    channel: c\n    message: m\n"
+    );
+    let place = Place::Step("announce".into());
+    let (out, id) = canvas::add(&text, New::Block("flow.wait"), Some(&place))?;
+    let after = ways(&out)?;
+    assert!(after.contains(&"green>wait".to_string()));
+    assert!(after.contains(&"wait>announce".to_string()));
+    let back = canvas::remove(&out, &id.unwrap_or_default())?;
+    assert_eq!(ways(&back)?, ways(&text)?);
+    Ok(())
+}
+
+#[test]
+fn a_step_dropped_in_takes_over_what_the_next_one_came_after() -> Result<(), Problem> {
+    let text = format!(
+        "{AFTERS}  - id: small\n    block: flow.condition\n    when: ci-green\n    yes: release\n    no: docs\n  - id: docs\n    block: agent.docs\n  - id: release\n    block: gate.ci\n    after: docs\n"
+    );
+    let place = Place::Step("release".into());
+    let (out, id) = canvas::add(&text, New::Block("flow.wait"), Some(&place))?;
+    let after = ways(&out)?;
+    assert!(after.contains(&"docs>wait".to_string()));
+    assert!(after.contains(&"wait>release".to_string()));
+    let back = canvas::remove(&out, &id.unwrap_or_default())?;
+    assert_eq!(ways(&back)?, ways(&text)?);
+    Ok(())
 }
