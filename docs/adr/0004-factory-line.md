@@ -1,0 +1,52 @@
+# ADR-0004: The factory line is a file, and the canvas is a view of it
+
+- **Status:** Accepted with the owner's canvas programme (2026-12-26, issue #4000).
+- **Amends:** ADR-0001 D9 (what the factory definition holds).
+
+## Decision
+
+1. **`spiral.factory.yaml`, at the root of a project's repository, is the line.** The canvas
+   draws it and changes it. It keeps no second copy and no positions of its own: a block's
+   place on the canvas is its place in the file.
+2. **An edit changes text, never rewrites it.** `spiral_core::factory_line::edit` touches only
+   the lines a change is about, so comments, order and spacing stay. It then reads its own
+   result and hands it back only when it says exactly what was asked. A file it cannot change
+   safely is refused, and the YAML editor stays open for it.
+3. **One table of blocks.** The palette, the checks and the published schema
+   (`schemas/spiral.factory.v1.json`) come from `factory_line::blocks`. Connector manifests
+   add rows to it in Phase 2.
+4. **Loops need a limit.** Any circle of arrows needs `limits` with `rounds`, and `tokens` or
+   `minutes`, on the step or for the file. Without them the file does not pass.
+5. **Conditions ask about evidence.** A question names a fact Spiral proves or a value a step
+   recorded. No model is asked, so the same evidence gives the same way out.
+6. **No secret values.** `secrets` takes `scope:` names. Text that looks like a token fails
+   the check, in comments too, and the message never repeats it.
+
+`factory/factory.toml` stays as it is. It says how this machine runs agents; the line says how
+a project ships.
+
+## How the trace names a step
+
+Every step leaves proof under the id it has in the file. Spans keep schema version 1; four
+entries join their `attrs`:
+
+| Entry | Holds |
+| --- | --- |
+| `line` | the line's `name` |
+| `line_hash` | first 12 hex of the file's SHA-256, so proof points at the file that ran |
+| `step` | the step's `id` |
+| `round` | which time round, from 1; a loop repeats a step without mixing its proof |
+
+A connector's action adds `connector` and `scope`, never the credential. A renamed step is a
+new step to the trace: older spans keep the id they ran under, and `line_hash` finds the file
+that explains it. A step's state on the canvas is read from the newest span with its `step`
+and the running `line_hash`; the canvas stores none.
+
+Span ids are made from their content, so the engine puts `step` and `round` in it: a restart
+finds the span it wrote and does not run the step twice (ADR-0001 D3).
+
+## Not decided
+
+- A standard for exchanging lines with other factories (Phase 4 spike).
+- YAML 1.1 readers take the bare keys `on`, `yes` and `no` as true and false. Spiral reads
+  them as words, as YAML 1.2 does. Other tools must read the file as YAML 1.2.

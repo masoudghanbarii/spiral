@@ -48,6 +48,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("config-diff") => config_diff_verb(&args[1..]),
         Some("config-merge") => config_merge(&args[1..]),
         Some("sync") => sync(&args[1..]),
+        Some("line") => crate::factory_line::run(&args[1..]),
         // The spec lifecycle verbs (issue #299): the JSON API's ops, the
         // same dispatcher the server routes run.
         Some("spec") => crate::factory_spec::cli(&args[1..]),

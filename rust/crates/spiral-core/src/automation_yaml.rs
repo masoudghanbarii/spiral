@@ -366,70 +366,113 @@ fn push_entry(
 /// Split `key: rest` at the first top-level `: `. `None` when the text has
 /// no mapping key at all (a scalar or a flow collection).
 fn split_key(text: &str, line: usize) -> Result<Option<(String, String)>, YamlError> {
-    let bytes = text.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    for index in 0..bytes.len() {
-        match bytes[index] {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'\\' if in_double && index + 1 < bytes.len() => {
-                return Err(err(
-                    "double-quoted keys with escapes are not supported",
-                    line,
-                ));
+    let (key, rest) = match text.chars().next() {
+        Some('[' | '{') => return Ok(None),
+        Some(quote @ ('"' | '\'')) => {
+            let Some(end) = closing_quote(text, quote) else {
+                return Err(err("unterminated quoted scalar", line));
+            };
+            let Some(rest) = text[end..].trim_start().strip_prefix(':') else {
+                return Ok(None);
+            };
+            (unquoted_text(&text[..end], line)?, rest)
+        }
+        _ => {
+            let colon = text
+                .match_indices(':')
+                .map(|(at, _)| at)
+                .find(|at| matches!(text.as_bytes().get(at + 1), None | Some(b' ')));
+            let Some(colon) = colon else {
+                return Ok(None);
+            };
+            (text[..colon].trim().to_string(), &text[colon + 1..])
+        }
+    };
+    if key.is_empty() {
+        return Err(err("empty mapping key", line));
+    }
+    Ok(Some((key, rest.trim_start().to_string())))
+}
+
+/// The byte after the quote that closes the one `text` opens with.
+fn closing_quote(text: &str, quote: char) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if quote == '"' && c == '\\' {
+            chars.next();
+        } else if c == quote {
+            let doubled = quote == '\'' && chars.peek().is_some_and(|(_, next)| *next == quote);
+            if !doubled {
+                return Some(at + 1);
             }
-            b':' if !in_single && !in_double => {
-                let rest = text[index + 1..].trim_start();
-                if rest.is_empty() || &text[index + 1..index + 2] == " " {
-                    let key = text[..index].trim();
-                    if key.is_empty() {
-                        return Err(err("empty mapping key", line));
-                    }
-                    let key = match key.chars().next() {
-                        Some('"') | Some('\'') => unquoted_text(key, line)?,
-                        _ => key.to_string(),
-                    };
-                    return Ok(Some((key, rest.to_string())));
-                }
-            }
-            _ => {}
+            chars.next();
         }
     }
-    Ok(None)
+    None
 }
 
 /// Strip a trailing `# comment`, honouring quotes. `#` must start a token
 /// (be at the line start or after a space) to be a comment.
 fn strip_comment(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
-    let mut in_single = false;
-    let mut in_double = false;
-    for index in 0..chars.len() {
-        match chars[index] {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '\\' if in_double => {}
-            '#' if !in_single && !in_double => {
-                let at_start = index == 0;
-                let after_space = index > 0 && chars[index - 1].is_whitespace();
-                if at_start || after_space {
-                    return chars[..index].iter().collect();
-                }
+    without_comment(raw).to_string()
+}
+
+/// `raw` up to its comment. A quote opens only where a value starts, so the
+/// apostrophe of `don't` is a letter.
+pub(crate) fn without_comment(raw: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut closed = false;
+    let mut before = ' ';
+    // Whether a value may start here, and whether it is inside `[ ]`.
+    let (mut starts, mut listed) = (true, false);
+    for (at, c) in raw.char_indices() {
+        if let Some(open) = quote {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if open == '"' => escaped = true,
+                _ if c == open => (quote, closed) = (None, true),
+                _ => {}
             }
-            _ => {}
+            before = c;
+            continue;
         }
+        // Two single quotes in a row are one, and the text goes on.
+        let doubled = closed && c == '\'' && before == '\'';
+        closed = false;
+        if doubled {
+            quote = Some(c);
+        } else if c.is_whitespace() {
+            starts |= matches!(before, ':');
+        } else if c == '#' && before.is_whitespace() {
+            return &raw[..at];
+        } else if starts && matches!(c, '"' | '\'') {
+            (quote, starts) = (Some(c), false);
+        } else if starts && matches!(c, '[' | '{') {
+            listed = true;
+        } else {
+            let dash = starts && c == '-';
+            starts = dash || (listed && matches!(c, ',' | '[' | '{'));
+        }
+        before = c;
     }
-    raw.to_string()
+    raw
 }
 
 /// Parse an inline value: a flow sequence, a flow mapping or a scalar.
 fn parse_flow_or_scalar(text: &str, line: usize) -> Result<Yaml, YamlError> {
     let trimmed = text.trim();
     if trimmed.starts_with('[') || trimmed.starts_with('{') {
-        return parse_flow(trimmed, line).map(|(v, _)| v);
+        let (value, used) = parse_flow(trimmed, line)?;
+        if used < trimmed.chars().count() {
+            return Err(err("unexpected text after the closing bracket", line));
+        }
+        return Ok(value);
     }
-    if trimmed.starts_with('\'') || trimmed.starts_with('"') {
+    if let Some(quote @ ('"' | '\'')) = trimmed.chars().next() {
+        if closing_quote(trimmed, quote) != Some(trimmed.len()) {
+            return Err(err("unexpected text around a quoted scalar", line));
+        }
         return unquote(trimmed, line);
     }
     Ok(scalar(trimmed))
@@ -565,7 +608,11 @@ fn flow_scalar_at(chars: &[char], start: usize, line: usize) -> Result<(Yaml, us
         }
         _ => {
             let mut end = start;
-            while end < chars.len() && !matches!(chars[end], ',' | ']' | '}' | ':') {
+            // A colon ends a word only before a space: `scope:github-pr` is one.
+            while end < chars.len() && !matches!(chars[end], ',' | ']' | '}') {
+                if chars[end] == ':' && chars.get(end + 1).is_none_or(|c| *c == ' ') {
+                    break;
+                }
                 end += 1;
             }
             let text: String = chars[start..end].iter().collect();
@@ -589,7 +636,11 @@ fn unquote(text: &str, line: usize) -> Result<Yaml, YamlError> {
         .next()
         .ok_or_else(|| err("empty scalar", line))?;
     debug_assert!(first == '\'' || first == '"');
-    let body = &text[1..text.chars().count().saturating_sub(1)];
+    // By bytes: both quotes are one byte, whatever stands between them.
+    let body = text
+        .strip_prefix(first)
+        .and_then(|rest| rest.strip_suffix(first))
+        .ok_or_else(|| err("unterminated quoted scalar", line))?;
     if first == '\'' {
         return Ok(Yaml::Str(body.replace("''", "'")));
     }
@@ -774,7 +825,8 @@ fn quote_key(key: &str) -> String {
         scalar(key),
         Yaml::Bool(_) | Yaml::Int(_) | Yaml::Float(_) | Yaml::Null
     );
-    if plain && !colonish && !looks_scalar && !key.is_empty() {
+    let leads = key == "-" || key.starts_with("- ") || key.trim() != key;
+    if plain && !colonish && !looks_scalar && !leads && !key.is_empty() {
         return key.to_string();
     }
     format!("'{}'", key.replace('\'', "''"))
@@ -803,18 +855,14 @@ fn quote_text(s: &str) -> String {
     }
     let has_special = s.chars().any(|c| matches!(c, '\'' | '\n' | '\t' | '\\'));
     if has_special {
-        if !s.contains('\n') {
-            format!(
-                "\"{}\"",
-                s.replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\t', "\\t")
-            )
-        } else {
-            // Newlines: single-quote and keep the literal - the only
-            // multi-line strings in the schema are none, but be honest.
-            format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-        }
+        // The reader works line by line, so a newline is written `\n`.
+        format!(
+            "\"{}\"",
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\t', "\\t")
+                .replace('\n', "\\n")
+        )
     } else {
         format!("'{}'", s.replace('\'', "''"))
     }
