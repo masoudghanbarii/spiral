@@ -351,7 +351,7 @@ fn working(id: &'static str, ground: u32, name: SharedString) -> impl IntoElemen
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(SPACE_S1))
         .min_w(px(0.0))
         .child(loader::flow(id, loader::INLINE, ground))
         .child(div().min_w(px(0.0)).truncate().child(name))
@@ -905,6 +905,8 @@ pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
                     working("session-working", SURFACE2, tab.title.clone()).into_any_element()
                 } else {
                     div()
+                        .min_w(px(0.0))
+                        .truncate()
                         .child(format!("{} {}", tab.glyph, tab.title))
                         .into_any_element()
                 })
