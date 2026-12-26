@@ -1584,15 +1584,8 @@ impl Shell {
                 return cx.notify();
             }
         };
-        let now = names
-            .iter()
-            .position(|(name, _)| Some(name.as_str()) == self.talk.agent());
-        let next = match (now, self.talk.agent()) {
-            (Some(at), _) => names.get(at + 1),
-            (None, None) => names.first(),
-            (None, Some(_)) => None,
-        };
-        if !self.talk.choose(next.cloned()) {
+        let next = self.talk.next(&names);
+        if !self.talk.choose(next) {
             return self.say(
                 "The agent is still replying",
                 "Choose another when it is done, or stop it with ⌘. first.",
