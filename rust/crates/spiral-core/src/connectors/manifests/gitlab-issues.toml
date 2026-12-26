@@ -1,5 +1,6 @@
 id = "gitlab-issues"
 name = "GitLab Issues"
+issues = "gitlab"
 
 [[scopes]]
 id = "gitlab-issues-intake"

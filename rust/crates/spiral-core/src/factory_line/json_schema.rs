@@ -1,9 +1,9 @@
 //! The published JSON Schema of `spiral.factory.yaml`, derived from the
-//! block table. It says what a file may hold. What takes more than one place
+//! block table, connectors included. It says what a file may hold. What takes more than one place
 //! of the file to tell (real steps, questions, names used twice, bounded
 //! loops, dead ends) is [`super::check`]'s part.
 
-use super::blocks::{Block, Field, Kind, Trigger, BLOCKS, COMMON, FACTS, TRIGGERS};
+use super::blocks::{self, Block, Field, Kind, Trigger, COMMON, FACTS, TRIGGERS};
 use super::VERSION;
 use serde_json::{json, Map, Value};
 
@@ -18,7 +18,7 @@ pub const TEMPLATE: &str = "^(own|shared/[a-z]([a-z0-9-]{0,62}[a-z0-9])?)$";
 
 pub fn schema() -> Value {
     let triggers: Vec<Value> = TRIGGERS.iter().map(trigger).collect();
-    let steps: Vec<Value> = BLOCKS.iter().map(step).collect();
+    let steps: Vec<Value> = blocks::blocks().iter().map(step).collect();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": ID,
@@ -160,7 +160,7 @@ fn value(kind: Kind) -> Value {
     match kind {
         Kind::Text => json!({ "type": "string", "minLength": 1 }),
         Kind::When => json!({ "type": "string", "minLength": 1 }),
-        Kind::OneOf(words) => json!({ "enum": words }),
+        Kind::OneOf(_) | Kind::From(_) => json!({ "enum": kind.words() }),
         Kind::Count(most) => json!({ "type": "integer", "minimum": 1, "maximum": most }),
         Kind::Span => json!({ "type": "string", "pattern": SPAN }),
         Kind::Step | Kind::Goes | Kind::Made => json!({ "$ref": "#/$defs/name" }),

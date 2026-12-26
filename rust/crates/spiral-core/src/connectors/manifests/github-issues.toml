@@ -1,5 +1,6 @@
 id = "github-issues"
 name = "GitHub Issues"
+issues = "github"
 
 [[scopes]]
 id = "github-issues-intake"

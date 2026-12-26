@@ -1,5 +1,6 @@
 id = "jira"
 name = "Jira"
+issues = "jira"
 
 [[scopes]]
 id = "jira-intake"
@@ -14,3 +15,14 @@ name = "Issues · write"
 short = "issues write"
 about = "Comment, move, link the pull request"
 use = "work"
+
+[[blocks]]
+id = "integration.jira"
+title = "Jira"
+about = "Updates the issue"
+group = "integrations"
+fields = [
+    { name = "action", words = ["comment", "move"], required = true },
+    { name = "text" },
+    { name = "to" },
+]

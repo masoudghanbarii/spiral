@@ -1,5 +1,6 @@
 id = "linear"
 name = "Linear"
+issues = "linear"
 
 [[scopes]]
 id = "linear-intake"

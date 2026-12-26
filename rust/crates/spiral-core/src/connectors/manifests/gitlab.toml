@@ -1,5 +1,6 @@
 id = "gitlab"
 name = "GitLab"
+code = "gitlab"
 
 [[scopes]]
 id = "gitlab-repo"

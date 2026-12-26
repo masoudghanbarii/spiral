@@ -3,8 +3,9 @@
 //!
 //!   - `catalog.txt`: every connector by name. A name alone promises nothing.
 //!   - `manifests/*.toml`: the connectors that exist. A manifest names the
-//!     scopes a person grants, in plain words. It holds no secret and no way
-//!     to one.
+//!     scopes a person grants, in plain words, and the blocks it adds to the
+//!     factory line: the canvas's palette, the checks and the published
+//!     schema take them from here. It holds no secret and no way to one.
 //!   - [`page`]: the Connectors page, as the rows it shows.
 //!
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
@@ -13,6 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+
+use crate::factory_line::blocks::Group as Shelf;
 
 pub mod page;
 
@@ -49,7 +52,38 @@ pub struct Manifest {
     pub id: String,
     /// Its name in the catalog.
     pub name: String,
+    /// The word a line names it by as the home of its code.
+    pub code: Option<String>,
+    /// The word a line names it by as the place its issues come from.
+    pub issues: Option<String>,
     pub scopes: Vec<Scope>,
+    /// The blocks only this connector has.
+    #[serde(default)]
+    pub blocks: Vec<BlockSpec>,
+}
+
+/// A block a connector adds to the factory line. It does its work and the
+/// line goes on: where a run goes is for Spiral's own blocks to say.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockSpec {
+    pub id: String,
+    pub title: String,
+    /// The palette's word for it, where that is not the title.
+    pub palette: Option<String>,
+    pub about: String,
+    pub group: Shelf,
+    pub fields: Vec<FieldSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSpec {
+    pub name: String,
+    /// The words it takes. Without them it takes any text.
+    pub words: Option<Vec<String>>,
+    #[serde(default)]
+    pub required: bool,
 }
 
 const MANIFESTS: [&str; 9] = [
@@ -59,12 +93,12 @@ const MANIFESTS: [&str; 9] = [
     include_str!("manifests/gitlab.toml"),
     include_str!("manifests/gitlab-ci.toml"),
     include_str!("manifests/gitlab-issues.toml"),
+    include_str!("manifests/slack.toml"),
     include_str!("manifests/jira.toml"),
     include_str!("manifests/linear.toml"),
-    include_str!("manifests/slack.toml"),
 ];
 
-/// Every connector that exists.
+/// Every connector that exists. The blocks and words keep this order.
 pub fn manifests() -> &'static [Manifest] {
     // One that does not read is left out; a test reads every one.
     static ALL: LazyLock<Vec<Manifest>> = LazyLock::new(|| {

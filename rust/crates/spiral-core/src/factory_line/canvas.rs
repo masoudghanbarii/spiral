@@ -1,7 +1,7 @@
 //! The canvas: the line as cards in the file's order, and what a drop on it
 //! changes in the file. It keeps nothing the file does not say.
 
-use super::blocks::{self, Block, Group, Kind, BLOCKS, FACTS, TRIGGERS};
+use super::blocks::{self, Block, Group, Kind, Role, FACTS, TRIGGERS};
 use super::check::{self, edges, Edge, Way, DONE};
 use super::edit::{apply, Edit};
 use super::{Line, Problem, Step};
@@ -242,7 +242,7 @@ fn mode_of(trigger: &Yaml) -> Option<(Mode, String)> {
 
 /// The block that stands for a product: `draft-pr`.
 fn maker_of(product: &str) -> Option<&'static Block> {
-    let mut artifacts = BLOCKS
+    let mut artifacts = blocks::blocks()
         .iter()
         .filter(|block| block.group == Group::Artifacts);
     artifacts.find(|block| block.makes == Some(product))
@@ -360,18 +360,11 @@ pub fn palette() -> Vec<Shelf> {
     // The frame has no place for these two, so they close the list.
     let late = ["integration.merge", "integration.release"];
     let shelf = |group: Group| {
-        let mine = BLOCKS
+        let mine = blocks::blocks()
             .iter()
             .filter(|block| block.group == group && !late.contains(&block.id));
         let mut items: Vec<(New, &'static str)> = mine
-            .map(|block| {
-                let title = match block.id {
-                    "flow.condition" => "Condition · yes/no",
-                    "notify.slack" => "Notification",
-                    _ => block.title,
-                };
-                (New::Block(block.id), title)
-            })
+            .map(|block| (New::Block(block.id), block.palette.unwrap_or(block.title)))
             .collect();
         if group == Group::More {
             let late = late.iter().filter_map(|id| blocks::block(id));
@@ -468,7 +461,10 @@ fn add_trigger(line: &Line, id: &str) -> Result<Edit, Problem> {
     let word = |key: &str, value: &str| (key.to_string(), Yaml::Str(value.into()));
     let mut fields = vec![word("type", id)];
     match id {
-        "issue" => fields.push(word("source", "github")),
+        "issue" => {
+            let first = Role::Issues.words().first();
+            fields.push(word("source", first.copied().unwrap_or("")));
+        }
         "schedule" => fields.push(word("cron", "0 9 * * 1-5")),
         "webhook" => fields.push(word("event", "deploy")),
         _ => {}
@@ -523,7 +519,10 @@ fn new_step(line: &Line, block: &Block, at: usize) -> Step {
             (_, Kind::When) => word("ci-green"),
             (_, Kind::Recorded) => word(&format!("{}.verdict", before(1))),
             (_, Kind::Cases) => Yaml::Map(vec![("approved".into(), word(next))]),
-            (_, Kind::OneOf(words)) => word(words.first().copied().unwrap_or("")),
+            (_, kind @ (Kind::OneOf(_) | Kind::From(_))) => {
+                let first = kind.words().and_then(<[_]>::first);
+                word(first.copied().unwrap_or(""))
+            }
             ("channel", _) => word("#general"),
             ("message", _) => word("Done"),
             ("who", _) => word("owner"),

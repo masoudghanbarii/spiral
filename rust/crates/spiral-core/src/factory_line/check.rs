@@ -389,10 +389,13 @@ pub(super) fn value_problem(field: &Field, value: &Yaml) -> Option<String> {
     let named = |text: Option<&str>| text.is_some_and(is_name);
     let (fits, should) = match field.kind {
         Kind::Text => (text.is_some_and(|text| !text.is_empty()), "words".into()),
-        Kind::OneOf(words) => (
-            text.is_some_and(|text| words.contains(&text)),
-            format!("one of {}", words.join(", ")),
-        ),
+        Kind::OneOf(_) | Kind::From(_) => {
+            let words = field.kind.words().unwrap_or_default();
+            (
+                text.is_some_and(|text| words.contains(&text)),
+                format!("one of {}", words.join(", ")),
+            )
+        }
         Kind::Count(most) => (
             matches!(value, Yaml::Int(count) if (1..=most).contains(count)),
             format!("a whole number from 1 to {most}"),

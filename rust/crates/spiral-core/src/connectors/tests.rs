@@ -78,3 +78,56 @@ fn a_search_opens_what_it_finds() {
     assert_eq!(find(Filter::All, "docs & know").len(), 10);
     assert!(find(Filter::Connected, "jira").is_empty());
 }
+
+#[test]
+fn a_manifests_blocks_are_in_the_palette_the_checks_and_the_schema() {
+    use crate::factory_line::{blocks, canvas, check, is_name, json_schema};
+    let ids: Vec<&str> = blocks::blocks().iter().map(|block| block.id).collect();
+    let once: BTreeSet<&&str> = ids.iter().collect();
+    assert_eq!(once.len(), ids.len(), "a block stands twice");
+    let schema = json_schema::text();
+    let palette = canvas::palette();
+    let offered: Vec<&str> = palette
+        .iter()
+        .flat_map(|shelf| shelf.items.iter().map(|(_, title)| *title))
+        .collect();
+    let specs: Vec<&BlockSpec> = manifests().iter().flat_map(|one| &one.blocks).collect();
+    assert_eq!(specs.len(), 3);
+    for spec in specs {
+        let (kind, name) = spec.id.split_once('.').unwrap_or_default();
+        assert!(is_name(kind) && is_name(name), "{}", spec.id);
+        let words = spec.palette.as_ref().unwrap_or(&spec.title);
+        assert!(offered.contains(&words.as_str()), "{}", spec.id);
+        assert!(schema.contains(&format!("\"const\": \"{}\"", spec.id)));
+        for field in &spec.fields {
+            let common = blocks::COMMON.iter().any(|one| one.name == field.name);
+            assert!(is_name(&field.name) && !common, "{}", field.name);
+            assert!(field.words.as_ref().is_none_or(|words| !words.is_empty()));
+        }
+    }
+    let line = |fields: &str| {
+        let head = "version: 1\nname: x\ntrigger: {type: issue, source: linear}\nsteps:\n";
+        check::read(&format!(
+            "{head}  - id: tell\n    block: integration.jira\n    {fields}\n"
+        ))
+    };
+    assert!(line("action: comment").is_ok());
+    assert!(line("action: delete").is_err());
+    assert!(line("text: no action").is_err());
+}
+
+#[test]
+fn the_words_for_code_and_issues_come_from_the_manifests() {
+    use crate::factory_line::blocks::Role;
+    assert_eq!(Role::Code.words(), ["github", "gitlab"]);
+    let issues = ["github", "gitlab", "jira", "linear"];
+    assert_eq!(Role::Issues.words(), issues);
+}
+
+#[test]
+fn a_manifests_block_cannot_send_the_run_anywhere() {
+    let block = "id = \"x.y\"\ntitle = \"Y\"\nabout = \"Y\"\ngroup = \"more\"\n";
+    let read = |fields: &str| toml::from_str::<BlockSpec>(&format!("{block}fields = [{fields}]"));
+    assert!(read("{ name = \"text\" }").is_ok());
+    assert!(read("{ name = \"then\", goes = true }").is_err());
+}
