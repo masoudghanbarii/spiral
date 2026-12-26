@@ -89,6 +89,7 @@ fn api_options(home: &Path) -> Options {
         daemon_dir_hint: String::new(),
         observability: String::new(),
         home: home.to_string_lossy().to_string(),
+        requested_port: 0,
         factory_root: String::new(),
     }
 }

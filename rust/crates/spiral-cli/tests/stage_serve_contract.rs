@@ -656,6 +656,7 @@ fn a_missing_factory_is_the_live_500() {
         observability: String::new(),
         home: home.to_string_lossy().to_string(),
         factory_root: String::new(),
+        requested_port: 0,
     };
     let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
     let port = httpd.listener.local_addr().unwrap().port();
