@@ -584,25 +584,28 @@ mod tests {
     /// prose is preserved byte-for-byte.
     #[test]
     fn non_ascii_prose_keeps_its_unicode_and_redacts_its_secret() {
-        let input = "café - naïve résumé; 错误: sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6 - done";
+        // The separators are en dashes: non-ASCII, non-word bytes that keep
+        // this test about Unicode prose rather than about a token-body
+        // character (a hyphen is in the token body).
+        let input = "café – naïve résumé; 错误: sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6 – done";
         let redacted = redact(input);
         assert!(redacted.contains(REDACTED));
         assert!(!redacted.contains("Q1w2E3r4T5y6"));
-        for kept in ["café", "naïve", "résumé", "错误:", "- done"] {
+        for kept in ["café", "naïve", "résumé", "错误:", "– done"] {
             assert!(
                 redacted.contains(kept),
                 "{kept:?} must survive in {redacted:?}"
             );
         }
-        // The token glued straight to em-dashes: the run stops on the
+        // The token glued straight to en-dashes: the run stops on the
         // non-word lead byte and the left boundary still holds.
-        let redacted = redact("café-sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6-après");
+        let redacted = redact("café–sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6–après");
         assert!(
             redacted.contains(REDACTED),
             "the glued token must be redacted"
         );
         assert!(!redacted.contains("Q1w2E3r4T5y6"));
-        assert!(redacted.starts_with("café-") && redacted.ends_with("-après"));
+        assert!(redacted.starts_with("café–") && redacted.ends_with("–après"));
     }
 
     /// Redaction is idempotent: the placeholder matches nothing, so the
