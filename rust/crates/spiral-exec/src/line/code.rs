@@ -6,7 +6,7 @@ use spiral_core::factory_line::work::Checks;
 use spiral_core::factory_line::work::{judged, title};
 
 use super::hands::Desk;
-use super::tree::{git_with, Tree};
+use super::tree::{git_far, Tree};
 use super::Trouble;
 use crate::connect::part;
 
@@ -172,10 +172,12 @@ impl<'a> Code<'a> {
                 merged: text("state") == "merged",
                 open: matches!(text("state").as_str(), "opened" | "locked"),
                 head: text("sha"),
-                made: match text("squash_commit_sha") {
-                    squash if !squash.is_empty() => squash,
-                    _ => text("merge_commit_sha"),
-                },
+                // A merge that only moves the branch makes no commit.
+                made: ["squash_commit_sha", "merge_commit_sha", "sha"]
+                    .map(text)
+                    .into_iter()
+                    .find(|made| !made.is_empty())
+                    .unwrap_or_default(),
                 node: String::new(),
                 title: text("title"),
             },
@@ -190,7 +192,8 @@ impl<'a> Code<'a> {
         let to = format!("HEAD:refs/heads/{}", tree.branch);
         // Only this run writes the branch, and it never rewrites it.
         let args = ["push", "-q", "--no-verify", &url, &to];
-        git_with(&tree.dir, &args, &config).map_err(Trouble::failed)?;
+        git_far(&tree.dir, &args, &config, self.desk.work.stop).map_err(Trouble::failed)?;
+        tree.sent().map_err(Trouble::failed)?;
         (self.desk.work.note)(connector, scope, &format!("push {}", tree.branch));
         Ok(())
     }
@@ -200,10 +203,11 @@ impl<'a> Code<'a> {
         let (connector, scope) = self.scope(For::Code);
         let (url, config) = self.keyed(connector, scope)?;
         let from = format!("refs/heads/{}", tree.onto);
-        git_with(
+        git_far(
             &tree.dir,
             &["fetch", "-q", "--no-tags", &url, &from],
             &config,
+            self.desk.work.stop,
         )
         .map_err(Trouble::failed)?;
         super::tree::git(&tree.dir, &["rev-parse", "FETCH_HEAD"]).map_err(Trouble::failed)
@@ -425,6 +429,27 @@ impl<'a> Code<'a> {
         let found = found.unwrap_or_default();
         let one = if self.hub() { &found } else { &found[0] };
         Ok(one["tag_name"].as_str().map(str::to_string))
+    }
+
+    /// The commit a tag stands at, when there is one.
+    pub fn tagged(&self, tag: &str) -> Result<Option<String>, Trouble> {
+        let what = "read the tag";
+        if !self.hub() {
+            let path = format!("/repository/tags/{}", part(tag));
+            let found = self.get(For::Release, what, &path)?;
+            return Ok(found.map(|one| one["commit"]["id"].as_str().unwrap_or("").into()));
+        }
+        let path = format!("/git/ref/tags/{}", part(tag));
+        let Some(found) = self.get(For::Release, what, &path)? else {
+            return Ok(None);
+        };
+        let sha = |one: &Value| Some(one.as_str().unwrap_or("").to_string());
+        if found["object"]["type"] == "commit" {
+            return Ok(sha(&found["object"]["sha"]));
+        }
+        // A tag with words of its own points on to the commit.
+        let path = format!("/commits/tags/{}", part(tag));
+        Ok(sha(&self.found(For::Release, what, &path)?["sha"]))
     }
 
     /// The page of a release, when there is one with this tag.
