@@ -65,7 +65,9 @@ impl Desk<'_> {
         );
         let mut words = vec![docker, "run", "--rm", "--name", &name];
         words.extend(["--security-opt", "no-new-privileges", "--network", network]);
-        words.extend(["--mount", &mount, "--workdir", "/work"]);
+        // Which repository the folder belongs to is not the container's to say.
+        let link = format!("type=bind,src={dir}/.git,dst=/work/.git,readonly");
+        words.extend(["--mount", &mount, "--mount", &link, "--workdir", "/work"]);
         words.extend([image, "/bin/sh", "-c", self.raw("run")]);
         let done = self.once(|| self.command(&words).map_err(|why| (false, why)));
         if done.is_err() {
@@ -109,6 +111,9 @@ impl Desk<'_> {
             ..Agent::of(Program::Custom)
         };
         let mut log = self.log()?;
+        let link = tree.dir.join(".git");
+        let failed = |error: std::io::Error| Trouble::for_good(error.to_string());
+        let before = std::fs::read(&link).map_err(failed)?;
         let ran = harness::run(Job {
             agent: &agent,
             may: May::Write,
@@ -120,6 +125,19 @@ impl Desk<'_> {
             log: &mut log,
             stop: self.work.stop,
         });
+        // Git goes where this file says, and runs what the settings there name.
+        let plain = link.symlink_metadata().is_ok_and(|one| one.is_file());
+        if !plain || std::fs::read(&link).ok().as_ref() != Some(&before) {
+            let _ = match link.symlink_metadata() {
+                Ok(one) if one.is_dir() => std::fs::remove_dir_all(&link),
+                _ => std::fs::remove_file(&link),
+            };
+            std::fs::write(&link, &before).map_err(failed)?;
+            tree.drop_changes().map_err(Trouble::failed)?;
+            return Err(Trouble::for_good(
+                "The command changed the folder's `.git`. Its work was dropped.",
+            ));
+        }
         let keep = self.raw("changes") == "keep";
         let ran = ran.map_err(|why| match (self.work.stop)() {
             true => Trouble::Stopped,
@@ -135,6 +153,9 @@ impl Desk<'_> {
                 );
                 tree.keep(&title).map_err(Trouble::failed)?;
                 self.stands(&tree, &mut out)?;
+                if self.value("pr").is_some() {
+                    self.publish(&tree, "", &mut out)?;
+                }
             }
             // What it left would go into the next agent's commit.
             false => tree.drop_changes().map_err(Trouble::failed)?,
@@ -242,7 +263,7 @@ impl Desk<'_> {
 fn inside(root: &Path, path: &str) -> Result<PathBuf, Trouble> {
     let whole = Path::new(path);
     let plain = |part: Component| match part {
-        Component::Normal(name) => name != ".git",
+        Component::Normal(name) => !is_git(name),
         Component::CurDir => true,
         _ => false,
     };
@@ -252,6 +273,18 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, Trouble> {
             "`{path}` is not a path inside the folder."
         ))),
     }
+}
+
+/// Whether some disk takes this name for `.git`: they may not tell capital
+/// letters apart, or leave out signs that nobody sees.
+fn is_git(name: &std::ffi::OsStr) -> bool {
+    let hidden = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let name: String = name
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !hidden(c))
+        .collect();
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
 }
 
 /// Copy files and count them. A link is left out: it could lead anywhere. So
@@ -279,7 +312,7 @@ fn copy(from: &Path, to: &Path, source: &Path, target: &Path) -> std::io::Result
         let mut count = 0;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
-            if entry.file_name() != ".git" {
+            if !is_git(&entry.file_name()) {
                 count += copy(&entry.path(), &to.join(entry.file_name()), source, target)?;
             }
         }

@@ -17,8 +17,8 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -182,8 +182,18 @@ impl Call<'_> {
                 }
             });
         }
+        // Beside the asking: a server that stops reading fills the pipe.
+        let (tell_it, lines) = channel::<String>();
+        std::thread::spawn(move || {
+            let Some(mut words) = stdin else { return };
+            while let Ok(line) = lines.recv() {
+                if writeln!(words, "{line}").is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Near {
-            stdin,
+            stdin: tell_it,
             heard,
             _child: child,
         })
@@ -219,7 +229,7 @@ fn answered(message: &Value, id: u64) -> Option<Result<Value, String>> {
 
 /// A server that runs here. It ends with the call.
 struct Near {
-    stdin: Option<ChildStdin>,
+    stdin: Sender<String>,
     heard: Receiver<Value>,
     _child: Group,
 }
@@ -227,8 +237,7 @@ struct Near {
 impl Wire for Near {
     fn tell(&mut self, message: &Value) -> Result<(), String> {
         let gone = || "The MCP server ended.".to_string();
-        let stdin = self.stdin.as_mut().ok_or_else(gone)?;
-        writeln!(stdin, "{message}").map_err(|_| gone())
+        self.stdin.send(message.to_string()).map_err(|_| gone())
     }
 
     fn ask(
@@ -271,7 +280,7 @@ struct Far<'a> {
 }
 
 impl Far<'_> {
-    fn send(&mut self, message: &Value) -> Result<String, String> {
+    fn send(&mut self, message: &Value, stop: &dyn Fn() -> bool) -> Result<String, String> {
         let mut headers = vec![
             (
                 "Accept".to_string(),
@@ -290,12 +299,13 @@ impl Far<'_> {
                 .iter()
                 .map(|id| ("Mcp-Session-Id".into(), id.clone())),
         );
-        let answer = self.connector.http().send(&Request {
+        let request = Request {
             method: "POST",
             url: self.url.to_string(),
             headers,
             body: Some(message.to_string()),
-        })?;
+        };
+        let answer = self.connector.http().wait(&request, LIMIT, stop)?;
         if !answer.ok() {
             return Err(format!("The MCP server answered {}.", answer.status));
         }
@@ -308,7 +318,7 @@ impl Far<'_> {
 
 impl Wire for Far<'_> {
     fn tell(&mut self, message: &Value) -> Result<(), String> {
-        self.send(message).map(|_| ())
+        self.send(message, &|| false).map(|_| ())
     }
 
     fn ask(
@@ -316,9 +326,9 @@ impl Wire for Far<'_> {
         id: u64,
         method: &str,
         params: Value,
-        _: &dyn Fn() -> bool,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
-        let body = self.send(&question(id, method, &params))?;
+        let body = self.send(&question(id, method, &params), stop)?;
         // One message, or a stream of them.
         let whole = serde_json::from_str::<Value>(&body).into_iter();
         let events = body.replace("\r\n", "\n");

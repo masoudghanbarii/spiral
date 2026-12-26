@@ -1,8 +1,12 @@
 //! One request to a service, through `curl`. Everything that may hold a key
 //! goes in on stdin: a process list shows no header and no body.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// How long an answer may take.
+const LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Request {
@@ -46,6 +50,16 @@ impl Response {
 /// request's words.
 pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, String>;
+
+    /// The same for an answer that takes its time.
+    fn wait(
+        &self,
+        request: &Request,
+        _limit: Duration,
+        _stop: &dyn Fn() -> bool,
+    ) -> Result<Response, String> {
+        self.send(request)
+    }
 }
 
 /// `curl`, one call per request. It follows no redirect: a key stays with
@@ -55,6 +69,16 @@ pub struct Curl;
 
 impl Http for Curl {
     fn send(&self, request: &Request) -> Result<Response, String> {
+        self.wait(request, LIMIT, &|| false)
+    }
+
+    fn wait(
+        &self,
+        request: &Request,
+        limit: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Response, String> {
+        let config = config(request, limit)?;
         let mut child = Command::new("curl")
             .args(["-q", "--config", "-"])
             .stdin(Stdio::piped())
@@ -64,27 +88,47 @@ impl Http for Curl {
             .map_err(|error| format!("curl did not start: {error}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin
-                .write_all(config(request)?.as_bytes())
+                .write_all(config.as_bytes())
                 .map_err(|error| format!("curl did not listen: {error}"))?;
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|error| format!("curl did not answer: {error}"))?;
-        if !out.status.success() {
-            return Err(match out.status.code() {
+        let no = |error: std::io::Error| format!("curl did not answer: {error}");
+        let stdout = child.stdout.take();
+        let answer = std::thread::spawn(move || {
+            let mut answer = Vec::new();
+            if let Some(mut stdout) = stdout {
+                let _ = stdout.read_to_end(&mut answer);
+            }
+            answer
+        });
+        let mut nap = Duration::from_millis(1);
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(no)? {
+                break status;
+            }
+            if stop() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("It was stopped.".into());
+            }
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(50));
+        };
+        if !status.success() {
+            return Err(match status.code() {
                 Some(6 | 7) => "The service cannot be reached.".into(),
                 Some(28) => "The service took too long.".into(),
                 Some(35 | 51 | 60) => "The connection is not safe.".into(),
                 code => format!("curl ended with {}.", code.unwrap_or(-1)),
             });
         }
-        read(&String::from_utf8_lossy(&out.stdout)).ok_or("The answer cannot be read.".into())
+        let answer = answer.join().unwrap_or_default();
+        read(&String::from_utf8_lossy(&answer)).ok_or("The answer cannot be read.".into())
     }
 }
 
 /// The request as curl's own file. A line break in a header would be a
 /// second header.
-fn config(request: &Request) -> Result<String, String> {
+fn config(request: &Request, limit: Duration) -> Result<String, String> {
     let quoted = |text: &str| {
         let text = text.replace('\\', "\\\\").replace('"', "\\\"");
         format!(
@@ -99,7 +143,7 @@ fn config(request: &Request) -> Result<String, String> {
     if broken(&request.url) || headers().any(|(name, value)| broken(name) || broken(value)) {
         return Err("A header or address has a line break.".into());
     }
-    let mut out = String::from("silent\ninclude\ngloboff\nmax-time = 30\n");
+    let mut out = format!("silent\ninclude\ngloboff\nmax-time = {}\n", limit.as_secs());
     out.push_str(&format!("url = {}\n", quoted(&request.url)));
     out.push_str(&format!("request = {}\n", quoted(request.method)));
     out.push_str("header = \"User-Agent: spiral\"\nheader = \"Expect:\"\n");
@@ -179,10 +223,10 @@ mod tests {
             headers: vec![("A".into(), "b\r\nC: d".into())],
             body: None,
         };
-        assert!(config(&request).is_err());
+        assert!(config(&request, LIMIT).is_err());
         request.headers = vec![("A".into(), "say \"hi\" \\".into())];
         request.body = Some("{\"a\":\n\"b\"}".into());
-        let config = config(&request).unwrap_or_default();
+        let config = config(&request, LIMIT).unwrap_or_default();
         assert!(config.contains("header = \"A: say \\\"hi\\\" \\\\\"\n"));
         assert!(config.contains("data-raw = \"{\\\"a\\\":\\n\\\"b\\\"}\"\n"));
     }
