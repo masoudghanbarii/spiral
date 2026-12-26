@@ -1118,13 +1118,16 @@ reviewers = []
 # helper: the run's four release sites funnel into one signature made
 # of run_one's own locals (the allow shape run_one already carries);
 # every other limit is untouched.
+# Ratchet (#3911): lint_suppressions 71 -> 72 for the compaction span
+# builder (the attrs' 6 pairs want the signature lint's allowance the
+# other span builders carry); every other limit is untouched.
 
 
 
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
-limit = 71
+limit = 72
 since = "2026-12-25T11:57:18Z"
 # issue #2012: the intake-source config tests add one panicking call, so the
 # ratchet moves 6613 -> 6614; every other limit is untouched.
@@ -1134,8 +1137,11 @@ since = "2026-12-25T11:57:18Z"
 # ratchet moves 6615 -> 6621; every other limit is untouched.
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 6621
+limit = 6640
 since = "2026-12-25T15:30:00Z"
+# Ratchet (#3913): panicking_calls 6621 -> 6640 for the schema
+# initialization's regression verdicts (the migrate contract's fixture
+# and outcome unwraps); every other limit is untouched.
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

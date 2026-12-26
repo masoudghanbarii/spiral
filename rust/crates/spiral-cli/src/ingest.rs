@@ -79,6 +79,25 @@ pub fn run(flags: &[String]) -> i32 {
         }
     };
 
+    // The trace store's initialization (issue #3913): pending schema
+    // migrations run once, before the pass reads or appends. Fail-open,
+    // the same posture the pass keeps: the reads tolerate legacy shapes,
+    // the next start retries the move.
+    match spiral_store::migrate::initialize(store.home()) {
+        Ok(report) => {
+            for step in &report.applied {
+                eprintln!(
+                    "spiral ingest: trace store migrated {} -> {} ({}): {} span(s), \
+                     {} line(s) changed",
+                    step.from, step.to, step.name, step.report.spans, step.report.changed
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("spiral ingest: trace store initialization failed (continuing): {e}");
+        }
+    }
+
     // The factory version of the checkout the command runs in and the
     // factory's targets, which feed the deploy-run ingest (issue #34); a
     // home without a loadable factory still ingests — the spans are
