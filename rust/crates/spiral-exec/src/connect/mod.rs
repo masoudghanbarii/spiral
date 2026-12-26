@@ -147,7 +147,7 @@ fn letters(bytes: &[u8], alphabet: &[u8; 64]) -> String {
 }
 
 /// Base64 as a "Basic" header has it.
-fn basic(text: &str) -> String {
+pub(crate) fn basic(text: &str) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = letters(text.as_bytes(), LETTERS);
     while !out.len().is_multiple_of(4) {
@@ -164,6 +164,10 @@ impl Connector {
     /// The person's own keychain and the network.
     pub fn system(home: PathBuf) -> Connector {
         Connector::new(home, Arc::new(vault::Keychain), Arc::new(http::Curl))
+    }
+
+    pub(crate) fn vault(&self) -> &dyn Vault {
+        &*self.vault
     }
 
     pub fn home(&self) -> &std::path::Path {
@@ -524,7 +528,14 @@ impl Connector {
         let (one, auth) = known(id)?;
         let key = self.key(id)?;
         let connection = self.connection(id)?;
-        let answer = self.send(auth, &connection, &key, request)?;
+        let mut answer = self.send(auth, &connection, &key, request.clone())?;
+        if answer.status == 401 {
+            // Another program may have renewed the key in the meantime.
+            let newer = self.vault.get(id)?.filter(|newer| newer.key != key.key);
+            if let Some(newer) = newer {
+                answer = self.send(auth, &self.connection(id)?, &newer, request)?;
+            }
+        }
         if answer.status == 401 {
             self.mark(id, false)?;
             return Err(format!(

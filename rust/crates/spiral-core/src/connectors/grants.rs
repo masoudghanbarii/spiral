@@ -105,6 +105,14 @@ fn fits(step: &Step, scope: &str) -> bool {
 
 /// What stands in the way of a step in `project`.
 pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections) -> Vec<Blocked> {
+    let needs = needs(step, code).into_iter();
+    needs
+        .filter_map(|need| lacking(need, project, connections))
+        .collect()
+}
+
+/// What stands in the way of one need in `project`.
+pub fn lacking(need: Need, project: &str, connections: &Connections) -> Option<Blocked> {
     let lack = |need: &Need| {
         if manifest(need.connector).is_none() {
             return Some(Lack::Unknown);
@@ -123,15 +131,10 @@ pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections
             _ => None,
         }
     };
-    let needs = needs(step, code).into_iter();
-    needs
-        .filter_map(|need| {
-            Some(Blocked {
-                lack: lack(&need)?,
-                need,
-            })
-        })
-        .collect()
+    Some(Blocked {
+        lack: lack(&need)?,
+        need,
+    })
 }
 
 /// The scopes of a trigger: only what lets Spiral learn of work.

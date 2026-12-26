@@ -28,6 +28,7 @@ pub mod isolation;
 /// The probe half of the model discovery subsystem (issue #352): the
 /// real HTTP edge that queries provider model-listing endpoints and
 /// parses the answers into listings.
+pub mod line;
 pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;

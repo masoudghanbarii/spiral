@@ -93,7 +93,7 @@ fn a_manifests_blocks_are_in_the_palette_the_checks_and_the_schema() {
         .flat_map(|shelf| shelf.items.iter().map(|(_, title)| *title))
         .collect();
     let specs: Vec<&BlockSpec> = manifests().iter().flat_map(|one| &one.blocks).collect();
-    assert_eq!(specs.len(), 3);
+    assert_eq!(specs.len(), 4);
     for spec in specs {
         let (kind, name) = spec.id.split_once('.').unwrap_or_default();
         assert!(is_name(kind) && is_name(name), "{}", spec.id);

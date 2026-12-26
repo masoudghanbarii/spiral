@@ -22,6 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const DAY: u64 = 86_400;
 /// How often a step past the point of no return is tried again.
 const FORWARD: usize = 3;
+/// What is proven of one state of the code, and says nothing of the next.
+const OF_CODE: [&str; 4] = [
+    "tests-green",
+    "ci-green",
+    "review-approved",
+    "changes-requested",
+];
 const FIRST_PAUSE: u64 = 30;
 
 /// Something that happened, and when, in seconds.
@@ -298,6 +305,11 @@ impl<'a> Run<'a> {
         turns.rposition(|turn| turn.step == step && turn.round == round)
     }
 
+    /// A step's id.
+    pub fn id(&self, step: usize) -> &str {
+        &self.line.steps[step].id
+    }
+
     /// The last time through a step.
     pub fn last(&self, step: usize) -> Option<&Turn> {
         self.turns.iter().rfind(|turn| turn.step == step)
@@ -511,9 +523,19 @@ impl<'a> Run<'a> {
         let line = self.line;
         if line.steps[step].block == "agent.coding" {
             self.authors.insert(out.by.clone());
-            // New code: what was proven from outside was about the old, and
-            // so was what a person let go.
-            self.proof.retain(|_, proof| proof.turn.is_some());
+        }
+        let commit = |turn: &Turn| turn.out.values.get("commit").cloned();
+        let mut earlier = self.turns.iter().enumerate().rev();
+        let earlier = earlier.find_map(|(at, one)| commit(one).filter(|_| at != turn));
+        let new = out.values.get("commit").is_some_and(|new| {
+            // Whichever block wrote it.
+            earlier.is_some_and(|earlier| earlier != *new)
+        });
+        if new || line.steps[step].block == "agent.coding" {
+            // New code: what was proven of the old counts no more, and
+            // neither does what a person let go.
+            self.proof
+                .retain(|fact, proof| proof.turn.is_some() && !OF_CODE.contains(&fact.as_str()));
             self.waived.clear();
         }
         if let Some(made) = check::makes(&line.steps[step]) {

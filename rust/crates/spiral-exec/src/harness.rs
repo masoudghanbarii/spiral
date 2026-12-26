@@ -201,8 +201,12 @@ pub fn run(job: Job) -> Result<Said, String> {
     drop(child);
     // What is still in the pipe. Only a command that left the group can hold
     // it open now, and nobody waits for that one.
-    while let Ok(line) = heard.recv_timeout(LAST) {
-        hear(line);
+    let last = Instant::now() + GRACE;
+    while Instant::now() < last {
+        match heard.recv_timeout(LAST) {
+            Ok(line) => hear(line),
+            Err(_) => break,
+        }
     }
     if let Some(why) = &said.error {
         return Err(format!("{title}: {}", struck(why)));
@@ -213,12 +217,14 @@ pub fn run(job: Job) -> Result<Said, String> {
         let last = last.map_or("It said nothing.".to_string(), struck);
         return Err(format!("{title} ended with an error. {last}"));
     }
+    // Its words go into pull requests and messages.
+    said.text = struck(&said.text);
     Ok(said)
 }
 
 /// An agent and every command it started. Dropping it ends them all, also
 /// those that outlive the agent itself.
-struct Group(Child);
+pub(crate) struct Group(pub(crate) Child);
 
 impl Drop for Group {
     fn drop(&mut self) {

@@ -62,6 +62,29 @@ restart goes on where the run was.
 - **For each** runs another line once for each recorded item, at most `at-most`, side by side up
   to `together`.
 
+## How a run does its work
+
+`spiral factory line run` starts a run; its folder under `lines` in the Spiral home holds the file
+it runs, what happened, its worktree and the agents' logs. One program drives a run at a time.
+Others add a person's word to its events, and the driver takes it up.
+
+- **A delivery is one run.** The id comes from the project, the line and the delivery, so the
+  same one twice changes nothing.
+- **Agents get no connector's key.** Spiral pushes, opens the pull request, merges and posts
+  itself, and tells the trace the connector, the scope and the action.
+- **Work done twice comes out once.** Pull requests, merges and releases are looked up first. A
+  message or comment leaves a mark before it goes; if the run is cut off in between, the step
+  fails and says to look, rather than send it again.
+- **A reviewer's verdict is one line of JSON.** Without it the step fails. One that approves
+  with remarks asks for changes, and one that changed files does not count.
+- **The merge asks for the reviewed commit.** It refuses a draft, a branch that moved, and a run
+  in which a reviewer still asks for changes or read older code, also where the file forgot to
+  ask.
+- **Documentation after the merge** goes out as a second pull request, for a person to merge.
+- **A gate that is red fails its step**; `on-error` may send the run back, and the coding agent
+  then gets the names of the failed checks.
+- **Lines that run lines** take them from `.spiral/lines/<name>.yaml`, five deep at most.
+
 ## How a service is connected
 
 `spiral connect` and the Connectors tab share one way in. A manifest's `[auth]` part names the

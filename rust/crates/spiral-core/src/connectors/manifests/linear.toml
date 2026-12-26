@@ -18,6 +18,17 @@ short = "issues write"
 about = "Comment, move, link the pull request"
 use = "work"
 
+[[blocks]]
+id = "integration.linear"
+title = "Linear"
+about = "Updates the issue"
+group = "more"
+fields = [
+    { name = "action", words = ["comment", "move"], required = true },
+    { name = "text" },
+    { name = "to" },
+]
+
 [auth]
 flow = "pkce"
 start = "https://linear.app/oauth/authorize"
@@ -28,3 +39,6 @@ query = "{ viewer { email } }"
 account = "/data/viewer/email"
 page = "https://linear.app/settings/account/security"
 header = "plain"
+
+[needs]
+"integration.linear" = ["linear-issues"]
