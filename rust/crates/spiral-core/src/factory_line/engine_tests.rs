@@ -779,3 +779,25 @@ fn lists_versions_and_costs_are_read_as_they_are() {
     });
     assert_eq!(run.settle(), ["a 1"]);
 }
+
+#[test]
+fn what_the_parts_of_a_step_cost_counts() {
+    let mut run = play("limits: {rounds: 9, tokens: 1500}\nsteps:\n  - {id: list, block: agent.review}\n  - {id: sub, block: flow.sub-line, line: x}\n  - {id: ok, block: flow.condition, when: list.v == good, yes: done, no: list}\n");
+    run.settle();
+    for round in 1..=2 {
+        assert_eq!(run.end(), "still on");
+        run.done("list", &[("v", "bad")], &[]);
+        run.tell(What::Part {
+            step: "sub".into(),
+            round,
+            part: 0,
+            why: String::new(),
+            tokens: 1000,
+        });
+        run.settle();
+    }
+    assert_eq!(
+        run.end(),
+        "Failed: `ok` failed: The limit of 1500 tokens is reached."
+    );
+}
