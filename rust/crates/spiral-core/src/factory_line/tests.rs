@@ -663,10 +663,12 @@ fn conditions(count: usize) -> String {
 
 #[test]
 fn a_wait_that_hangs_on_an_early_choice_is_found_behind_many_others() {
-    let steps = conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [s0]\n";
+    let steps =
+        conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [s0]\n";
     let found = said(&with_steps(&steps));
     assert!(found.contains("`end`") || found.contains("`s0`"), "{found}");
-    let fine = conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [q14]\n";
+    let fine =
+        conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [q14]\n";
     assert_eq!(said(&with_steps(&fine)), "");
 }
 
