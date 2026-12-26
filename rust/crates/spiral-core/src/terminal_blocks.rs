@@ -206,6 +206,7 @@ impl Block {
             meta,
             tone,
             lines,
+            markdown: false,
         }
     }
 }

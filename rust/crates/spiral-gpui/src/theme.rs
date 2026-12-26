@@ -35,6 +35,7 @@ pub const KNOB: u32 = 0xFFFFFF;
 pub const ALPHA_GOLD_SELECTION: f32 = 0.14;
 pub const ALPHA_GOLD_FOCUS_RING: f32 = 0.25;
 pub const ALPHA_GOLD_WASH: f32 = 0.08;
+pub const ALPHA_DISABLED: f32 = 0.5;
 
 // Fonts
 pub const FONT_DISPLAY: &str = "Space Grotesk";
