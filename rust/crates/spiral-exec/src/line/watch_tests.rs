@@ -144,7 +144,7 @@ impl Desk {
         )
         .map_err(words)?;
         let (theirs, _) = listener.accept().map_err(words)?;
-        self.watcher.hear(theirs, &|_| {});
+        self.watcher.hear(theirs, &|| false, &|_| {});
         let mut answer = String::new();
         stream.read_to_string(&mut answer).map_err(words)?;
         Ok(answer.split(' ').nth(1).unwrap_or_default().to_string())
@@ -216,6 +216,11 @@ fn a_schedule_starts_a_run_for_each_of_its_times() -> Try {
     desk.watcher.look(AT + 1805, half);
     desk.watcher.look(AT + 1870, half);
     assert_eq!(desk.runs().len(), 1);
+    // The hour the clocks leave out in spring still brings its time.
+    let spring = self::desk("{type: schedule, cron: \"30 * * * *\"}")?;
+    spring.watcher.look(AT - 60, 0);
+    spring.watcher.look(AT, 3600);
+    assert_eq!(spring.runs().len(), 1);
     // Asleep for five hours: the newest is made up for, not all five.
     desk.watcher.look(AT + 20_000, half);
     assert_eq!(desk.runs().len(), 2);
@@ -245,6 +250,9 @@ fn a_webhook_counts_only_with_the_projects_own_signature() -> Try {
     let runs = desk.runs();
     assert_eq!(runs.len(), 1, "one delivery is one run");
     assert_eq!(runs[0].prompt, "Do it");
+    // The id is not signed: a new one on the same message changes nothing.
+    assert_eq!(desk.send(&head("ping", "d8", &signed), body)?, "202");
+    assert_eq!(desk.runs().len(), 1);
     // An issue's webhook only brings the look forward.
     desk.issue(7, "OWNER");
     assert_eq!(desk.send(&head("issues", "d2", &signed), body)?, "202");
@@ -264,5 +272,68 @@ fn a_webhook_counts_only_with_the_projects_own_signature() -> Try {
     // Turned off, nobody listens.
     watches::change(desk.watcher.home(), |all| all.clear()).map_err(|error| error.to_string())?;
     assert_eq!(desk.send(&head("ping", "d9", &signed), body)?, "401");
+    Ok(())
+}
+
+#[test]
+fn an_event_anyone_can_cause_starts_nothing() -> Try {
+    let line = "version: 1\nname: x\ntrigger: {type: webhook, event: issues}\nsteps:\n  - {id: a, block: agent.coding}\n";
+    let refused = read(line).err().unwrap_or_default();
+    assert!(refused.contains("type: issue"), "{refused}");
+    // One this Spiral does not know may be anyone's, too.
+    let desk = desk("{type: webhook, event: sponsorship}")?;
+    let secret = secret(desk.watcher.connector.vault(), &desk.project)?;
+    let signed = spiral_core::intake::sign(&secret, b"{}");
+    let head = |name: &str| format!("X-Hub-Signature-256: {signed}\r\n{name}: sponsorship\r\n");
+    assert_eq!(desk.send(&head("X-GitHub-Event"), "{}")?, "500");
+    assert!(desk.runs().is_empty());
+    assert_eq!(desk.send(&head("X-Spiral-Event"), "{}")?, "202");
+    assert_eq!(desk.runs().len(), 1);
+    Ok(())
+}
+
+/// Runs that wait for a person leave the others their place, and say so.
+#[test]
+fn runs_that_wait_keep_nobody_out() -> Try {
+    let desk = desk("{type: webhook, event: ping}")?;
+    let yaml = "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: ok, block: flow.approval, who: Ada, ask: Ship it?}\n";
+    for nth in 0..MOST + 2 {
+        let start = Start {
+            prompt: "Do it".into(),
+            trigger: "prompt".into(),
+            delivery: format!("d{nth}"),
+            ..Start::default()
+        };
+        desk.watcher
+            .runner
+            .begin(Path::new(&desk.project), yaml, start)?;
+    }
+    let begun = Instant::now();
+    let said = Mutex::new(Vec::new());
+    let asks = || {
+        held(&said)
+            .iter()
+            .filter(|one: &&String| one.contains("Ada: Ship it?"))
+            .count()
+    };
+    let stop = || asks() >= MOST + 2 || begun.elapsed() > Duration::from_secs(30);
+    desk.watcher
+        .run(&stop, &|one| held(&said).push(one.to_string()))?;
+    assert_eq!(asks(), MOST + 2);
+    Ok(())
+}
+
+/// A sender that gives a byte at a time does not hold up the end.
+#[test]
+fn a_slow_sender_is_let_go() -> Try {
+    let desk = desk("{type: webhook, event: ping}")?;
+    let words = |error: std::io::Error| error.to_string();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(words)?;
+    let _slow = TcpStream::connect(listener.local_addr().map_err(words)?).map_err(words)?;
+    let (theirs, _) = listener.accept().map_err(words)?;
+    let begun = Instant::now();
+    let stop = || begun.elapsed() > Duration::from_millis(300);
+    desk.watcher.hear(theirs, &stop, &|_| {});
+    assert!(begun.elapsed() < Duration::from_secs(5));
     Ok(())
 }

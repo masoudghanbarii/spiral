@@ -35,6 +35,9 @@ pub struct Health {
     /// When it last looked, and when it does next.
     pub looked: u64,
     pub next: u64,
+    /// How far the clock stood from UTC at the last look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
     /// The seconds between the two.
     pub wait: u64,
     /// When it last started a run.

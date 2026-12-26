@@ -53,8 +53,8 @@ restart goes on where the run was.
   ends after a day, and one that nothing in the line can answer ends at once.
 - **A failure without an `on-error`** stops the line. Work under way ends, then each `undo` runs,
   last step first, also that of the step that failed.
-- **Merge and release cannot be taken back.** Steps before them are not undone. A step that
-  fails after them is tried three more times, 30 seconds, 1 and 2 minutes apart.
+- **Merge, release and `local.git` cannot be taken back.** Steps before them are not undone. A step
+  that fails after them is tried three more times, 30 seconds, 1 and 2 minutes apart.
 - **The Done gate** counts a criterion when someone other than the writer of the code proved it,
   or when a named person waived it with a reason. A criterion proven false sends the run back to
   the coding step with what is missing, if the file has `limits` and nothing is merged yet.
@@ -113,6 +113,10 @@ Others add a person's word to its events, and the driver takes it up.
 - **Only people of the project start work.** An issue needs the trigger's `label`, which only they
   can give; on GitHub one without a label counts when its author is an owner, member or
   collaborator. Another source without a `label` is refused, and its health says so.
+- **A webhook of GitHub or GitLab starts a run only for events its members cause**, such as a push or
+  a release. Issue, comment and pull request events can be anyone's, so a line may not name them.
+  Its id is not signed, so the message itself tells two apart.
+- **Four runs work at once.** Those that wait for a person, a time or a proof do not count.
 - **Looks are rare while nothing changes.** From every minute to every five, with the service's
   ETag so an unchanged list costs nothing there; up to an hour while it refuses. Where webhooks
   come, a look every ten minutes finds what they missed.

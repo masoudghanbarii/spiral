@@ -78,6 +78,16 @@ pub fn shown(home: &Path, dir: &Path, line: &Line) -> Shown {
             };
             out.held.insert(step, held);
         }
+        // A fact that nobody proves holds up the steps that wait for it.
+        for (at, step) in own.steps.iter().enumerate() {
+            let waits = step.words("requires");
+            let why = blocked
+                .iter()
+                .find(|(fact, _)| waits.contains(&fact.as_str()));
+            if let Some((_, why)) = why.filter(|_| run.last(at).is_none()) {
+                out.held.insert(step.id.clone(), why.join(". "));
+            }
+        }
     }
     out.run = Some(about.id);
     out

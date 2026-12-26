@@ -247,7 +247,11 @@ impl SettingsWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.sign_in(folder.display().to_string(), cx);
+                // Another sheet may be open by now, and it was not asked.
+                let sheet = this.connectors.sheet.as_ref();
+                if sheet.is_some_and(|sheet| sheet.manifest.id == connect::FOLDERS) {
+                    this.sign_in(folder.display().to_string(), cx);
+                }
                 cx.notify();
             });
         })
