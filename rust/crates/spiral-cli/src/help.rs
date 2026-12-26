@@ -49,7 +49,7 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         &[
             e(
                 "factory",
-                "spiral factory check|export|sync [--root <dir>] [...]",
+                "spiral factory check|export|sync|line [--root <dir>] [...]",
                 "validate, serialise or live-sync the factory definition of a checkout",
             ),
             e(

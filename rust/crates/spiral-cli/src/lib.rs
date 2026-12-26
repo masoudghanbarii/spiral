@@ -23,6 +23,7 @@ pub mod dora;
 pub mod error_slots;
 pub mod experiment;
 pub mod factory;
+pub mod factory_line;
 pub mod factory_spec;
 pub mod gate;
 pub mod governance;
