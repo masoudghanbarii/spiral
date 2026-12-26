@@ -7,8 +7,7 @@ use gpui::{div, px, rgb};
 use crate::kit::{compact_button, mono_chip, ButtonKind};
 use crate::shell::{acts, Field, OnAction, SearchText, ShellAction, WorkingTree};
 use crate::theme::{
-    BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, SPACE_S2, SPACE_S4, SURFACE1, TEXT,
-    TEXT_MUTED,
+    BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, SPACE_S2, SPACE_S4, SURFACE1, TEXT_MUTED,
 };
 
 pub(super) fn prompt_bar(
@@ -19,12 +18,7 @@ pub(super) fn prompt_bar(
     chips: impl IntoElement,
     on: &OnAction,
 ) -> impl IntoElement {
-    let empty = prompt.text.is_empty();
-    let words = match (empty, prompt.active) {
-        (true, _) => placeholder.to_string(),
-        (false, true) => format!("{}▏", prompt.text),
-        (false, false) => prompt.text.clone(),
-    };
+    let words = prompt.shown_in(placeholder, FONT_MONO, false);
     div()
         .flex()
         .flex_col()
@@ -58,7 +52,6 @@ pub(super) fn prompt_bar(
                 .font_family(FONT_MONO)
                 .text_size(px(CODE_SIZE))
                 .line_height(px(17.0))
-                .text_color(rgb(if empty { TEXT_MUTED } else { TEXT }))
                 .child(words),
         ))
         .child(chips)

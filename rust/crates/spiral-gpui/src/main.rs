@@ -18,6 +18,7 @@ use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
+use spiral_core::text_edit::{self, Turn};
 use spiral_exec::github::GhCli;
 
 use spiral_gpui::agent::{self, Heard, Reply};
@@ -45,6 +46,9 @@ use spiral_gpui::theme::{
 
 /// How far one arrow key moves an open pane.
 const SCROLL_STEP: f32 = 80.0;
+
+/// How many edits ⌘Z keeps, per the fields as they were undone.
+const UNDO_EDITS: usize = 50;
 
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
@@ -126,6 +130,12 @@ struct Shell {
     /// ↑ and ↓ stand among them (issue #3955).
     history: Vec<String>,
     history_at: Option<usize>,
+    /// The field the caret stands in, with [`Self::caret`] where it stands
+    /// and [`Self::anchor`] where the selection reaches, as character
+    /// counts (issue #3947).
+    caret_of: Option<Field>,
+    caret: usize,
+    anchor: usize,
     blocks_view: Option<std::rc::Rc<PaneView>>,
     blocks_scroll: PaneScroll,
     /// The Terminal's folder, once a command has moved it.
@@ -193,6 +203,20 @@ struct Shell {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    /// What the fields undid and did again, newest last; an [`Edit`] is
+    /// the field's text and where its caret stood before one key.
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+/// One field's text and caret, before or after a key, for the undo
+/// stacks.
+#[derive(Clone, PartialEq, Eq)]
+struct Edit {
+    field: Field,
+    text: String,
+    caret: usize,
+    anchor: usize,
 }
 
 impl Shell {
@@ -343,6 +367,11 @@ impl Shell {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            caret_of: None,
+            caret: 0,
+            anchor: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 }
@@ -965,6 +994,11 @@ impl Shell {
         self.field = None;
         self.palette_query.clear();
         self.palette_selected = 0;
+        // The query is the field the editor writes into while the palette
+        // is open (issue #3947).
+        self.caret_of = Some(Field::Palette);
+        self.caret = 0;
+        self.anchor = 0;
         window.focus(&self.root_focus, cx);
         cx.notify();
     }
@@ -1045,6 +1079,7 @@ impl Shell {
             Field::Prompt => &self.prompt,
             Field::Command => &self.command_line,
             Field::Settings => &self.settings_query,
+            Field::Palette => &self.palette_query,
         }
     }
 
@@ -1052,12 +1087,23 @@ impl Shell {
         let msg = match field {
             Field::Items => Msg::SetQuery(text),
             Field::Agents => Msg::Desk(core_desk::DeskMsg::SetAgentQuery(text)),
-            Field::Prompt | Field::Command | Field::Settings => {
-                match field {
-                    Field::Prompt => self.prompt = text,
-                    Field::Command => self.command_line = text,
-                    _ => self.settings_query = text,
-                }
+            Field::Prompt => {
+                self.prompt = text;
+                cx.notify();
+                return;
+            }
+            Field::Command => {
+                self.command_line = text;
+                cx.notify();
+                return;
+            }
+            Field::Settings => {
+                self.settings_query = text;
+                cx.notify();
+                return;
+            }
+            Field::Palette => {
+                self.palette_query = text;
                 cx.notify();
                 return;
             }
@@ -1065,22 +1111,144 @@ impl Shell {
         self.narrow(msg, cx);
     }
 
-    fn paste(&mut self, field: Field, cx: &mut Context<Self>) {
-        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = self.field_text(field).to_string() + &pasted.replace(['\n', '\r'], " ");
-            self.set_field(field, text, cx);
+    /// Where the caret stands once the field is its own again: stale
+    /// positions read in from the line's ends, a field the caret never
+    /// saw starts at its end.
+    fn clamp_caret(&mut self, field: Field) {
+        let len = self.field_text(field).chars().count();
+        if self.caret_of == Some(field) && len >= self.caret && len >= self.anchor {
+            return;
         }
+        self.caret_of = Some(field);
+        self.caret = len;
+        self.anchor = len;
     }
 
-    /// One key while a text field is open. `false` leaves the key to the
-    /// window's shortcuts.
+    /// A field is edited: what it held and where its caret stood goes on
+    /// the undo stack, and what was undone is no more.
+    fn push_undo(&mut self, field: Field) {
+        let edit = Edit {
+            field,
+            text: self.field_text(field).to_string(),
+            caret: self.caret,
+            anchor: self.anchor,
+        };
+        self.undo.push(edit);
+        self.undo
+            .drain(..self.undo.len().saturating_sub(UNDO_EDITS));
+        self.redo.clear();
+    }
+
+    /// ⌘Z: the field's last edit gives back what it stood like before.
+    fn undo_edit(&mut self, field: Field, cx: &mut Context<Self>) {
+        let Some(at) = self.undo.iter().rposition(|edit| edit.field == field) else {
+            return;
+        };
+        let edit = self.undo.remove(at);
+        self.redo.push(Edit {
+            field,
+            text: self.field_text(field).to_string(),
+            caret: self.caret,
+            anchor: self.anchor,
+        });
+        self.set_field(field, edit.text, cx);
+        self.caret = edit.caret;
+        self.anchor = edit.anchor;
+        cx.notify();
+    }
+
+    /// ⇧⌘Z: what ⌘Z gave back is taken again.
+    fn redo_edit(&mut self, field: Field, cx: &mut Context<Self>) {
+        let Some(at) = self.redo.iter().rposition(|edit| edit.field == field) else {
+            return;
+        };
+        let edit = self.redo.remove(at);
+        self.undo.push(Edit {
+            field,
+            text: self.field_text(field).to_string(),
+            caret: self.caret,
+            anchor: self.anchor,
+        });
+        self.set_field(field, edit.text, cx);
+        self.caret = edit.caret;
+        self.anchor = edit.anchor;
+        cx.notify();
+    }
+
+    fn paste(&mut self, field: Field, cx: &mut Context<Self>) {
+        let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        self.clamp_caret(field);
+        let turn = text_edit::paste(self.field_text(field), self.caret, self.anchor, &pasted);
+        self.apply(turn, field, cx);
+    }
+
+    /// What one edited field takes from a turn: its text as it now stands,
+    /// its caret, and what the clipboard got. `false` is a key the editor
+    /// did not take.
+    fn apply(&mut self, turn: Turn, field: Field, cx: &mut Context<Self>) -> bool {
+        match turn {
+            Turn::None => return false,
+            Turn::Moved {
+                caret,
+                anchor,
+                clipboard,
+            } => {
+                self.caret = caret;
+                self.anchor = anchor;
+                if let Some(taken) = clipboard {
+                    self.take_to_clipboard(taken, cx);
+                }
+            }
+            Turn::Changed {
+                text,
+                caret,
+                anchor,
+                clipboard,
+            } => {
+                self.push_undo(field);
+                if field == Field::Command {
+                    // What is typed is the caller's own line again; ↓
+                    // gives the output back (issue #3955).
+                    self.history_at = None;
+                }
+                self.set_field(field, text, cx);
+                self.caret = caret;
+                self.anchor = anchor;
+                if let Some(taken) = clipboard {
+                    self.take_to_clipboard(taken, cx);
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn take_to_clipboard(&mut self, taken: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(taken));
+    }
+
+    /// One key while a text field is open, over the editor (issue #3947).
+    /// `false` leaves the key to the window's shortcuts.
     fn type_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keys = &event.keystroke;
-        let mut text = self.field_text(field).to_string();
         match keys.key.as_str() {
             "escape" => {
+                // The field lets the keyboard go; what it held is said no
+                // more, which the undo stack keeps.
+                self.clamp_caret(field);
+                self.push_undo(field);
+                if field == Field::Command {
+                    self.history_at = None;
+                }
                 self.field = None;
-                text.clear();
+                self.set_field(field, String::new(), cx);
+                self.caret = 0;
+                self.anchor = 0;
+                self.caret_of = Some(field);
+                cx.notify();
+                return true;
             }
             "enter" => {
                 self.field = None;
@@ -1092,25 +1260,36 @@ impl Shell {
                 cx.notify();
                 return false;
             }
-            "backspace" if keys.modifiers.platform => text.clear(),
-            "backspace" => drop(text.pop()),
-            "v" if keys.modifiers.platform => {
-                self.paste(field, cx);
-                return true;
+            _ => {}
+        }
+        if keys.key.as_str() == "v" && keys.modifiers.platform {
+            self.paste(field, cx);
+            return true;
+        }
+        self.clamp_caret(field);
+        let Some(whose) = field_key(keys) else {
+            return false;
+        };
+        match whose {
+            text_edit::Key::Undo => {
+                self.undo_edit(field, cx);
+                true
             }
-            _ if keys.modifiers.platform || keys.modifiers.control => return false,
-            _ => match &keys.key_char {
-                Some(typed) => text.push_str(typed),
-                None => return false,
-            },
+            text_edit::Key::Redo => {
+                self.redo_edit(field, cx);
+                true
+            }
+            _ => {
+                let turn = text_edit::step(
+                    self.field_text(field),
+                    self.caret,
+                    self.anchor,
+                    whose,
+                    keys.modifiers.shift,
+                );
+                self.apply(turn, field, cx)
+            }
         }
-        // What is typed is the caller's own line again; ↓ gives the
-        // output back (issue #3955).
-        if field == Field::Command {
-            self.history_at = None;
-        }
-        self.set_field(field, text, cx);
-        true
     }
 
     /// Move the selection by `step` rows and keep it in view.
@@ -1642,10 +1821,25 @@ impl Render for Shell {
             // The window may close between the click and its handling.
             let _ = weak.update(cx, |this, cx| this.act(action, window, cx));
         });
-        let search = |field| SearchText {
-            text: self.field_text(field).to_string(),
-            active: self.field == Some(field),
+        // A field's line carries its caret and the reach of its selection
+        // (issue #3947), only while the field is open.
+        let search = |field| {
+            let open = self.field == Some(field);
+            let text = self.field_text(field).to_string();
+            let chars = text.chars().count();
+            let (caret, anchor) = if open && self.caret_of == Some(field) {
+                (self.caret.min(chars), self.anchor.min(chars))
+            } else {
+                (0, 0)
+            };
+            SearchText {
+                text,
+                active: open,
+                caret,
+                anchor,
+            }
         };
+
         let conversation = conversation::View {
             tree: self.tree.clone(),
             prompt: search(Field::Prompt),
@@ -1948,6 +2142,11 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if this.palette_open {
+                    // While the palette is open its query is the field the
+                    // editor writes into (issue #3947): caret, selection,
+                    // clipboard and undo are the fields'.
+                    this.clamp_caret(Field::Palette);
+                    let keys = &event.keystroke;
                     match key {
                         "escape" => this.close_palette(),
                         "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
@@ -1976,28 +2175,42 @@ impl Render for Shell {
                                 this.palette_pick(action, window, cx);
                             }
                         }
-                        "backspace" => {
-                            this.palette_query.pop();
-                            this.palette_selected = 0;
-                        }
-                        "p" if event.keystroke.modifiers.platform
-                            && !event.keystroke.modifiers.shift
-                            && !event.keystroke.modifiers.alt
-                            && !event.keystroke.modifiers.control =>
+                        "p" if keys.modifiers.platform
+                            && !keys.modifiers.shift
+                            && !keys.modifiers.alt
+                            && !keys.modifiers.control =>
                         {
                             this.close_palette()
                         }
                         _ => {
-                            if event.keystroke.modifiers.platform {
-                                return;
-                            }
-                            if let Some(text) = &event.keystroke.key_char {
-                                if key != "space" {
-                                    this.palette_query.push_str(text);
-                                } else {
-                                    this.palette_query.push(' ');
-                                }
+                            // The query's own keys first; a key it does not
+                            // take still rests with the palette.
+                            if keys.key.as_str() == "v" && keys.modifiers.platform {
+                                this.paste(Field::Palette, cx);
                                 this.palette_selected = 0;
+                            } else if let Some(whose) = field_key(keys) {
+                                match whose {
+                                    text_edit::Key::Undo => {
+                                        this.undo_edit(Field::Palette, cx);
+                                        this.palette_selected = 0;
+                                    }
+                                    text_edit::Key::Redo => {
+                                        this.redo_edit(Field::Palette, cx);
+                                        this.palette_selected = 0;
+                                    }
+                                    _ => {
+                                        let turn = text_edit::step(
+                                            &this.palette_query,
+                                            this.caret,
+                                            this.anchor,
+                                            whose,
+                                            keys.modifiers.shift,
+                                        );
+                                        if this.apply(turn, Field::Palette, cx) {
+                                            this.palette_selected = 0;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2135,8 +2348,16 @@ impl Render for Shell {
                     // The window may close between the click and its run.
                     let _ = weak_pick.update(cx, |this, cx| this.palette_pick(action, window, cx));
                 });
+                // The query keeps its caret and selection from the shelf.
+                let chars = self.palette_query.chars().count();
+                let query = SearchText {
+                    text: self.palette_query.clone(),
+                    active: true,
+                    caret: self.caret.min(chars),
+                    anchor: self.anchor.min(chars),
+                };
                 root.child(command_palette(
-                    &self.palette_query,
+                    &query,
                     self.palette_selected,
                     &entries,
                     &pick,
@@ -2151,6 +2372,81 @@ fn focus_ring() -> impl IntoElement {
         .inset_0()
         .border_3()
         .border_color(rgb(GOLD400).opacity(ALPHA_GOLD_FOCUS_RING))
+}
+
+/// The editor key a window's key event maps to (issue #3947): ⌘ rides the
+/// line's ends and carries a field's select-all, cut, copy and undo; ⌥
+/// walks the word runs; ⇧ only stretches. `None` leaves the key to the
+/// screens and the shortcuts.
+fn field_key(keys: &gpui::Keystroke) -> Option<text_edit::Key> {
+    let platform = keys.modifiers.platform;
+    // ⌃ keys mean what the screens or the shell ask of them, never the
+    // editor.
+    if keys.modifiers.control {
+        return None;
+    }
+    match keys.key.as_str() {
+        "left" => {
+            return Some(if platform {
+                text_edit::Key::LineStart
+            } else if keys.modifiers.alt {
+                text_edit::Key::WordLeft
+            } else {
+                text_edit::Key::Left
+            })
+        }
+        "right" => {
+            return Some(if platform {
+                text_edit::Key::LineEnd
+            } else if keys.modifiers.alt {
+                text_edit::Key::WordRight
+            } else {
+                text_edit::Key::Right
+            })
+        }
+        "home" => return Some(text_edit::Key::LineStart),
+        "end" => return Some(text_edit::Key::LineEnd),
+        "backspace" => {
+            return Some(if platform {
+                text_edit::Key::BackspaceToStart
+            } else if keys.modifiers.alt {
+                text_edit::Key::BackspaceWord
+            } else {
+                text_edit::Key::Backspace
+            })
+        }
+        "delete" => {
+            return Some(if keys.modifiers.alt {
+                text_edit::Key::DeleteWord
+            } else {
+                text_edit::Key::Delete
+            })
+        }
+        "a" if platform => return Some(text_edit::Key::SelectAll),
+        "x" if platform => return Some(text_edit::Key::Cut),
+        "c" if platform => return Some(text_edit::Key::Copy),
+        "z" if platform => {
+            return Some(if keys.modifiers.shift {
+                text_edit::Key::Redo
+            } else {
+                text_edit::Key::Undo
+            })
+        }
+        // A ⌘ key the editor has no words for is a shortcut, not typing.
+        _ if platform => return None,
+        _ => {}
+    }
+    // What was typed is one character; nothing else types.
+    match keys.key_char.as_deref() {
+        Some(typed) => {
+            let mut signs = typed.chars();
+            match (signs.next(), signs.next()) {
+                (Some(c), None) if !c.is_control() => Some(text_edit::Key::Char(c)),
+                _ => None,
+            }
+        }
+        None => None,
+    }
 }
 
 /// The deep-link argument the notification channel launches the binary
@@ -2583,6 +2879,80 @@ mod tests {
             assert!(shell.notice.is_none());
             assert!(shell.stop_armed.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn the_prompt_edits_at_its_caret_and_undoes(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        // The hands-on pass (issue #3947): `dra`, ←, `x`.
+        cx.simulate_keystrokes("d r a");
+        cx.simulate_keystrokes("left x");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "drxa", "the x sits where the caret was");
+            assert_eq!(shell.caret, 3);
+        });
+        // ⌘A trades the whole line for what is typed next.
+        cx.simulate_keystrokes("cmd-a z");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "z", "select-all and type replace the line");
+        });
+        // ⌘Z gives the line back, ⇧⌘Z takes it away again.
+        cx.simulate_keystrokes("cmd-z");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "drxa");
+            assert_eq!(shell.caret, 4, "the caret is where the line stood");
+        });
+        cx.simulate_keystrokes("cmd-shift-z");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.prompt, "z"));
+    }
+
+    #[gpui::test]
+    fn the_command_line_erases_its_word_run(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("echo a");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, "echo a"));
+        // ⌥⌫ takes the run behind the caret, spaces first.
+        cx.simulate_keystrokes("alt-backspace");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, "echo "));
+    }
+
+    #[gpui::test]
+    fn the_palettes_query_edits_at_its_caret(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::{Field, ShellAction};
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(
+                ShellAction::Menu(spiral_gpui::menus::Command::Palette),
+                window,
+                cx,
+            )
+        });
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.palette_open);
+            assert_eq!(shell.caret_of, Some(Field::Palette));
+        });
+        cx.simulate_keystrokes("s e t");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.palette_query, "set");
+            assert_eq!(shell.caret, 3);
+        });
+        cx.simulate_keystrokes("left left x");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.palette_query, "sxet",
+                "the query edits where it stands"
+            );
+        });
+        // ⌘A and ⌘X take the whole query; ⌘Z gives it back.
+        cx.simulate_keystrokes("cmd-a cmd-x");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.palette_query, ""));
+        cx.simulate_keystrokes("cmd-z");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.palette_query, "sxet"));
     }
 
     #[gpui::test]
