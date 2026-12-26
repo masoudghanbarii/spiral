@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;
+pub mod line_runs;
 pub mod liveness;
 pub mod memory_store;
 pub mod migrate;
