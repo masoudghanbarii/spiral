@@ -4,9 +4,10 @@
 //! The agent is the issue agent's own `opencode`, with the model the
 //! person set there. It runs without `--auto`: what opencode would ask a
 //! person about is refused, not approved. The Terminal's commands run the
-//! same way, in the person's own shell.
+//! same way, in the person's own shell. Another agent the person chose
+//! (issue #3999) runs as [`spiral_exec::harness`] says.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,9 +17,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use spiral_core::agent_conversation::Ask;
+use spiral_core::harness::{May, Program};
 use spiral_core::redact::redact;
 use spiral_core::serde_json::{self, Value};
 use spiral_core::terminal_blocks;
+use spiral_exec::connect::project_of;
+use spiral_exec::connect::vault::Vault;
+use spiral_exec::harness;
 
 use crate::desk::signal;
 
@@ -66,8 +71,42 @@ pub fn start(program: &Path, dir: &Path, ask: &Ask) -> Result<Reply, String> {
         command.args(["--session", session]);
     }
     command.args(["--", &ask.prompt]);
-    spawn(command, dir)
+    spawn(command, dir, None, None)
         .map_err(|e| format!("The agent could not start ({}): {e}", program.display()))
+}
+
+/// The agents a person can choose for a talk in `dir`.
+pub fn choices(home: &Path, dir: &Path) -> Result<Vec<(String, Program)>, String> {
+    let roster = harness::roster(home)?;
+    let (project, here) = (project_of(dir)?, harness::installed());
+    let names = roster.names(&project, &here).into_iter();
+    names
+        .map(|name| {
+            let (name, agent) = roster.agent(Some(&name), &project, &here)?;
+            Ok((name, agent.program))
+        })
+        .collect()
+}
+
+/// Start the agent called `name` on `ask` in `dir`. It may take a moment: the
+/// person may have to open the keychain.
+pub fn start_chosen(
+    home: &Path,
+    vault: &dyn Vault,
+    name: &str,
+    dir: &Path,
+    ask: &Ask,
+) -> Result<Reply, String> {
+    let roster = harness::roster(home)?;
+    let known = roster.names(&project_of(dir)?, &harness::installed());
+    if !known.iter().any(|one| one == name) {
+        return Err(format!("There is no agent `{name}` on this Mac any more."));
+    }
+    let (name, agent) = roster.agent(Some(name), &project_of(dir)?, &[])?;
+    let key = harness::key_of(vault, &name)?;
+    let command = harness::command(&agent, May::Talk, ask.session.as_deref(), key.as_deref())?;
+    spawn(command, dir, Some(ask.prompt.clone()), key)
+        .map_err(|e| format!("{name} could not start: {e}"))
 }
 
 /// Run one command line in the person's own shell, in `dir`. It ends its
@@ -85,18 +124,35 @@ pub fn run(line: &str, dir: &Path) -> Result<Reply, String> {
         .args(["-l", "-c", terminal_blocks::SCRIPT, "spiral", line])
         // The blocks show text, not a screen.
         .env("TERM", "dumb");
-    spawn(command, dir).map_err(|e| format!("The shell could not start: {e}"))
+    spawn(command, dir, None, None).map_err(|e| format!("The shell could not start: {e}"))
 }
 
-fn spawn(mut command: Command, dir: &Path) -> std::io::Result<Reply> {
+/// `prompt` goes in on stdin, and `key` is struck out of all that comes back.
+fn spawn(
+    mut command: Command,
+    dir: &Path,
+    prompt: Option<String>,
+    key: Option<String>,
+) -> std::io::Result<Reply> {
     let mut child = command
         .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(match prompt {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
+    if let (Some(mut stdin), Some(prompt)) = (child.stdin.take(), prompt) {
+        // Beside the reading: a long prompt fills the pipe.
+        thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    }
     let (output, errors) = (child.stdout.take(), child.stderr.take());
+    let struck = move |text: String| match &key {
+        Some(key) if !key.is_empty() => text.replace(key, "[key]"),
+        _ => text,
+    };
     let child = Arc::new(Mutex::new(child));
     let (tell, heard) = channel();
     let running = child.clone();
@@ -104,18 +160,18 @@ fn spawn(mut command: Command, dir: &Path) -> std::io::Result<Reply> {
         // Read beside the output, so that neither pipe fills up.
         let errors = thread::spawn(move || errors.map(newest).unwrap_or_default());
         if let Some(output) = output {
-            pass_on(output, &tell);
+            pass_on(output, &tell, &struck);
         }
-        let errors = errors.join().unwrap_or_default();
+        let errors = struck(errors.join().unwrap_or_default());
         // The window may have let go of the reply.
         let _ = tell.send(Heard::Ended(outcome(&running, &errors)));
     });
     Ok(Reply { child, heard })
 }
 
-fn pass_on(output: impl Read, tell: &Sender<Heard>) {
+fn pass_on(output: impl Read, tell: &Sender<Heard>, struck: &dyn Fn(String) -> String) {
     for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
-        let line = String::from_utf8_lossy(&line).into_owned();
+        let line = struck(String::from_utf8_lossy(&line).into_owned());
         // Read on when nobody listens: a full pipe would hold the agent up.
         let _ = tell.send(Heard::Line(line));
     }
@@ -253,6 +309,29 @@ mod tests {
         let mut wanted: Vec<Heard> = lines.iter().map(|l| Heard::Line(l.to_string())).collect();
         wanted.push(Heard::Ended(Ok(())));
         assert_eq!(all(&reply), wanted);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_chosen_agent_reads_the_prompt_and_its_key_stays_out() -> Tested {
+        let (dir, program) = agent("chosen", "cat; echo; echo \"$MY_KEY\"; pwd -P")?;
+        let toml = format!(
+            "[agents.mine]\nprogram = \"custom\"\ncommand = [{:?}]\nkey-env = \"MY_KEY\"\n",
+            program.display().to_string()
+        );
+        std::fs::write(dir.join("agents.toml"), toml)?;
+        let vault = spiral_exec::connect::vault::Memory::default();
+        harness::keep_key(&vault, "mine", Some("plainword"))?;
+        let names = choices(&dir, &dir)?;
+        assert!(names.contains(&("mine".to_string(), Program::Custom)));
+        let reply = start_chosen(&dir, &vault, "mine", &dir, &ask(None))?;
+        let folder = dir.canonicalize()?.to_string_lossy().into_owned();
+        let lines = ["--auto is not a flag here", "[key]", &folder];
+        let mut wanted: Vec<Heard> = lines.iter().map(|l| Heard::Line(l.to_string())).collect();
+        wanted.push(Heard::Ended(Ok(())));
+        assert_eq!(all(&reply), wanted);
+        assert!(start_chosen(&dir, &vault, "gone", &dir, &ask(None)).is_err());
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

@@ -49,6 +49,8 @@ pub enum ShellAction {
     CycleStage,
     CycleSort,
     CloseInspector,
+    /// Go to the next agent for the conversation.
+    NextAgent,
     /// Leave the New agent conversation screen (← ESC).
     LeaveConversation,
     OpenSettings,

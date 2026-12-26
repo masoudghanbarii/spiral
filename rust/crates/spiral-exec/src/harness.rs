@@ -101,32 +101,45 @@ pub fn keep_key(vault: &dyn Vault, agent: &str, key: Option<&str>) -> Result<(),
     }
 }
 
-/// Run the agent to its end, and end every command it left behind.
-pub fn run(job: Job) -> Result<Said, String> {
-    job.agent.fits(job.may, job.session)?;
-    let argv = job.agent.argv(job.may, job.session);
+/// The command that puts an agent on a prompt, which it reads on stdin. Keys
+/// that are none of its business are not in its environment.
+pub fn command(
+    agent: &Agent,
+    may: May,
+    session: Option<&str>,
+    key: Option<&str>,
+) -> Result<Command, String> {
+    agent.fits(may, session)?;
+    let argv = agent.argv(may, session);
     let Some((name, args)) = argv.split_first() else {
         return Err("The agent has no command.".into());
     };
-    let title = job.agent.program.title();
+    let title = agent.program.title();
     let program = find(name).ok_or_else(|| format!("{title} is not installed (`{name}`)."))?;
     let mut command = Command::new(program);
+    command.args(args);
+    for (name, value) in std::env::vars_os() {
+        let known = name.to_str();
+        if known.is_some_and(|name| agent.foreign(name, &value.to_string_lossy())) {
+            command.env_remove(name);
+        }
+    }
+    command.envs(agent.env(may).iter().copied());
+    if let (Some(key), Some(name)) = (key, agent.key_env()) {
+        command.env(name, key);
+    }
+    Ok(command)
+}
+
+/// Run the agent to its end, and end every command it left behind.
+pub fn run(job: Job) -> Result<Said, String> {
+    let title = job.agent.program.title();
+    let mut command = command(job.agent, job.may, job.session, job.key)?;
     command
-        .args(args)
         .current_dir(job.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (name, value) in std::env::vars_os() {
-        let known = name.to_str();
-        if known.is_some_and(|name| job.agent.foreign(name, &value.to_string_lossy())) {
-            command.env_remove(name);
-        }
-    }
-    command.envs(job.agent.env(job.may).iter().copied());
-    if let (Some(key), Some(name)) = (job.key, job.agent.key_env()) {
-        command.env(name, key);
-    }
     let mut child =
         Group::start(&mut command).map_err(|error| format!("{title} did not start: {error}"))?;
     let mut stdin = child.0.stdin.take();

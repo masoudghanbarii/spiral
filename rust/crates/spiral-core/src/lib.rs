@@ -8,6 +8,7 @@ pub mod action_class;
 pub mod admission;
 pub mod agent_archive;
 pub mod agent_conversation;
+pub mod agent_words;
 pub mod api_error;
 pub mod app;
 pub mod archive;

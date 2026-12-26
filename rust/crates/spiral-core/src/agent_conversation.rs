@@ -4,6 +4,8 @@
 //!
 //! Pure: the shell starts the agent and hands its output lines back.
 
+use crate::agent_words::Words;
+use crate::harness::Program;
 use crate::run_log::{self, Card, RunLog, Tone};
 
 /// A conversation. One reply at a time; the agent's own session carries the
@@ -18,6 +20,10 @@ pub struct AgentConversation {
     /// Counts the prompts, so a stopped reply's late words are told apart.
     turn: u64,
     failed: bool,
+    /// The agent the person chose, by its name in the roster; `None` is the
+    /// Spiral Agent.
+    agent: Option<(String, Program)>,
+    words: Words,
 }
 
 /// What the shell must start.
@@ -38,6 +44,8 @@ impl Default for AgentConversation {
             since: None,
             turn: 0,
             failed: false,
+            agent: None,
+            words: Words::of(Program::OpenCode),
         }
     }
 }
@@ -56,6 +64,8 @@ impl AgentConversation {
         self.turn += 1;
         self.since = Some(now);
         self.failed = false;
+        let program = self.agent.as_ref().map_or(Program::OpenCode, |one| one.1);
+        self.words = Words::of(program);
         self.title
             .get_or_insert_with(|| prompt.lines().next().unwrap_or("").to_string());
         self.log.push_asked(prompt);
@@ -74,9 +84,37 @@ impl AgentConversation {
         }
         *self = Self {
             turn: self.turn,
+            agent: self.agent.take(),
             ..Self::default()
         };
         true
+    }
+
+    /// Go on with another agent. `false` while a reply is on its way. The new
+    /// one starts a session of its own, and the talk says so.
+    pub fn choose(&mut self, agent: Option<(String, Program)>) -> bool {
+        if self.replying() {
+            return false;
+        }
+        if agent != self.agent {
+            self.agent = agent;
+            if self.session.take().is_some() || !self.is_empty() {
+                let name = self.agent().unwrap_or("Spiral Agent").to_string();
+                let words = "It has not read what was said above.";
+                self.log.push_note(&format!("now with {name}"), words);
+            }
+        }
+        true
+    }
+
+    /// The chosen agent's name; `None` is the Spiral Agent.
+    pub fn agent(&self) -> Option<&str> {
+        self.agent.as_ref().map(|one| one.0.as_str())
+    }
+
+    /// Whether the reply asked for in `turn` is still wanted.
+    pub fn waits_for(&self, turn: u64) -> bool {
+        self.replying() && self.turn == turn
     }
 
     /// Take the agent's output in.
@@ -84,6 +122,11 @@ impl AgentConversation {
         if turn != self.turn || !self.replying() {
             return;
         }
+        let lines: Vec<String> = lines.iter().flat_map(|one| self.words.hear(one)).collect();
+        self.take(&lines);
+    }
+
+    fn take(&mut self, lines: &[String]) {
         for line in lines {
             if let Some(event) = run_log::event(line) {
                 if let Some(session) = event.get("sessionID").and_then(|id| id.as_str()) {
@@ -100,6 +143,8 @@ impl AgentConversation {
         if turn != self.turn || !self.replying() {
             return;
         }
+        let left = self.words.end();
+        self.take(&left);
         self.since = None;
         match result {
             // The agent has already said what went wrong.
@@ -218,6 +263,49 @@ mod tests {
         talk.ask("two", false, 0);
         talk.end(2, Err("could not start".into()));
         assert_eq!(titles(&talk), ["you", "error", "you", "error"]);
+    }
+
+    #[test]
+    fn any_agent_talks_in_the_same_cards() {
+        let mut talk = AgentConversation::default();
+        let claude = Some(("claude".to_string(), Program::Claude));
+        assert!(talk.choose(claude.clone()));
+        assert!(talk.cards(0).is_empty(), "an empty talk says nothing of it");
+        talk.ask("one", false, 0);
+        assert!(!talk.choose(None), "not while it replies");
+        let lines = [
+            r#"{"type":"system","subtype":"init","session_id":"c1"}"#,
+            r#"{"type":"assistant","session_id":"c1","message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","session_id":"c1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Looking","session_id":"c1"}"#,
+        ];
+        talk.hear(1, &lines.map(String::from));
+        talk.end(1, Ok(()));
+        assert_eq!(titles(&talk), ["you", "agent", "ls"]);
+        let next = talk.ask("two", false, 0).and_then(|ask| ask.session);
+        assert_eq!(next.as_deref(), Some("c1"));
+        talk.end(2, Ok(()));
+
+        assert!(talk.choose(Some(("codex".into(), Program::Codex))));
+        let next = talk.ask("three", false, 0).and_then(|ask| ask.session);
+        assert_eq!(next, None, "another agent has another session");
+        let lines = [
+            r#"{"type":"thread.started","thread_id":"x1"}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","command":"false","aggregated_output":"","exit_code":1,"status":"failed"}}"#,
+            r#"{"type":"turn.failed","error":{"message":"No quota"}}"#,
+        ];
+        talk.hear(3, &lines.map(String::from));
+        talk.end(3, Err("exit 1".into()));
+        let shown = titles(&talk);
+        assert_eq!(shown[4..], ["now with codex", "you", "false", "error"]);
+
+        assert!(talk.choose(Some(("mine".into(), Program::Custom))) && talk.clear());
+        assert_eq!(talk.agent(), Some("mine"), "a new talk keeps the choice");
+        talk.ask("four", false, 0);
+        talk.hear(4, &["a".to_string(), "b".to_string()]);
+        talk.end(4, Ok(()));
+        let last = talk.cards(0).pop().map(|card| card.lines.len());
+        assert_eq!((titles(&talk).len(), last), (2, Some(2)), "one answer");
     }
 
     #[test]
