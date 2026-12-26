@@ -48,3 +48,5 @@ metered on tokens and compute; local free and bring-your-own-key.
 - Canvas competitors: desktop/local-first, round-trip, scopes.
 - Framework gravity: MCP/ACP interop, zero-server start.
 - Session UX bar: fluid sessions, bring-your-own subscription.
+
+**Improvement is identity, the differentiator. Others ship software, Spiral ships software and improves how it ships.**
