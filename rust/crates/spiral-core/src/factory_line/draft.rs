@@ -147,6 +147,10 @@ impl Draft {
         let joins = small && self.run == Some(self.caret.at) && self.caret.selection().is_empty();
         if joins {
             self.future.clear();
+            // What was typed is erased again: there is nothing to go back over.
+            if self.past.last() == Some(&text) {
+                self.past.pop();
+            }
             self.put(text);
         } else {
             self.change(text);

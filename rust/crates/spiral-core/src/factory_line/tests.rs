@@ -879,6 +879,7 @@ fn writing_never_leaves_the_text_and_goes_all_the_way_back() {
         SAMPLE.to_string(),
         SAMPLE.replace('\n', "\r\n"),
         "é\r\n\n  ⚡ñ: x".into(),
+        "steps:\r\n  - id: a\r\n    block: gate.ci\r\n".into(),
     ];
     let mut state = 7;
     for start in texts {
@@ -946,6 +947,23 @@ fn the_editors_keys_do_what_they_do_everywhere() {
     assert_eq!(draft.selected(), "build");
     draft.take(15, true);
     assert_eq!(draft.selected(), "  - id: build\n");
+}
+
+#[test]
+fn a_file_from_windows_keeps_its_line_endings() {
+    use writing::{Key, Move};
+    let text = "steps:\r\n  - id: a\r\n    block: gate.ci\r\n";
+    let mut draft = draft::Draft::open(Some(text.into()));
+    draft.point(text.len() - 2, false);
+    draft.go(Move::Up(1), false);
+    draft.press(Key::Type("b".into()));
+    assert!(draft.text().contains("- id: ab\r\n"));
+    draft.press(Key::Erase(Move::Left));
+    draft.press(Key::Type("c\nd\r\n".into()));
+    assert!(draft.text().contains("- id: ac\r\nd\r\n\r\n"));
+    assert!(draft.undo());
+    assert_eq!(draft.text(), text);
+    assert!(!draft.undo(), "the letter that was erased left no step");
 }
 
 #[test]

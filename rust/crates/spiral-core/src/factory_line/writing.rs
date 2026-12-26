@@ -115,13 +115,18 @@ impl Caret {
     /// The text after `key`, with the caret moved to match.
     pub fn press(&mut self, text: &str, key: &Key) -> String {
         match key {
+            Key::Type(typed) if typed.contains('\n') => {
+                // Pasted lines end as this file's do.
+                let typed = typed.replace("\r\n", "\n").replace('\n', ending_of(text));
+                self.put(text, self.selection(), &typed)
+            }
             Key::Type(typed) => self.put(text, self.selection(), typed),
             Key::Enter => {
                 let from = self.selection().start;
                 let line = line_at(text, from);
                 let before = &text[line.start..from];
                 let deep = before.len() - before.trim_start_matches(' ').len();
-                let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                let ending = ending_of(text);
                 let typed = format!("{ending}{}", " ".repeat(deep));
                 self.put(text, self.selection(), &typed)
             }
@@ -215,12 +220,20 @@ fn next(text: &str, at: usize) -> usize {
     at + step
 }
 
+fn ending_of(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
 /// The line around `at`, without its ending.
 fn line_at(text: &str, at: usize) -> Range<usize> {
     let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
     let rest = &text[at..];
     let end = rest.find('\n').map_or(text.len(), |end| at + end);
-    let end = if text[at..end].ends_with('\r') {
+    let end = if text[start..end].ends_with('\r') {
         end - 1
     } else {
         end

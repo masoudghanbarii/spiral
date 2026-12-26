@@ -134,21 +134,27 @@ fn reveal(line: &Factory) {
         let top = px(-(at as f32) * factory::FILE_LINE);
         line.file.set_offset(gpui::point(px(0.0), top));
     }
-    let (row, column) = writing::place_of(line.draft.text(), line.draft.caret.at);
+    let text = line.draft.text();
+    let (row, column) = writing::place_of(text, line.draft.caret.at);
+    // The place is in bytes; the page is as wide as its letters.
+    let before = &text[line.draft.caret.at - column..line.draft.caret.at];
+    let column = before.chars().count();
     let seen = line.page.bounds().size;
     let mut offset = line.page.offset();
-    let fit = |offset: gpui::Pixels, from: f32, to: f32, seen: gpui::Pixels| {
-        if seen <= px(0.0) {
-            return offset;
-        }
-        offset.min(px(-from)).max((seen - px(to)).min(px(-from)))
-    };
     let top = row as f32 * factory_yaml::ROW;
-    offset.y = fit(offset.y, top, top + factory_yaml::ROW * 2.5, seen.height);
+    offset.y = shows(offset.y, top, top + factory_yaml::ROW * 2.5, seen.height);
     let left = column as f32 * factory_yaml::LETTER;
-    offset.x = fit(offset.x, (left - 40.0).max(0.0), left + 100.0, seen.width);
+    offset.x = shows(offset.x, (left - 40.0).max(0.0), left + 100.0, seen.width);
     line.page
         .set_offset(gpui::point(offset.x.min(px(0.0)), offset.y.min(px(0.0))));
+}
+
+/// The nearest scroll offset at which `from` to `to` can be seen.
+fn shows(offset: gpui::Pixels, from: f32, to: f32, seen: gpui::Pixels) -> gpui::Pixels {
+    if seen <= px(0.0) {
+        return offset;
+    }
+    offset.min(seen - px(to)).max(px(-from))
 }
 
 /// What the keyboard types into: one of the fields, or the factory file.
@@ -4495,5 +4501,15 @@ mod tests {
             let picked = shell.factory().and_then(|line| line.draft.picked.clone());
             assert_eq!(picked, Some(Place::Step("soak".into())));
         });
+    }
+
+    #[test]
+    fn the_editor_scrolls_only_as_far_as_the_caret_needs() {
+        let px = gpui::px;
+        let at = |offset: f32, from: f32| super::shows(px(offset), from, from + 40.0, px(700.0));
+        assert_eq!(at(0.0, 420.0), px(0.0), "in sight already");
+        assert_eq!(at(-300.0, 420.0), px(-300.0), "in sight already");
+        assert_eq!(at(0.0, 700.0), px(-40.0), "below");
+        assert_eq!(at(-300.0, 120.0), px(-120.0), "above");
     }
 }
