@@ -23,6 +23,7 @@ use spiral_exec::github::{GhCli, GitHub};
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
 use spiral_gpui::fields;
+use spiral_gpui::kit::loader;
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
@@ -30,9 +31,9 @@ use spiral_gpui::screens::settings::{self, settings};
 use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::shell::{
     command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
-    palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, DeskAction,
-    Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView,
-    SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
+    palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, Blank,
+    DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
+    PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use std::time::{Duration, SystemTime};
 
@@ -220,6 +221,7 @@ impl Shell {
                 .spawn(async { (read_ingest(), desk::read_facts(), poll_handoff()) })
                 .await;
             this.update(cx, |this, cx| {
+                loader::follow_reduce_motion(cx);
                 // Stale things go quiet (issue #3949): a notice is said
                 // while it is true, the armed stop while it still waits.
                 if this.expire(this.now_secs()) {
@@ -696,7 +698,7 @@ impl Shell {
             cards: self.blocks.cards(now_millis()),
             key: "terminal".into(),
             dropped: self.blocks.dropped(),
-            empty: "",
+            blank: Blank::default(),
         });
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -895,7 +897,7 @@ impl Shell {
             cards: self.talk.cards(self.now_secs()),
             key: self.talks.to_string(),
             dropped: self.talk.dropped(),
-            empty: "",
+            blank: Blank::default(),
         });
         if self.talk_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -1580,10 +1582,10 @@ impl Shell {
                         .unwrap_or_default(),
                     key: format!("{item} diff {}", self.review.revision),
                     dropped: 0,
-                    empty: match (read, change) {
-                        (false, _) => "Reading the change…",
-                        (true, Some(_)) => "Nothing changed yet",
-                        (true, None) => "No worktree or pull request for this item",
+                    blank: match (read, change) {
+                        (false, _) => Blank::Reading("Reading the change…"),
+                        (true, Some(_)) => Blank::Said("Nothing changed yet"),
+                        (true, None) => Blank::Said("No worktree or pull request for this item"),
                     },
                 }
             }
@@ -1601,10 +1603,10 @@ impl Shell {
                 } else {
                     Vec::new()
                 };
-                let empty = if known && self.follow.read {
-                    "No run log for this item"
+                let blank = if known && self.follow.read {
+                    Blank::Said("No run log for this item")
                 } else {
-                    "Reading the run log…"
+                    Blank::Reading("Reading the run log…")
                 };
                 PaneView {
                     pane,
@@ -1613,7 +1615,7 @@ impl Shell {
                     cards,
                     key: format!("{item} {}", self.follow.log.file),
                     dropped: self.follow.log.dropped,
-                    empty,
+                    blank,
                 }
             }
         };
@@ -1720,6 +1722,16 @@ impl Shell {
 /// (The palette gates its command list on these; the buttons use the
 /// per-row facts.)
 impl Shell {
+    /// What stands in place of the work items while none show.
+    fn blank(&self) -> Blank {
+        match (self.state.items.is_empty(), self.healthy) {
+            (false, _) => Blank::Said("No work items match"),
+            (true, None) => Blank::Reading("Reading the trace store…"),
+            (true, Some(true)) => Blank::Said("No work items yet"),
+            (true, Some(false)) => Blank::Said("The trace store cannot be read"),
+        }
+    }
+
     fn queue_any(&self) -> bool {
         !self.facts.queue.is_empty()
     }
@@ -1861,7 +1873,7 @@ impl Render for Shell {
                 .map(|(title, body)| (title.into(), body.into())),
         };
         let session = match self.session {
-            Screen::Terminal => terminal::session_card(self.terminal_tree()),
+            Screen::Terminal => terminal::session_card(self.terminal_tree(), self.blocks.running()),
             _ => conversation::session_card(&conversation),
         };
         let detail = core_desk::inspector(&self.state);
@@ -1872,6 +1884,7 @@ impl Render for Shell {
         let ready = desk_target
             .as_ref()
             .is_some_and(|item| !self.pending.contains(item));
+        let assigning = desk_target.is_some() && !ready;
         let on_assign = ready.then(|| {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.assign(cx));
             std::rc::Rc::new(listener) as DeskAction
@@ -1953,12 +1966,7 @@ impl Render for Shell {
             .last_ingest
             .as_deref()
             .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
-        let empty = match (self.state.items.is_empty(), self.healthy) {
-            (false, _) => "No work items match",
-            (true, None) => "Reading the trace store…",
-            (true, Some(true)) => "No work items yet",
-            (true, Some(false)) => "The trace store cannot be read",
-        };
+        let blank = self.blank();
         let sidebar = div()
             .relative()
             .h_full()
@@ -2047,7 +2055,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_h(px(0.0))
                     .children(self.left_panel.then_some(sidebar))
-                    .child(fleet(&core_desk::overview(&self.state), empty, &on))
+                    .child(fleet(&core_desk::overview(&self.state), blank, &on))
                     .into_any_element(),
                 Screen::Fleet => div()
                     .flex()
@@ -2089,7 +2097,8 @@ impl Render for Shell {
                                                 selected: self.state.selected.as_ref(),
                                                 stage: self.state.desk.stage.label(),
                                                 sort: self.state.desk.sort.label(),
-                                                empty,
+                                                blank,
+                                                assigning,
                                                 scroll: &self.list_scroll,
                                             },
                                             assign_label,
@@ -2453,6 +2462,7 @@ fn main() {
         cx.set_menus(native::bar());
 
         spiral_gpui::fonts::load(cx);
+        loader::follow_reduce_motion(cx);
         gpui_component::init(cx);
         {
             let t = gpui_component::Theme::global_mut(cx);
@@ -2491,7 +2501,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{desk, read_ingest_from, Field, Pane, Screen, Shell};
+    use super::{desk, read_ingest_from, Blank, Field, Pane, Screen, Shell};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::serde_json::json;
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
@@ -2660,6 +2670,46 @@ mod tests {
         cx.simulate_keystrokes("cmd-k");
         shell.read_with(cx, |shell, _| assert!(shell.blocks_view.is_none()));
         assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn the_flow_loader_stands_only_while_the_command_runs(cx: &mut TestAppContext) {
+        // Issue #3988.
+        use spiral_core::run_log::Tone;
+        use spiral_gpui::screens::terminal::session_card;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let busy = |shell: &Shell| {
+            let card = shell.blocks_view.as_ref().map(|view| view.cards[0].tone);
+            (
+                session_card(None, shell.blocks.running()).busy,
+                card == Some(Tone::Live),
+            )
+        };
+        shell.update(cx, |shell, cx| {
+            assert_eq!(busy(shell), (false, false), "nothing runs yet");
+            let turn = shell.blocks.start("sleep 9", None, super::now_millis());
+            assert!(turn.is_some());
+            shell.refresh_blocks(cx);
+            assert_eq!(busy(shell), (true, true));
+            shell.stop_command(cx);
+            assert_eq!(busy(shell), (false, false), "it was stopped");
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_list_is_not_a_list_being_read(cx: &mut TestAppContext) {
+        // Issue #3989: only the first read shows the Draw loader.
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update(cx, |shell, _| {
+            shell.healthy = None;
+            assert!(shell.blank().reading());
+            for healthy in [true, false] {
+                shell.healthy = Some(healthy);
+                assert!(!shell.blank().reading(), "healthy: {healthy}");
+            }
+        });
     }
 
     #[gpui::test]
@@ -3251,7 +3301,8 @@ mod tests {
             assert!(shell.follow.read, "the log's answer arrived");
             let pane = shell.pane_view.as_ref().expect("the pane");
             assert_eq!(
-                pane.empty, "No run log for this item",
+                pane.blank,
+                Blank::Said("No run log for this item"),
                 "the pane is no longer saying it reads"
             );
         });
@@ -3284,7 +3335,8 @@ mod tests {
             assert!(shell.review.change.is_none(), "nothing changed in it");
             let pane = shell.pane_view.as_ref().expect("the pane");
             assert_eq!(
-                pane.empty, "No worktree or pull request for this item",
+                pane.blank,
+                Blank::Said("No worktree or pull request for this item"),
                 "the pane is no longer saying it reads"
             );
         });

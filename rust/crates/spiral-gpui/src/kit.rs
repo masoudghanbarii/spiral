@@ -7,6 +7,8 @@
 //! Gold marks the primary action, the selection and live state, exactly
 //! where the named frame draws it; nothing decorative.
 
+pub mod loader;
+
 use gpui::prelude::*;
 use gpui::{div, px, rgb, App, SharedString, StyledText, TextRun, Window};
 
@@ -342,10 +344,25 @@ pub fn compact_button(label: SharedString, kind: ButtonKind, pad_x: f32, pad_y: 
     .child(label)
 }
 
+/// The title of a session at work, on `ground`: the Flow loader, then its
+/// name on one line.
+fn working(id: &'static str, ground: u32, name: SharedString) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_S1))
+        .min_w(px(0.0))
+        .child(loader::flow(id, loader::INLINE, ground))
+        .child(div().min_w(px(0.0)).truncate().child(name))
+}
+
 /// One block card from the Terminal blocks frame: a command, a message or a
 /// file, with its outcome at the right and its lines below.
 pub struct BlockCard {
     pub glyph: SharedString,
+    /// Its session is at work: the Flow loader stands in the glyph's place.
+    pub busy: bool,
     pub title: SharedString,
     pub title_color: u32,
     pub meta: SharedString,
@@ -391,10 +408,17 @@ pub fn block_card(card: BlockCard) -> impl IntoElement {
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .truncate()
                         .font_family(FONT_MONO)
                         .text_color(rgb(card.title_color))
-                        .child(format!("{} {}", card.glyph, card.title)),
+                        .map(|title| {
+                            if card.busy {
+                                title.child(working("card-working", SURFACE1, card.title))
+                            } else {
+                                title
+                                    .truncate()
+                                    .child(format!("{} {}", card.glyph, card.title))
+                            }
+                        }),
                 )
                 .child(
                     div()
@@ -843,12 +867,21 @@ pub fn section_label(label: &str) -> impl IntoElement {
 /// selection is the surface2 card fill, not a gold edge.
 #[derive(Clone)]
 pub struct SessionTab {
+    pub glyph: SharedString,
     pub title: SharedString,
+    /// The session is at work: the Flow loader stands in the glyph's place,
+    /// and the detail says so.
+    pub busy: bool,
     pub shortcut: SharedString,
     pub detail: Option<SharedString>,
 }
 
 pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
+    let detail = match (&tab.detail, tab.busy) {
+        (Some(detail), true) => Some(format!("{detail} · working").into()),
+        (None, true) => Some("working".into()),
+        (detail, false) => detail.clone(),
+    };
     div()
         .flex()
         .flex_col()
@@ -863,11 +896,20 @@ pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
                 .flex()
                 .flex_row()
                 .justify_between()
+                .gap(px(SPACE_S1))
                 .text_size(px(CODE_SIZE))
                 .line_height(px(17.0))
                 .font_weight(gpui::FontWeight(600.0))
                 .text_color(rgb(TEXT))
-                .child(tab.title.clone())
+                .child(if tab.busy {
+                    working("session-working", SURFACE2, tab.title.clone()).into_any_element()
+                } else {
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(format!("{} {}", tab.glyph, tab.title))
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .font_family(FONT_MONO)
@@ -876,7 +918,7 @@ pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
                         .child(tab.shortcut.clone()),
                 ),
         )
-        .when_some(tab.detail.clone(), |card, detail| {
+        .when_some(detail, |card, detail: SharedString| {
             card.child(
                 div()
                     .mt(px(2.0))

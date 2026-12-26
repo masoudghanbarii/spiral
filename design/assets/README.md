@@ -1,6 +1,7 @@
 # Spiral logo assets
 
-Everything here is generated from the original spiral,
+Everything here except the two `spiral-flow` files (see "The Flow loader"
+below) is generated from the original spiral,
 [`docs/assets/spiral-logo.png`](../../docs/assets/spiral-logo.png) (774x774
 RGBA: a white spiral on black over a thin grey-blue square, which **is part
 of the logo** - it is kept in every full-logo asset and in the app icon, and
@@ -9,7 +10,7 @@ with:
 
     scripts/make-icons.sh [output-dir]
 
-The script is the only source of these files; one run writes all of them, a
+The script is the only source of those files; one run writes all of them, a
 second run on the same machine writes identical bytes. It adds no dependency:
 the PNG codec and all painting are standard-library Python; `sips` and
 `iconutil` (macOS built-ins) build the icon set. `scripts/tests/make_icons_test.sh`
@@ -27,6 +28,16 @@ covers both.
 | `spiral-logo-full.svg` | The vector full logo: the same polyline plus the square rectangle (`width="522" height="522"`, 6 px `#6B7690` stroke). |
 | `AppIcon.iconset/` | The ten macOS iconset members (16, 32, 128, 256, 512 and `@2x` of each, sips-resized from 1024 masters). Every member above 32 px carries the full logo; the members at 32 px and below - `icon_16x16`, `icon_16x16@2x`, `icon_32x32` - carry the spiral-only mark, which stays legible where a 6 px square would collapse. |
 | `AppIcon.icns` | The app icon, `iconutil -c icns` over the iconset; reopened and size-checked on every generation. |
+
+## The Flow loader
+
+`spiral-flow.gif` (on the `ground` token, 80 frames) and
+`spiral-flow-transparent.png` (an animated PNG, 40 frames) are 512 px exports
+of the Flow loader, one 1600 ms loop each. The app does not read them: it
+draws the loader itself in `rust/crates/spiral-gpui/src/kit/loader.rs`.
+Export them again after a change there (needs Pillow):
+
+    uv run --no-project --with pillow python scripts/export-flow-loader.py design/assets
 
 ## How the mark is extracted
 

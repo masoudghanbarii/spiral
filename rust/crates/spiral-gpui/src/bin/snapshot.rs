@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gpui::{px, size, AnyWindowHandle, AppContext as _, HeadlessAppContext, Render};
 use gpui_platform::current_headless_renderer;
-use spiral_gpui::gallery::{FrameParts, Gallery};
+use spiral_gpui::gallery::{FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
 use spiral_gpui::screens::{fleet, new_agent_conversation, terminal};
@@ -22,9 +22,10 @@ use spiral_gpui::shell::{
     TitleBarPreview, TitleBarStatus,
 };
 
-const PIECES: [&str; 13] = [
+const PIECES: [&str; 14] = [
     "gallery",
     "frame-parts",
+    "loaders",
     "title-bar",
     "title-bar-stream",
     "tabs-panel",
@@ -65,6 +66,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
     match subject {
         "gallery" => open(cx, Gallery),
         "frame-parts" => open(cx, FrameParts),
+        "loaders" => open(cx, Loaders),
         "title-bar" => open(
             cx,
             TitleBarPreview::new(TitleBarStatus::Diff {
@@ -129,6 +131,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         current_headless_renderer,
     );
     cx.update(spiral_gpui::fonts::load);
+    // A picture holds still.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let known = subjects();
     let default_out = |name: &str| {
         std::env::temp_dir()

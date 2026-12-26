@@ -6,11 +6,12 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::{
-    badge, block_card, button, compact_button, composer_chip, fleet_agent_row, menu_item,
+    badge, block_card, button, compact_button, composer_chip, fleet_agent_row, loader, menu_item,
     menu_panel, mono_chip, nav_item, panel, section_label, select, session_tab, settings_row,
     slider, stat_card, state_badge, switch, tab_card, text_box, toggle, work_item_child_row,
     work_item_row, BlockCard, BlockLine, ButtonKind, FleetAgent, NavItem, SessionTab,
 };
+use crate::shell::assign_button;
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,
     FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT, SPACE_S2,
@@ -303,7 +304,9 @@ impl Render for FrameParts {
                         .gap(px(SPACE_S2))
                         .w(px(235.0))
                         .child(session_tab(&SessionTab {
-                            title: "● New agent conversation".into(),
+                            glyph: "●".into(),
+                            title: "New agent conversation".into(),
+                            busy: false,
                             shortcut: "⌘1".into(),
                             detail: Some("⎇ master".into()),
                         }))
@@ -319,6 +322,7 @@ impl Render for FrameParts {
             )
             .child(section("Block").child(block_card(BlockCard {
                 glyph: "●".into(),
+                busy: false,
                 title: "cargo test -p spiral-core".into(),
                 title_color: GOLD400,
                 meta: "2.4s · exit 0".into(),
@@ -365,5 +369,71 @@ impl Render for FrameParts {
                     )),
             ),
         )
+    }
+}
+
+/// The two loaders, held at five moments of their loop, and where they stand.
+pub struct Loaders;
+
+impl Render for Loaders {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let moments = |make: fn(&'static str, f32) -> loader::Loader| {
+            [loader::LARGE, loader::INLINE].map(|size| {
+                line()
+                    .gap(px(36.0))
+                    .children([0.1, 0.3, 0.5, 0.7, 0.9].map(|at| make("moment", size).held(at)))
+            })
+        };
+        let left = stack()
+            .child(
+                section("Flow - a session at work")
+                    .children(moments(|id, size| loader::flow(id, size, GROUND))),
+            )
+            .child(
+                section("A session's card").child(div().w(px(216.0)).child(session_tab(
+                    &SessionTab {
+                        glyph: "●".into(),
+                        title: "New agent conversation".into(),
+                        busy: true,
+                        shortcut: "⌘1".into(),
+                        detail: Some("⎇ master".into()),
+                    },
+                ))),
+            )
+            .child(section("A running command").child(block_card(BlockCard {
+                glyph: "●".into(),
+                busy: true,
+                title: "cargo test -p spiral-core".into(),
+                title_color: GOLD400,
+                meta: "⚡ running · 03:12".into(),
+                meta_color: WARNING,
+                border: BORDER,
+                lines: Vec::new(),
+            })));
+        let right = stack()
+            .child(
+                section("Draw - all other loading")
+                    .children(moments(|id, size| loader::draw(id, size, TEXT))),
+            )
+            .child(
+                section("A pane being read").child(div().flex().h(px(200.0)).child(
+                    loader::loading_panel(
+                        loader::draw("pane", loader::LARGE, TEXT),
+                        "Reading the trace store…",
+                    ),
+                )),
+            )
+            .child(
+                section("A button at work").child(line().child(assign_button(
+                    "Working…",
+                    true,
+                    None,
+                ))),
+            );
+        sheet(
+            "Loaders",
+            "The logo in motion: Flow while a session works, Draw for all other loading.",
+        )
+        .child(columns(left, right))
     }
 }
