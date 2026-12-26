@@ -4,7 +4,13 @@
 //! screen makes up its own answer; a test holds the crate to it.
 
 use gpui::prelude::*;
-use gpui::{px, rgb, App, ClickEvent, Div, Rgba, Stateful, Window};
+use std::ops::Range;
+
+use gpui::{
+    canvas, fill, point, px, rgb, App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba,
+    Stateful, StyledText, TextLayout, Window,
+};
 
 use crate::theme::{ON_GOLD, RADIUS_SM, TEXT};
 
@@ -84,6 +90,104 @@ pub fn posed(content: impl IntoElement, feel: Feel, state: State) -> impl IntoEl
         .child(wash(feel).bg(feel.ink(state)))
 }
 
+/// `text` with the words at `link` clickable: they alone answer the mouse,
+/// not the text around them nor the empty rest of the line.
+pub fn link_text(
+    id: usize,
+    text: StyledText,
+    link: Range<usize>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let layout = text.layout().clone();
+    let answer = canvas(
+        move |_, window, cx| {
+            let pressed = window.use_keyed_state(("link", id), cx, |_, _| false);
+            let parts: Vec<_> = link_bounds(&layout, link)
+                .into_iter()
+                .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                .collect();
+            (pressed, parts)
+        },
+        move |_, (pressed, parts), window, cx| {
+            let over = {
+                let parts = parts.clone();
+                move |window: &Window| parts.iter().any(|part| part.is_hovered(window))
+            };
+            let hovered = over(window);
+            let state = match (*pressed.read(cx), hovered) {
+                (true, _) => State::Pressed,
+                (false, true) => State::Hovered,
+                (false, false) => State::Rest,
+            };
+            for part in &parts {
+                let wash = fill(part.bounds, Feel::Words.ink(state)).corner_radii(px(RADIUS_SM));
+                window.paint_quad(wash);
+                window.set_cursor_style(CursorStyle::PointingHand, part);
+            }
+            window.on_mouse_event({
+                let over = over.clone();
+                move |_: &MouseMoveEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture && over(window) != hovered {
+                        window.refresh();
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let (over, pressed) = (over.clone(), pressed.clone());
+                move |event: &MouseDownEvent, phase, window, cx| {
+                    let left = event.button == MouseButton::Left;
+                    if phase == DispatchPhase::Bubble && left && over(window) {
+                        pressed.write(cx, true);
+                        window.refresh();
+                    }
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                let left = event.button == MouseButton::Left;
+                if phase == DispatchPhase::Capture && left && *pressed.read(cx) {
+                    pressed.write(cx, false);
+                    window.refresh();
+                    if over(window) {
+                        on_click(window, cx);
+                    }
+                }
+            });
+        },
+    );
+    gpui::div().child(text).child(answer.absolute().inset_0())
+}
+
+/// Where the words at `link` stand: one box for each line they reach. A line
+/// breaks after a space, so its last box ends where that space begins.
+fn link_bounds(layout: &TextLayout, link: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let mut lines: Vec<Bounds<Pixels>> = Vec::new();
+    let height = layout.line_height();
+    for at in link.start..=link.end {
+        let Some(place) = layout.position_for_index(at) else {
+            continue;
+        };
+        match lines.last_mut().filter(|line| line.top() == place.y) {
+            Some(line) => line.size.width = place.x - line.origin.x,
+            None => {
+                // The break's own place counts to the line before it, so a
+                // further line begins where the text does.
+                let left = match lines.is_empty() {
+                    true => place.x,
+                    false => layout.bounds().left(),
+                };
+                let start = point(left, place.y);
+                lines.push(Bounds::new(start, gpui::size(place.x - left, height)));
+            }
+        }
+    }
+    lines.retain(|line| line.size.width > px(0.0));
+    for line in &mut lines {
+        line.origin -= point(px(3.0), px(0.0));
+        line.size.width += px(6.0);
+    }
+    lines
+}
+
 /// The layer over a part that lights up.
 fn wash(feel: Feel) -> Div {
     let wash = gpui::div().absolute();
@@ -100,7 +204,48 @@ fn wash(feel: Feel) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{div, point, px, Modifiers, StyledText, TestAppContext, Window};
+
+    /// "see docs" on a wide line, "docs" the link.
+    struct Line(Rc<Cell<usize>>);
+
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
+            div()
+                .text_size(px(crate::theme::BODY_SIZE))
+                .line_height(px(20.0))
+                .child(super::link_text(
+                    0,
+                    StyledText::new("see docs"),
+                    4..8,
+                    move |_, _| clicks.set(clicks.get() + 1),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_words_of_a_link_take_the_click(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Line(clicks.clone()));
+        let mut hits = Vec::new();
+        for x in (0..400).step_by(4) {
+            let before = clicks.get();
+            cx.simulate_click(point(px(x as f32), px(10.0)), Modifiers::default());
+            if clicks.get() > before {
+                hits.push(x);
+            }
+        }
+        assert!(!hits.is_empty(), "the link can be clicked");
+        assert!(hits[0] > 0, "the words before it cannot");
+        assert!(hits[hits.len() - 1] < 200, "nor the empty rest of the line");
+        assert!(hits.windows(2).all(|pair| pair[1] - pair[0] == 4));
+    }
 
     /// Every source file of the crate, tests cut off.
     fn sources(dir: &Path, found: &mut Vec<(String, String)>) -> std::io::Result<()> {
@@ -129,6 +274,17 @@ mod tests {
             if path.ends_with("kit/press.rs") {
                 continue;
             }
+            // A press by itself is for what is no part to click: the zones
+            // that take the focus, the window's drag, and the palette's
+            // backdrop. A new one is weighed here.
+            let presses =
+                code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
+            let known = match path.rsplit('/').next() {
+                Some("main.rs") => 3,
+                Some("shell.rs") => 4,
+                _ => 0,
+            };
+            assert_eq!(presses, known, "{path} answers a bare mouse press");
             for call in [".on_click(", ".cursor_pointer()"] {
                 assert!(
                     !code.contains(call),

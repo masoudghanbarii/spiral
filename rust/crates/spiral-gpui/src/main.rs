@@ -491,6 +491,10 @@ impl Shell {
             ShellAction::CycleSort => self.narrow(Msg::Desk(core_desk::DeskMsg::CycleSort), cx),
             ShellAction::Select(item) => self.send(Msg::Select(item), cx),
             ShellAction::ToggleExpanded(item) => {
+                // The expander takes its press alone, so the zone under it
+                // does not see it; its click brings the zone the keys.
+                self.field = None;
+                window.focus(&self.work_focus, cx);
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
             ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
@@ -3045,6 +3049,8 @@ mod tests {
         let open = shell.read_with(cx, |shell, _| shell.rows[1].expanded);
         assert!(open, "the drill-down opened");
         assert_eq!(target(&shell, cx), Some(2), "the selection stayed");
+        let focused = shell.update_in(cx, |shell, window, _| shell.work_focus.is_focused(window));
+        assert!(focused, "the list has the keys");
     }
 
     #[gpui::test]

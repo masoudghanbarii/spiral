@@ -149,6 +149,18 @@ pub struct SearchText {
 /// The caret the keys stand for, standing in the line.
 const CARET: &str = "▏";
 
+/// The caret in its dark half. A clear color would not do: GPUI blends a
+/// highlight's color over the text's own, so a clear one changes nothing.
+const DARK: gpui::HighlightStyle = gpui::HighlightStyle {
+    color: None,
+    font_weight: None,
+    font_style: None,
+    background_color: None,
+    underline: None,
+    strikethrough: None,
+    fade_out: Some(1.0),
+};
+
 impl SearchText {
     /// The field's line as an element. With `caret_in_empty`, an active
     /// empty field shows the caret mark alone - the way the title bar
@@ -192,18 +204,18 @@ impl SearchText {
         if waiting {
             after = placeholder;
         }
-        let ink = |color: gpui::Hsla| gpui::HighlightStyle {
-            color: Some(color),
-            ..Default::default()
-        };
         let caret = at..at + CARET.len();
         let mut inks = Vec::new();
         if self.caret_dark {
-            inks.push((caret.clone(), ink(gpui::transparent_black())));
+            inks.push((caret.clone(), DARK));
         }
         if waiting {
             let words = caret.end..caret.end + placeholder.len();
-            inks.push((words, ink(rgb(TEXT_MUTED).into())));
+            let muted = gpui::HighlightStyle {
+                color: Some(rgb(TEXT_MUTED).into()),
+                ..Default::default()
+            };
+            inks.push((words, muted));
         }
         gpui::StyledText::new(format!("{before}{CARET}{after}"))
             .with_highlights(inks)
@@ -2320,6 +2332,7 @@ pub fn command_palette(
                         .border_color(rgb(BORDER))
                         .text_size(px(BODY_SIZE))
                         .text_color(rgb(TEXT))
+                        .cursor_text()
                         .child(query.element("Type a command…", true)),
                 )
                 .child(list),
@@ -2393,6 +2406,13 @@ pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgen
 mod tests {
     use super::parse_numstat;
     use super::{age_words, block_of};
+
+    #[test]
+    fn a_dark_caret_is_clear() {
+        let text = gpui::TextStyle::default();
+        assert!(text.color.a > 0.0);
+        assert_eq!(text.highlight(super::DARK).color.a, 0.0);
+    }
 
     #[test]
     fn only_a_live_card_shows_the_loader() {

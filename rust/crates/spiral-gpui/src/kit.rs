@@ -188,6 +188,8 @@ pub fn work_item_row(
             let expander = div()
                 // GPUI delivers clicks only to elements with an id.
                 .id("expander")
+                // Over the expander the row neither lights up nor selects.
+                .block_mouse_except_scroll()
                 .absolute()
                 .left(px(3.0))
                 .top_0()

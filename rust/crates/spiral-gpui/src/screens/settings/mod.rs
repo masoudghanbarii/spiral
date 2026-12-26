@@ -11,7 +11,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
 use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
-use crate::kit::press::Feel;
+use crate::kit::press::{link_text, Feel};
 use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem, SessionTab,
@@ -459,23 +459,11 @@ impl Painter<'_> {
                 line,
                 room,
                 lines,
-            } => {
-                let words = words(*face, *line, lines, self.version);
-                let link = lines
-                    .iter()
-                    .flat_map(|line| line.iter())
-                    .find(|run| run.1 == Ink::Link);
-                place
-                    .when(flex, |place| place.min_w(px(0.0)))
-                    .when_some(*room, |place, room| place.max_w(px(room)))
-                    .child(match link {
-                        Some(run) => self
-                            .unbuilt(run.2.into(), Feel::Words, words)
-                            .into_any_element(),
-                        None => words.into_any_element(),
-                    })
-                    .into_any_element()
-            }
+            } => place
+                .when(flex, |place| place.min_w(px(0.0)))
+                .when_some(*room, |place, room| place.max_w(px(room)))
+                .child(self.words(*face, *line, lines))
+                .into_any_element(),
             Part::Group {
                 layout,
                 card,
@@ -626,37 +614,57 @@ impl Painter<'_> {
             content,
         )
     }
-}
 
-fn words(
-    face: Face,
-    line: Option<f32>,
-    lines: &'static [&'static [Run]],
-    version: Option<&str>,
-) -> impl IntoElement {
-    div()
-        .text_size(px(face.size()))
-        .children(lines.iter().map(|runs| {
-            let height = line.unwrap_or_else(|| {
-                let tall = |run: &Run| line_of(run.0.size(), face.line(), run.2);
-                runs.iter().map(tall).fold(face.line(), f32::max)
-            });
-            let line = div().min_h(px(height)).line_height(px(height));
-            if runs.iter().all(|run| run.0.size() == face.size()) {
-                line.child(one_size(runs, version))
-            } else {
-                // Text of several sizes stands on one baseline.
-                line.flex().flex_row().children(runs.iter().map(|run| {
-                    div()
-                        .relative()
-                        .top(px(face.baseline() - run.0.baseline()))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(run.0.size()))
-                        .child(one_size(std::slice::from_ref(run), version))
-                }))
-            }
-        }))
+    fn words(
+        &self,
+        face: Face,
+        line: Option<f32>,
+        lines: &'static [&'static [Run]],
+    ) -> impl IntoElement {
+        div()
+            .text_size(px(face.size()))
+            .children(lines.iter().map(|runs| {
+                let height = line.unwrap_or_else(|| {
+                    let tall = |run: &Run| line_of(run.0.size(), face.line(), run.2);
+                    runs.iter().map(tall).fold(face.line(), f32::max)
+                });
+                let line = div().min_h(px(height)).line_height(px(height));
+                if runs.iter().all(|run| run.0.size() == face.size()) {
+                    line.child(self.linked(runs))
+                } else {
+                    // Text of several sizes stands on one baseline.
+                    line.flex().flex_row().children(runs.iter().map(|run| {
+                        div()
+                            .relative()
+                            .top(px(face.baseline() - run.0.baseline()))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(run.0.size()))
+                            .child(self.linked(std::slice::from_ref(run)))
+                    }))
+                }
+            }))
+    }
+
+    /// One line's text; the link in it, where there is one, can be clicked.
+    fn linked(&self, runs: &'static [Run]) -> AnyElement {
+        let text = one_size(runs, self.version);
+        let Some(at) = runs.iter().position(|run| run.1 == Ink::Link) else {
+            return text.into_any_element();
+        };
+        let start: usize = runs[..at]
+            .iter()
+            .map(|run| said(run.2, self.version).len())
+            .sum();
+        let label = runs[at].2;
+        let id = self.count.get();
+        self.count.set(id + 1);
+        let on = self.on.clone();
+        link_text(id, text, start..start + label.len(), move |window, cx| {
+            on(ShellAction::NotBuilt(label.into()), window, cx)
+        })
+        .into_any_element()
+    }
 }
 
 /// What the frames say of the app itself, put right for the running one.
