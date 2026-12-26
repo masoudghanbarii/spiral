@@ -950,6 +950,26 @@ fn the_editors_keys_do_what_they_do_everywhere() {
 }
 
 #[test]
+fn a_letter_put_right_can_be_undone() {
+    use writing::{Key, Move};
+    let mut draft = draft::Draft::open(Some("name: x".into()));
+    draft.go(Move::End, false);
+    draft.press(Key::Indent);
+    let indented = draft.text().to_string();
+    for key in [Key::Type("a".into()), Key::Erase(Move::Left)] {
+        draft.press(key);
+    }
+    for letter in ["b", "c", "d"] {
+        draft.press(Key::Type(letter.into()));
+    }
+    assert!(draft.undo());
+    assert_eq!(draft.text(), indented);
+    assert!(draft.undo());
+    assert_eq!(draft.text(), "name: x");
+    assert!(!draft.undo());
+}
+
+#[test]
 fn a_file_from_windows_keeps_its_line_endings() {
     use writing::{Key, Move};
     let text = "steps:\r\n  - id: a\r\n    block: gate.ci\r\n";
