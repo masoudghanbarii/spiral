@@ -262,7 +262,12 @@ impl Watcher {
             .next(now())
             .iter()
             .any(|act| matches!(act, Act::Prove(_)));
-        (idle && (on || asks), say)
+        let stuck = run.wants_word(now());
+        let none = stuck.is_empty();
+        say.extend(stuck.into_iter().map(|one| {
+            format!("Run {id}: `{one}` does not hold. The run ends in a day, unless a person waives it: spiral factory line waive {id} {one} --why <words>")
+        }));
+        (idle && (on || asks || !none), say)
     }
 
     /// The runs of watched projects that are not over, oldest first.
