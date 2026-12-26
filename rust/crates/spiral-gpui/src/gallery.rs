@@ -1,175 +1,352 @@
-//! Component gallery (SPR-2590): every kit component on a labelled grid.
-//! This is the snapshot subject and the baseline the owner approves.
+//! The kit, drawn on two sheets. [`Gallery`] is the Kite sheet "Design System
+//! — Components" (`design-system-components.html`): the baseline the owner
+//! approves. [`FrameParts`] holds the pieces the screens' own frames draw.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
 use crate::kit::{
-    block_card, button, compact_button, composer_chip, label_badge, mono_chip, panel, settings_row,
-    state_badge, tab_card, toggle, work_item_child_row, work_item_row, BlockCard, ButtonKind,
+    badge, block_card, button, compact_button, composer_chip, fleet_agent_row, menu_item,
+    menu_panel, mono_chip, nav_item, panel, section_label, select, session_tab, settings_row,
+    slider, stat_card, state_badge, switch, tab_card, text_box, toggle, work_item_child_row,
+    work_item_row, BlockCard, BlockLine, ButtonKind, FleetAgent, NavItem, SessionTab,
 };
 use crate::theme::{
-    BODY_SIZE, BORDER, CAPTION_SIZE, CODE_SIZE, GOLD400, GROUND, HEADING_SIZE, INFO, LABEL_SIZE,
-    SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT,
+    BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,
+    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT, SPACE_S2,
+    SPACE_S3, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT,
+    WARNING,
 };
 
-const SHEET_WIDTH: f32 = 1100.0;
+fn sheet(title: &'static str, about: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(36.0))
+        .p(px(48.0))
+        .size_full()
+        .overflow_hidden()
+        .bg(rgb(GROUND))
+        .font_family(FONT_UI)
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(DISPLAY_WEIGHT as f32))
+                        .text_size(px(DISPLAY_SIZE))
+                        .line_height(px(DISPLAY_LINE))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .mt(px(SPACE_S2))
+                        .text_size(px(BODY_SIZE))
+                        .line_height(px(20.0))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child(about),
+                ),
+        )
+}
+
+fn section(label: &str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(SPACE_S4))
+        .child(section_label(label))
+}
+
+fn line() -> gpui::Div {
+    div().flex().flex_row().items_center().gap(px(SPACE_S3))
+}
+
+fn columns(left: impl IntoElement, right: impl IntoElement) -> impl IntoElement {
+    let column = || div().flex_1().min_w(px(0.0));
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .gap(px(48.0))
+        .child(column().child(left))
+        .child(column().child(right))
+}
+
+fn stack() -> gpui::Div {
+    div().flex().flex_col().gap(px(SPACE_S4))
+}
+
+fn text(size: f32, line: f32) -> gpui::Div {
+    div().text_size(px(size)).line_height(px(line))
+}
+
+fn item(
+    glyph: &'static str,
+    ink: u32,
+    title: &'static str,
+    at: (&'static str, &'static str),
+) -> impl IntoElement {
+    let selected = at.1 == "building";
+    work_item_row(
+        glyph.into(),
+        ink,
+        title.into(),
+        at.0.into(),
+        at.1.into(),
+        None,
+        selected,
+        false,
+        false,
+        |_, _| {},
+    )
+}
 
 pub struct Gallery;
 
-impl Gallery {
-    fn section(label: &'static str, content: impl IntoElement) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_S3))
-            .w(px(SHEET_WIDTH))
-            .pb(px(SPACE_S1))
-            .border_b_1()
-            .border_color(rgb(BORDER))
+impl Render for Gallery {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let left = stack()
             .child(
-                div()
-                    .font_family(crate::theme::FONT_MONO)
-                    .text_size(px(CAPTION_SIZE))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(label),
+                section("Buttons · Toggle").child(
+                    line()
+                        .child(button("Primary action".into(), ButtonKind::Primary))
+                        .child(button("Secondary".into(), ButtonKind::Secondary))
+                        .child(button("Ghost".into(), ButtonKind::Ghost))
+                        .child(button("Danger".into(), ButtonKind::Danger))
+                        .child(toggle(true))
+                        .child(toggle(false)),
+                ),
             )
-            .child(content)
+            .child(
+                section("Status — glyph + label").child(
+                    line()
+                        .child(state_badge("●".into(), "building".into(), GOLD400))
+                        .child(state_badge("●".into(), "verifying".into(), INFO))
+                        .child(state_badge("✓".into(), "merged".into(), SUCCESS))
+                        .child(state_badge("⚡".into(), "failed".into(), ERROR))
+                        .child(state_badge("○".into(), "queued".into(), TEXT_MUTED)),
+                ),
+            )
+            .child(
+                section("Tab cards").child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_S3))
+                        .w(px(320.0))
+                        .child(tab_card(
+                            "claude-opus".into(),
+                            "⌘1".into(),
+                            "building · spiral#131".into(),
+                        ))
+                        .child(tab_card(
+                            "codex".into(),
+                            "⌘2".into(),
+                            "verifying · spiral#140".into(),
+                        )),
+                ),
+            );
+        let right = stack()
+            .child(
+                section("Composer chips").child(
+                    line()
+                        .child(composer_chip(None, "~/repositories".into()))
+                        .child(composer_chip(None, "⎇ master".into()))
+                        .child(composer_chip(Some("⚠".into()), "Out of credits".into())),
+                ),
+            )
+            .child(
+                section("Type")
+                    .child(
+                        text(TITLE_SIZE, TITLE_LINE)
+                            .font_family(FONT_DISPLAY)
+                            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                            .child("Title 22 · Space Grotesk"),
+                    )
+                    .child(text(BODY_SIZE, 17.0).child("Body 14 · Inter — the quick brown fox"))
+                    .child(
+                        text(LABEL_SIZE, 16.0)
+                            .font_family(FONT_MONO)
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Code 13 · JetBrains Mono · spiral#131"),
+                    )
+                    .child(
+                        text(CAPTION_SIZE, 14.0)
+                            .font_weight(gpui::FontWeight(LABEL_WEIGHT as f32))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Caption 11 · Inter"),
+                    ),
+            );
+        sheet(
+            "Components",
+            "Neutrals first. Gold means moving. Semantic colour lives in the glyph only.",
+        )
+        .child(columns(left, right))
+        .child(
+            // The rows are the Work items frame's: it and this sheet draw
+            // them differently, and the app follows the frame.
+            section("Work items").child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(item(
+                        "●",
+                        GOLD400,
+                        "GPUI shell spike: window + tabs",
+                        ("spiral#131 · masoudghanbarii/spiral", "building"),
+                    ))
+                    .child(item(
+                        "○",
+                        TEXT_MUTED,
+                        "Fix release gate token validator",
+                        ("spiral#122 · masoudghanbarii/spiral", "queued"),
+                    )),
+            ),
+        )
+        .child(
+            section("Settings").child(
+                panel()
+                    .child(settings_row(
+                        "Next Command".into(),
+                        Some("Suggest the next command".into()),
+                        toggle(true),
+                    ))
+                    .child(settings_row("Auto save".into(), None, toggle(false))),
+            ),
+        )
     }
 }
 
-impl Render for Gallery {
+pub struct FrameParts;
+
+impl Render for FrameParts {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_S2))
-            .p(px(SPACE_S3))
-            .size_full()
-            .bg(rgb(GROUND))
-            .text_color(rgb(TEXT))
+        let left = stack()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_S2))
-                    .child(
-                        div()
-                            .font_family(crate::theme::FONT_DISPLAY)
-                            .font_weight(gpui::FontWeight(700.0))
-                            .text_size(px(HEADING_SIZE))
-                            .child("Spiral component gallery"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(
-                                "Neutrals first · semantic colour on glyphs only · one gold signal",
-                            ),
-                    ),
+                section("Compact buttons · chips").child(
+                    line()
+                        .child(compact_button(
+                            "+ Assign".into(),
+                            ButtonKind::Primary,
+                            12.0,
+                            5.0,
+                        ))
+                        .child(compact_button(
+                            "View diff".into(),
+                            ButtonKind::Secondary,
+                            14.0,
+                            7.0,
+                        ))
+                        .child(compact_button(
+                            "Delete".into(),
+                            ButtonKind::Danger,
+                            14.0,
+                            7.0,
+                        ))
+                        .child(mono_chip("All stages ⌄".into()))
+                        .child(mono_chip("queued".into()))
+                        .child(badge("Free".into())),
+                ),
             )
-            .child(Self::section(
-                "BUTTONS",
+            .child(
+                section("Settings controls")
+                    .child(
+                        line()
+                            .child(switch(true))
+                            .child(switch(false))
+                            .child(select("Default".into()))
+                            .child(slider(0.4)),
+                    )
+                    .child(text_box("⌕ Search by name".into())),
+            )
+            .child(
+                section("Settings side list").child(
+                    div()
+                        .w(px(206.0))
+                        .child(nav_item(
+                            "Agents".into(),
+                            NavItem::Top { heading: true },
+                            false,
+                        ))
+                        .child(nav_item("Profiles".into(), NavItem::Sub, true))
+                        .child(nav_item(
+                            "Account".into(),
+                            NavItem::Top { heading: false },
+                            false,
+                        )),
+                ),
+            )
+            .child(
+                section("Counts").child(
+                    line()
+                        .child(stat_card("1".into(), "● building".into(), GOLD400))
+                        .child(stat_card("1".into(), "⚡ parked".into(), WARNING)),
+                ),
+            );
+        let right = stack()
+            .child(
+                section("Menu").child(
+                    menu_panel()
+                        .w(px(300.0))
+                        .child(menu_item("Settings…".into(), "⌘,".into(), true))
+                        .child(menu_item("Hide Spiral".into(), "⌘H".into(), true)),
+                ),
+            )
+            .child(
+                section("Sidebar cards").child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_S2))
+                        .w(px(235.0))
+                        .child(session_tab(&SessionTab {
+                            title: "● New agent conversation".into(),
+                            shortcut: "⌘1".into(),
+                            detail: Some("⎇ master".into()),
+                        }))
+                        .child(fleet_agent_row(&FleetAgent {
+                            name: "claude-opus".into(),
+                            shortcut: "⌘1".into(),
+                            glyph: "●".into(),
+                            glyph_color: GOLD400,
+                            detail: "building · spiral#131".into(),
+                            active: true,
+                        })),
+                ),
+            )
+            .child(section("Block").child(block_card(BlockCard {
+                glyph: "●".into(),
+                title: "cargo test -p spiral-core".into(),
+                title_color: GOLD400,
+                meta: "2.4s · exit 0".into(),
+                meta_color: TEXT_MUTED,
+                border: BORDER,
+                lines: vec![BlockLine::Plain(vec![
+                    ("test result: ok.".into(), SUCCESS),
+                    (" 148 passed".into(), TEXT_SOFT),
+                ])],
+            })));
+        sheet(
+            "Frame parts",
+            "What the screens' own frames draw beside the Components sheet.",
+        )
+        .child(columns(left, right))
+        .child(
+            section("A work item with its runs").child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(SPACE_S3))
-                    .child(button("Primary action".into(), ButtonKind::Primary))
-                    .child(button("Secondary".into(), ButtonKind::Secondary))
-                    .child(button("Ghost".into(), ButtonKind::Ghost))
-                    .child(button("Danger".into(), ButtonKind::Danger))
-                    .child(div().w(px(SPACE_S4)))
-                    .child(toggle(true))
-                    .child(toggle(false))
-                    .child(compact_button(
-                        "+ Assign".into(),
-                        ButtonKind::Primary,
-                        12.0,
-                        5.0,
-                    ))
-                    .child(compact_button(
-                        "View diff".into(),
-                        ButtonKind::Secondary,
-                        14.0,
-                        7.0,
-                    ))
-                    .child(mono_chip("All stages ⌄".into())),
-            ))
-            .child(Self::section(
-                "BLOCKS",
-                block_card(BlockCard {
-                    glyph: "●".into(),
-                    title: "cargo test -p spiral-core".into(),
-                    title_color: GOLD400,
-                    meta: "2.4s · exit 0".into(),
-                    meta_color: TEXT_MUTED,
-                    border: BORDER,
-                    lines: vec![("test result: ok.".into(), SUCCESS)],
-                }),
-            ))
-            .child(Self::section(
-                "STATUS — GLYPH + LABEL",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(SPACE_S3))
-                    .child(state_badge("●".into(), "building".into(), GOLD400))
-                    .child(state_badge("●".into(), "verifying".into(), INFO))
-                    .child(state_badge("✓".into(), "merged".into(), SUCCESS))
-                    .child(state_badge(
-                        "⚡".into(),
-                        "failed".into(),
-                        crate::theme::ERROR,
-                    ))
-                    // The parked state sleeps (issue #1579): the moon
-                    // glyph, the WARNING token, the label — never ⚡.
-                    .child(state_badge(
-                        "🌙".into(),
-                        "parked".into(),
-                        crate::theme::WARNING,
-                    ))
-                    .child(label_badge("queued".into(), TEXT_SOFT)),
-            ))
-            .child(Self::section(
-                "TABS",
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(SPACE_S3))
-                    .child(div().w(px(320.0)).child(tab_card(
-                        "claude-opus".into(),
-                        "⌘1".into(),
-                        Some("building · spiral#131".into()),
-                        true,
-                    )))
-                    .child(div().w(px(320.0)).child(tab_card(
-                        "codex".into(),
-                        "⌘2".into(),
-                        Some("verifying · spiral#140".into()),
-                        false,
-                    ))),
-            ))
-            .child(Self::section(
-                "WORK ITEMS",
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    // The expanded row with its drill-down children
-                    // (issue #1545): the expander is a direct row
-                    // affordance, children paint under it.
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
                     .child(work_item_row(
                         "●".into(),
                         GOLD400,
                         "GPUI shell spike: window + tabs".into(),
                         "spiral#131 · masoudghanbarii/spiral".into(),
                         "building".into(),
-                        None,
+                        Some("03:12".into()),
                         true,
-                        false,
                         true,
                         true,
                         |_, _| {},
@@ -182,102 +359,11 @@ impl Render for Gallery {
                     ))
                     .child(work_item_child_row(
                         "⌄".into(),
-                        crate::theme::TEXT_SOFT,
+                        TEXT_SOFT,
                         "attempt 2 · Model fallback · build".into(),
                         "run 3 · started 2026-12-24T10:00:42Z".into(),
-                    ))
-                    .child(work_item_row(
-                        "○".into(),
-                        TEXT_MUTED,
-                        "Fix release gate token validator".into(),
-                        "spiral#122 · masoudghanbarii/spiral".into(),
-                        "queued".into(),
-                        None,
-                        false,
-                        false,
-                        false,
-                        false,
-                        |_, _| {},
-                    ))
-                    // The parked row sleeps (issue #1579): moon glyph,
-                    // WARNING token, and one flat dim on the whole row.
-                    .child(work_item_row(
-                        "🌙".into(),
-                        crate::theme::WARNING,
-                        "SSH remote device-host transport".into(),
-                        "spiral#115 · masoudghanbarii/spiral".into(),
-                        "parked".into(),
-                        None,
-                        false,
-                        true,
-                        false,
-                        false,
-                        |_, _| {},
                     )),
-            ))
-            .child(Self::section(
-                "SETTINGS",
-                panel(
-                    Some("Spiral Agent".into()),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(settings_row(
-                            "Next Command".into(),
-                            Some("Suggest the next command".into()),
-                            toggle(true),
-                        ))
-                        .child(settings_row("Auto save".into(), None, toggle(false))),
-                ),
-            ))
-            .child(Self::section(
-                "COMPOSER",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(SPACE_S3))
-                    .child(composer_chip("▣".into(), "~/repositories".into(), false))
-                    .child(composer_chip("⎇".into(), "master".into(), false))
-                    .child(composer_chip("⚠".into(), "Out of credits".into(), true)),
-            ))
-            .child(Self::section(
-                "TYPE",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(SPACE_S3))
-                    .text_size(px(BODY_SIZE))
-                    .child("Body 14 Inter")
-                    .child(
-                        div()
-                            .font_family(crate::theme::FONT_MONO)
-                            .text_size(px(CODE_SIZE))
-                            .child("spiral#131"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(LABEL_SIZE))
-                            .text_color(rgb(TEXT_SOFT))
-                            .child("Label 12"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(CAPTION_SIZE))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Caption 11"),
-                    )
-                    .child(
-                        div()
-                            .px(px(SPACE_S2))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgb(SURFACE1))
-                            .child("chip"),
-                    ),
-            ))
+            ),
+        )
     }
 }
