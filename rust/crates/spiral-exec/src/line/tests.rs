@@ -207,7 +207,7 @@ fn shop() -> Result<Shop, String> {
     let home = at.path().join("home");
     let agent = |name: &str, script: &str| {
         let command = json!(["/bin/sh", "-c", script]);
-        format!("[agents.{name}]\nprogram = \"custom\"\ncommand = {command}\n")
+        format!("[agents.{name}]\nprogram = \"custom\"\nread-only = true\ncommand = {command}\n")
     };
     let agents = [
         agent("claude", WRITER),

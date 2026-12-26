@@ -21,6 +21,8 @@ pub enum Lack {
     /// Connected, but not for this project.
     NotHere,
     NotGranted,
+    /// No connector has it.
+    Unknown,
 }
 
 /// A need nobody has met, in the words a block shows.
@@ -41,6 +43,7 @@ impl std::fmt::Display for Blocked {
             Lack::Expired => write!(f, "Reconnect {name}"),
             Lack::NotHere => write!(f, "Allow {name} in this project"),
             Lack::NotGranted => write!(f, "Grant {name}: {scope}"),
+            Lack::Unknown => write!(f, "No connector has the scope `{scope}`"),
         }
     }
 }
@@ -82,12 +85,12 @@ pub fn needs(step: &Step, code: &str) -> Vec<Need> {
         let Some(scope) = word.strip_prefix("scope:") else {
             continue;
         };
-        if let Some(one) = manifests().iter().find(|one| one.scope(scope).is_some()) {
-            found.insert(Need {
-                connector: &one.id,
-                scope: scope.to_string(),
-            });
-        }
+        // One that nobody has stays in the list, so it blocks the step.
+        let one = manifests().iter().find(|one| one.scope(scope).is_some());
+        found.insert(Need {
+            connector: one.map_or("", |one| &one.id),
+            scope: scope.to_string(),
+        });
     }
     found.into_iter().collect()
 }
@@ -111,6 +114,9 @@ pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections
 /// What stands in the way of one need in `project`.
 pub fn lacking(need: Need, project: &str, connections: &Connections) -> Option<Blocked> {
     let lack = |need: &Need| {
+        if manifest(need.connector).is_none() {
+            return Some(Lack::Unknown);
+        }
         let Some(one) = connections.get(need.connector) else {
             return Some(Lack::NotConnected);
         };

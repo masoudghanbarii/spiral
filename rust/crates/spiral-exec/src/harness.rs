@@ -9,7 +9,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use spiral_core::credential_scopes::is_credential_env_name;
 use spiral_core::harness::{Agent, May, Program, Roster, Said};
 use spiral_core::redact::redact;
 
@@ -17,6 +16,10 @@ use crate::connect::vault::Vault;
 
 /// How long a stopped agent gets to end its own commands.
 const GRACE: Duration = Duration::from_secs(5);
+/// How often a running agent is looked at.
+const LOOK: Duration = Duration::from_millis(100);
+/// How long to wait for the last of what it said.
+const LAST: Duration = Duration::from_millis(500);
 const ERRORS: u64 = 64 * 1024;
 
 /// What to put an agent on.
@@ -98,8 +101,9 @@ pub fn keep_key(vault: &dyn Vault, agent: &str, key: Option<&str>) -> Result<(),
     }
 }
 
-/// Run the agent to its end.
+/// Run the agent to its end, and end every command it left behind.
 pub fn run(job: Job) -> Result<Said, String> {
+    job.agent.fits(job.may, job.session)?;
     let argv = job.agent.argv(job.may, job.session);
     let Some((name, args)) = argv.split_first() else {
         return Err("The agent has no command.".into());
@@ -113,7 +117,13 @@ pub fn run(job: Job) -> Result<Said, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    clean(&mut command, job.agent.key_env());
+    for (name, value) in std::env::vars_os() {
+        let known = name.to_str();
+        if known.is_some_and(|name| job.agent.foreign(name, &value.to_string_lossy())) {
+            command.env_remove(name);
+        }
+    }
+    command.envs(job.agent.env(job.may).iter().copied());
     if let (Some(key), Some(name)) = (job.key, job.agent.key_env()) {
         command.env(name, key);
     }
@@ -131,41 +141,54 @@ pub fn run(job: Job) -> Result<Said, String> {
             let _ = stdin.write_all(prompt.as_bytes());
         }
     });
-    let errors = child.0.stderr.take();
-    let errors = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(errors) = errors {
+    let (complain, complaints) = channel();
+    if let Some(errors) = child.0.stderr.take() {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
             let mut errors = errors.take(ERRORS);
             let _ = errors.read_to_end(&mut text);
+            let _ = complain.send(String::from_utf8_lossy(&text).into_owned());
             // Read on, so the agent is never held up.
             let _ = std::io::copy(&mut errors.into_inner(), &mut std::io::sink());
-        }
-        String::from_utf8_lossy(&text).into_owned()
-    });
+        });
+    }
     let (tell, heard) = channel();
     if let Some(output) = child.0.stdout.take() {
         std::thread::spawn(move || {
             let lines = BufReader::new(output).split(b'\n').map_while(Result::ok);
             for line in lines {
-                if tell
-                    .send(String::from_utf8_lossy(&line).into_owned())
-                    .is_err()
-                {
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if tell.send(line).is_err() {
                     break;
                 }
             }
         });
     }
+    // The person's own key may look like nothing `redact` knows.
+    let struck = |text: &str| match job.key {
+        Some(key) if !key.is_empty() => redact(&text.replace(key, "[key]")),
+        _ => redact(text),
+    };
     let end = Instant::now() + job.limit;
     let mut said = Said::default();
-    loop {
-        match heard.recv_timeout(Duration::from_millis(200)) {
-            Ok(line) => {
-                said.hear(job.agent.program, &line);
-                let _ = writeln!(job.log, "{}", redact(&line));
-            }
+    let mut hear = |line: String| {
+        let line = match job.key {
+            Some(key) if !key.is_empty() => line.replace(key, "[key]"),
+            _ => line,
+        };
+        said.hear(job.agent.program, &line);
+        let _ = writeln!(job.log, "{}", redact(&line));
+    };
+    // The program's own end counts, not that of its output: it may close
+    // that early, and a command it left behind may hold it open.
+    let status = loop {
+        match heard.recv_timeout(LOOK) {
+            Ok(line) => hear(line),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(LOOK),
+        }
+        if let Some(status) = child.0.try_wait().map_err(|error| error.to_string())? {
+            break status;
         }
         if (job.stop)() {
             return Err("It was stopped.".into());
@@ -174,59 +197,48 @@ pub fn run(job: Job) -> Result<Said, String> {
             let minutes = job.limit.as_secs() / 60;
             return Err(format!("{title} was not done after {minutes} minutes."));
         }
+    };
+    drop(child);
+    // What is still in the pipe. Only a command that left the group can hold
+    // it open now, and nobody waits for that one.
+    while let Ok(line) = heard.recv_timeout(LAST) {
+        hear(line);
     }
-    let status = child.0.wait().map_err(|error| error.to_string())?;
     if let Some(why) = &said.error {
-        return Err(format!("{title}: {}", redact(why)));
+        return Err(format!("{title}: {}", struck(why)));
     }
     if !status.success() {
-        let errors = errors.join().unwrap_or_default();
+        let errors = complaints.recv_timeout(LAST).unwrap_or_default();
         let last = errors.lines().rev().find(|line| !line.trim().is_empty());
-        let last = last.map_or("It said nothing.".to_string(), redact);
+        let last = last.map_or("It said nothing.".to_string(), struck);
         return Err(format!("{title} ended with an error. {last}"));
     }
     Ok(said)
 }
 
-/// Take what is not the agent's out of its environment: keys of other
-/// services, and the marks of an agent that Spiral itself may run in.
-fn clean(command: &mut Command, own: Option<&str>) {
-    for (name, _) in std::env::vars_os() {
-        let Some(name) = name.to_str() else { continue };
-        let nested = name == "CLAUDECODE" || name.starts_with("CLAUDE_CODE_");
-        let own = own == Some(name)
-            || Program::KNOWN
-                .iter()
-                .any(|one| Agent::of(*one).key_env() == Some(name));
-        if (is_credential_env_name(name) || nested) && !own {
-            command.env_remove(name);
-        }
-    }
-}
-
-/// An agent and every command it started. Dropping it ends them all.
+/// An agent and every command it started. Dropping it ends them all, also
+/// those that outlive the agent itself.
 struct Group(Child);
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return;
-        }
         let group = format!("-{}", self.0.id());
         let signal = |name: &str| {
             let args = ["-s", name, "--", &group];
             let mut kill = Command::new("kill");
-            let _ = kill.args(args).stderr(Stdio::null()).status();
+            let sent = kill.args(args).stderr(Stdio::null()).status();
+            sent.is_ok_and(|status| status.success())
         };
-        signal("TERM");
+        let mut there = signal("TERM");
         let end = Instant::now() + GRACE;
-        while Instant::now() < end {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                break;
-            }
+        while there && Instant::now() < end {
+            let _ = self.0.try_wait();
             std::thread::sleep(Duration::from_millis(50));
+            there = signal("0");
         }
-        signal("KILL");
+        if there {
+            signal("KILL");
+        }
         let _ = self.0.wait();
     }
 }
@@ -261,25 +273,63 @@ mod tests {
     fn an_agent_gets_its_prompt_and_its_own_key() -> Result<(), String> {
         let prompt = "-long\n".repeat(50_000);
         let mut log = Vec::new();
-        let agent = custom("wc -c | tr -d ' '; echo $OWN_AGENT_KEY; cat >&2 /dev/null");
+        let agent = custom("wc -c | tr -d ' '; echo ${#OWN_AGENT_KEY} $OWN_AGENT_KEY");
         let said = on(&agent, &prompt, 20_000, &mut log)?;
-        assert_eq!(said.text, format!("{}\nsesame\n", prompt.len()));
-        let failed = on(&custom("echo no >&2; exit 3"), "", 20_000, &mut log);
+        assert_eq!(said.text, format!("{}\n6 [key]\n", prompt.len()));
+        assert!(!String::from_utf8_lossy(&log).contains("sesame"));
+        let failed = custom("echo no $OWN_AGENT_KEY >&2; exit 3");
         assert_eq!(
-            failed.err().as_deref(),
-            Some("Custom ended with an error. no")
+            on(&failed, "", 20_000, &mut log).err().as_deref(),
+            Some("Custom ended with an error. no [key]")
         );
         Ok(())
     }
 
     #[test]
-    fn a_late_agent_ends_with_its_commands() -> std::io::Result<()> {
-        let mark = std::env::temp_dir().join(format!("spiral-late-{}", std::process::id()));
-        let script = format!("(sleep 1; touch '{}') & wait", mark.display());
-        let late = on(&custom(&script), "", 100, &mut Vec::new());
-        assert!(late.is_err_and(|why| why.contains("not done")));
-        std::thread::sleep(Duration::from_millis(1300));
-        assert!(!mark.exists(), "its command went on without it");
+    fn no_command_outlives_its_agent() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let mark = home.path().join("mark");
+        let late = |ending: &str| format!("(sleep 2; touch '{}') & {ending}", mark.display());
+        let scripts = [
+            // Late, with a command beside it.
+            (late("wait"), false),
+            // Its output closed, and it goes on.
+            ("exec >&-; sleep 6".to_string(), false),
+            // Done, with a command left that holds its output.
+            (late("echo ok; exit 0"), true),
+            // The same, and another way out.
+            (late("exit 3"), false),
+        ];
+        let begun = Instant::now();
+        std::thread::scope(|scope| {
+            for (script, fine) in &scripts {
+                scope.spawn(move || {
+                    let done = on(&custom(script), "", 700, &mut Vec::new());
+                    assert_eq!(done.is_ok(), *fine, "{script}: {done:?}");
+                });
+            }
+        });
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2300));
+        assert!(!mark.exists(), "a command went on without its agent");
         Ok(())
+    }
+
+    #[test]
+    fn a_strange_command_does_not_review() {
+        let agent = custom("echo hi");
+        let mut log = Vec::new();
+        let said = run(Job {
+            agent: &agent,
+            may: May::Read,
+            dir: &std::env::temp_dir(),
+            prompt: "",
+            session: None,
+            key: None,
+            limit: Duration::from_secs(5),
+            log: &mut log,
+            stop: &|| false,
+        });
+        assert!(said.is_err() && log.is_empty());
     }
 }

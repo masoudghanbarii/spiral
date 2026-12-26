@@ -348,7 +348,10 @@ impl<'a> Run<'a> {
                     return;
                 };
                 self.end(turn, State::Done, at);
+                // What its parts cost is told already.
+                let parts = self.turns[turn].out.tokens;
                 self.turns[turn].out = out.clone();
+                self.turns[turn].out.tokens += parts;
                 self.finish(turn, to.as_deref(), at);
             }
             What::Failed {
