@@ -337,13 +337,15 @@ impl Shell {
             let updated = this.update(cx, |this, cx| {
                 let folders = folders.unwrap_or_default();
                 let desk = &mut this.state.desk;
-                desk.folders_read = true;
-                if desk.place.is_none() {
-                    desk.place = folders.home;
+                let changed = this.tree != tree || desk.folders != folders.found;
+                if let Some((old, new)) = projects::take_folders(desk, folders.found, folders.home)
+                {
+                    if let Some(kept) = this.away.remove(&old) {
+                        this.away.entry(new).or_insert(kept);
+                    }
                 }
-                if this.tree != tree || desk.folders != folders.found {
-                    this.tree = tree;
-                    desk.folders = folders.found;
+                this.tree = tree;
+                if changed {
                     cx.notify();
                 }
             });
@@ -750,13 +752,15 @@ impl Shell {
 
     /// The folder the Terminal's next command runs in.
     fn terminal_folder(&self) -> Option<std::path::PathBuf> {
-        match self.blocks.folder() {
-            Some(folder) => Some(folder.into()),
-            None if self.state.desk.place.is_some() => self.work_dir(),
-            None => self
-                .work_dir()
-                .or_else(|| std::env::var_os("HOME").map(Into::into)),
+        let work = self.work_dir();
+        if work.is_none() && self.state.desk.place.is_some() {
+            return None;
         }
+        self.blocks
+            .folder()
+            .map(Into::into)
+            .or(work)
+            .or_else(|| std::env::var_os("HOME").map(Into::into))
     }
 
     fn terminal_tree(&self) -> Option<&WorkingTree> {
