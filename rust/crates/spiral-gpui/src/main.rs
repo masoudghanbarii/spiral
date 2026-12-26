@@ -118,7 +118,7 @@ impl Shell {
     fn new(cx: &mut Context<Self>, payload: Option<NotificationPayload>) -> Self {
         // The trace store is read-only here: the engine is the only writer.
         let task = cx.spawn(async move |this, cx| loop {
-            let (read, facts, payload) = cx
+            let (read, facts, handoff) = cx
                 .background_executor()
                 .spawn(async { (read_ingest(), desk::read_facts(), poll_handoff()) })
                 .await;
@@ -130,9 +130,18 @@ impl Shell {
                 // this process launched with, or one a fresh process
                 // forwarded to the running instance. Resolved and
                 // navigated once, then dropped.
-                let payload = this.pending_payload.take().or(payload);
+                let focus = matches!(handoff, HandoffPoll::Focus);
+                let payload = this.pending_payload.take().or(match handoff {
+                    HandoffPoll::Payload(payload) => Some(payload),
+                    HandoffPoll::None | HandoffPoll::Focus => None,
+                });
                 if let Some(payload) = payload {
                     this.apply_notification(payload, cx);
+                }
+                // Issue #3944: a plain second launch asks the running
+                // window to come forward rather than opening a second.
+                if focus {
+                    this.bring_to_front(cx);
                 }
                 match read {
                     Some((views, last)) => {
@@ -290,6 +299,17 @@ impl Shell {
             },
         }
         cx.notify();
+    }
+
+    /// Bring this window to the front (issue #3944): a plain second
+    /// launch or a Dock click on the running app must land on the
+    /// window already up. The app activation raises the process, the
+    /// window activation focuses this window under the OS's own focus
+    /// policy; a raise the OS blocks is not an error.
+    fn bring_to_front(&self, cx: &mut Context<Self>) {
+        cx.activate(true);
+        let view = cx.entity().entity_id();
+        let _ = cx.with_window(view, |window, _| window.activate_window());
     }
 
     /// Read on in the Inspector item's log, one chunk at a time. A new
@@ -617,10 +637,11 @@ fn palette_actions(
 /// healthy stream. The newest span timestamp is the last ingest time.
 /// The running instance's per-tick handoff poll (issue #1517): refresh
 /// the single-instance marker so the staleness deadline never fires
-/// under a live app, then take a forwarded payload if one waits. Runs
-/// on the background executor beside every ingest tick — both are
-/// cheap file reads and writes. `None` on both means nothing to do.
-fn poll_handoff() -> Option<NotificationPayload> {
+/// under a live app, then take a forwarded payload, or a plain second
+/// launch's raise request (issue #3944), if one waits. Runs on the
+/// background executor beside every ingest tick — both are cheap file
+/// reads and writes.
+fn poll_handoff() -> HandoffPoll {
     let paths = notify::HandoffPaths::new(&spiral_home());
     // The marker is only refreshed when this process claimed it —
     // `startup_handoff` in `main` is the only claimant, and a
@@ -628,7 +649,21 @@ fn poll_handoff() -> Option<NotificationPayload> {
     if notify::instance_alive(&paths) {
         let _ = notify::heartbeat(&paths);
     }
-    notify::take_payload(&paths)
+    if let Some(payload) = notify::take_payload(&paths) {
+        return HandoffPoll::Payload(payload);
+    }
+    if notify::take_focus(&paths) {
+        return HandoffPoll::Focus;
+    }
+    HandoffPoll::None
+}
+
+/// What one handoff poll found: a payload to navigate to, a raise
+/// request from a plain second launch (issue #3944), or nothing.
+enum HandoffPoll {
+    None,
+    Payload(NotificationPayload),
+    Focus,
 }
 
 fn read_ingest_from(
@@ -1072,19 +1107,48 @@ fn focus_ring() -> impl IntoElement {
 /// forwards to the running instance or starts up with it.
 const NOTIFY_ARG: &str = "--notify";
 
+/// Open the shell window (issue #1517, #3945): the launch path and the
+/// macOS reopen path (a Dock or Finder click on the running app) both
+/// come here, so a window that was closed comes back with the same
+/// bounds and the same shell.
+fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
+    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone())),
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+/// Raise the window that is already up (issue #3944, #3945): a second
+/// launch or a Dock click must land on it, not leave the app running
+/// with nothing in front.
+fn raise_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.active_window() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 fn main() {
     spiral_store::crash::install(
         "spiral-gpui",
         option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
         spiral_home(),
     );
-    // The single-instance handshake (issue #1517): a payload-carrying
-    // launch checks whether an instance is up — when one is, the
-    // payload is forwarded and this process exits without a window;
-    // when none is, this process claims the marker and runs with the
-    // payload as its deep-link. The handshake is best-effort: an
-    // error here means no instance is up (or the marker is unreadable),
-    // and a window beats nothing.
+    // The single-instance handshake (issue #1517, #3944): a fresh
+    // launch checks whether an instance is up — when one is, its
+    // payload is forwarded, or with no payload the running window is
+    // asked to come forward, and this process exits without a window;
+    // when none is (the marker is missing, stale, or names a process
+    // that is gone), this process claims the marker and runs with the
+    // payload as its deep-link. The handshake is best-effort: an error
+    // here means no instance is up (or the marker is unreadable), and
+    // a window beats nothing.
     let paths = notify::HandoffPaths::new(&spiral_home());
     let payload = std::env::args()
         .skip(1)
@@ -1098,7 +1162,7 @@ fn main() {
     // paths — the poller rebuilds them from the spiral home — so the
     // result here is only the decision.
     match notify::startup_handoff(&paths, payload.as_ref()) {
-        Ok(notify::Handoff::Forwarded) => return,
+        Ok(notify::Handoff::Forwarded | notify::Handoff::FocusRequested) => return,
         Ok(notify::Handoff::Started) => {}
         // A failed claim still runs: better a window than nothing, and
         // the payload is still navigated from `pending_payload`.
@@ -1106,7 +1170,22 @@ fn main() {
     }
     // Read the working tree before the window opens: the bar shows this
     // repository's real counts, and the UI thread never runs git.
-    application().run(move |cx: &mut App| {
+    // Issue #3945: closing the last window quits the app (the GPUI
+    // last-window convention), so the process never lingers with no
+    // window and no way back.
+    let app = application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    // Issue #3945: a Dock or Finder launch of the running app reopens
+    // the window — or raises it when one is already up. (Closing the
+    // last window quits, so this mostly covers an app that is up but
+    // has nothing in front.)
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_main_window(cx, None);
+        } else {
+            raise_main_window(cx);
+        }
+    });
+    app.run(move |cx: &mut App| {
         spiral_gpui::fonts::load(cx);
         gpui_component::init(cx);
         {
@@ -1120,19 +1199,17 @@ fn main() {
             t.colors.accent = rgb(GOLD400).into();
             t.colors.accent_foreground = rgb(ON_GOLD).into();
         }
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            {
-                let payload = payload.clone();
-                move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone()))
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        // Issue #3944: a clean quit releases the instance marker, so
+        // the next launch starts at once instead of waiting out the
+        // 30-second staleness deadline. A crash skips this, and the
+        // marker's pid check covers that case.
+        let quit_paths = paths.clone();
+        cx.on_app_quit(move |_| {
+            notify::release_instance(&quit_paths);
+            async {}
+        })
+        .detach();
+        open_main_window(cx, payload);
     });
 }
 

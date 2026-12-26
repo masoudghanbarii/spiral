@@ -42,3 +42,8 @@ gpui_platform = { version = "=0.3.0", features = ["test-support", "font-kit"] }
 gpui-component = "=1.1.0"
 # Snapshot tooling only: downscale the Retina render to the 1440x900 baseline.
 image = "=0.25.10"
+
+[target.'cfg(unix)'.dependencies]
+# Issue #3944: signal 0 probes whether the instance marker's pid is
+# still alive, so a crash never blocks the next launch.
+libc = "0.2"
