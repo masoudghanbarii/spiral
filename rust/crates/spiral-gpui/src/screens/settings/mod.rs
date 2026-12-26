@@ -4,8 +4,8 @@
 //! What each tab says is [`pages`], generated from the frames. The frames
 //! draw a long tab in parts; the window shows the parts as one page.
 
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeSet;
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
@@ -266,8 +266,6 @@ pub struct View {
     pub version: Option<String>,
     pub tab: SettingsTab,
     pub search: SearchText,
-    /// The toggles that are not as the frame draws them.
-    pub flipped: BTreeSet<&'static str>,
     /// The session the first card of the tabs panel names.
     pub session: SessionTab,
 }
@@ -280,7 +278,6 @@ pub fn settings(view: &View, on: &OnAction) -> impl IntoElement {
 fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
     let painter = Painter {
         version: view.version.as_deref(),
-        flipped: &view.flipped,
         on,
         count: Cell::new(0),
     };
@@ -415,9 +412,28 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
 /// The version the frames print.
 const FRAME_VERSION: &str = "v0.2026.12.16.08.18.stable_00";
 
+/// The words a toggle's id stands for: `privacy/send-crash-reports`
+/// reads "Send crash reports" — the words the frame prints beside it.
+fn toggle_name(id: &'static str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let mut said = String::new();
+    for word in name.split('-') {
+        if word.is_empty() {
+            continue;
+        }
+        if !said.is_empty() {
+            said.push(' ');
+        }
+        said.push_str(word);
+    }
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    said
+}
+
 struct Painter<'a> {
     version: Option<&'a str>,
-    flipped: &'a BTreeSet<&'static str>,
     on: &'a OnAction,
     /// Counts the pieces that can be clicked, to tell them apart.
     count: Cell<usize>,
@@ -444,7 +460,7 @@ impl Painter<'_> {
                     .when(flex, |place| place.min_w(px(0.0)))
                     .when_some(*room, |place, room| place.max_w(px(room)))
                     .child(match link {
-                        Some(run) => self.unbuilt(run.2, words).into_any_element(),
+                        Some(run) => self.unbuilt(run.2.into(), words).into_any_element(),
                         None => words.into_any_element(),
                     })
                     .into_any_element()
@@ -454,17 +470,19 @@ impl Painter<'_> {
                 card,
                 nodes,
             } => self.group(place, *layout, *card, nodes).into_any_element(),
-            Part::Toggle { id, on } => place
-                .child(acts(
-                    *id,
-                    self.on,
-                    ShellAction::Flip(id),
-                    switch(*on != self.flipped.contains(id)),
-                ))
-                .into_any_element(),
+            Part::Toggle { id, on } => {
+                // The switch says what the frame draws: nothing reads its
+                // value yet, so a click says so instead of trading a lie
+                // for a lie (issue #3952).
+                let on = *on;
+                let name = toggle_name(id);
+                place
+                    .child(self.unbuilt(Cow::Owned(name), switch(on)))
+                    .into_any_element()
+            }
             Part::Select(choice) => place
                 .flex_shrink_0()
-                .child(self.unbuilt(choice, select((*choice).into())))
+                .child(self.unbuilt((*choice).into(), select((*choice).into())))
                 .into_any_element(),
             Part::Input { width, text } => {
                 let field = text_box((*text).into());
@@ -485,7 +503,7 @@ impl Painter<'_> {
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
-                let button = self.unbuilt(label, button((*label).into()));
+                let button = self.unbuilt((*label).into(), button((*label).into()));
                 if flex {
                     // In a row whose items stretch, the button does too.
                     let place = place.flex().flex_row().flex_shrink_0();
@@ -562,7 +580,7 @@ impl Painter<'_> {
     }
 
     /// A control the app has nothing behind yet: a click says so.
-    fn unbuilt(&self, label: &'static str, content: impl IntoElement) -> impl IntoElement {
+    fn unbuilt(&self, label: Cow<'static, str>, content: impl IntoElement) -> impl IntoElement {
         let id = self.count.get();
         self.count.set(id + 1);
         acts(
@@ -661,7 +679,6 @@ impl Render for Preview {
             version: None,
             tab: self.tab(),
             search: SearchText::default(),
-            flipped: BTreeSet::new(),
             session: SessionTab {
                 title: "● New agent conversation".into(),
                 shortcut: "⌘1".into(),
@@ -683,6 +700,44 @@ impl Render for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_toggle_id_reads_as_the_words_the_frame_prints_it_with() {
+        assert_eq!(
+            toggle_name("privacy/send-crash-reports"),
+            "Send crash reports"
+        );
+        assert_eq!(
+            toggle_name("appearance/input/dim-inactive-panes"),
+            "Dim inactive panes"
+        );
+        assert_eq!(toggle_name("account/settings-sync"), "Settings sync");
+    }
+
+    #[test]
+    fn every_toggle_has_a_worded_name() {
+        for page in PAGES {
+            fn toggles(nodes: &'static [Node], into: &mut Vec<&'static str>) {
+                for node in nodes {
+                    match &node.part {
+                        Part::Toggle { id, .. } => into.push(id),
+                        Part::Group { nodes, .. } => toggles(nodes, into),
+                        _ => {}
+                    }
+                }
+            }
+            let mut ids = Vec::new();
+            toggles(page.nodes, &mut ids);
+            for id in ids {
+                let name = toggle_name(id);
+                assert!(
+                    !name.trim().is_empty() && name.chars().next().is_some_and(char::is_uppercase),
+                    "{id} reads as {name:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_frame_belongs_to_one_tab() {
