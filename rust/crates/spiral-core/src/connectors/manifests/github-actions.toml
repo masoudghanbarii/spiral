@@ -1,5 +1,6 @@
 id = "github-actions"
 name = "GitHub Actions"
+via = "github"
 
 [[scopes]]
 id = "github-checks"
@@ -21,3 +22,6 @@ name = "Releases · write"
 short = "releases write"
 about = "Publish a release with its notes"
 use = "work"
+
+[needs]
+"integration.release" = ["github-release"]

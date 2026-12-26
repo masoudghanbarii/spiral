@@ -26,3 +26,15 @@ fields = [
     { name = "text" },
     { name = "to" },
 ]
+
+[auth]
+flow = "none"
+host = ""
+api = "https://{host}/rest/api/3"
+check = "/myself"
+account = "/emailAddress"
+page = "https://id.atlassian.com/manage-profile/security/api-tokens"
+header = "basic"
+
+[needs]
+"integration.jira" = ["jira-issues"]

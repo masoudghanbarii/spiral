@@ -13,6 +13,8 @@ pub mod artifact_guard;
 pub mod audit;
 pub mod backend;
 pub mod checkrun;
+/// Signing in to a service, keeping its key, and asking it things (issue #3997).
+pub mod connect;
 pub mod credential_lifecycle;
 pub mod credproxy;
 pub mod deferred_install;

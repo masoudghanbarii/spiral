@@ -3,6 +3,7 @@ name = "Slack"
 
 [[scopes]]
 id = "slack-post"
+asks = ["chat:write"]
 name = "Messages · write"
 short = "post"
 about = "Post messages and approval requests"
@@ -10,6 +11,7 @@ use = "work"
 
 [[scopes]]
 id = "slack-read"
+asks = ["channels:read", "channels:history"]
 name = "Channels · read"
 short = "read channels"
 about = "Start a line when Spiral is mentioned"
@@ -35,3 +37,18 @@ fields = [
     { name = "channel", required = true },
     { name = "message", required = true },
 ]
+
+[auth]
+flow = "pkce"
+start = "https://slack.com/oauth/v2/authorize"
+token = "https://slack.com/api/oauth.v2.access"
+within = "/authed_user"
+scopes = "user_scope"
+api = "https://slack.com/api"
+check = "/auth.test"
+account = "/user"
+page = "https://api.slack.com/apps"
+
+[needs]
+"integration.slack" = ["slack-post"]
+"notify.slack" = ["slack-post"]

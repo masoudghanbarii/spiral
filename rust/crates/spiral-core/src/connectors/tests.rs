@@ -8,6 +8,7 @@ fn connected() -> Connections {
         reach: Reach::Shared,
         scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
         expired,
+        ..Connection::default()
     };
     Connections::from([
         ("github".into(), one(&["github-repo", "github-pr"], false)),
@@ -140,4 +141,88 @@ fn a_manifests_block_cannot_send_the_run_anywhere() {
     ] {
         assert!(!allowed(name), "{name}");
     }
+}
+
+#[test]
+fn a_block_needs_its_scopes_at_its_code_home() {
+    use crate::factory_line::parse;
+    use grants::{blocked, needs, Lack};
+    let text = "steps:\n  - {id: a, block: artifact.draft-pr}\n  - {id: b, block: artifact.draft-pr, integration: gitlab}\n  - {id: c, block: notify.slack, channel: x, message: y}\n  - {id: d, block: integration.code, action: label}\n  - {id: e, block: agent.coding, secrets: [scope:github-pr]}\n  - {id: f, block: integration.release}\n";
+    let steps = parse(text).map(|line| line.steps).unwrap_or_default();
+    let said: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            let needs = needs(step, "github").into_iter();
+            let needs = needs.map(|need| format!("{}/{}", need.connector, need.scope));
+            needs.collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "github/github-code github/github-pr",
+            "gitlab/gitlab-code gitlab/gitlab-mr",
+            "slack/slack-post",
+            "github/github-issues",
+            "github/github-pr",
+            "github-actions/github-release",
+        ]
+    );
+    let lacks = |step: usize, connections: &Connections| -> Vec<Lack> {
+        let found = blocked(&steps[step], "github", "/p", connections);
+        found.into_iter().map(|one| one.lack).collect()
+    };
+    let mut all = connected();
+    assert_eq!(lacks(0, &all), [Lack::NotGranted]);
+    assert_eq!(lacks(2, &all), [Lack::NotConnected]);
+    assert_eq!(lacks(4, &all), []);
+    if let Some(github) = all.get_mut("github") {
+        github.reach = Reach::Projects(vec!["/other".into()]);
+    }
+    assert_eq!(lacks(4, &all), [Lack::NotHere]);
+    if let Some(github) = all.get_mut("github") {
+        github.expired = true;
+    }
+    let found = blocked(&steps[4], "github", "/p", &all);
+    assert_eq!(found[0].to_string(), "Reconnect GitHub");
+}
+
+#[test]
+fn every_manifest_can_be_signed_in_to_and_names_its_own_scopes() {
+    use crate::factory_line::blocks;
+    for one in manifests() {
+        let Some(auth) = one.auth() else {
+            assert_eq!(one.id, "a way to sign in");
+            continue;
+        };
+        for address in [&auth.start, &auth.token, &auth.api, &auth.page] {
+            assert!(address.is_empty() || address.starts_with("https://"));
+        }
+        for (block, scopes) in &one.needs {
+            assert!(blocks::block(block).is_some(), "{block}");
+            for scope in scopes {
+                // The code home and its trackers share their scopes.
+                let known = manifests().iter().any(|one| one.scope(scope).is_some());
+                assert!(known, "{scope}");
+            }
+        }
+    }
+    assert!(grants::intake("linear")
+        .iter()
+        .all(|need| need.scope == "linear-intake"));
+}
+
+#[test]
+fn a_misspelled_scope_blocks_and_an_open_draft_needs_its_scopes() -> Result<(), String> {
+    let text = "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: a, block: agent.coding, output: draft-pr}\n  - {id: b, block: agent.docs, secrets: [scope:github-prr]}\n";
+    let line = crate::factory_line::parse(text).map_err(|_| "unsound")?;
+    let own: Vec<String> = grants::needs(&line.steps[0], "github")
+        .into_iter()
+        .map(|need| need.scope)
+        .collect();
+    assert_eq!(own, ["github-code", "github-pr"]);
+    let lacks = grants::blocked(&line.steps[1], "github", "/p", &Connections::new());
+    let lacks: Vec<String> = lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["No connector has the scope `github-prr`"]);
+    Ok(())
 }
