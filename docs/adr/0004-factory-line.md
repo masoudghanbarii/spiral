@@ -44,6 +44,9 @@ restart goes on where the run was.
 
 - **A step that comes round again starts a new round.** What was proven since its last round
   counts no more. New code also clears what was proven from outside, such as `ci-green`.
+- **What an old round brings late counts no more.** Once a step has started again, the work, the
+  questions and the failures of its last round lead nowhere. Only a merge or a release that
+  ends late still counts as done, since it cannot be taken back. New code also ends a waiver.
 - **Limits are checked on the way back.** At the last round, or with the tokens or minutes
   spent, the step that would go back fails instead.
 - **A fact nobody has told is asked for**, not taken as "no". A wait without a time of its own

@@ -62,6 +62,9 @@ pub enum What {
         /// Trying again would not help.
         #[serde(default)]
         for_good: bool,
+        /// What the work cost all the same.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        tokens: u64,
     },
     /// One part of a step that runs another line.
     Part {
@@ -70,6 +73,8 @@ pub enum What {
         part: usize,
         /// Empty when it went well.
         why: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        tokens: u64,
     },
     /// Proof from outside the line.
     Proven {
@@ -159,6 +164,8 @@ pub enum State {
     Running,
     Done,
     Failed,
+    /// Its round was over before it ended. What it brings no longer counts.
+    Dropped,
 }
 
 /// One time through a step.
@@ -179,6 +186,10 @@ pub struct Turn {
     stale: bool,
     missing: Vec<String>,
     parts: BTreeMap<usize, String>,
+    /// Which turn it was to end, counted over the run.
+    order: Option<usize>,
+    /// How many events had been heard when it ended.
+    heard: usize,
 }
 
 /// Something that leads to a step and has not started it.
@@ -230,7 +241,9 @@ pub struct Run<'a> {
     pub turns: Vec<Turn>,
     tokens: Vec<Token>,
     proof: BTreeMap<String, Proof>,
-    heard: Vec<(String, u64)>,
+    heard: Vec<String>,
+    /// How many turns have ended.
+    over: usize,
     waived: BTreeMap<String, (String, String)>,
     /// The Done gate was reached, and when last.
     at_done: Option<u64>,
@@ -259,6 +272,7 @@ impl<'a> Run<'a> {
             tokens: Vec::new(),
             proof: BTreeMap::new(),
             heard: Vec::new(),
+            over: 0,
             waived: BTreeMap::new(),
             at_done: None,
             done_past: BTreeSet::new(),
@@ -313,10 +327,18 @@ impl<'a> Run<'a> {
                 to,
             } => {
                 let Some(turn) = self.running(step, *round) else {
+                    // What cannot be taken back was done all the same.
+                    let late = self.turn(step, *round);
+                    let late = late.filter(|turn| self.turns[*turn].state == State::Dropped);
+                    if let Some(turn) = late {
+                        self.turns[turn].out.tokens = out.tokens;
+                        if is_pivot(&self.line.steps[self.turns[turn].step]) {
+                            self.end(turn, State::Done, at);
+                        }
+                    }
                     return;
                 };
-                self.turns[turn].state = State::Done;
-                self.turns[turn].ended = Some(at);
+                self.end(turn, State::Done, at);
                 self.turns[turn].out = out.clone();
                 self.finish(turn, to.as_deref(), at);
             }
@@ -325,12 +347,13 @@ impl<'a> Run<'a> {
                 round,
                 why,
                 for_good,
+                tokens,
             } => {
                 let Some(turn) = self.running(step, *round) else {
                     return;
                 };
-                self.turns[turn].state = State::Failed;
-                self.turns[turn].ended = Some(at);
+                self.end(turn, State::Failed, at);
+                self.turns[turn].out.tokens += tokens;
                 self.turns[turn].why = why.clone();
                 if self.turns[turn].undoes.is_none() {
                     self.fail(turn, *for_good, at);
@@ -341,15 +364,17 @@ impl<'a> Run<'a> {
                 round,
                 part,
                 why,
+                tokens,
             } => {
                 if let Some(turn) = self.running(step, *round) {
                     self.turns[turn].parts.insert(*part, why.clone());
+                    self.turns[turn].out.tokens += tokens;
                 }
             }
             What::Proven { fact, holds, by } => {
                 self.prove(fact, *holds, by, None);
             }
-            What::Heard { event } => self.heard.push((event.clone(), at)),
+            What::Heard { event } => self.heard.push(event.clone()),
             What::Waived {
                 criterion,
                 who,
@@ -377,12 +402,25 @@ impl<'a> Run<'a> {
         }
     }
 
+    fn end(&mut self, turn: usize, state: State, at: u64) {
+        let turn = &mut self.turns[turn];
+        turn.state = state;
+        turn.ended = Some(at);
+        turn.order = Some(self.over);
+        turn.heard = self.heard.len();
+        self.over += 1;
+    }
+
     fn running(&self, step: &str, round: u32) -> Option<usize> {
         self.turn(step, round)
             .filter(|turn| self.turns[*turn].state == State::Running)
     }
 
     fn start(&mut self, step: &str, round: u32, undoes: Option<&str>, at: u64) {
+        // The same start told twice is one.
+        if self.turn(step, round).is_some() {
+            return;
+        }
         let Some(step) = self.place(step) else {
             return;
         };
@@ -408,7 +446,7 @@ impl<'a> Run<'a> {
                     all
                 }));
             }
-            self.renew(step, &past);
+            self.renew(step, &past, at);
         }
         self.turns.push(Turn {
             step,
@@ -423,11 +461,14 @@ impl<'a> Run<'a> {
             stale: false,
             missing,
             parts: BTreeMap::new(),
+            order: None,
+            heard: 0,
         });
     }
 
-    /// A step that comes round again makes old what came of its last turn.
-    fn renew(&mut self, step: usize, past: &BTreeSet<usize>) {
+    /// A step that comes round again makes old what came of its last turn:
+    /// its proof, the work still under way, and where that was to lead.
+    fn renew(&mut self, step: usize, past: &BTreeSet<usize>, at: u64) {
         let last = self
             .turns
             .iter()
@@ -435,10 +476,18 @@ impl<'a> Run<'a> {
         let Some(last) = last.filter(|last| past.contains(last) && !self.turns[*last].stale) else {
             return;
         };
-        for (index, turn) in self.turns.iter_mut().enumerate() {
-            if index == last || turn.past.contains(&last) {
-                turn.stale = true;
+        for index in 0..self.turns.len() {
+            if index == last || self.turns[index].past.contains(&last) {
+                self.turns[index].stale = true;
+                if self.turns[index].state == State::Running {
+                    self.end(index, State::Dropped, at);
+                }
             }
+        }
+        self.tokens.retain(|token| !token.past.contains(&last));
+        if self.done_past.contains(&last) {
+            self.at_done = None;
+            self.done_past.clear();
         }
         let turns = &self.turns;
         self.proof
@@ -459,8 +508,10 @@ impl<'a> Run<'a> {
         let line = self.line;
         if line.steps[step].block == "agent.coding" {
             self.authors.insert(out.by.clone());
-            // New code: what was proven from outside was about the old.
+            // New code: what was proven from outside was about the old, and
+            // so was what a person let go.
             self.proof.retain(|_, proof| proof.turn.is_some());
+            self.waived.clear();
         }
         if let Some(made) = check::makes(&line.steps[step]) {
             self.prove(made, true, &out.by, Some(turn));
@@ -491,7 +542,8 @@ impl<'a> Run<'a> {
     }
 
     /// Send the run along the arrows from here that `takes` picks. A way back
-    /// waits for `pause`.
+    /// waits for `pause`. Every circle comes past here, so its limit counts
+    /// whatever kind of step closes it: at the limit that step fails.
     fn send(&mut self, turn: Option<usize>, takes: impl Fn(&Edge) -> bool, at: u64, pause: u64) {
         let from = turn.map(|turn| self.turns[turn].step);
         let mut past = turn.map_or_else(BTreeSet::new, |turn| self.turns[turn].past.clone());
@@ -503,6 +555,17 @@ impl<'a> Run<'a> {
             .filter(|edge| edge.from == from && takes(edge) && seen.insert(edge.to))
             .map(|edge| edge.to)
             .collect();
+        let mut back = ways
+            .iter()
+            .flatten()
+            .filter(|to| self.goes_back(**to, &past));
+        if let Some(limit) = back.find_map(|to| self.spent(from, *to, at)) {
+            if let Some(turn) = turn {
+                self.turns[turn].why = format!("The limit of {limit} is reached.");
+                self.fail(turn, true, at);
+            }
+            return;
+        }
         let mut went_back = false;
         for to in ways {
             let Some(to) = to else {
@@ -545,20 +608,17 @@ impl<'a> Run<'a> {
         let step = self.turns[turn].step;
         let mut past = self.turns[turn].past.clone();
         past.insert(turn);
-        let ways: Vec<usize> = self
+        let ways: Vec<Option<usize>> = self
             .edges
             .iter()
             .filter(|edge| edge.from == Some(step) && edge.way == Way::Error)
-            .filter_map(|edge| edge.to)
+            .map(|edge| edge.to)
             .collect();
         let over = ways
             .iter()
+            .flatten()
             .any(|to| self.goes_back(*to, &past) && self.spent(Some(step), *to, at).is_some());
-        let ends = self
-            .edges
-            .iter()
-            .any(|edge| edge.from == Some(step) && edge.way == Way::Error);
-        if ends && !over {
+        if !ways.is_empty() && !over {
             return self.send(Some(turn), |edge| edge.way == Way::Error, at, 0);
         }
         // Past the point of no return there is no way back: try again.
@@ -581,11 +641,13 @@ impl<'a> Run<'a> {
 
     /// The last thing done that cannot be taken back.
     pub fn pivot(&self) -> Option<usize> {
-        self.turns.iter().rposition(|turn| {
+        let done = (0..self.turns.len()).filter(|turn| {
+            let turn = &self.turns[*turn];
             turn.state == State::Done
                 && turn.undoes.is_none()
                 && is_pivot(&self.line.steps[turn.step])
-        })
+        });
+        done.max_by_key(|turn| self.turns[*turn].order)
     }
 
     /// Why a way back to `to` is no longer open: its limit is reached.
@@ -785,13 +847,15 @@ impl<'a> Run<'a> {
     }
 
     /// A person's answer to a step that asks for one.
-    pub fn answered(&self, step: &str, who: &str, yes: bool) -> Result<What, String> {
+    /// `round` is the one they were asked about.
+    pub fn answered(&self, step: &str, round: u32, who: &str, yes: bool) -> Result<What, String> {
         let place = self.place(step);
         let asked = place.and_then(|place| self.line.steps[place].text("who"));
         let turn = place
             .and_then(|place| self.last(place))
-            .filter(|turn| turn.state == State::Running && turn.undoes.is_none());
-        let (Some(asked), Some(turn)) = (asked, turn) else {
+            .filter(|turn| turn.state == State::Running && turn.undoes.is_none())
+            .filter(|turn| turn.round == round);
+        let (Some(asked), Some(_)) = (asked, turn) else {
             return Err(format!("`{step}` is not waiting for an answer."));
         };
         if who.trim().is_empty() || self.is_agent(who) {
@@ -800,7 +864,7 @@ impl<'a> Run<'a> {
         if asked != "owner" && !asked.eq_ignore_ascii_case(who) {
             return Err(format!("`{step}` asks {asked}, not {who}."));
         }
-        let (step, round) = (step.to_string(), turn.round);
+        let step = step.to_string();
         Ok(match yes {
             true => What::Done {
                 step,
@@ -817,6 +881,7 @@ impl<'a> Run<'a> {
                 round,
                 why: format!("{who} said no."),
                 for_good: true,
+                tokens: 0,
             },
         })
     }
@@ -832,7 +897,8 @@ impl<'a> Run<'a> {
             }
         }
         let failing = !self.open_failures.is_empty();
-        if !failing {
+        // What is written now may be a failure, and then nothing new starts.
+        if !failing && now_on.write.is_empty() {
             self.start_ready(now, &mut now_on);
         }
         if !now_on.acts.is_empty() || !now_on.write.is_empty() || now_on.wake.is_some() {
@@ -855,6 +921,7 @@ impl<'a> Run<'a> {
             round: turn.round,
             why,
             for_good: true,
+            tokens: 0,
         }
     }
 
@@ -918,13 +985,12 @@ impl<'a> Run<'a> {
                 (Some(end), _) if now >= end => on.write(self.done(index, None)),
                 (Some(end), _) => on.wake(end),
                 (None, Some(event)) => {
-                    // What came while an earlier step ran counts too.
-                    let since = self.began.unwrap_or(0);
+                    // What came while an earlier step ran counts too, but
+                    // not what let this step pass before.
                     let earlier = self.turns[..index].iter().rfind(|one| one.step == place);
-                    let since = earlier.map_or(since, |one| one.ended.unwrap_or(one.since));
+                    let used = earlier.map_or(0, |one| one.heard);
                     let end = over("timeout").unwrap_or(turn.since.saturating_add(DAY));
-                    let mut heard = self.heard.iter();
-                    if heard.any(|(name, at)| name == event && *at >= since) {
+                    if self.heard[used..].iter().any(|name| name == event) {
                         on.write(self.done(index, None));
                     } else if now >= end {
                         on.write(self.failed(index, format!("`{event}` did not come in time.")));
@@ -957,7 +1023,11 @@ impl<'a> Run<'a> {
                 };
                 let named = step.text("items").and_then(evidence::recorded);
                 let found = named.and_then(|(step, field)| self.recorded(step, field));
-                let items = listed(found.unwrap_or(""));
+                let Some(found) = found else {
+                    let named = step.text("items").unwrap_or("");
+                    return on.write(self.failed(index, format!("`{named}` was not recorded.")));
+                };
+                let items = listed(found);
                 let most = count("at-most");
                 match items.len() > most {
                     true => on.write(self.failed(
@@ -1066,6 +1136,7 @@ impl<'a> Run<'a> {
                     round: self.round(*step),
                     why: format!("It waits for `{name}`, which can no longer come."),
                     for_good: true,
+                    tokens: 0,
                 });
             }
         }
@@ -1087,14 +1158,18 @@ impl<'a> Run<'a> {
     /// A run that will not get there takes back what it can, last thing
     /// first, and then ends. What stands behind a point of no return stays.
     fn unwind(&self) -> What {
-        let first = self.pivot().map_or(0, |turn| turn + 1);
+        let pivot = self.pivot().and_then(|turn| self.turns[turn].order);
         let undone: BTreeSet<usize> = self
             .turns
             .iter()
             .filter_map(|turn| turn.undoes)
             .map(|turn| self.turns[turn].step)
             .collect();
-        for turn in self.turns[first..].iter().rev() {
+        // What had ended before it was part of what went out.
+        let mut after: Vec<&Turn> = self.turns.iter().collect();
+        after.retain(|turn| turn.order > pivot);
+        after.sort_by_key(|turn| std::cmp::Reverse(turn.order));
+        for turn in after {
             let undo = self.line.steps[turn.step].text("undo");
             let undo = undo.and_then(|id| self.place(id));
             if let Some(undo) = undo.filter(|_| turn.undoes.is_none()) {
@@ -1232,10 +1307,9 @@ fn doubled(first: u64, times: usize) -> u64 {
 fn compare(found: &str, op: Op, value: &str) -> bool {
     let numbers = found.parse::<f64>().ok().zip(value.parse::<f64>().ok());
     match (op, numbers) {
-        (Op::Is, Some((a, b))) => a == b,
-        (Op::IsNot, Some((a, b))) => a != b,
-        (Op::Is, None) => found == value,
-        (Op::IsNot, None) => found != value,
+        // By its letters: version 1.10 is not 1.1.
+        (Op::Is, _) => found == value,
+        (Op::IsNot, _) => found != value,
         (Op::AtLeast, Some((a, b))) => a >= b,
         (Op::AtMost, Some((a, b))) => a <= b,
         (Op::Above, Some((a, b))) => a > b,
@@ -1246,9 +1320,17 @@ fn compare(found: &str, op: Op, value: &str) -> bool {
 
 /// The items of a recorded list: a JSON list, or one on each line.
 fn listed(text: &str) -> Vec<String> {
-    if let Ok(items) = serde_json::from_str::<Vec<String>>(text) {
-        return items;
+    if let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(text) {
+        let items = items.into_iter().map(|item| match item {
+            serde_json::Value::String(words) => words,
+            other => other.to_string(),
+        });
+        return items.collect();
     }
     let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     lines.map(str::to_string).collect()
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
