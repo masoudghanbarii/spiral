@@ -49,7 +49,7 @@ fn subjects() -> Vec<String> {
     PIECES
         .iter()
         .map(|name| name.to_string())
-        .chain(["fleet".to_string()])
+        .chain(["fleet".to_string(), "settings-about".to_string()])
         .chain(PAGES.iter().map(|page| format!("settings-{}", page.name)))
         .chain(
             MENUS

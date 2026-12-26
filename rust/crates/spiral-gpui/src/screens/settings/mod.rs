@@ -502,7 +502,13 @@ impl Painter<'_> {
                 layout,
                 card,
                 nodes,
-            } => self.group(place, *layout, *card, nodes).into_any_element(),
+            } => {
+                // Beside a control, the words wrap and the control keeps its
+                // place.
+                let wraps = flex && matches!(layout, Layout::Stack);
+                let place = place.when(wraps, |place| place.min_w(px(0.0)));
+                self.group(place, *layout, *card, nodes).into_any_element()
+            }
             Part::Toggle { id, on } => {
                 // The switch says what the frame draws: nothing reads its
                 // value yet, so a click says so instead of trading a lie
@@ -510,6 +516,7 @@ impl Painter<'_> {
                 let on = *on;
                 let name = toggle_name(id);
                 place
+                    .flex_shrink_0()
                     .child(self.unbuilt(
                         Cow::Owned(name),
                         if on {
