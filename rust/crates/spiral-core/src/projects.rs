@@ -80,6 +80,24 @@ pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
     }
 }
 
+/// Take in the folders found. `home`, the project of the folder Spiral works
+/// in, is the place until another is entered. The same folder can get another
+/// key, when its remote changes or the work items spell it otherwise: its old
+/// and new key then come back, for what is kept under them.
+pub fn take_folders(
+    desk: &mut Desk,
+    found: BTreeMap<String, ProjectFolder>,
+    home: Option<String>,
+) -> Option<(String, String)> {
+    desk.folders = found;
+    desk.folders_read = true;
+    let old = std::mem::replace(&mut desk.home, home.clone());
+    if desk.place.is_none() || desk.place == old {
+        desk.place = home.clone().or(old.clone());
+    }
+    old.zip(home).filter(|(old, new)| old != new)
+}
+
 /// The folder new sessions work in: the one of the project the window is in.
 /// `None` when that project has none any more; work meant for it must not run
 /// anywhere else. `work`, the folder Spiral works in, stands in only while the
@@ -369,6 +387,30 @@ mod tests {
             .collect();
         let row = |name: &str, own| (name.to_string(), own);
         assert_eq!(own, [row("gone", 1), row("Nyx", 0), row("spiral", 1)]);
+    }
+
+    #[test]
+    fn the_place_follows_its_folder_to_another_key() {
+        let mut desk = Desk::default();
+        let found = |key: &str| {
+            let folder = ProjectFolder {
+                path: "/w".into(),
+                ..Default::default()
+            };
+            BTreeMap::from([(key.to_string(), folder)])
+        };
+        let home = |key: &str| Some(key.to_string());
+        assert_eq!(
+            take_folders(&mut desk, found("O/Eight"), home("O/Eight")),
+            None
+        );
+        let moved = take_folders(&mut desk, found("o/eight"), home("o/eight"));
+        assert_eq!(moved, Some(("O/Eight".into(), "o/eight".into())));
+        assert_eq!(work_folder(&desk, None), Some("/w".into()));
+        desk.place = home("o/other");
+        assert!(take_folders(&mut desk, found("w"), home("w")).is_some());
+        assert_eq!(desk.place, home("o/other"), "entered, so it stays");
+        assert_eq!(take_folders(&mut desk, BTreeMap::new(), None), None);
     }
 
     #[test]
