@@ -4,11 +4,12 @@
 use gpui::prelude::*;
 use gpui::{div, px, rgb};
 
+use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, ButtonKind};
 use crate::shell::{acts, Field, OnAction, SearchText, ShellAction, WorkingTree};
 use crate::theme::{
-    BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, SPACE_S2, SPACE_S4, SURFACE1, TEXT,
-    TEXT_MUTED,
+    BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, RADIUS_MD, SPACE_S2, SPACE_S4, SURFACE1,
+    TEXT, TEXT_MUTED,
 };
 
 pub(super) fn prompt_bar(
@@ -44,6 +45,7 @@ pub(super) fn prompt_bar(
             "prompt",
             on,
             ShellAction::Edit(field),
+            Feel::Field,
             div()
                 .w_full()
                 .border_l_2()
@@ -84,6 +86,7 @@ pub(super) fn stop_button(
         id,
         on,
         action,
+        Feel::Fitted(RADIUS_MD),
         compact_button("Stop ⌘.".into(), ButtonKind::Secondary, 12.0, 4.0),
     ))
 }

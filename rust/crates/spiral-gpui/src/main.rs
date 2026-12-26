@@ -203,9 +203,64 @@ struct Shell {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    /// The caret's blink: what it was started for, whether it is in its
+    /// dark half, and the clock that turns it (issue #3991).
+    blink: Option<(Typing, Task<()>)>,
+    caret_dark: bool,
 }
 
+/// What the caret's blink starts over for: any change to where the
+/// keyboard types, so the caret stands lit while a person types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Typing {
+    field: Field,
+    text: String,
+    caret: usize,
+    anchor: usize,
+}
+
+/// How long the caret stays lit, and then dark.
+const BLINK: Duration = Duration::from_millis(530);
+
 impl Shell {
+    /// Keep the caret blinking in the field the keyboard types into. It
+    /// stands still in a window behind others and with Reduce motion on.
+    fn follow_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let field = if self.palette_open {
+            Some(Field::Palette)
+        } else {
+            self.field
+        };
+        let typing = field
+            .filter(|_| window.is_window_active() && !cx.reduce_motion())
+            .map(|field| {
+                let edit = self.edits.get(&field);
+                Typing {
+                    field,
+                    text: self.field_text(field).to_string(),
+                    caret: edit.map_or(0, |edit| edit.caret),
+                    anchor: edit.map_or(0, |edit| edit.anchor),
+                }
+            });
+        if self.blink.as_ref().map(|(typing, _)| typing) == typing.as_ref() {
+            return;
+        }
+        self.caret_dark = false;
+        self.blink = typing.map(|typing| {
+            let clock = cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(BLINK).await;
+                let turned = this.update(cx, |this, cx| {
+                    this.caret_dark = !this.caret_dark;
+                    cx.notify();
+                });
+                if turned.is_err() {
+                    break;
+                }
+            });
+            (typing, clock)
+        });
+    }
+
     /// The shell the window paints. `payload` is the deep-link the
     /// process was launched with (issue #1517): held until the first
     /// ingest lands, then navigated. The single-instance marker and the
@@ -355,6 +410,8 @@ impl Shell {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            blink: None,
+            caret_dark: false,
         }
     }
 }
@@ -1842,6 +1899,7 @@ impl Render for Shell {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
         }
+        self.follow_caret(window, cx);
         let weak = cx.weak_entity();
         let on: OnAction = std::rc::Rc::new(move |action, window, cx| {
             // The window may close between the click and its handling.
@@ -1858,6 +1916,7 @@ impl Render for Shell {
                 anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
                 text,
                 active: self.field == Some(field),
+                caret_dark: self.caret_dark,
             }
         };
         let conversation = conversation::View {
@@ -2352,6 +2411,7 @@ impl Render for Shell {
                         active: true,
                         caret: edit.map_or(0, |edit| edit.caret.min(length)),
                         anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
+                        caret_dark: self.caret_dark,
                     },
                     self.palette_selected,
                     &entries,
@@ -2464,6 +2524,9 @@ fn main() {
         spiral_gpui::fonts::load(cx);
         loader::follow_reduce_motion(cx);
         gpui_component::init(cx);
+        // Typing hides the mouse, as it does all over the Mac; a shortcut
+        // must not (issue #3991).
+        cx.set_cursor_hide_mode(gpui::CursorHideMode::OnTyping);
         {
             let t = gpui_component::Theme::global_mut(cx);
             t.font_family = FONT_UI.into();
@@ -2932,6 +2995,37 @@ mod tests {
         let Some(row) = row else { return };
         cx.simulate_click(row.center(), Modifiers::default());
         assert_eq!(target(&shell, cx), Some(1));
+    }
+
+    #[gpui::test]
+    fn the_caret_blinks_and_stands_lit_while_a_person_types(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let dark = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.caret_dark);
+        let wait = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(super::BLINK);
+            cx.run_until_parked();
+        };
+        wait(cx);
+        assert!(!dark(cx), "no field, no blink");
+        shell.update_in(cx, |shell, window, cx| {
+            window.activate_window();
+            shell.act(super::ShellAction::Edit(Field::Items), window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!dark(cx), "a new field's caret stands lit");
+        wait(cx);
+        assert!(dark(cx));
+        cx.simulate_input("a");
+        assert!(!dark(cx), "typing lights it");
+        wait(cx);
+        wait(cx);
+        assert!(!dark(cx), "dark, and lit again");
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        wait(cx);
+        assert!(!dark(cx), "reduced motion holds it still");
     }
 
     #[gpui::test]

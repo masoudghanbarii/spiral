@@ -8,10 +8,12 @@
 //! where the named frame draws it; nothing decorative.
 
 pub mod loader;
+pub mod press;
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, App, SharedString, StyledText, TextRun, Window};
 
+use press::{press, Feel};
 use spiral_core::run_log;
 
 use crate::theme::{
@@ -183,30 +185,31 @@ pub fn work_item_row(
         // the row's left padding, so the glyph and title stay where the
         // frame draws them.
         .when(expandable, |row| {
-            row.child(
-                div()
-                    // GPUI delivers clicks only to elements with an id.
-                    .id("expander")
-                    .absolute()
-                    .left(px(3.0))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(14.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(FONT_UI)
-                    .text_size(px(CAPTION_SIZE))
-                    .line_height(px(17.0))
-                    .text_color(rgb(TEXT_SOFT))
-                    .cursor_pointer()
-                    .child(if expanded { "⌄" } else { "⌃" })
-                    .on_click(move |_event, window, cx| {
-                        // The row under it selects on a click.
-                        cx.stop_propagation();
-                        on_toggle(window, cx)
-                    }),
-            )
+            let expander = div()
+                // GPUI delivers clicks only to elements with an id.
+                .id("expander")
+                .absolute()
+                .left(px(3.0))
+                .top_0()
+                .bottom_0()
+                .w(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_UI)
+                .text_size(px(CAPTION_SIZE))
+                .line_height(px(17.0))
+                .text_color(rgb(TEXT_SOFT))
+                .child(if expanded { "⌄" } else { "⌃" });
+            row.child(press(
+                expander,
+                Feel::Fitted(RADIUS_SM),
+                move |_event, window, cx| {
+                    // The row under it selects on a click.
+                    cx.stop_propagation();
+                    on_toggle(window, cx)
+                },
+            ))
         })
 }
 

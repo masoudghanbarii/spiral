@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
 use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
+use crate::kit::press::Feel;
 use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem, SessionTab,
@@ -21,8 +22,8 @@ use crate::shell::{
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY,
     FONT_MONO, FONT_UI, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
-    RADIUS_LG, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1,
-    TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3,
+    SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 #[rustfmt::skip]
@@ -345,6 +346,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
             "settings-search",
             on,
             ShellAction::Edit(Field::Settings),
+            Feel::Field,
             div()
                 .pt(px(4.0))
                 .pb(px(12.0))
@@ -383,6 +385,11 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                             ("settings-tab", tab as usize),
                             on,
                             ShellAction::OpenTab(tab),
+                            if tab == view.tab {
+                                Feel::Gold(RADIUS_CONTROL)
+                            } else {
+                                Feel::Fitted(RADIUS_CONTROL)
+                            },
                             nav_item(
                                 tab.label().into(),
                                 if grouped {
@@ -401,6 +408,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
             "settings-file",
             on,
             ShellAction::OpenSettingsFile,
+            Feel::Fitted(RADIUS_MD),
             compact_button(
                 "⌘ Open settings file".into(),
                 ButtonKind::Secondary,
@@ -461,7 +469,9 @@ impl Painter<'_> {
                     .when(flex, |place| place.min_w(px(0.0)))
                     .when_some(*room, |place, room| place.max_w(px(room)))
                     .child(match link {
-                        Some(run) => self.unbuilt(run.2.into(), words).into_any_element(),
+                        Some(run) => self
+                            .unbuilt(run.2.into(), Feel::Words, words)
+                            .into_any_element(),
                         None => words.into_any_element(),
                     })
                     .into_any_element()
@@ -478,12 +488,24 @@ impl Painter<'_> {
                 let on = *on;
                 let name = toggle_name(id);
                 place
-                    .child(self.unbuilt(Cow::Owned(name), switch(on)))
+                    .child(self.unbuilt(
+                        Cow::Owned(name),
+                        if on {
+                            Feel::Gold(RADIUS_LG)
+                        } else {
+                            Feel::Fitted(RADIUS_LG)
+                        },
+                        switch(on),
+                    ))
                     .into_any_element()
             }
             Part::Select(choice) => place
                 .flex_shrink_0()
-                .child(self.unbuilt((*choice).into(), select((*choice).into())))
+                .child(self.unbuilt(
+                    (*choice).into(),
+                    Feel::Fitted(RADIUS_MD),
+                    select((*choice).into()),
+                ))
                 .into_any_element(),
             Part::Input { width, text } => {
                 let field = text_box((*text).into());
@@ -504,7 +526,14 @@ impl Painter<'_> {
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
-                let button = self.unbuilt((*label).into(), button((*label).into()));
+                let button = self.unbuilt(
+                    (*label).into(),
+                    match look {
+                        Look::Primary => Feel::Gold(RADIUS_MD),
+                        _ => Feel::Fitted(RADIUS_MD),
+                    },
+                    button((*label).into()),
+                );
                 if flex {
                     // In a row whose items stretch, the button does too.
                     let place = place.flex().flex_row().flex_shrink_0();
@@ -581,13 +610,19 @@ impl Painter<'_> {
     }
 
     /// A control the app has nothing behind yet: a click says so.
-    fn unbuilt(&self, label: Cow<'static, str>, content: impl IntoElement) -> impl IntoElement {
+    fn unbuilt(
+        &self,
+        label: Cow<'static, str>,
+        feel: Feel,
+        content: impl IntoElement,
+    ) -> impl IntoElement {
         let id = self.count.get();
         self.count.set(id + 1);
         acts(
             ("settings-control", id),
             self.on,
             ShellAction::NotBuilt(label),
+            feel,
             content,
         )
     }

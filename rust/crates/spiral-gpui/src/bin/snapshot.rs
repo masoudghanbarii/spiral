@@ -11,9 +11,12 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use gpui::{px, size, AnyWindowHandle, AppContext as _, HeadlessAppContext, Render};
+use gpui::{
+    point, px, size, AnyWindowHandle, AppContext as _, HeadlessAppContext, MouseDownEvent,
+    MouseMoveEvent, Pixels, PlatformInput, Point, Render,
+};
 use gpui_platform::current_headless_renderer;
-use spiral_gpui::gallery::{FrameParts, Gallery, Loaders};
+use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
 use spiral_gpui::screens::{fleet, new_agent_conversation, terminal};
@@ -22,10 +25,11 @@ use spiral_gpui::shell::{
     TitleBarPreview, TitleBarStatus,
 };
 
-const PIECES: [&str; 14] = [
+const PIECES: [&str; 15] = [
     "gallery",
     "frame-parts",
     "loaders",
+    "answers",
     "title-bar",
     "title-bar-stream",
     "tabs-panel",
@@ -67,6 +71,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "gallery" => open(cx, Gallery),
         "frame-parts" => open(cx, FrameParts),
         "loaders" => open(cx, Loaders),
+        "answers" => open(cx, Answers),
         "title-bar" => open(
             cx,
             TitleBarPreview::new(TitleBarStatus::Diff {
@@ -104,9 +109,55 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
     }
 }
 
-fn save(cx: &mut HeadlessAppContext, subject: &str, out: &str) -> Result<(), Box<dyn Error>> {
+/// Where the mouse stands in a picture, and whether it is held down.
+struct Mouse {
+    at: Point<Pixels>,
+    pressed: bool,
+}
+
+impl Mouse {
+    /// `hover` or `press`, and `x,y` in the window.
+    fn parse(what: &str, at: &str) -> Result<Self, Box<dyn Error>> {
+        let (x, y) = at.split_once(',').ok_or("the mouse stands at x,y")?;
+        Ok(Self {
+            at: point(px(x.parse()?), px(y.parse()?)),
+            pressed: what == "press",
+        })
+    }
+
+    fn act(&self, cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> gpui::Result<()> {
+        let position = self.at;
+        cx.update_window(window, |_, window, cx| {
+            let moved = MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+            if self.pressed {
+                let down = MouseDownEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            }
+        })?;
+        cx.run_until_parked();
+        Ok(())
+    }
+}
+
+fn save(
+    cx: &mut HeadlessAppContext,
+    subject: &str,
+    out: &str,
+    mouse: Option<Mouse>,
+) -> Result<(), Box<dyn Error>> {
     let window = window(cx, subject)?;
     cx.run_until_parked();
+    if let Some(mouse) = mouse {
+        mouse.act(cx, window)?;
+    }
     let image = cx.capture_screenshot(window)?;
     // The headless macOS renderer runs at the display scale (2x); the baseline
     // is defined at 1440x900 CSS pixels.
@@ -141,19 +192,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             .into_owned()
     };
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => save(&mut cx, "gallery", &default_out("gallery")),
+        [] => save(&mut cx, "gallery", &default_out("gallery"), None),
         ["all", dir, ref rest @ ..] => {
             let prefix = rest.first().copied().unwrap_or("");
             for subject in known.iter().filter(|name| name.starts_with(prefix)) {
-                save(&mut cx, subject, &format!("{dir}/{subject}.png"))?;
+                save(&mut cx, subject, &format!("{dir}/{subject}.png"), None)?;
             }
             Ok(())
         }
         [subject] if known.iter().any(|name| name == subject) => {
-            save(&mut cx, subject, &default_out(subject))
+            save(&mut cx, subject, &default_out(subject), None)
         }
-        [out] if out.contains(['/', '.']) => save(&mut cx, "gallery", out),
-        [subject, out] => save(&mut cx, subject, out),
-        _ => Err(format!("usage: snapshot [subject] [output.png]; subjects: {known:?}").into()),
+        [out] if out.contains(['/', '.']) => save(&mut cx, "gallery", out, None),
+        [subject, out] => save(&mut cx, subject, out, None),
+        // How a part answers the mouse: `snapshot fleet out.png hover 400,300`.
+        [subject, out, what @ ("hover" | "press"), at] => {
+            save(&mut cx, subject, out, Some(Mouse::parse(what, at)?))
+        }
+        _ => Err(format!(
+            "usage: snapshot [subject] [output.png] [hover|press x,y]; subjects: {known:?}"
+        )
+        .into()),
     }
 }

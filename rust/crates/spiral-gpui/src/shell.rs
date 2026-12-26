@@ -15,6 +15,7 @@ use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, RunChild};
 
+use crate::kit::press::{press, Feel};
 use crate::kit::{
     block_card, colored, compact_button, fleet_agent_row, line_of, loader, mono_chip, session_tab,
     BlockCard, BlockLine, ButtonKind, FleetAgent, SessionTab,
@@ -24,8 +25,8 @@ use crate::theme::{
     ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BADGE_FAMILY, BADGE_LINE, BADGE_SIZE, BADGE_WEIGHT,
     BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM,
     CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE,
-    ON_GOLD, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1,
-    SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
+    ON_GOLD, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS,
+    SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 use spiral_core::settings_tabs::SettingsTab;
 
@@ -112,20 +113,21 @@ pub(crate) fn inert_pick() -> OnPick {
     Rc::new(|_, _, _| {})
 }
 
-/// Make an element send one action when clicked.
+/// Make an element send one action when clicked, and answer the mouse as
+/// `feel` says.
 pub(crate) fn acts(
     id: impl Into<gpui::ElementId>,
     on: &OnAction,
     action: ShellAction,
+    feel: Feel,
     content: impl IntoElement,
 ) -> impl IntoElement {
     let on = on.clone();
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| on(action.clone(), window, cx))
-        .child(content)
+    press(
+        div().id(id).flex_shrink_0().child(content),
+        feel,
+        move |_, window, cx| on(action.clone(), window, cx),
+    )
 }
 
 /// A search field's line (issue #3947): what it holds, whether the
@@ -139,6 +141,9 @@ pub struct SearchText {
     /// The selection's other end, in characters; equals `caret` while
     /// nothing is selected.
     pub anchor: usize,
+    /// The caret is in the dark half of its blink (issue #3991). It keeps
+    /// its place in the line, so the text around it stands still.
+    pub caret_dark: bool,
 }
 
 /// The caret the keys stand for, standing in the line.
@@ -147,14 +152,14 @@ const CARET: &str = "▏";
 impl SearchText {
     /// The field's line as an element. With `caret_in_empty`, an active
     /// empty field shows the caret mark alone - the way the title bar
-    /// and the sidebars say *type here* - without it, the placeholder,
-    /// the way the prompt bar keeps its frame.
+    /// and the sidebars say *type here* - without it, the caret stands
+    /// before the placeholder, the way the prompt bar keeps its words.
     pub(crate) fn element(
         &self,
         placeholder: &'static str,
         caret_in_empty: bool,
     ) -> gpui::AnyElement {
-        if !self.active || self.text.is_empty() && !caret_in_empty {
+        if !self.active {
             return div()
                 .text_color(rgb(if self.text.is_empty() {
                     TEXT_MUTED
@@ -182,9 +187,26 @@ impl SearchText {
                 .into_any_element();
         }
         let at = byte_of(&self.text, self.caret);
-        let (before, after) = self.text.split_at(at);
+        let (before, mut after) = self.text.split_at(at);
+        let waiting = self.text.is_empty() && !caret_in_empty;
+        if waiting {
+            after = placeholder;
+        }
+        let ink = |color: gpui::Hsla| gpui::HighlightStyle {
+            color: Some(color),
+            ..Default::default()
+        };
+        let caret = at..at + CARET.len();
+        let mut inks = Vec::new();
+        if self.caret_dark {
+            inks.push((caret.clone(), ink(gpui::transparent_black())));
+        }
+        if waiting {
+            let words = caret.end..caret.end + placeholder.len();
+            inks.push((words, ink(rgb(TEXT_MUTED).into())));
+        }
         gpui::StyledText::new(format!("{before}{CARET}{after}"))
-            .with_highlights(std::iter::empty())
+            .with_highlights(inks)
             .into_any_element()
     }
 
@@ -297,6 +319,7 @@ pub fn title_bar(
                     "search-items",
                     on,
                     ShellAction::Edit(Field::Items),
+                    Feel::Field,
                     div()
                         .flex()
                         .items_center()
@@ -472,12 +495,14 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) ->
                     "search-tabs",
                     on,
                     ShellAction::Menu(menus::Command::Palette),
+                    Feel::Words,
                     "Search tabs…",
                 ))
                 .child(acts(
                     "new-agent-pane",
                     on,
                     ShellAction::Menu(menus::Command::NewConversation),
+                    Feel::Words,
                     "＋",
                 )),
         )
@@ -485,6 +510,7 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) ->
             "session-tab",
             on,
             ShellAction::OpenSession,
+            Feel::Fitted(RADIUS_MD),
             session_tab(session),
         ))
         .child(
@@ -499,6 +525,7 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) ->
             "settings-tab",
             on,
             ShellAction::OpenSettings,
+            Feel::Fitted(RADIUS_MD),
             session_tab(settings),
         ))
 }
@@ -563,6 +590,7 @@ pub fn fleet_sidebar(
                     "open-fleet",
                     on,
                     ShellAction::OpenFleet,
+                    Feel::Words,
                     div()
                         .font_family(crate::theme::FONT_DISPLAY)
                         .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
@@ -585,36 +613,38 @@ pub fn fleet_sidebar(
                         .child(format!("{} agents", agents.len())),
                 ),
         )
-        .child(acts(
-            "search-agents",
-            on,
-            ShellAction::Edit(Field::Agents),
-            div()
-                .mt(px(8.0))
-                .py(px(9.0))
-                .px(px(12.0))
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(rgb(if search.active {
-                    GOLD400
-                } else {
-                    BORDER_STRONG
-                }))
-                .bg(rgb(SURFACE2))
-                .font_family(FONT_MONO)
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(16.0))
-                .text_color(rgb(TEXT))
-                .mb(px(8.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(search.element("⌕ Search agents…", true)),
-        ));
+        .child(
+            div().my(px(8.0)).child(acts(
+                "search-agents",
+                on,
+                ShellAction::Edit(Field::Agents),
+                Feel::Field,
+                div()
+                    .py(px(9.0))
+                    .px(px(12.0))
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(rgb(if search.active {
+                        GOLD400
+                    } else {
+                        BORDER_STRONG
+                    }))
+                    .bg(rgb(SURFACE2))
+                    .font_family(FONT_MONO)
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(16.0))
+                    .text_color(rgb(TEXT))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(search.element("⌕ Search agents…", true)),
+            )),
+        );
     for (index, agent) in agents.iter().enumerate() {
         list = list.child(acts(
             ("agent", index),
             on,
             ShellAction::ToggleAgent(agent.name.to_string()),
+            Feel::Fitted(RADIUS_MD),
             fleet_agent_row(agent),
         ));
     }
@@ -835,6 +865,7 @@ pub(crate) fn notice(
         "close-notice",
         on,
         ShellAction::CloseNotice,
+        Feel::Words,
         div().text_color(rgb(TEXT_MUTED)).child("✕"),
     ))
 }
@@ -1129,13 +1160,12 @@ pub fn pane_panel(
     };
     let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
     let back = match on_close {
-        Some(on_close) => div()
-            .id("close-pane")
-            .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(move |event, window, cx| on_close(event, window, cx))
-            .child(back)
-            .into_any_element(),
+        Some(on_close) => press(
+            div().id("close-pane").flex_shrink_0().child(back),
+            Feel::Fitted(RADIUS_MD),
+            move |event, window, cx| on_close(event, window, cx),
+        )
+        .into_any_element(),
         None => back.into_any_element(),
     };
     div()
@@ -1179,12 +1209,11 @@ pub fn pane_panel(
                 .children(on_open_github.map(|on_open| {
                     let button =
                         compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
-                    div()
-                        .id("open-github")
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .on_click(move |event, window, cx| on_open(event, window, cx))
-                        .child(button)
+                    press(
+                        div().id("open-github").flex_shrink_0().child(button),
+                        Feel::Fitted(RADIUS_MD),
+                        move |event, window, cx| on_open(event, window, cx),
+                    )
                 })),
         )
         .child(body)
@@ -1276,7 +1305,9 @@ pub(crate) fn assign_button(
         .child(SharedString::from(label.to_string()));
     let base = base.id("desk-assign");
     match on_assign {
-        Some(on_assign) => base.on_click(move |event, window, cx| on_assign(event, window, cx)),
+        Some(on_assign) => press(base, Feel::Gold(RADIUS_MD), move |event, window, cx| {
+            on_assign(event, window, cx)
+        }),
         None => base.opacity(0.4),
     }
 }
@@ -1360,12 +1391,14 @@ pub fn work_items_panel(
                             "stage",
                             on,
                             ShellAction::CycleStage,
+                            Feel::Fitted(RADIUS_CONTROL),
                             mono_chip(format!("{} ⌄", view.stage).into()),
                         ))
                         .child(acts(
                             "sort",
                             on,
                             ShellAction::CycleSort,
+                            Feel::Fitted(RADIUS_CONTROL),
                             mono_chip(format!("Sort: {} ⌄", view.sort).into()),
                         ))
                         .child(assign_button(assign_label, view.assigning, on_assign)),
@@ -1398,16 +1431,17 @@ pub fn work_items_panel(
             };
             let click = on.clone();
             let item = row.item.clone();
-            div()
+            let entry = div()
                 .id(("work-item", index))
                 .flex()
                 .flex_col()
                 .w_full()
-                .cursor_pointer()
                 .child(work_row(row, selected.as_ref() == Some(&row.item), &on))
-                .children(child_rows(row))
-                .on_click(move |_, window, cx| click(ShellAction::Select(item.clone()), window, cx))
-                .into_any_element()
+                .children(child_rows(row));
+            press(entry, Feel::Fitted(0.0), move |_, window, cx| {
+                click(ShellAction::Select(item.clone()), window, cx)
+            })
+            .into_any_element()
         })
         .flex_1()
         .min_h(px(0.0))
@@ -1649,6 +1683,7 @@ pub fn inspector(
                     "close-inspector",
                     on,
                     ShellAction::CloseInspector,
+                    Feel::Words,
                     div()
                         .line_height(px(19.0))
                         .text_color(rgb(TEXT_MUTED))
@@ -1751,8 +1786,10 @@ pub fn inspector(
                             .text_color(rgb(ON_GOLD))
                             .child(label)
                             .id("desk-conversation");
-                        base.on_click(move |event, window, cx| on_open(event, window, cx))
-                            .into_any_element()
+                        press(base, Feel::Gold(RADIUS_MD), move |event, window, cx| {
+                            on_open(event, window, cx)
+                        })
+                        .into_any_element()
                     }
                     None => {
                         compact_button("Open conversation".into(), ButtonKind::Primary, 14.0, 8.0)
@@ -1774,8 +1811,10 @@ pub fn inspector(
                             .text_color(rgb(TEXT))
                             .child(label)
                             .id("desk-diff");
-                        base.on_click(move |event, window, cx| on_open(event, window, cx))
-                            .into_any_element()
+                        press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                            on_open(event, window, cx)
+                        })
+                        .into_any_element()
                     }
                     None => compact_button("View diff".into(), ButtonKind::Secondary, 14.0, 7.0)
                         .into_any_element(),
@@ -1794,7 +1833,9 @@ pub fn inspector(
                         .text_color(rgb(TEXT))
                         .child(label)
                         .id("desk-stop");
-                    base.on_click(move |event, window, cx| on_stop(event, window, cx))
+                    press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                        on_stop(event, window, cx)
+                    })
                 })),
         )
 }
@@ -2223,9 +2264,6 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT))
-                .cursor_pointer()
-                // A click runs the row under it, as ⏎ does (issue #3950).
-                .on_click(move |_, window, cx| on_pick(action, window, cx))
                 .child(label.clone())
                 .child(
                     div()
@@ -2234,13 +2272,17 @@ pub fn command_palette(
                         .text_color(rgb(TEXT_MUTED))
                         .child(shortcut.clone()),
                 );
-            list = list.child(if index == selected {
+            let row = if index == selected {
                 row.bg(rgb(GOLD400).opacity(ALPHA_GOLD_WASH))
                     .border_l(px(2.0))
                     .border_color(rgb(GOLD400))
             } else {
                 row
-            });
+            };
+            // A click runs the row under it, as ⏎ does (issue #3950).
+            list = list.child(press(row, Feel::Fitted(0.0), move |_, window, cx| {
+                on_pick(action, window, cx)
+            }));
         }
     }
     div()
