@@ -56,6 +56,7 @@ fn make_options(daemon_log: Option<&str>, ledger: Option<&str>) -> Options {
         observability: String::new(),
         home: String::new(),
         factory_root: String::new(),
+        requested_port: 0,
     }
 }
 
@@ -101,12 +102,18 @@ fn test_constructor_refuses_foreign_bind() {
 
 #[test]
 fn test_load_options_env_overrides_won_by_cli() {
+    // Use a unique temp dir to avoid picking up persisted settings (issue #1496).
+    let temp_dir = std::env::temp_dir().join(format!("spiral-1496-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
     let env: HashMap<String, String> = [
         ("AGENT_DASHBOARD_PORT", "7000"),
         ("AGENT_DASHBOARD_LEDGER", "/env/ledger.json"),
         ("AGENT_DASHBOARD_DAEMON_LOG", "/env/daemon.jsonl"),
         ("AGENT_DASHBOARD_LOGS_DIR", "/env/logs"),
         ("AGENT_DASHBOARD_BIND", "127.0.0.1"),
+        ("SPIRAL_HOME", temp_dir.to_string_lossy().as_ref()),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -122,6 +129,8 @@ fn test_load_options_env_overrides_won_by_cli() {
     let opts2 = server::load_options(&[], &lookup).unwrap();
     assert_eq!(opts2.port, 7000); // env wins when no flag
     assert_eq!(opts2.bind, "127.0.0.1");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
