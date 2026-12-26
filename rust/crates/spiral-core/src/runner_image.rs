@@ -308,7 +308,7 @@ impl core::fmt::Display for SmokeOutcome {
 /// One architecture's smoke-check report (issue #197): the JSON-line
 /// the smoke script emits -
 /// `arch=amd64 sdk=1.0.0 base=sha256:… fetches=0 checked_in_image=true outcome=loaded`
-/// - and exactly what the qualification gate reads.
+/// and exactly what the qualification gate reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmokeReport {
     /// The architecture the image was built for and checked under.

@@ -616,7 +616,7 @@ pub fn inject(envelope: &mut ContextEnvelope, decision: &SkillDecision, principl
 // ----------------------------------------------------------------- spans
 
 /// `skill_decision` (issue #153): what the router decided at a dispatch
-/// - the outcome (`selected`, `halted`, `none`), the skill and the
+/// the outcome (`selected`, `halted`, `none`), the skill and the
 /// version that were active at the decision (a later redefinition never
 /// rewrites this), the matched condition, the firing stop rule and the
 /// reject reason. Built like the context spans ([`crate::runner`]'s

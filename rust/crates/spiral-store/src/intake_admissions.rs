@@ -26,7 +26,7 @@
 //!
 //! Compaction is the one rewrite: records whose key's recency falls
 //! behind the retention window (`spiral_core::admission::admission_retention`
-//! - at least fourteen days and twice the cooldown, so every admission
+//! at least fourteen days and twice the cooldown, so every admission
 //! outlives the 7-day delivery-dedupe prune and every cooldown window)
 //! are folded away into one line per retained key, atomically via a
 //! temp file and a rename. Recent records are never dropped (pitfall

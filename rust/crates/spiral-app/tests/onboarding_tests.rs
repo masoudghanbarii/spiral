@@ -1,6 +1,6 @@
 //! Headless UI tests for the first-run onboarding flow (design system D6,
 //! issue #50): an `egui_kittest` harness paints `spiral_app::ui::paint`
-//! - which routes every pixel to `spiral_app::onboarding::paint` while
+//! which routes every pixel to `spiral_app::onboarding::paint` while
 //! `AppState::onboarding` holds - against a literal state seeded through
 //! the pure `spiral_core::app::update`, exactly like the window. Every
 //! click, keystroke and row pick asserts the fold's view of the flow; no

@@ -245,7 +245,7 @@ fn pit1_non_execution_events_do_not_arm_recovery_but_an_execution_does() {
 
 /// Inject each of the three failure modes independently - a permanent
 /// grant rejection, a temporary refresh failure, connection contention
-/// - and read three distinct classifications: codes apart, user-facing
+/// and read three distinct classifications: codes apart, user-facing
 /// messages apart, each guidance its own.
 #[test]
 fn pit2_the_three_refresh_failure_modes_classify_distinctly() {

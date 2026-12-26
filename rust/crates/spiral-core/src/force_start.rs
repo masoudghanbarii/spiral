@@ -242,7 +242,7 @@ fn rejection(spans: &[Span], trigger_configured: bool) -> Option<Rejection> {
 /// `id`). The checks, in the guards' order:
 ///
 ///   1. the trigger configuration is on ([`Rejection::TriggerNotConfigured`])
-///      - the manual path without a trigger would be an ungated
+///      the manual path without a trigger would be an ungated
 ///      duplicate of every run path;
 ///   2. a run still in flight collides ([`Rejection::AttemptInFlight`]);
 ///   3. a manual run already queued (and not yet linked to an attempt)
@@ -394,7 +394,7 @@ pub fn force_start_span(item: &ItemRef, ts: f64, operator: &str, note: Option<&s
 
 /// The queue entry one un-served [`pickup`] becomes (issue #141): the
 /// manual run is a queue-front job with no webhook identity of its own
-/// - the event names `manual`, the delivery is the force-start span's
+/// the event names `manual`, the delivery is the force-start span's
 /// own id (unique per invocation, so the dispatch turn-taking sees one
 /// event per request), the payload is `None` (the builder degrades to
 /// the repo/issue it already reads) and the force-start flag rides the

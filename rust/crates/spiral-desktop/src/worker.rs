@@ -1271,7 +1271,7 @@ pub fn load_factory_view(home: &Path, repo_root: &Path, token: u64) -> Msg {
 /// `Effect::LoadMergeGate`: the committed `[merge_gate]` definition of
 /// the checkout the app runs in (mode, rules, and the rule set's
 /// glob-gap warnings), plus every recorded gate outcome off the traces
-/// - the fleet spans and the item-bound ones. Fail-soft per the app's
+/// the fleet spans and the item-bound ones. Fail-soft per the app's
 /// contract (ADR-0001 D15):
 ///
 /// - no loadable factory definition is an honest `off` with no rules -

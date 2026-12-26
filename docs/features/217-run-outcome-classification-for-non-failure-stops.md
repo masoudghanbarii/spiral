@@ -9,7 +9,7 @@ date: 2026-12-15
 
 One structured classifier (`scorecard::classify_outcome`) answers "is
 this run a real failure?" for every consumer - metrics, retry, the API
-- stamping each scorecard beside its outcome, never string-matching.
+stamping each scorecard beside its outcome, never string-matching.
 
 Runs that stop on purpose stop reading as failures: the agent marks
 `.spiral-status` in its worktree before a clean exit - `split` (this

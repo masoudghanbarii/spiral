@@ -177,7 +177,7 @@ impl SessionCache {
 
     /// The reaper (issue #1777): evict the entries of sessions the
     /// store has settled - `closed`, `parked`, `rolled_back`, `failed`
-    /// - up to `budget` sessions per pass, so a fleet of closed
+    /// up to `budget` sessions per pass, so a fleet of closed
     /// sessions cannot grow the process's footprint for the life of the
     /// daemon. Returns the number of sessions evicted.
     ///

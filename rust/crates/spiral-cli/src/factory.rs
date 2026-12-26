@@ -771,7 +771,7 @@ fn merge(flags: &[String]) -> i32 {
 /// `spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]
 /// [--out <file>]` (issue #196): the definition's reapplication against
 /// the live workspace settings. The dry-run (default) prints the report
-/// - what apply WOULD write and what it WOULD preserve, one entry per
+/// what apply WOULD write and what it WOULD preserve, one entry per
 /// setting - and writes nothing. `--write` (which needs `--live`, the
 /// file to apply onto) rewrites the live file in the canonical settings
 /// text, and ONLY when the report moves something: a no-op plan writes

@@ -95,7 +95,7 @@ const SIGNAL_SYSCALLS: &[(&str, usize)] = &[("kill", 1), ("tkill", 1), ("tgkill"
 
 /// The auditd rules that log every watched-signal delivery (issue
 /// #145's capture row): one rule per (architecture, syscall, signal)
-/// - the shape every `auditctl` loads, no repeated-field OR tricks -
+/// the shape every `auditctl` loads, no repeated-field OR tricks -
 /// keyed [`AUDIT_KEY`]. The kernel evaluates them only on the three
 /// signal-delivery syscalls, which is the overhead bound the issue's
 /// performance pitfall asks to respect (four signals × three syscalls

@@ -6,7 +6,7 @@
 //! state for a connection the daemon no longer holds.
 //!
 //! The cache itself is [`spiral_core::model_discovery::ModelDiscoveryCache`]
-//! - pure, no I/O, no clock (all time arrives as `now_secs`). This
+//! pure, no I/O, no clock (all time arrives as `now_secs`). This
 //! module only owns the singleton and the two lifecycle hooks that
 //! move its generation:
 //!

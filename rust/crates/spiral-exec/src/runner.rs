@@ -353,7 +353,7 @@ pub enum RunOutcome {
     /// authorize. The run's own record exists (the `run_started`, the
     /// `permission_denied` verdict and the failed `run_finished`, all
     /// attributable) and the capability named; nothing was attempted
-    /// - no agent, no worktree work, no push - and the run's lease,
+    /// no agent, no worktree work, no push - and the run's lease,
     /// sandbox lease and in-flight slot are all gone again.
     PermissionDenied {
         /// The repo full name the run was for.

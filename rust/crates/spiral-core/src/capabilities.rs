@@ -591,7 +591,7 @@ pub enum EffortDecision {
         applied: Option<EffortLevel>,
     },
     /// The requested level is unsupported; `applied` - when not `None`
-    /// - is the greatest provable level strictly below it.
+    /// is the greatest provable level strictly below it.
     Downgraded {
         requested: EffortLevel,
         applied: Option<EffortLevel>,

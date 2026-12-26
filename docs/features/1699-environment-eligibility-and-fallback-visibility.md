@@ -14,5 +14,5 @@ is carried, not just the chosen one. A reassignment without a fallback span
 naming the rejected environment, its reason and the replacement is
 unspellable; recovered environments are reevaluated with old records marked
 stale. The JSON API exposes the record at `GET /api/items/{item}/eligibility`
-- verdicts and reason codes serialize machine-readably, and the desktop UI
+verdicts and reason codes serialize machine-readably, and the desktop UI
 shows verdict and reason inline with hard and soft conditions distinguished.

@@ -268,7 +268,7 @@ create/delete form.
 ## Layout
 
 - `rust/` - the spiral cargo workspace (issue #11, ADR-0001 D2): five crates
-  - `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
+  `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
   `crates/spiral-exec` (phase-2 adapter shells, documented from their ADR
   roles), `crates/spiral-cli` (the `spiral` binary: `spiral serve` is the
   loopback dashboard), and `crates/spiral-app` (the desktop app, issue

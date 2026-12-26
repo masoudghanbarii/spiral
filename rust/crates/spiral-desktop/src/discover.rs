@@ -3,7 +3,7 @@
 //! `/etc/shells` plus the operator's `$SHELL`, and the repos found under
 //! the home folder. Both sides run on the app's reader thread
 //! ([`crate::worker`]), never on the window's paint pass; every failure
-//! - no `/etc/shells`, no home, an unreadable directory - is answered
+//! no `/etc/shells`, no home, an unreadable directory - is answered
 //! with the honest empty, never a panic.
 
 use std::path::{Path, PathBuf};

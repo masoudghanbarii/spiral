@@ -510,7 +510,7 @@ fn comment_syntax(path: &str) -> Vec<&'static str> {
 
 /// The known-sensitive paths the glob-gap check (pitfall 7) tests the
 /// configured rules against: one representative file per sensitive kind
-/// - the CI workflows, the release and gate scripts, the factory
+/// the CI workflows, the release and gate scripts, the factory
 /// invariants, the SQL-migration tree and the merge-policy table. A
 /// glob gap shows as a missing hit at one of these, never as a silent
 /// pass: a rule set that names none of them warns.

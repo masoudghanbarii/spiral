@@ -24,7 +24,7 @@
 //! migrations over this JSONL store): `down()` removes the cached
 //! models.json, so a build that predates the catalog finds no files to
 //! misread. The cache is disposable by design - a refresh rebuilds it
-//! - so the down migration is a delete-and-forget; the `catalog/`
+//! so the down migration is a delete-and-forget; the `catalog/`
 //! directory itself stays for the locks of running replicas.
 
 use crate::trace::spiral_home;

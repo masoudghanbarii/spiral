@@ -10,7 +10,7 @@
 //! is the sealed JSON credential document.
 //!
 //! The store implements [`spiral_core::credential_session::CredentialStore`]
-//! - the pure contract of issue #296 - and answers it with the same
+//! the pure contract of issue #296 - and answers it with the same
 //! discipline the trace store uses: files under the spiral home, owner
 //! permissions (`0700` directory, `0600` file, atomic replace), and JSON
 //! documents with a schema version.

@@ -142,7 +142,7 @@ pub fn restore_view(
 /// The timestamp the next appended span of one item's trace rides
 /// (issue #189). `iso()` truncates to whole seconds, so an action taken
 /// in the same second as the item's newest span would share its `ts`
-/// - and the trace readers sort same-key spans by their random hash
+/// and the trace readers sort same-key spans by their random hash
 /// ids, which for an `archived`/`restored` pair can read the restore
 /// before the archive and leave the fold archived (pitfall: same-second
 /// double action). The helper answers the smallest whole second that

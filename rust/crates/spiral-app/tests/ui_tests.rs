@@ -2731,7 +2731,7 @@ fn an_invalid_document_stays_on_the_form_with_the_folds_words() {
 // announced instead of an empty panel.
 
 /// The failed item's Run tab with its answered failure slice installed
-/// - the shape after the worker read the folded `failure_log` name.
+/// the shape after the worker read the folded `failure_log` name.
 fn state_with_failure(found: bool, folded: bool) -> AppState {
     let mut state = state_with_detail(&[
         sp(

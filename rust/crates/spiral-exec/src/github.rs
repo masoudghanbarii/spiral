@@ -680,7 +680,7 @@ impl Release {
 
 /// One workflow run, as the post-release watch reads it back from
 /// `gh run list` (issue #34): the commit the run ran, the ref it ran on
-/// - a deploy tag's name when the deploy workflow was tagged - and,
+/// a deploy tag's name when the deploy workflow was tagged - and,
 /// once the run has finished, its conclusion and completion time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
@@ -726,7 +726,7 @@ impl Run {
 /// One `set_status` call, recorded by [`FakeGitHub`] (issue #26): the
 /// effect the executor (or anything else) asked for, exactly as the call
 /// carried it. An action performed twice is visible here as a duplicate
-/// - in On mode the executor's key guard makes that a bug.
+/// in On mode the executor's key guard makes that a bug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusCall {
     /// The repository the status was set on, `owner/name`.
@@ -1044,7 +1044,7 @@ pub struct FakeGitHub {
     /// publisher asked GitHub for.
     check_run_calls: std::cell::RefCell<Vec<CheckRunCall>>,
     /// The queued check-run failures (issue #253): each check-run call
-    /// - list, create or update, in call order - consumes one queued
+    /// list, create or update, in call order - consumes one queued
     /// error and fails with it before doing anything else; an
     /// exhausted queue lets the call through. The publisher's bounded
     /// permission retries are tested against this.
@@ -2680,7 +2680,7 @@ impl GitHub for GhCli {
 
     /// The branch protection's required checks (issue #237):
     /// `gh api repos/<repo>/branches/<branch>/protection/required_status_checks`
-    /// - `{"contexts": [...]}` shape. GitHub removed the endpoint for
+    /// `{"contexts": [...]}` shape. GitHub removed the endpoint for
     /// repos without branch protection (gh's 404) and answers
     /// `contexts` as strings; a legacy object entry is read by its
     /// `context` key and anything else is skipped. The unreadable read
@@ -2804,7 +2804,7 @@ impl GitHub for GhCli {
     /// Create one check run (issue #253): `gh api
     /// repos/<repo>/check-runs` with the head sha, the name, the
     /// stable external id and the output title/summary as form fields
-    /// - a set `conclusion` completes the run, none leaves it
+    /// a set `conclusion` completes the run, none leaves it
     /// `in_progress`. The answer (the created run) gives the id the
     /// recovery matches on.
     fn create_check_run(
@@ -4287,7 +4287,7 @@ mod open_pr_tests {
 
     /// The open-PR read (issue #196): the FakeGitHub serves the list
     /// the builder staged, in order, and an unknown repo answers empty
-    /// - the import treats both spellings the same way.
+    /// the import treats both spellings the same way.
     #[test]
     fn the_fake_serves_the_open_pull_requests_of_a_target() {
         let gh = FakeGitHub::new().with_open_prs(

@@ -19,7 +19,7 @@
 //!     HMAC tag, so a wrong key fails loudly);
 //!   - [`provision_plan`] / [`cleanup_plan`], the decisions the edge
 //!     executes, and the `apply_*` functions that record their outcomes
-//!     - the GitHub calls live in spiral-exec and spiral-cli, never here;
+//!     the GitHub calls live in spiral-exec and spiral-cli, never here;
 //!   - [`apply_retired`]'s updated-at guard (issue #108 step 5): a stale
 //!     worker's cleanup never overwrites a newer worker's claim;
 //!   - [`recover`], the startup/periodic sweep that detects interrupted
@@ -472,7 +472,7 @@ impl HookLedger {
 
     /// Record one delivery a hook produced (issue #108): the readiness
     /// freshness input. Deliveries on unknown repositories are not kept
-    /// - only managed hooks are observed. Touches `updated_at`, never a
+    /// only managed hooks are observed. Touches `updated_at`, never a
     /// claim's.
     pub fn record_delivery(&mut self, repo: &str, epoch_s: f64) -> bool {
         match self.hooks.get_mut(repo) {

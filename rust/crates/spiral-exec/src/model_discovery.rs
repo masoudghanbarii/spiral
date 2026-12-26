@@ -207,7 +207,7 @@ fn parse_tags_listing(provider: &Provider, body: &str) -> Result<ProviderListing
 }
 
 /// The models dialect (issue #352): `{"data": [{"id": "…", …}, …]}`
-/// - the shape OpenAI-compatible hosted APIs answer `/v1/models`
+/// the shape OpenAI-compatible hosted APIs answer `/v1/models`
 /// with. Every entry's `id` is one identifier.
 fn parse_models_listing(provider: &Provider, body: &str) -> Result<ProviderListing, String> {
     let value: serde_json::Value =

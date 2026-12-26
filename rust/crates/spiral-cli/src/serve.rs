@@ -1431,7 +1431,7 @@ impl SessionVault {
     }
 
     /// Validate a presented (id, plaintext secret) pair against `now`
-    /// - the gate's session half: present the digest, compare in
+    /// the gate's session half: present the digest, compare in
     /// constant time inside the manager.
     pub fn session_rejection(
         &self,
@@ -4106,7 +4106,7 @@ fn credits_payload(home: &std::path::Path, _query: &str) -> Value {
 
 /// The GET /api/providers read (fail-soft, issue #352): the factory's
 /// provider list, each probed through [`spiral_exec::sandbox_http::CurlTransport`]
-/// - a real HTTP call per provider, the house transport rule. The
+/// a real HTTP call per provider, the house transport rule. The
 /// probe answers populate the process-wide discovery cache
 /// ([`crate::model_discovery_state`]), so the dashboard's provider
 /// status and the fallback chain's liveness view read the same
@@ -4781,7 +4781,7 @@ fn api_pipelines_list(options: &Options) -> Vec<u8> {
 /// declared automations with their live state, the store's revision
 /// and its presence flag, one JSON object. The read is the store's own
 /// peek ([`spiral_store::automation_store::AutomationStore::peek_state`])
-/// - it never creates the directory - so a home without the store
+/// it never creates the directory - so a home without the store
 /// answers `present: false` with an empty list (`200`): the same
 /// strictly-opt-in read `GET /api/triggers` answers. An unreadable or
 /// corrupt state file is a `500` carrying the read's error, never a
@@ -6342,7 +6342,7 @@ fn read_worktree_diff(
 /// The worktree's `git diff` against its own branch, plus the
 /// changed-file list and the freshness stamp (issue #1567): the JSON
 /// contract of the auto-refreshing diff tab. `GET /api/items/{item}/diff`
-/// - the same home resolution and the same error shapes as the graph
+/// the same home resolution and the same error shapes as the graph
 /// route of #1775: `400 bad_item`, `404 no_repo`, `404 no_worktree`,
 /// `502 git_read`.
 fn api_item_diff(options: &Options, item_text: &str) -> Vec<u8> {
@@ -7514,7 +7514,7 @@ pub const AGENT_ARCHIVE_GUARD_WINDOW_S: f64 = 300.0;
 /// evaluated inside the item's row lock so a manual start starting the
 /// same instant cannot interleave. An accepted `on` archival appends
 /// one `archived` span - the operator board's own record (issue #189)
-/// - marked `agent_archive = "run"` with the caller riding
+/// marked `agent_archive = "run"` with the caller riding
 /// `caller_run`; a shadow decision appends nothing and answers the
 /// decision; a refusal answers its class (400 wrong request, 403
 /// capability or ownership, 409 the item's own state or a double
@@ -7989,7 +7989,7 @@ fn server_manifest() -> spiral_core::contract::CapabilityManifest {
 }
 
 /// `GET /api/manifest` (issue #292): this build's capability manifest
-/// - the schema version, the contract pieces, and the factory's
+/// the schema version, the contract pieces, and the factory's
 /// capabilities and budgets. `null`-free JSON, sealed with the
 /// envelope like every response.
 fn api_manifest_get(_options: &Options) -> Vec<u8> {
@@ -8130,7 +8130,7 @@ fn user_state_error_response(error: &UserStateError) -> Vec<u8> {
 }
 
 /// `GET /api/user_state` (issue #297): the caller's own key-value map
-/// - every namespaced entry sorted, or one namespace's entries when a
+/// every namespaced entry sorted, or one namespace's entries when a
 /// non-empty `?ns=` filters. An identity with no document reads as
 /// the empty map of the first run; the store's lock-free read makes
 /// no writer wait.
@@ -10222,7 +10222,7 @@ fn api_work_sessions_list(
 }
 
 /// `GET /api/work-sessions/{id}` (issue #1646): one work session's detail
-/// - the session, its lifecycle group's siblings and its repo group's
+/// the session, its lifecycle group's siblings and its repo group's
 /// siblings (404 without it). The id is the stable `ws-…` hash of the
 /// issue's identity: a worktree deletion changes nothing, and no session
 /// ever carries another's id.
@@ -13829,7 +13829,7 @@ impl Drop for StreamLiveness {
 
 /// The socket transport of one live events connection (issue #2029):
 /// one [`run_events::Transport::write`] call carries one drained batch
-/// - the batch is broken into whole WebSocket frames and written
+/// the batch is broken into whole WebSocket frames and written
 /// back-to-back on the loop, and the boundary flush is one syscall
 /// after the last frame; intermediate frames are never awaited
 /// individually (the batching regression, criterion a).

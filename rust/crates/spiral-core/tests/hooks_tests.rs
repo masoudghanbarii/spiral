@@ -1,5 +1,5 @@
 //! Regression tests for the webhook hook lifecycle manager (issue #108)
-//! - the secrets that never log in plaintext, the claims that time out,
+//! the secrets that never log in plaintext, the claims that time out,
 //! the stale cleanups that abort, the interrupted work that recovers,
 //! the shared hooks that retire only when their last reference does,
 //! and the manual sync fallback.

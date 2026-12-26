@@ -397,7 +397,7 @@ fn the_loop_guard_table_rejects_an_unknown_key() {
 // -------------------------------------------------- the diff guard (issue #243)
 
 /// A factory body with `[diff_guard]` inserted before `[[_target]]`
-/// - absent means no diff-guard table at all.
+/// absent means no diff-guard table at all.
 fn size_guarded_factory(guard: &str) -> String {
     factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
         .replace("[[target]]", &format!("{guard}\n[[target]]"))

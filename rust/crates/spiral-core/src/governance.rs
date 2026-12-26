@@ -6,7 +6,7 @@
 //! parks an item it keeps failing.
 //!
 //! The gate never reads a repository. Its input is one [`DiffSummary`]
-//! - the five measures the runner took of the run's worktree diff
+//! the five measures the runner took of the run's worktree diff
 //! (`spiral-exec`'s `worktree_diff_summary`) - and its output is one
 //! [`DiffVerdict`]: one of the five churn classes, whether the diff is
 //! accepted, and the one line why. The classification is a fixed
@@ -180,7 +180,7 @@ impl ChurnClass {
     }
 
     /// Whether the class is churn: every class but `Substantive` is
-    /// - the stop rule's key.
+    /// the stop rule's key.
     pub const fn churn(self) -> bool {
         !matches!(self, ChurnClass::Substantive)
     }

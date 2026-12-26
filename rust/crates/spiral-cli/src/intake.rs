@@ -2807,7 +2807,7 @@ fn durable_row(webhook: &WebhookEvent) -> SourceRowInput {
 
 /// The durable seen-ledger's preload (issue #182): the `event_seen`
 /// spans' delivery ids - the batch fetch's one pass and the fleet file's
-/// - so a replayed row meets its already-judged delivery in this state
+/// so a replayed row meets its already-judged delivery in this state
 /// and the duplicate gate skips it. `record_seen`'s 7-day retention
 /// keeps the map bounded.
 fn preload_durable_seen(store: &TraceStore, state: &mut IntakeState) {

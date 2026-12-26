@@ -96,7 +96,7 @@ impl NotificationPayload {
 
     /// The route a click on this payload lands on (issue #1517): the
     /// resolver's one dispatch point, an exhaustive match over classes
-    /// - every class in
+    /// every class in
     /// [`spiral_core::notifications::ALL_CLASSES`] has a case, and the
     /// unknown-class fall-through records the payload in the log
     /// instead of dropping the click.
@@ -221,7 +221,7 @@ fn marker_pid(text: &str) -> Option<u32> {
 
 /// Is `pid` a live process (issue #3944)? Signal 0 asks the kernel
 /// without delivering anything; `EPERM` still means the process exists
-/// - it just is not ours to signal.
+/// it just is not ours to signal.
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {

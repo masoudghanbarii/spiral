@@ -11,7 +11,7 @@
 //!
 //! The server layer (`spiral_cli::serve`) owns the I/O: reading headers
 //! and the credential registry, refusing requests. This module is pure
-//! - bytes and strings in, decisions out (ADR-0001 D2).
+//! bytes and strings in, decisions out (ADR-0001 D2).
 //!
 //! Two failure modes the issue names are first-class here, because they
 //! live in this module by construction:
@@ -36,7 +36,7 @@ pub const FIELD_SCOPE: &str = "read:provenance";
 
 /// The optional response fields a caller without [`FIELD_SCOPE`] never
 /// sees: the task-to-run provenance (created_by_run, created_by_automation
-/// - the task details of the #113 stamp) and the creator/owner identity
+/// the task details of the #113 stamp) and the creator/owner identity
 /// fields (issue #106's attribution - the role assignments side), plus
 /// the originating external ticket the run started from (#121).
 pub const PROVENANCE_FIELDS: [&str; 7] = [

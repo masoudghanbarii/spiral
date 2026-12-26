@@ -20,7 +20,7 @@
 //! - **The manifest is the operator's**: the factory's `required_scopes`
 //!   list replaces the shipped default whole.
 //! - **Inertness** (the #157 posture): with no `[merge]` table, the run
-//!   - and its trail - is exactly as before the feature existed, and
+//!   and its trail - is exactly as before the feature existed, and
 //!   the introspection is never consulted.
 
 use spiral_core::intake::IntakeJob;

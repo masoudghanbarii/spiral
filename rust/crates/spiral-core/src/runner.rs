@@ -408,7 +408,7 @@ pub enum Phase {
     /// The run failed (failure shape).
     Fail,
     /// The run paused for human input at its checkpoint (issue #160)
-    /// - the question the resume answers.
+    /// the question the resume answers.
     Checkpoint,
 }
 

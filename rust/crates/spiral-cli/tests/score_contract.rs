@@ -385,7 +385,7 @@ fn serve(home: &Path) -> (u16, PathBuf) {
 
 /// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, the
 /// spec shape plus the response envelope's version stamp (issue #292)
-/// - the payload keys, envelope aside, are exactly the spec's.
+/// the payload keys, envelope aside, are exactly the spec's.
 #[test]
 fn scorecards_api_empty_store_is_exactly_the_empty_shape() {
     let home = temp_dir("api-empty");

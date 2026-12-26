@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 /// snake_case. `Answered` is the side exit for a successful run that needs
 /// no implementation; `Failed`, `Parked` and `RolledBack` are the other
 /// side exits. `A Merged item with no release span is called unreleased`
-/// - that moment is the [`ItemView::unreleased`] flag.
+/// that moment is the [`ItemView::unreleased`] flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {

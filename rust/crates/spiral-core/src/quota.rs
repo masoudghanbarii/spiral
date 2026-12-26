@@ -350,7 +350,7 @@ impl RetryCheckpoint {
     }
 
     /// The wait's end, stamped: the status set and the closing stamp
-    /// - the store rewrite the runner does is this one mutable move.
+    /// the store rewrite the runner does is this one mutable move.
     pub fn close(&mut self, status: RetryStatus, now: &str) {
         self.status = status;
         self.ended_at = Some(now.to_string());

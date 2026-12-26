@@ -26,7 +26,7 @@
 //!   - reviewer rules ([`ReviewRules`]): the eligible reviewers and the
 //!     humans-with-write-access set from the factory definition. A
 //!     reviewer must be a human with write access ([`validate_reviewer`]
-//!     - bots by name, and logins outside the write set, are refused),
+//!     bots by name, and logins outside the write set, are refused),
 //!     and a fallback ([`assign_reviewer`] walks past an invalid
 //!     primary) answers to the same check.
 //!   - release of a merge ([`merge_verdict`]): the pure verdict the
@@ -554,7 +554,7 @@ pub enum Verdict {
 /// [`REVIEW_REJECTED`] / [`REVIEW_DISMISSED`] span of the same token
 /// after the approval. Anything else is one of the block reasons.
 /// Issue #146 (merge confidence): the merge gate verifies the EXACT commit
-/// - the pull request's head must match the SHA that passed verification
+/// the pull request's head must match the SHA that passed verification
 /// (`verified_sha`; `None` skips the check when the feed carries no sha).
 pub fn merge_verdict_checked(
     spans: &[Span],

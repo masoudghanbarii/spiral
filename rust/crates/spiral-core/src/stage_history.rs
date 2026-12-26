@@ -41,7 +41,7 @@ pub const CHAIN_DEPTH: usize = 8;
 
 /// The status of one run as a stage-scoped view needs it: derived from
 /// the run's `run_finished` spans (the latest by timestamp, then id)
-/// - `success` on an `attrs.status` of `success`, the non-failure
+/// `success` on an `attrs.status` of `success`, the non-failure
 /// stops on their own spellings (issue #217: `interrupted` - the
 /// `timeout` spelling reads the same - `split`, `no_change_needed`),
 /// `failed` on any other readable finish, and [`RunStatus::InFlight`]
@@ -123,7 +123,7 @@ pub struct StageRun {
     pub chain_truncated: bool,
     /// The scope the run's usage costs are accounted at (issue #106),
     /// from the run's record (`ledger_run` or `run_started`): `workspace`
-    /// - the default - or `item`. Unset on pre-#106 records; the API
+    /// the default - or `item`. Unset on pre-#106 records; the API
     /// omits it then (`skip_serializing_if`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_scope: Option<String>,
@@ -200,7 +200,7 @@ pub fn parse_stage(text: &str) -> Option<Stage> {
 /// their own spellings (issue #217: `interrupted` - the legacy
 /// `timeout` spelling reads the same - `split`, `no_change_needed`),
 /// any other finish (readable status or none) is [`RunStatus::Failed`]
-/// - and no finish at all is [`RunStatus::InFlight`].
+/// and no finish at all is [`RunStatus::InFlight`].
 pub fn run_status(spans: &[&Span]) -> RunStatus {
     let mut winner: Option<&Span> = None;
     for span in spans {
@@ -395,7 +395,7 @@ pub fn fill_chains(
 
 /// Walk one run's predecessor chain: `runs` are the (any-order) run
 /// numbers of one item; the walk returns the predecessors of `from_run`
-/// - every run below it - newest first, at most `depth` of them, plus
+/// every run below it - newest first, at most `depth` of them, plus
 /// the explicit truncation flag (`true` when the walk cut predecessors
 /// the caller asked for but the depth hid).
 pub fn walk_parents(runs: &[u64], from_run: u64, depth: usize) -> (Vec<u64>, bool) {

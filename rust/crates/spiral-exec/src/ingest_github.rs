@@ -1074,7 +1074,7 @@ fn check_names(checks: &[Check]) -> Vec<String> {
 
 /// The summary line the merge-confidence check run carries (issue
 /// #211): the score, the level and the two verifiable signals it read
-/// - the CI rollup and the verifier verdict, each honestly `n/a` when
+/// the CI rollup and the verifier verdict, each honestly `n/a` when
 /// it never spoke.
 fn confidence_summary(assessment: &confidence::Assessment) -> String {
     let ci = assessment.ci.as_deref().unwrap_or("n/a");

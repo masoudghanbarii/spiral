@@ -191,7 +191,7 @@ pub fn run(flags: &[String]) -> i32 {
 
 /// The trigger engine's event pass (issue #131): after the ingest has
 /// appended its spans, the store - when the trigger artifact is present
-/// - folds the new vocabulary spans through the enabled rules, records
+/// folds the new vocabulary spans through the enabled rules, records
 /// the merge handoffs, moves the stages and appends the dispatches,
 /// and one `{"triggers": …}` line joins the report's JSON lines. The
 /// pass is strictly opt-in: without the artifact no line is added at

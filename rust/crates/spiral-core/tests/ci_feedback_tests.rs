@@ -261,7 +261,7 @@ fn the_plan_caps_the_log_runs() {
 // ── the evaluate shape ──────────────────────────────────────────────────
 
 /// No failing fact (nothing, or only green checks) evaluates to nothing
-/// - the caller sees `None` and prints `no_failure`.
+/// the caller sees `None` and prints `no_failure`.
 #[test]
 fn no_failing_fact_is_a_none_evaluation() {
     let only_green = vec![sp(

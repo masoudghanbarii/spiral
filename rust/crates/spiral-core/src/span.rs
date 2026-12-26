@@ -244,7 +244,7 @@ pub struct Span {
     /// identity. `None` for spans predating the field or single-environment
     /// deployments; those read as unqualified (the local environment).
     /// When present, this is the stable, immutable environment identifier
-    /// - never a mutable display name.
+    /// never a mutable display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]

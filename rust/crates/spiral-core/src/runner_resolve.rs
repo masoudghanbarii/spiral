@@ -384,7 +384,7 @@ impl RunnerSelection {
     /// The full resolve-and-authorize for one repo (issue #208), over
     /// the workspace's own maps (the `local.toml` half): the target's
     /// selection, the workspace override and default, and the principal
-    /// - `principal` when one rides in (the job's resolved owner, issue
+    /// `principal` when one rides in (the job's resolved owner, issue
     /// #126), else the target's own configured owner (the manual-run
     /// jobs carry neither a job owner nor anything else). Denied
     /// deterministically (`not_a_member`, `no_principal`), never

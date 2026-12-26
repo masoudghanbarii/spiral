@@ -5,7 +5,7 @@
 //!
 //!   - deployment frequency: the count of `release_published` spans -
 //!     the kind the state fold maps to [`crate::state::ItemState::Released`]
-//!     - attributed to a repository and a week. A deployment span
+//!     attributed to a repository and a week. A deployment span
 //!     attributes to its own work item's `owner/repo`, or to
 //!     `attrs.repo` when it carries no item. Zero deployments in a week
 //!     are a zero, never an error.

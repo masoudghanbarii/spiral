@@ -69,7 +69,7 @@ impl CompactionDecision {
 /// The thread-wide scheduling view (issue #3911): for each thread, the
 /// earliest next run across its **enabled** tasks only. A thread whose
 /// enabled tasks schedule nothing (or that has none) reduces to `None`
-/// - no scheduled reuse anywhere, so the gate may compact on its own
+/// no scheduled reuse anywhere, so the gate may compact on its own
 /// logic. Disabled tasks and tasks of other threads never vote.
 pub fn fleet_view(tasks: &[ThreadTask]) -> Vec<(String, Option<i64>)> {
     let mut by_thread: Vec<(String, Option<i64>)> = Vec::new();

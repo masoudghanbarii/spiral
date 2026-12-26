@@ -47,7 +47,7 @@ pub const OPT_IN_KEY: &str = "notifications_enabled";
 
 /// The notification class (issue #1517): the kinds a notification can
 /// carry, as an enum the desktop's click resolver matches exhaustively
-/// - adding a kind to the wire strings without a resolver case fails
+/// adding a kind to the wire strings without a resolver case fails
 /// here at compile time, not at runtime with a silently dropped click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

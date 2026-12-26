@@ -341,7 +341,7 @@ pub enum Intake {
     /// New request: the record to store.
     New(LifecycleRecord),
     /// The id is already in the ledger **with the same payload hash**
-    /// - the duplicate verdict: idempotent, never re-executed.
+    /// the duplicate verdict: idempotent, never re-executed.
     Duplicate(LifecycleRecord),
     /// The id carries a **different** payload - refused: a retried
     /// request must not execute different work under an id that

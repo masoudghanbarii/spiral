@@ -1118,7 +1118,7 @@ impl CredentialAction {
 }
 
 /// One credential-scope audit record: the run, the set, the action and
-/// - for denials - the reason word (`window_closed`, `revoked`,
+/// for denials - the reason word (`window_closed`, `revoked`,
 /// `set_not_declared`, `credential_not_in_scope`, `host_not_allowed`,
 /// `scope_would_broaden`, …). No record ever carries a secret value.
 #[derive(Debug, Clone, PartialEq, Eq)]

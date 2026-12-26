@@ -37,7 +37,7 @@ fn flatten_folds_tables_to_leaf_paths() {
 }
 
 /// An array is one leaf at its own path (the elements are never walked
-/// - an array moves as a unit in an upgrading definition); an empty
+/// an array moves as a unit in an upgrading definition); an empty
 /// table is its own leaf.
 #[test]
 fn flatten_treats_arrays_and_empty_tables_as_leaves() {

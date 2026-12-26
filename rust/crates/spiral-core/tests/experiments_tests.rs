@@ -1,6 +1,6 @@
 //! spiral_core::experiment (ADR-0001 D8 H3, issue #38): the ledger's
 //! start at the `pr_merged` span, its baseline window, the verdict rules
-//! - the pending window, the primary metric, the guard metrics with the
+//! the pending window, the primary metric, the guard metrics with the
 //! `guard_delta` slack, the null rules - `can_start`, the revert issue's
 //! shape and marker, the ledger spans' identity, and the fold back from
 //! spans.

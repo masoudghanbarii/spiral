@@ -39,7 +39,7 @@ rule and the code cannot drift apart silently.
   (`spiral_core::governance`, class `Speculative`).
 - **G4 - No cosmetic sweeps.** A trivial diff spread thin - at least
   `COSMETIC_MIN_FILES` touched by at most `COSMETIC_MAX_LINES` lines together
-  - is churn with no behavior change. Enforced by the gate (class
+  is churn with no behavior change. Enforced by the gate (class
   `Cosmetic`).
 - **G5 - The megadiff ceiling.** A diff above `MAX_FILES` files or
   `MAX_LINES_CHANGED` changed lines exceeds the slice a run may carry -

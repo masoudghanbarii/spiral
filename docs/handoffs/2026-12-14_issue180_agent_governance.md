@@ -88,7 +88,7 @@ The gate mirrors issue #177's empty-run gate - commit `e44d616`:
   counts, the `worktree`, the `note`; plus `governance_parked_span(...)` -
   kind `parked`, reason `anti-churn-parked`, the recent classes it saw.
 - `PARK_AFTER_REJECTED_RUNS = 2`, `MAX_FILES = 25`, `MAX_LINES_CHANGED = 1500`
-  - module constants, documented (the factory gains no new table; the frozen
+  module constants, documented (the factory gains no new table; the frozen
   paths of `factory/factory.toml [frozen]` and `factory/invariants.toml` are
   referenced by GOVERNANCE.md, never duplicated).
 

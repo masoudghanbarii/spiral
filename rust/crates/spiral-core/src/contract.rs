@@ -248,7 +248,7 @@ pub fn route_schema(route: &str, version: u64) -> Option<&'static RouteSchema> {
 }
 
 /// The named fields of a route's request body at the negotiated version
-/// - the one list every body builder shares. `None` for an unregistered
+/// the one list every body builder shares. `None` for an unregistered
 /// route.
 #[must_use]
 pub fn endpoint_fields(route: &str, version: u64) -> Option<&'static [&'static str]> {

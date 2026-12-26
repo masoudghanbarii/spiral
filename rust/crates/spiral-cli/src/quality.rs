@@ -339,7 +339,7 @@ pub fn check_with(flags: &[String]) -> Result<i32, String> {
 }
 
 /// The drift guard (spiral #116): the proposed lowering, advisory, exit 0
-/// - the section text the capture would write when the ratchet is
+/// the section text the capture would write when the ratchet is
 /// accepted, exactly as a proposed configuration change.
 pub fn propose_with(flags: &[String]) -> Result<i32, String> {
     let root = root_of(flags)?;

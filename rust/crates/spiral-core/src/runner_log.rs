@@ -14,7 +14,7 @@
 //!     with exactly three pipelines - the runner's own service log,
 //!     the *filtered* system journal (pitfall 4: a unit allowlist plus
 //!     kernel-OOM / reboot / shutdown records, never the full journal
-//!     - a render without a filter is refused, not produced), and the
+//!     a render without a filter is refused, not produced), and the
 //!     boot/provisioning output - all writing to the log scope;
 //!   - the installation order (`INSTALL_STEPS`, `run_install_steps`):
 //!     the ops agent is set up *before* the runner binary is
@@ -153,7 +153,7 @@ impl LogExportConfig {
     /// The Spiral-owned log scope id the export writes to (issue
     /// #194): the explicitly configured scope, or the scope derived
     /// from the configured runner host. `Err` when neither is present
-    /// - an unspeakable destination is refused, never guessed.
+    /// an unspeakable destination is refused, never guessed.
     pub fn resolve_scope(&self) -> Result<String, String> {
         match self.scope.as_deref().map(str::trim) {
             Some(scope) if !scope.is_empty() => Ok(scope.to_string()),

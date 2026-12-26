@@ -3,7 +3,7 @@
 //! the runner sees the agent's `.spiral-status` mark `checkpoint` (and
 //! the sibling `.spiral-checkpoint` request file), records the pause
 //! (`checkpoint` span, item `AwaitingInput`), releases its runner slot
-//! - the queue simply runs the next job - and persists a
+//! the queue simply runs the next job - and persists a
 //! [`CheckpointRecord`] under the store home so any later pass
 //! (a webhook reply, a comment, an operator) can hand the answer back
 //! and the work resumes from the recorded position.
@@ -11,7 +11,7 @@
 //! The record is the one durable shape: the token an answer speaks,
 //! the question the agent asked, the position it paused at, the
 //! worktree it worked in, and the optional deadline the pause honours
-//! - the deadline sweep (or a too-late resume) fails an item still
+//! the deadline sweep (or a too-late resume) fails an item still
 //! pausing past it, the anti-forever-pause contract.
 //!
 //! Pure: takes data and returns data - no I/O, no clock, no spawning

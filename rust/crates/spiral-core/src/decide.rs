@@ -229,7 +229,7 @@ pub enum Action {
     /// the verify capability, and the rule proposes this merge only when
     /// CI passed on the exact head and the merge gate allows it. The
     /// executor performs it under the verify capability's effective mode
-    /// - a shadow policy records the rehearsal, an on policy merges -
+    /// a shadow policy records the rehearsal, an on policy merges -
     /// and a head that moved after the review never merges: the gate
     /// refuses any head but the pinned `sha`.
     MergePR {
@@ -311,7 +311,7 @@ pub enum Action {
         /// The issue body, Markdown.
         body: String,
         /// The dedupe token the issue's key carries (`issue:<repo>:<dedupe>`)
-        /// - the degraded tag, so a tag opens its issue once.
+        /// the degraded tag, so a tag opens its issue once.
         dedupe: String,
     },
     /// Confirm the watched window ended healthy (issue #34): append

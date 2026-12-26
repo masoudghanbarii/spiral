@@ -365,7 +365,7 @@ fn run_status(argv: &[String]) -> i32 {
 }
 
 /// `spiral sync actors <owner/name> list|eligible --members <m1,m2,...>`
-/// - the service-actor registry's projection: `list` prints the
+/// the service-actor registry's projection: `list` prints the
 /// registry; `eligible` prints the members the filter keeps (the count
 /// and the credential/token resolutions read the same filter).
 fn run_actors(argv: &[String]) -> i32 {
@@ -606,7 +606,7 @@ fn run_coalesce(argv: &[String]) -> i32 {
 }
 
 /// `spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>]`
-/// - one bounded pass over the checkout's factory targets.
+/// one bounded pass over the checkout's factory targets.
 fn run_reconcile(argv: &[String]) -> i32 {
     let (rest, home, bad) = flags(&argv[1..]);
     if bad != 0 {

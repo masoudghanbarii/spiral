@@ -6332,7 +6332,7 @@ fn a_paused_run_resumes_and_completes_end_to_end() {
 /// retry checkpoint with the caller's window halves and status, the
 /// core record the store keeps.
 /// The window halves ride as the caller's `(reset, deadline)` epochs
-/// - the record's own pairs, only the epochs the comparisons read.
+/// the record's own pairs, only the epochs the comparisons read.
 fn quota_record(
     item: &ItemRef,
     run: u64,

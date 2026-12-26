@@ -764,7 +764,7 @@ fn row_of(span: &Span) -> TimelineRow {
 ///     verifier's judgement),
 ///   - `action_done` → `<capability> done` (the executor's action),
 ///
-/// - and every other kind (the open future dialects, ADR-0001 D4) the
+/// and every other kind (the open future dialects, ADR-0001 D4) the
 /// kind itself followed by its `attrs` as compact JSON, cut at 80
 /// characters (an ellipsis marks the cut); empty attrs are just the
 /// kind. Missing attrs read as nothing, never as an error. Pure.
@@ -3168,7 +3168,7 @@ pub enum Msg {
     },
     /// The window thread reported a desktop command's outcome
     /// (issue #1695): the worker posts it to `POST /api/desktop/result`
-    /// - the trace's record either way. The toast rides on the same
+    /// the trace's record either way. The toast rides on the same
     /// answer. `host` is the machine's own name, read once on the shell
     /// (the fold stays pure, ADR-0001 D2); `None` falls back to
     /// `desktop`.

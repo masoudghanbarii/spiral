@@ -39,7 +39,7 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// exactly the population the run-record view flags
 /// `stale_restart`/`exited_not_recorded` in. `NoChangeNeeded` is a run
 /// whose only measured stop reason is the empty-run gate (issue #177)
-/// - the gate's own item-side flip is unchanged; the run outcome just
+/// the gate's own item-side flip is unchanged; the run outcome just
 /// stops reading the measured no-op as a generic build failure. Both
 /// are non-failure stops: [`classify_outcome`] answers `is_failure`
 /// `false`, and the fleet metrics never count them as failures.
@@ -175,7 +175,7 @@ pub struct Scorecard {
     /// `attrs.agent` of the run's `run_started` span (issue #210): the
     /// rotation member whose credentials funded the run, with the turn
     /// number the pin rode on `attrs.turn`. Traceability, not inference
-    /// - "whose credentials ran this job" is answered by the run's own
+    /// "whose credentials ran this job" is answered by the run's own
     /// record. `None` on an unpinned run (the pre-#210 posture and the
     /// unconfigured rotation serialise exactly as before).
     #[serde(default)]

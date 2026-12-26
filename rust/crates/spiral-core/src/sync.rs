@@ -32,7 +32,7 @@
 //!     both-locks path must pass; the order is annotated in the binding
 //!     source (`schema.json`'s `lock_order` field, the [`LOCK_ORDER`] doc).
 //!   - [`SyncBinding::eligible`] / [`member_count`] / [`resolve_credential`]
-//!     - the service-actor registry filters everything: an app or bot
+//!     the service-actor registry filters everything: an app or bot
 //!     identity never answers a credential lookup, a member count or a
 //!     token resolution.
 //!   - [`ReconcileBounds`], [`classify_row_error`] and [`next_backoff`] -

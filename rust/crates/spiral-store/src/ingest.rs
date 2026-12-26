@@ -97,7 +97,7 @@ pub fn ingest_daemon(
 ///
 /// Issue #198's shape: the pass **plans** against the store's lock-free
 /// read-only handle and then **applies** the plan's writes. A plan error
-/// - a cursor artifact that genuinely cannot be read - is the pass's
+/// a cursor artifact that genuinely cannot be read - is the pass's
 /// error; the io::Error the fused callers see spells the attempt-tagged
 /// detail, so the daemon's log line and every error surface carry the
 /// same attempt id. An apply error aborts before any cursor write: the

@@ -8,7 +8,7 @@
 //! The decision is the pure `spiral_core::release::release_decision`,
 //! fed from the trace store's fold and the factory: GitHub is read
 //! (`default_branch_ci`, `pr_files`, `releases`) but nothing is written
-//! - no `create_release`, no span. `{"decision":"ship", …}` or
+//! no `create_release`, no span. `{"decision":"ship", …}` or
 //! `{"decision":"hold","reasons":[…]}` with exit 0; a bad argument, an
 //! unreadable factory or an unknown target exits 2.
 use spiral_core::factory::{Factory, Target};

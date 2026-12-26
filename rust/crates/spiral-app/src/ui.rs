@@ -1175,7 +1175,7 @@ fn activity_badge(activity: Activity, ui: &mut Ui) {
 
 /// The Run tab's working-state indicator (issue #1570): the run's
 /// liveness, derived from span-ingest freshness against the current time
-/// - never from a stored flag, so the desktop view and the JSON API's
+/// never from a stored flag, so the desktop view and the JSON API's
 /// `liveness` key can never disagree.
 ///
 /// Glyph + label, never color alone: `Working` spins (`◌`, gold),
@@ -2452,11 +2452,7 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                         let kind = if row.stale {
                             format!(
                                 "{} (stale)",
-                                if row.kind.is_empty() {
-                                    "-"
-                                } else {
-                                    &row.kind
-                                }
+                                if row.kind.is_empty() { "-" } else { &row.kind }
                             )
                         } else if let Some(endpoint) = &row.endpoint {
                             format!("{} → {endpoint}", row.kind)

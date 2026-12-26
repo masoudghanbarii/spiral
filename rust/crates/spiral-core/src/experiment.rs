@@ -89,7 +89,7 @@ pub enum ExperimentStatus {
 
 /// One improvement's ledger entry (issue #38). `id` is the improvement
 /// issue's item reference - the issue the factory implemented and merged
-/// - and the fields fold from the item's `experiment_started` and
+/// and the fields fold from the item's `experiment_started` and
 /// decision spans ([`experiments_from_spans`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Experiment {

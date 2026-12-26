@@ -450,7 +450,7 @@ fn the_issue_body_and_merged_sha_read_the_item_spans() {
 /// `escaped` is true only on the run that carries the item's
 /// `pr_merged` span, when the item has an `escaped_defect` span
 /// (issue #35). A `reopened`-kind escape after the ship marks that ship
-/// - the scorecard of the shipping run says escaped.
+/// the scorecard of the shipping run says escaped.
 #[test]
 fn the_shipping_runs_scorecard_reads_escaped() {
     let cause = item(16);

@@ -650,7 +650,7 @@ mod tests {
     }
 
     /// A failed label read that fails is a skipped cleanup, `labels_error`
-    /// - not a failed apply (a green verdict too: no comment failure in
+    /// not a failed apply (a green verdict too: no comment failure in
     /// the way).
     #[test]
     fn a_failed_label_read_is_recorded_not_fatal() {

@@ -204,7 +204,7 @@ pub fn pack(dist_dir: &str) -> Result<Vec<ClientFile>, String> {
 }
 
 /// Build a deterministic manifest over an in-memory (path, bytes) table
-/// - the embedded-client packager step: one entry per file, sorted by
+/// the embedded-client packager step: one entry per file, sorted by
 /// path, rejecting duplicate paths and unsafe paths. The same rules as
 /// [`pack`], so an embedded table and a dist directory hash identically.
 pub fn manifest_from_table(files: &[(&str, &[u8])]) -> Result<Vec<ClientFile>, String> {

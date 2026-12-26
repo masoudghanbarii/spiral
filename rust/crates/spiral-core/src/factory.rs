@@ -24,7 +24,7 @@ const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
 /// The schema version the current reader and writer carry (ADR-0001
 /// D9/D11). Readers accept every schema of the same line they can read
-/// - `1`..=[`SCHEMA_VERSION`] - and refuse anything newer, so an
+/// `1`..=[`SCHEMA_VERSION`] - and refuse anything newer, so an
 /// older file keeps loading until its operator chooses to bump.
 pub const SCHEMA_VERSION: u64 = 2;
 
@@ -103,7 +103,7 @@ impl fmt::Display for RunContext {
 /// How a run's sandbox was allocated (issue #328): `warm` - a sandbox
 /// the pool already held and handed out without a provision, `cold` -
 /// a sandbox provisioned for this run (a fresh create), or `unknown`
-/// - no allocation event was recorded (pre-#328 spans, a failed
+/// no allocation event was recorded (pre-#328 spans, a failed
 /// provision, or a run that never asked). Carried on the sandbox
 /// lifecycle spans as `attrs.sandbox_allocation`, so the mode is an
 /// explicit recorded value rather than inferred from timing or state.
@@ -284,7 +284,7 @@ pub struct AgentSettings {
     pub skip_repository_checkout: Option<bool>,
     /// The credential binding the run names (issue #357): the
     /// identifier the run's `run_override` resolution candidate carries
-    /// - the credential the run's definition pins by name, never its
+    /// the credential the run's definition pins by name, never its
     /// value. `None` leaves the run to the remaining sources (the saved
     /// secret, the connected account, the environment default), the
     /// resolution contract's order.
@@ -1921,7 +1921,7 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
 
 /// The `{{placeholder}}` markers of one template, in appearance order
 /// (issue #196): the inner text trimmed, empty and malformed ones kept
-/// - [`line_template_problem`] is the judgement, this is only the read.
+/// [`line_template_problem`] is the judgement, this is only the read.
 fn template_markers(template: &str) -> Vec<(&str, bool)> {
     let mut markers = Vec::new();
     let mut rest = template;

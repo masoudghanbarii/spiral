@@ -80,7 +80,7 @@ pub struct LoadedFactory {
 
 /// The same load [`load_factory`] performs, keeping the migration hints
 /// (issue #185). The parse goes through [`spiral_core::definition::import`]
-/// - the single legacy-tolerant definition loader: a definition still
+/// the single legacy-tolerant definition loader: a definition still
 /// carrying the renamed keys imports (one hint per rename), a removed
 /// key rejects naming its replacement, and a modern definition loads
 /// hint-free exactly as before.

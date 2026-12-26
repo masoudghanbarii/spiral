@@ -1,5 +1,5 @@
 //! The kit, drawn on two sheets. [`Gallery`] is the Kite sheet "Design System
-//! - Components" (`design-system-components.html`): the baseline the owner
+//! Components" (`design-system-components.html`): the baseline the owner
 //! approves. [`FrameParts`] holds the pieces the screens' own frames draw.
 
 use gpui::prelude::*;
