@@ -37,6 +37,28 @@
 `factory/factory.toml` stays as it is. It says how this machine runs agents; the line says how
 a project ships.
 
+## How a run goes on
+
+`factory_line::engine` reads the run's events and says what to do next. It keeps no state, so a
+restart goes on where the run was.
+
+- **A step that comes round again starts a new round.** What was proven since its last round
+  counts no more. New code also clears what was proven from outside, such as `ci-green`.
+- **Limits are checked on the way back.** At the last round, or with the tokens or minutes
+  spent, the step that would go back fails instead.
+- **A fact nobody has told is asked for**, not taken as "no". A wait without a time of its own
+  ends after a day, and one that nothing in the line can answer ends at once.
+- **A failure without an `on-error`** stops the line. Work under way ends, then each `undo` runs,
+  last step first, also that of the step that failed.
+- **Merge and release cannot be taken back.** Steps before them are not undone. A step that
+  fails after them is tried three more times, 30 seconds, 1 and 2 minutes apart.
+- **The Done gate** counts a criterion when someone other than the writer of the code proved it,
+  or when a named person waived it with a reason. A criterion proven false sends the run back to
+  the coding step with what is missing, if the file has `limits` and nothing is merged yet.
+  Otherwise the run waits a day for proof or a waiver.
+- **For each** runs another line once for each recorded item, at most `at-most`, side by side up
+  to `together`.
+
 ## How the trace names a step
 
 Every step leaves proof under the id it has in the file. Spans keep schema version 1; four

@@ -343,6 +343,20 @@ const OWN: &[Block] = &[
         makes: None,
     },
     Block {
+        id: "flow.for-each",
+        title: "For each",
+        palette: None,
+        about: "Runs another line for each item",
+        group: Group::Flow,
+        fields: &[
+            needed("items", Kind::Recorded),
+            needed("line", Kind::Text),
+            needed("at-most", Kind::Count(100)),
+            field("together", Kind::Count(16)),
+        ],
+        makes: None,
+    },
+    Block {
         id: "flow.error-handler",
         title: "Error handler",
         palette: None,

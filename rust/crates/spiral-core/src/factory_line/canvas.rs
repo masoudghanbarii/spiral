@@ -357,8 +357,8 @@ pub fn palette() -> Vec<Shelf> {
     let triggers = triggers
         .map(|trigger| (New::Trigger(trigger.id), trigger.title))
         .collect();
-    // The frame has no place for these two, so they close the list.
-    let late = ["integration.merge", "integration.release"];
+    // The frame has no place for these, so they close the list.
+    let late = ["integration.merge", "integration.release", "flow.for-each"];
     let shelf = |group: Group| {
         let mine = blocks::blocks()
             .iter()
@@ -517,6 +517,7 @@ fn new_step(line: &Line, block: &Block, at: usize) -> Step {
             (_, Kind::AllGo) => Yaml::Seq(vec![word(next)]),
             (_, Kind::Needs) => Yaml::Seq(vec![word(before(1))]),
             (_, Kind::When) => word("ci-green"),
+            (_, Kind::Count(_)) => Yaml::Int(10),
             (_, Kind::Recorded) => word(&format!("{}.verdict", before(1))),
             (_, Kind::Cases) => Yaml::Map(vec![("approved".into(), word(next))]),
             (_, kind @ (Kind::OneOf(_) | Kind::From(_))) => {
