@@ -8,9 +8,12 @@ use std::collections::BTreeSet;
 
 /// How many times one step's runs are played before the search gives up. The
 /// engine still says so when a wait cannot end.
-const PLAYED: usize = 2_000;
+const PLAYED: usize = 500;
 /// A step on a loop with more ways out than this is not tried in every mix.
 const MIXED: usize = 4;
+/// A step's ways out are bits, and the last two are kept for its next step
+/// and its failure.
+const ROUTES: usize = 62;
 
 /// What a step waits for: a name, and the steps that can answer to it.
 pub(super) struct Wait<'a> {
@@ -92,20 +95,28 @@ struct Ways<'a, 'w> {
     out: Vec<Vec<Vec<usize>>>,
     /// Which way out is the one of a failure.
     fails: Vec<Option<usize>>,
+    /// Per step: the arrows from it.
+    from: Vec<Vec<usize>>,
+    /// Per step: the ones that wait for it.
+    waiting: Vec<Vec<usize>>,
 }
 
 /// What came of one run.
 struct Played {
+    reached: Vec<bool>,
     /// The steps whose waits ended.
-    started: BTreeSet<usize>,
-    /// The ones left waiting, with the first name each waits for.
-    held: Vec<(usize, usize)>,
+    started: Vec<bool>,
+    /// The ones that left proof.
+    done: Vec<bool>,
     /// A step that has yet to pick its way out.
     open: Option<usize>,
 }
 
 /// The ways out each step takes in one run, as bits; `None` is not yet picked.
 type Picks = Vec<Option<u64>>;
+
+/// The name a step waits for, and the step whose failure made it so.
+type Stop<'a> = (&'a str, Option<usize>);
 
 impl<'a, 'w> Ways<'a, 'w> {
     fn of(line: &'a Line, waits: &'w [Vec<Wait<'a>>], edges: Vec<Edge>) -> Self {
@@ -125,7 +136,7 @@ impl<'a, 'w> Ways<'a, 'w> {
             } else {
                 let mut seen = BTreeSet::new();
                 let new = routes.into_iter().filter(|at| seen.insert(edges[*at].to));
-                ways.extend(new.map(|at| vec![at]));
+                ways.extend(new.map(|at| vec![at]).take(ROUTES));
             }
             let next = from_here(&|way| *way == Way::Next);
             // The last step of a side path ends there.
@@ -137,9 +148,19 @@ impl<'a, 'w> Ways<'a, 'w> {
             if !error.is_empty() {
                 ways.push(error);
             }
-            // The picks are bits.
-            ways.truncate(64);
             out.push(ways);
+        }
+        let mut from = vec![Vec::new(); line.steps.len()];
+        for (at, edge) in edges.iter().enumerate() {
+            if let Some(step) = edge.from {
+                from[step].push(at);
+            }
+        }
+        let mut waiting = vec![Vec::new(); line.steps.len()];
+        for (step, waits) in waits.iter().enumerate() {
+            for by in waits.iter().flat_map(|wait| wait.by.iter()) {
+                waiting[*by].push(step);
+            }
         }
         Ways {
             line,
@@ -147,6 +168,8 @@ impl<'a, 'w> Ways<'a, 'w> {
             edges,
             out,
             fails,
+            from,
+            waiting,
         }
     }
 
@@ -156,11 +179,8 @@ impl<'a, 'w> Ways<'a, 'w> {
         let mut reached = BTreeSet::new();
         let mut next = from;
         while let Some(step) = next.pop() {
-            for (at, edge) in self.edges.iter().enumerate() {
-                if edge.from != Some(step) || !keep(at) {
-                    continue;
-                }
-                if let Some(to) = edge.to.filter(|to| reached.insert(*to)) {
+            for at in self.from[step].iter().filter(|at| keep(**at)) {
+                if let Some(to) = self.edges[*at].to.filter(|to| reached.insert(*to)) {
                     next.push(to);
                 }
             }
@@ -205,60 +225,74 @@ impl<'a, 'w> Ways<'a, 'w> {
         before
     }
 
-    /// Play the line with these picks to where it can go no further.
-    fn play(&self, picks: &Picks) -> Played {
-        let mut played = Played {
-            started: self.starts().into_iter().collect(),
-            held: Vec::new(),
-            open: None,
-        };
-        let mut reached = std::mem::take(&mut played.started);
-        let mut done: BTreeSet<usize> = BTreeSet::new();
-        loop {
-            let mut moved = false;
-            played.held.clear();
-            for step in reached.clone() {
-                if played.started.contains(&step) {
-                    continue;
-                }
-                let waits = &self.waits[step];
-                let mut missing = waits
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, wait)| !wait.by.iter().any(|by| done.contains(by)))
-                    .map(|(at, _)| at);
-                let first = missing.next();
-                let count = first.iter().count() + missing.count();
-                if let Some(first) = first
-                    .filter(|_| waits.len() - count < needed(&self.line.steps[step], waits.len()))
-                {
-                    played.held.push((step, first));
-                    continue;
-                }
-                moved = true;
-                played.started.insert(step);
-                let Some(taken) = picks[step] else {
-                    played.open = Some(step);
-                    continue;
-                };
-                for (way, arrows) in self.out[step].iter().enumerate() {
-                    if taken & (1 << way) == 0 {
-                        continue;
-                    }
-                    if self.fails[step] != Some(way) {
-                        done.insert(step);
-                    }
-                    reached.extend(arrows.iter().filter_map(|at| self.edges[*at].to));
-                }
-            }
-            if !moved {
-                return played;
-            }
-        }
+    /// The first of its waits that keeps `step` from starting.
+    fn held(&self, step: usize, done: &[bool]) -> Option<usize> {
+        let waits = &self.waits[step];
+        let mut missing = waits
+            .iter()
+            .enumerate()
+            .filter(|(_, wait)| !wait.by.iter().any(|by| done[*by]))
+            .map(|(at, _)| at);
+        let first = missing.next()?;
+        let ended = waits.len() - 1 - missing.count();
+        (ended < needed(&self.line.steps[step], waits.len())).then_some(first)
     }
 
-    /// What `step` picks from, the plainest last: those are played first.
-    fn options(&self, step: usize) -> Vec<u64> {
+    /// Play the line with these picks to where it can go no further, or to
+    /// the first step that has yet to pick.
+    fn play(&self, picks: &Picks) -> Played {
+        let none = vec![false; self.line.steps.len()];
+        let mut played = Played {
+            reached: none.clone(),
+            started: none.clone(),
+            done: none,
+            open: None,
+        };
+        let mut next = self.starts();
+        while let Some(step) = next.pop() {
+            played.reached[step] = true;
+            if played.started[step] || self.held(step, &played.done).is_some() {
+                continue;
+            }
+            played.started[step] = true;
+            let Some(taken) = picks[step] else {
+                played.open = Some(step);
+                return played;
+            };
+            for (way, arrows) in self.out[step].iter().enumerate() {
+                if taken & (1 << way) == 0 {
+                    continue;
+                }
+                if self.fails[step] != Some(way) && !played.done[step] {
+                    played.done[step] = true;
+                    let waiting = self.waiting[step].iter().copied();
+                    next.extend(waiting.filter(|step| played.reached[*step]));
+                }
+                next.extend(arrows.iter().filter_map(|at| self.edges[*at].to));
+            }
+        }
+        played
+    }
+
+    /// How many arrows each step is from `goal`; too far when none lead there.
+    fn far(&self, goal: usize) -> Vec<usize> {
+        let mut far = vec![usize::MAX; self.line.steps.len()];
+        far[goal] = 0;
+        let mut next = std::collections::VecDeque::from([goal]);
+        while let Some(step) = next.pop_front() {
+            for from in self.edges.iter().filter(|edge| edge.to == Some(step)) {
+                if let Some(from) = from.from.filter(|from| far[*from] == usize::MAX) {
+                    far[from] = far[step] + 1;
+                    next.push_back(from);
+                }
+            }
+        }
+        far
+    }
+
+    /// What `step` picks from, the plainest last, and of those the one that
+    /// is nearest to the goal: they are played first.
+    fn options(&self, step: usize, far: &[usize]) -> Vec<u64> {
         let ways = self.out[step].len();
         let mut options: Vec<u64> = (0..ways).map(|way| 1 << way).collect();
         if ways > 1 && self.led_back(step) {
@@ -268,7 +302,14 @@ impl<'a, 'w> Ways<'a, 'w> {
                 options.push(u64::MAX >> (64 - ways));
             }
         }
-        options.sort_by_key(|option| std::cmp::Reverse(option.count_ones()));
+        let near = |option: &u64| {
+            let ways = self.out[step].iter().enumerate();
+            let taken = ways.filter(|(way, _)| option & (1 << way) != 0);
+            let to =
+                taken.flat_map(|(_, arrows)| arrows.iter().filter_map(|at| self.edges[*at].to));
+            to.map(|to| far[to]).min().unwrap_or(usize::MAX)
+        };
+        options.sort_by_cached_key(|option| std::cmp::Reverse((option.count_ones(), near(option))));
         options
     }
 
@@ -276,54 +317,59 @@ impl<'a, 'w> Ways<'a, 'w> {
         self.reach(vec![step], |_| true).contains(&step)
     }
 
+    /// Whether the run takes this arrow.
+    fn takes(&self, picks: &Picks, played: &Played, at: usize) -> bool {
+        let Some(from) = self.edges[at].from else {
+            return false;
+        };
+        let taken = picks[from].unwrap_or(0);
+        let mut ways = self.out[from].iter().enumerate();
+        played.started[from]
+            && ways.any(|(way, arrows)| taken & (1 << way) != 0 && arrows.contains(&at))
+    }
+
     /// Whether these picks are a run that comes to an end: no step goes round
     /// forever, and one that took more than one way was led back each time.
     fn ends(&self, picks: &Picks, played: &Played) -> bool {
-        let taken = |at: usize| {
-            let Some(from) = self.edges[at].from else {
-                return false;
-            };
-            let taken = picks[from].unwrap_or(0);
-            let mut ways = self.out[from].iter().enumerate();
-            played.started.contains(&from)
-                && ways.any(|(way, arrows)| taken & (1 << way) != 0 && arrows.contains(&at))
-        };
+        let taken = |at: usize| self.takes(picks, played, at);
         let last = |step: usize| {
-            let mut out = (0..self.edges.len())
-                .filter(|at| self.edges[*at].from == Some(step) && taken(*at))
-                .peekable();
-            !played.started.contains(&step)
+            let mut out = self.from[step].iter().filter(|at| taken(**at)).peekable();
+            !played.started[step]
                 || out.peek().is_none()
-                || out.any(|at| self.edges[at].to.is_none())
+                || out.any(|at| self.edges[*at].to.is_none())
         };
-        played.started.iter().all(|step| {
-            let round = self.reach(vec![*step], taken);
-            if !last(*step) && !round.iter().any(|step| last(*step)) {
-                return false;
-            }
-            let ways = self.out[*step].iter().enumerate();
-            let onward = ways
-                .filter(|(way, _)| picks[*step].unwrap_or(0) & (1 << way) != 0)
-                .filter(|(_, arrows)| {
-                    let to = arrows.iter().filter_map(|at| self.edges[*at].to).collect();
-                    let back = |to: &Vec<usize>| {
-                        to.contains(step) || self.reach(to.clone(), taken).contains(step)
-                    };
-                    !back(&to)
-                });
-            onward.count() <= 1
-        })
+        (0..self.line.steps.len())
+            .filter(|step| played.started[*step])
+            .all(|step| {
+                let step = &step;
+                let round = self.reach(vec![*step], taken);
+                if !last(*step) && !round.iter().any(|step| last(*step)) {
+                    return false;
+                }
+                let ways = self.out[*step].iter().enumerate();
+                let onward = ways
+                    .filter(|(way, _)| picks[*step].unwrap_or(0) & (1 << way) != 0)
+                    .filter(|(_, arrows)| {
+                        let to = arrows.iter().filter_map(|at| self.edges[*at].to).collect();
+                        let back = |to: &Vec<usize>| {
+                            to.contains(step) || self.reach(to.clone(), taken).contains(step)
+                        };
+                        !back(&to)
+                    });
+                onward.count() <= 1
+            })
     }
 
     /// The name `step` waits for in a run where it never comes, and the step
     /// whose failure made it so.
-    fn stops_at(&self, step: usize) -> Option<(&'a str, Option<usize>)> {
+    fn stops_at(&self, step: usize) -> Option<Stop<'a>> {
         let waits = &self.waits[step];
         let sure = waits.iter().filter(|wait| self.sure(step, wait)).count();
         if waits.is_empty() || sure >= needed(&self.line.steps[step], waits.len()) {
             return None;
         }
         let before = self.before(step);
+        let far = self.far(step);
         // What has no say, and what has one way out, is picked already.
         let first: Picks = (0..self.line.steps.len())
             .map(
@@ -334,42 +380,61 @@ impl<'a, 'w> Ways<'a, 'w> {
                 },
             )
             .collect();
+        // First every way out once, the rest going straight to the step. This
+        // finds a wait that hangs on one choice, however many come after it.
+        let straight: Picks = first
+            .iter()
+            .enumerate()
+            .map(|(at, pick)| pick.or_else(|| self.options(at, &far).pop()))
+            .collect();
+        for at in (0..first.len()).filter(|at| first[*at].is_none()) {
+            for option in self.options(at, &far) {
+                let mut picks = straight.clone();
+                picks[at] = Some(option);
+                let stop = self.stop_in(step, &picks, &self.play(&picks));
+                if stop.is_some() {
+                    return stop;
+                }
+            }
+        }
+        // Then the ways out in every mix.
         let mut next = vec![first];
         for _ in 0..PLAYED {
             let picks = next.pop()?;
             let played = self.play(&picks);
             if let Some(open) = played.open {
-                for option in self.options(open) {
+                for option in self.options(open, &far) {
                     let mut picks = picks.clone();
                     picks[open] = Some(option);
                     next.push(picks);
                 }
                 continue;
             }
-            let held = played.held.iter().find(|(held, _)| *held == step);
-            let Some((_, wait)) = held.filter(|_| self.ends(&picks, &played)) else {
-                continue;
-            };
-            let failed: Vec<usize> = played
-                .started
-                .iter()
-                .copied()
-                .filter(|step| self.fails[*step].is_some_and(|way| picks[*step] == Some(1 << way)))
-                .collect();
-            if !failed.is_empty() {
-                // The line itself stops where a step failed. Only what the
-                // failure leads to has to go on.
-                let mut without = picks.clone();
-                for step in &failed {
-                    without[*step] = Some(0);
-                }
-                let line = self.play(&without);
-                if line.held.iter().any(|(held, _)| *held == step) {
-                    continue;
-                }
+            let stop = self.stop_in(step, &picks, &played);
+            if stop.is_some() {
+                return stop;
             }
-            return Some((waits[*wait].name, failed.first().copied()));
         }
         None
+    }
+
+    /// The same for one run that was played to its end.
+    fn stop_in(&self, step: usize, picks: &Picks, played: &Played) -> Option<Stop<'a>> {
+        let wait = self
+            .held(step, &played.done)
+            .filter(|_| played.reached[step] && self.ends(picks, played))?;
+        let failed: Vec<usize> = (0..self.line.steps.len())
+            .filter(|step| played.started[*step])
+            .filter(|step| self.fails[*step].is_some_and(|way| picks[*step] == Some(1 << way)))
+            .collect();
+        if !failed.is_empty() {
+            // The line itself stops where a step failed. Only what the
+            // failure leads to has to go on.
+            let led = self.reach(failed.clone(), |at| self.takes(picks, played, at));
+            if !led.contains(&step) {
+                return None;
+            }
+        }
+        Some((self.waits[step][wait].name, failed.first().copied()))
     }
 }
