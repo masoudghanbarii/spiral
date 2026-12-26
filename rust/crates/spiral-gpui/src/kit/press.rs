@@ -276,15 +276,19 @@ mod tests {
             }
             // A press by itself is for what is no part to click: the zones
             // that take the focus, the window's drag, and the backdrops of
-            // the palette and the logo's menu. A new one is weighed here.
+            // the palette, the logo's menu and the Connect sheet. A new one is
+            // weighed here.
             let presses =
                 code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
             let known = match path.rsplit('/').next() {
                 Some("main.rs") => 3,
                 Some("shell.rs") => 7,
+                Some("connect_sheet.rs") => 2,
                 _ => 0,
             };
             assert_eq!(presses, known, "{path} answers a bare mouse press");
+            // A link inside a paragraph has the text's own hand cursor.
+            let code = code.replace(".on_click(vec![", "");
             for call in [".on_click(", ".cursor_pointer()"] {
                 assert!(
                     !code.contains(call),

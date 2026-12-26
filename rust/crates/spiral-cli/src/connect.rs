@@ -3,8 +3,9 @@
 //! from stdin into the system's keychain; it is never printed, and never an
 //! argument, where a process list would show it.
 
-use std::io::Read;
+use std::io::{BufReader, IsTerminal, Read};
 use std::path::Path;
+use std::process::Stdio;
 
 use spiral_core::connectors::{manifest, manifests, Connection, Manifest, Reach, Use};
 use spiral_exec::connect::{open, project_of, Connector, Wish};
@@ -197,12 +198,7 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
         println!("  {}: {}", scope.name, scope.about);
     }
     let made = if asked.key {
-        let mut key = String::new();
-        std::io::stdin()
-            .take(16 * 1024)
-            .read_to_string(&mut key)
-            .map_err(|error| format!("stdin does not read: {error}"))?;
-        connector.with_key(&wish, &key)?
+        connector.with_key(&wish, &key()?)?
     } else {
         let trip = connector.begin(&wish)?;
         if let Some(code) = trip.code() {
@@ -216,6 +212,50 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
     };
     println!("{} is connected as {}.", one.name, made.account);
     Ok(())
+}
+
+/// The key from stdin. Typed in a terminal it does not show.
+fn key() -> Result<String, String> {
+    let failed = |error: std::io::Error| format!("stdin does not read: {error}");
+    let stdin = std::io::stdin();
+    let mut key = String::new();
+    if !stdin.is_terminal() {
+        stdin
+            .take(16 * 1024)
+            .read_to_string(&mut key)
+            .map_err(failed)?;
+        return Ok(key);
+    }
+    let stty = |words: &[&str]| {
+        let mut stty = std::process::Command::new("stty");
+        let out = stty.args(words).stdin(Stdio::inherit()).output().ok()?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        out.status.success().then_some(said)
+    };
+    println!("Paste the key and press Return. It does not show.");
+    // Ctrl-C ends the line instead of the program, which would leave the
+    // terminal without echo.
+    let before = stty(&["-g"]);
+    let hidden = stty(&["-echo", "-isig", "eol", "^C"]);
+    let (Some(before), Some(_)) = (before, hidden) else {
+        return Err("This terminal would show the key. Pipe it in instead.".into());
+    };
+    let read = typed(stdin.lock());
+    stty(&[&before]);
+    read
+}
+
+/// What was typed up to Return. Ctrl-C comes as a byte of its own.
+fn typed(from: impl Read) -> Result<String, String> {
+    let mut key = Vec::new();
+    for byte in BufReader::new(from.take(16 * 1024)).bytes() {
+        match byte.map_err(|error| format!("stdin does not read: {error}"))? {
+            b'\n' => break,
+            3 => return Err("Cancelled. Nothing was connected.".into()),
+            byte => key.push(byte),
+        }
+    }
+    String::from_utf8(key).map_err(|_| "This is not a key.".to_string())
 }
 
 #[cfg(test)]
@@ -235,6 +275,12 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn ctrl_c_at_the_key_cancels() {
+        assert_eq!(typed(&b"sesame\nmore"[..]).as_deref(), Ok("sesame"));
+        assert!(typed(&b"ses\x03"[..]).is_err());
     }
 
     #[test]

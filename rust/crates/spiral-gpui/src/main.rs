@@ -3080,7 +3080,15 @@ fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
             let windows = cx.default_global::<Windows>();
             windows.settings_opening.unwrap_or_default()
         };
-        let opening = settings_window::open(asked, std::rc::Rc::new(run_in_main), cx);
+        let outside = settings_window::Outside {
+            forward: std::rc::Rc::new(run_in_main),
+            folder: std::rc::Rc::new(|cx| {
+                let main = cx.default_global::<Windows>().main?;
+                main.update(cx, |shell, _, _| shell.work_dir()).ok()?
+            }),
+            connector: spiral_exec::connect::Connector::system(spiral_home()),
+        };
+        let opening = settings_window::open(asked, outside, cx);
         cx.spawn(async move |cx| {
             let opened = opening.await;
             cx.update(|cx| {

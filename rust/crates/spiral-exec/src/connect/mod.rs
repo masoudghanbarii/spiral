@@ -185,6 +185,12 @@ impl Connector {
         (!id.is_empty()).then(|| id.to_string())
     }
 
+    /// Whether a sign-in in the browser can begin.
+    pub fn signs_in(&self, id: &str, host: Option<&str>) -> bool {
+        let flow = known(id).map(|(_, auth)| auth.flow);
+        flow.is_ok_and(|flow| flow != Flow::None) && self.app(id, host).is_some()
+    }
+
     /// Begin a sign-in in the browser.
     pub fn begin(&self, wish: &Wish) -> Result<Trip, String> {
         let (one, auth) = known(&wish.id)?;
@@ -227,8 +233,7 @@ impl Connector {
                 until: Instant::now() + Duration::from_secs(lives),
             });
         }
-        let listener = TcpListener::bind(("127.0.0.1", PORT))
-            .map_err(|_| "Another sign-in is open. Finish or cancel it first.".to_string())?;
+        let listener = listen()?;
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
@@ -293,6 +298,8 @@ impl Connector {
                 ..
             } => {
                 let code = come_back(&listener, &state, until, stop)?;
+                // The next sign-in need not wait for this key.
+                drop(listener);
                 self.post(
                     &token,
                     &[
@@ -640,6 +647,19 @@ fn pause(time: Duration, until: Instant, stop: &dyn Fn() -> bool) -> Result<(), 
         std::thread::sleep(Duration::from_millis(50).min(time));
     }
     Ok(())
+}
+
+/// The port the browser comes back to. A sign-in just cancelled takes a
+/// moment to leave it.
+fn listen() -> Result<TcpListener, String> {
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
+        match TcpListener::bind(("127.0.0.1", PORT)) {
+            Ok(listener) => return Ok(listener),
+            Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => return Err("Another sign-in is open. Finish or cancel it first.".into()),
+        }
+    }
 }
 
 /// Wait until the browser comes back with this trip's own `state`. Any other

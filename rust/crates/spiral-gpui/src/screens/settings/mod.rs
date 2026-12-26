@@ -28,6 +28,7 @@ use crate::theme::{
 };
 
 mod about;
+mod connect_sheet;
 pub mod connectors;
 #[rustfmt::skip]
 mod pages;
@@ -273,7 +274,12 @@ pub struct View {
 /// The whole window: its title bar, and under it the side list and the open
 /// tab.
 pub fn settings(chrome: Chrome, view: &View, on: &OnAction) -> impl IntoElement {
-    layout(chrome, view, pages_of(view.tab), on)
+    let sheet = view.connectors.sheet.as_ref();
+    div()
+        .relative()
+        .size_full()
+        .child(layout(chrome, view, pages_of(view.tab), on))
+        .children(sheet.map(|sheet| connect_sheet::connect_sheet(sheet, on)))
 }
 
 fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
@@ -785,6 +791,25 @@ impl Render for TabPreview {
             tab: self.0,
             search: SearchText::default(),
             connectors: connectors::drawn(),
+        };
+        over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
+    }
+}
+
+/// Snapshot subject: the sheet that connects a service, over its page.
+pub struct SheetPreview;
+
+impl Render for SheetPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let view = View {
+            version: None,
+            tab: SettingsTab::Connectors,
+            search: SearchText::default(),
+            connectors: connectors::drawn_sheet(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }
