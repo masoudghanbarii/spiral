@@ -32,6 +32,9 @@ struct Desk {
     connector: Connector,
 }
 
+/// The browser comes back to one port, so those tests take turns.
+static PORT_TURN: Mutex<()> = Mutex::new(());
+
 fn desk(answers: &[(u16, &'static str)]) -> Result<Desk, String> {
     let home = tempfile::tempdir().map_err(|error| error.to_string())?;
     let apps = "github = \"app1\"\nlinear = \"app2\"\nslack = \"app3\"\n";
@@ -107,6 +110,7 @@ fn a_code_signs_in_and_the_key_stays_out_of_the_file() -> Result<(), String> {
 
 #[test]
 fn the_browser_comes_back_with_its_own_state_only() -> Result<(), String> {
+    let _port = PORT_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let desk = desk(&[
         (
             200,
@@ -333,4 +337,19 @@ fn a_cancelled_sign_in_keeps_nothing() -> Result<(), String> {
     };
     assert!(!format!("{shown:?}").contains("sesame"));
     Ok(())
+}
+
+#[test]
+fn a_sign_in_just_cancelled_leaves_the_port_to_the_next() -> Result<(), String> {
+    let _port = PORT_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let desk = desk(&[])?;
+    let slack = wish("slack", &["slack-post"]);
+    let old = desk.connector.begin(&slack)?;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(old);
+        });
+        desk.connector.begin(&slack).map(|_| ())
+    })
 }

@@ -33,6 +33,9 @@ pub struct Sheet {
     pub manifest: &'static Manifest,
     pub step: Step,
     pub reach: Reach,
+    /// The connection that stood when the sheet opened. Connecting again
+    /// keeps to its host and its scopes: nobody agreed to more.
+    pub was: Option<Connection>,
     /// The project the person is in, if any.
     pub project: Option<String>,
 }
@@ -123,10 +126,28 @@ impl Sheet {
 
     /// Whether a scope is given, or will be.
     pub fn has(&self, scope: &str) -> bool {
-        match &self.step {
-            Step::Connected(one) => one.scopes.iter().any(|other| other == scope),
-            _ => true,
-        }
+        let given = match &self.step {
+            Step::Connected(one) => Some(one),
+            _ => self.was.as_ref(),
+        };
+        given.is_none_or(|one| one.scopes.iter().any(|other| other == scope))
+    }
+
+    /// The scopes a sign-in asks for.
+    pub fn scopes(&self) -> Vec<String> {
+        let all = self.manifest.scopes.iter().map(|scope| scope.id.clone());
+        all.filter(|scope| self.has(scope)).collect()
+    }
+
+    /// The service's own address, where it is not the usual one.
+    pub fn host(&self) -> Option<&str> {
+        self.was.as_ref()?.host.as_deref()
+    }
+
+    /// The page where a key is made.
+    pub fn page(&self) -> Option<String> {
+        let auth = self.manifest.auth()?;
+        Some(auth.at(&auth.page, self.host()))
     }
 
     /// The small print; `true` when it says something went wrong.
@@ -190,15 +211,29 @@ impl Sheet {
         let auth = self.manifest.auth();
         let id = &self.manifest.id;
         let mut out = format!("spiral connect {id}");
-        if auth.is_some_and(|auth| auth.header == super::Header::Basic) {
-            out.push_str(" --host SITE.atlassian.net --account EMAIL");
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let basic = auth.is_some_and(|auth| auth.header == super::Header::Basic);
+        match self.host() {
+            Some(host) => out.push_str(&format!(" --host {}", quoted(host))),
+            None if basic => out.push_str(" --host SITE.atlassian.net"),
+            None => {}
+        }
+        match self.was.as_ref().filter(|_| basic) {
+            Some(was) => out.push_str(&format!(" --account {}", quoted(&was.account))),
+            None if basic => out.push_str(" --account EMAIL"),
+            None => {}
+        }
+        if self.was.is_some() {
+            for scope in self.scopes() {
+                out.push_str(&format!(" --scope {scope}"));
+            }
         }
         let projects = match &self.reach {
             Reach::Shared => &[],
             Reach::Projects(projects) => projects.as_slice(),
         };
         for project in projects {
-            out.push_str(&format!(" --project '{}'", project.replace('\'', "'\\''")));
+            out.push_str(&format!(" --project {}", quoted(project)));
         }
         out + " --key-stdin"
     }
@@ -215,6 +250,7 @@ mod tests {
             manifest,
             step: step.clone(),
             reach: reach.clone(),
+            was: None,
             project: Some("/it's".into()),
         });
         sheets.collect()
@@ -236,6 +272,45 @@ mod tests {
             let labels: Vec<String> = sheet.buttons().into_iter().map(|one| one.0).collect();
             assert_eq!(labels, ["Cancel", "Authorize GitHub"]);
         }
+    }
+
+    #[test]
+    fn connecting_again_keeps_the_host_and_asks_for_no_more() {
+        let one = |id: &str, scope: &str, host: Option<&str>| {
+            let was = Connection {
+                scopes: vec![scope.into()],
+                host: host.map(str::to_string),
+                account: "ada@acme.test".into(),
+                expired: true,
+                ..Connection::default()
+            };
+            let manifest = manifests().iter().find(|one| one.id == id);
+            manifest.map(|manifest| Sheet {
+                manifest,
+                step: Step::Key,
+                reach: Reach::Shared,
+                was: Some(was),
+                project: None,
+            })
+        };
+        let github = one("github", "github-repo", None);
+        assert_eq!(
+            github.map(|sheet| (sheet.scopes(), sheet.has("github-code"))),
+            Some((vec!["github-repo".to_string()], false))
+        );
+        let gitlab = one("gitlab", "gitlab-mr", Some("git.acme.com"));
+        let gitlab = gitlab.map(|sheet| (sheet.command(), sheet.page().unwrap_or_default()));
+        let (command, page) = gitlab.unwrap_or_default();
+        assert_eq!(
+            command,
+            "spiral connect gitlab --host 'git.acme.com' --scope gitlab-mr --key-stdin"
+        );
+        assert!(page.starts_with("https://git.acme.com/"), "{page}");
+        let jira = one("jira", "jira-issues", Some("acme.atlassian.net"));
+        assert_eq!(
+            jira.map(|sheet| sheet.command()).unwrap_or_default(),
+            "spiral connect jira --host 'acme.atlassian.net' --account 'ada@acme.test' --scope jira-issues --key-stdin"
+        );
     }
 
     #[test]
