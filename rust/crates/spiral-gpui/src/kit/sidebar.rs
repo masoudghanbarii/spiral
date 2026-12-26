@@ -2,8 +2,9 @@
 //! conversation" draws them.
 
 use gpui::prelude::*;
-use gpui::{canvas, div, point, px, rgb, SharedString, TextAlign, TextRun};
+use gpui::{div, px, rgb, SharedString};
 
+use super::letters::Letters;
 use super::loader;
 use crate::theme::{
     BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_MONO, FONT_UI, GOLD500, HEADING_WEIGHT,
@@ -158,52 +159,18 @@ pub fn project_line(project: SharedString, sessions: usize) -> impl IntoElement 
         .child(caption(TEXT_MUTED, count.into()).ml_auto())
 }
 
-/// The small capitals over a group of rows. GPUI has no letter spacing, so
-/// each letter is painted where the line would put it, and that much further.
+/// The small capitals over a group of rows.
 pub fn spaced_label(label: &'static str) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let run = |len| TextRun {
-                len,
-                font: gpui::font(FONT_UI),
-                color: rgb(TEXT_MUTED).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let shape = |text: &str| {
-                window.text_system().shape_line(
-                    text.to_string().into(),
-                    px(CAPTION_SIZE),
-                    &[run(text.len())],
-                    None,
-                )
-            };
-            let whole = shape(label);
-            let letters: Vec<_> = label
-                .char_indices()
-                .enumerate()
-                .map(|(place, (at, letter))| {
-                    let x = whole.x_for_index(at) + px(SPACING * place as f32);
-                    (x, shape(&letter.to_string()))
-                })
-                .collect();
-            for (x, letter) in letters {
-                // A letter that cannot be painted is left out.
-                let _ = letter.paint(
-                    bounds.origin + point(x, px(0.0)),
-                    px(LABEL_LINE),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-        },
-    )
-    .w_full()
-    .h(px(LABEL_LINE))
+    Letters {
+        family: FONT_UI,
+        size: CAPTION_SIZE,
+        weight: 400.0,
+        color: TEXT_MUTED,
+        line: LABEL_LINE,
+        spacing: SPACING,
+        centered: false,
+    }
+    .set(label)
 }
 
 /// The quiet line under a project's sessions that starts another.

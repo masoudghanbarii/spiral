@@ -367,9 +367,15 @@ def content_of(root: Element, style: dict[str, str]):
     return None
 
 
+def frames() -> list[Path]:
+    """The settings frames, without the earlier About page: the app draws the
+    new one, about.html, by hand."""
+    return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem != "settings-about")
+
+
 def generate() -> str:
     out = [HEADER]
-    for path in sorted(FRAMES.glob("settings-*.html")):
+    for path in frames():
         source = path.read_text()
         frame = re.search(r"Frame: (.+?) \(([0-9a-f-]+)\)", source)
         reader = Reader()
@@ -385,7 +391,7 @@ def generate() -> str:
             f"pub const {name.upper().replace('-', '_')}: Page = Page {{ name: \"{name}\", nodes: &[{body}\n] }};\n"
         )
     names = [path.stem.removeprefix("settings-").upper().replace("-", "_")
-             for path in sorted(FRAMES.glob("settings-*.html"))]
+             for path in frames()]
     out.append(f"pub const ALL: [Page; {len(names)}] = [{', '.join(names)}];\n")
     return "\n".join(out)
 

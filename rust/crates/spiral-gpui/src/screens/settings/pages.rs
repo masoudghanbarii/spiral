@@ -5,15 +5,6 @@
 
 use super::{Face::*, Ink::*, Layout::*, Look, Node, Page, Part::*, Run, Width};
 
-/// Settings - About (5e839170-6290-4a36-9d78-bb9653907c13)
-pub const ABOUT: Page = Page { name: "about", nodes: &[
-    Node { top: 180.0, bottom: 0.0, part: Group { layout: Middle, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Logo, line: None, room: None, lines: &[&[Run(Logo, Text, "◉ spiral")]] } },
-        Node { top: 18.0, bottom: 0.0, part: Words { face: Code, line: None, room: None, lines: &[&[Run(Code, Soft, "v0.2026.12.16.08.18.stable_00 ⧉")]] } },
-        Node { top: 10.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Copyright 2026 Spiral")]] } },
-    ] } },
-] };
-
 /// Settings - Account (37795d2b-8b58-47a9-a687-e0258d078f31)
 pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Account")]] } },
@@ -1455,4 +1446,4 @@ pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", 
     ] } },
 ] };
 
-pub const ALL: [Page; 27] = [ABOUT, ACCOUNT, API_KEYS, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, BILLING_AND_USAGE, CODEBASE_INDEXING, EDITOR_AND_CODE_REVIEW, ENVIRONMENTS, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KEYBOARD_SHORTCUTS, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHARED_BLOCKS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, SPIRAL_DRIVE, TEAMS, THIRD_PARTY_CLI_AGENTS];
+pub const ALL: [Page; 26] = [ACCOUNT, API_KEYS, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, BILLING_AND_USAGE, CODEBASE_INDEXING, EDITOR_AND_CODE_REVIEW, ENVIRONMENTS, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KEYBOARD_SHORTCUTS, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHARED_BLOCKS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, SPIRAL_DRIVE, TEAMS, THIRD_PARTY_CLI_AGENTS];

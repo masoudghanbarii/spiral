@@ -319,25 +319,30 @@ impl Render for Preview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let view = View {
-            tree: Some(WorkingTree {
-                path: "~/repositories".into(),
-                branch: Some("master".into()),
-                files: 29,
-                added: 996,
-                removed: 104,
-            }),
-            back: "terminal".into(),
-            updates: Some(4),
-            top_up: Some("$10 / 555 credits".into()),
-            ..View::default()
-        };
-        framed_screen(
-            Some(TitleBarStatus::Diff {
-                added: 996,
-                removed: 104,
-            }),
-            new_agent_conversation(&view, &PaneScroll::default(), &inert()),
-        )
+        framed_preview(Some(TitleBarStatus::Diff {
+            added: 996,
+            removed: 104,
+        }))
     }
+}
+
+/// The frame's own window. The Settings window's frames stand over it.
+pub(crate) fn framed_preview(status: Option<TitleBarStatus>) -> gpui::Div {
+    let view = View {
+        tree: Some(WorkingTree {
+            path: "~/repositories".into(),
+            branch: Some("master".into()),
+            files: 29,
+            added: 996,
+            removed: 104,
+        }),
+        back: "terminal".into(),
+        updates: Some(4),
+        top_up: Some("$10 / 555 credits".into()),
+        ..View::default()
+    };
+    framed_screen(
+        status,
+        new_agent_conversation(&view, &PaneScroll::default(), &inert()),
+    )
 }
