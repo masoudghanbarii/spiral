@@ -1,5 +1,6 @@
 id = "github"
 name = "GitHub"
+code = "github"
 
 [[scopes]]
 id = "github-repo"

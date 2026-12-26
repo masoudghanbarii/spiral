@@ -13,8 +13,10 @@
    result and hands it back only when it says exactly what was asked. A file it cannot change
    safely is refused, and the YAML editor stays open for it.
 3. **One table of blocks.** The palette, the checks and the published schema
-   (`schemas/spiral.factory.v1.json`) come from `factory_line::blocks`. Connector manifests
-   add rows to it in Phase 2.
+   (`schemas/spiral.factory.v1.json`) come from `factory_line::blocks`. A connector's
+   manifest (`connectors/manifests/*.toml`) adds the blocks only it has, and the word by which
+   a line names it as a code home or an issue source. A block of a manifest does its work and
+   the line goes on: only Spiral's own blocks choose where a run goes.
 4. **Loops need a limit.** Any circle of arrows needs `limits` with `rounds`, and `tokens` or
    `minutes`, on the step or for the file. Without them the file does not pass.
 5. **Conditions ask about evidence.** A question names a fact Spiral proves or a value a step

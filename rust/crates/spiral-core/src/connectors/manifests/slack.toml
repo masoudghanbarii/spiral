@@ -14,3 +14,24 @@ name = "Channels · read"
 short = "read channels"
 about = "Start a line when Spiral is mentioned"
 use = "intake"
+
+[[blocks]]
+id = "integration.slack"
+title = "Slack"
+about = "Posts and reads messages"
+group = "integrations"
+fields = [
+    { name = "channel", required = true },
+    { name = "message", required = true },
+]
+
+[[blocks]]
+id = "notify.slack"
+title = "Slack notification"
+palette = "Notification"
+about = "Tells the company Slack"
+group = "more"
+fields = [
+    { name = "channel", required = true },
+    { name = "message", required = true },
+]

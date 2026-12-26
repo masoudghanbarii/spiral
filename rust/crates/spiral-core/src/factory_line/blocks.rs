@@ -1,8 +1,15 @@
-//! The blocks a step can be. One table: the palette lists it, the checks
-//! read its fields, and the JSON Schema is derived from it.
+//! The blocks a step can be: Spiral's own, and what the connectors' manifests
+//! add. One table: the palette lists it, the checks read its fields, and the
+//! JSON Schema is derived from it.
+
+use std::sync::LazyLock;
+
+use crate::connectors::{self, BlockSpec, Manifest};
+use crate::credential_scopes::is_credential_env_name;
 
 /// Where the palette files a block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Group {
     Agents,
     Integrations,
@@ -41,6 +48,8 @@ pub enum Kind {
     Text,
     /// One of these words.
     OneOf(&'static [&'static str]),
+    /// A connector that can do this, by the word its manifest gives.
+    From(Role),
     /// A whole number from 1 to this.
     Count(i64),
     /// `30s`, `10m`, `2h` or `1d`.
@@ -69,6 +78,43 @@ pub enum Kind {
     Limits,
 }
 
+/// What a connector may stand for in a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The home of the code.
+    Code,
+    /// Where issues come from.
+    Issues,
+}
+
+impl Role {
+    /// The words of the connectors that have this role.
+    pub fn words(self) -> &'static [&'static str] {
+        static CODE: LazyLock<Vec<&str>> = LazyLock::new(|| words(|one| &one.code));
+        static ISSUES: LazyLock<Vec<&str>> = LazyLock::new(|| words(|one| &one.issues));
+        match self {
+            Role::Code => &CODE,
+            Role::Issues => &ISSUES,
+        }
+    }
+}
+
+fn words(word: fn(&Manifest) -> &Option<String>) -> Vec<&'static str> {
+    let words = connectors::manifests().iter().map(word);
+    words.filter_map(Option::as_deref).collect()
+}
+
+impl Kind {
+    /// The words a field takes, when it takes only some.
+    pub fn words(self) -> Option<&'static [&'static str]> {
+        match self {
+            Kind::OneOf(words) => Some(words),
+            Kind::From(role) => Some(role.words()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Field {
     pub name: &'static str,
@@ -95,8 +141,10 @@ const fn needed(name: &'static str, kind: Kind) -> Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Block {
     pub id: &'static str,
-    /// The words in the palette and on the canvas.
+    /// The words on the canvas.
     pub title: &'static str,
+    /// The palette's words, where they are not the title.
+    pub palette: Option<&'static str>,
     /// One line on what the block does.
     pub about: &'static str,
     pub group: Group,
@@ -134,7 +182,7 @@ pub fn is_route(kind: Kind) -> bool {
 }
 
 /// The code homes a block may work in; the same block for each.
-const CODE: Kind = Kind::OneOf(&["github", "gitlab"]);
+const CODE: Kind = Kind::From(Role::Code);
 const PRODUCTS: Kind = Kind::OneOf(&["draft-pr", "docs", "release-notes"]);
 
 /// Fields every step may carry.
@@ -157,10 +205,12 @@ const AGENT: &[Field] = &[
 ];
 const REPO: &[Field] = &[field("integration", CODE)];
 
-pub const BLOCKS: &[Block] = &[
+/// Spiral's own blocks.
+const OWN: &[Block] = &[
     Block {
         id: "agent.coding",
         title: "Coding agent",
+        palette: None,
         about: "Writes code, opens a draft PR",
         group: Group::Agents,
         fields: AGENT,
@@ -169,6 +219,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "agent.review",
         title: "Review agent",
+        palette: None,
         about: "Reviews the draft",
         group: Group::Agents,
         fields: AGENT,
@@ -177,6 +228,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "agent.docs",
         title: "Documentation agent",
+        palette: None,
         about: "Documents everything after merge",
         group: Group::Agents,
         fields: AGENT,
@@ -185,6 +237,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "integration.code",
         title: "GitHub / GitLab",
+        palette: None,
         about: "Works with the code home",
         group: Group::Integrations,
         fields: &[
@@ -195,28 +248,9 @@ pub const BLOCKS: &[Block] = &[
         makes: None,
     },
     Block {
-        id: "integration.slack",
-        title: "Slack",
-        about: "Posts and reads messages",
-        group: Group::Integrations,
-        fields: &[needed("channel", Kind::Text), needed("message", Kind::Text)],
-        makes: None,
-    },
-    Block {
-        id: "integration.jira",
-        title: "Jira",
-        about: "Updates the issue",
-        group: Group::Integrations,
-        fields: &[
-            needed("action", Kind::OneOf(&["comment", "move"])),
-            field("text", Kind::Text),
-            field("to", Kind::Text),
-        ],
-        makes: None,
-    },
-    Block {
         id: "flow.condition",
         title: "Condition",
+        palette: Some("Condition · yes/no"),
         about: "Yes and no each go their own way",
         group: Group::Flow,
         fields: &[
@@ -230,6 +264,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.switch",
         title: "Switch",
+        palette: None,
         about: "One way out for each value",
         group: Group::Flow,
         fields: &[
@@ -243,6 +278,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.parallel",
         title: "Parallel",
+        palette: None,
         about: "Runs its branches side by side",
         group: Group::Flow,
         fields: &[needed("branches", Kind::AllGo)],
@@ -251,6 +287,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.join",
         title: "Join",
+        palette: None,
         about: "Waits for the branches",
         group: Group::Flow,
         fields: &[field("wait-for", Kind::Join)],
@@ -259,6 +296,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.loop",
         title: "Loop / retry",
+        palette: None,
         about: "Goes back until it is done",
         group: Group::Flow,
         fields: &[
@@ -273,6 +311,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.wait",
         title: "Wait",
+        palette: None,
         about: "Waits for a time or an event",
         group: Group::Flow,
         fields: &[
@@ -285,6 +324,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.approval",
         title: "Human approval",
+        palette: None,
         about: "A person decides",
         group: Group::Flow,
         fields: &[
@@ -297,6 +337,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.sub-line",
         title: "Sub-line",
+        palette: None,
         about: "Runs another line",
         group: Group::Flow,
         fields: &[needed("line", Kind::Text)],
@@ -305,6 +346,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "flow.error-handler",
         title: "Error handler",
+        palette: None,
         about: "Takes over when a step fails",
         group: Group::Flow,
         fields: &[needed("catches", Kind::Needs), needed("then", Kind::Goes)],
@@ -313,6 +355,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "gate.ci",
         title: "CI / tests",
+        palette: None,
         about: "Checks are green",
         group: Group::Gates,
         fields: REPO,
@@ -321,6 +364,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "gate.mark-ready",
         title: "Mark ready",
+        palette: None,
         about: "Draft becomes ready for review",
         group: Group::Gates,
         fields: REPO,
@@ -329,6 +373,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "integration.merge",
         title: "Merge",
+        palette: None,
         about: "CI green, then merge",
         group: Group::Gates,
         fields: REPO,
@@ -337,6 +382,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "artifact.draft-pr",
         title: "Draft PR",
+        palette: None,
         about: "GitHub or GitLab, your choice",
         group: Group::Artifacts,
         fields: REPO,
@@ -345,6 +391,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "artifact.docs",
         title: "Docs",
+        palette: None,
         about: "The documentation this run wrote",
         group: Group::Artifacts,
         fields: REPO,
@@ -353,6 +400,7 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "artifact.release-notes",
         title: "Release notes",
+        palette: None,
         about: "What changed, for people",
         group: Group::Artifacts,
         fields: REPO,
@@ -361,23 +409,72 @@ pub const BLOCKS: &[Block] = &[
     Block {
         id: "integration.release",
         title: "Release",
+        palette: None,
         about: "Versioned release with notes",
         group: Group::Artifacts,
         fields: REPO,
         makes: Some("release"),
     },
-    Block {
-        id: "notify.slack",
-        title: "Slack notification",
-        about: "Tells the company Slack",
-        group: Group::More,
-        fields: &[needed("channel", Kind::Text), needed("message", Kind::Text)],
-        makes: None,
-    },
 ];
 
+/// Every block, by group: Spiral's own first, then the connectors'.
+pub fn blocks() -> &'static [Block] {
+    static ALL: LazyLock<Vec<Block>> = LazyLock::new(|| {
+        let added = connectors::manifests().iter().flat_map(|one| &one.blocks);
+        let added = added.filter(|spec| allowed(spec));
+        let mut all: Vec<Block> = OWN.iter().copied().chain(added.map(made)).collect();
+        all.sort_by_key(|block| block.group);
+        all
+    });
+    &ALL
+}
+
+/// The fields of Spiral's own blocks that a manifest's block may have too:
+/// nothing reads them but the block's own work.
+const SHARED: [&str; 2] = ["action", "text"];
+
+/// Whether a manifest may add this block: its fields hold plain words. None
+/// has a name of Spiral's own, which could change where a run goes or what
+/// counts as proven, and none asks for a secret.
+pub(crate) fn allowed(spec: &BlockSpec) -> bool {
+    let own = || OWN.iter().flat_map(|block| block.fields).chain(COMMON);
+    let taken = OWN.iter().any(|block| block.id == spec.id);
+    !taken
+        && spec.fields.iter().all(|field| {
+            let env = field.name.to_ascii_uppercase().replace('-', "_");
+            let shared = SHARED.contains(&field.name.as_str());
+            let known = own().any(|one| one.name == field.name);
+            (shared || !known) && !is_credential_env_name(&env)
+        })
+}
+
+/// A manifest's block as a row of the table. The table is made once and
+/// stays, so its lists may stay too.
+fn made(spec: &'static BlockSpec) -> Block {
+    let fields = spec.fields.iter().map(|field| Field {
+        name: &field.name,
+        kind: match &field.words {
+            None => Kind::Text,
+            Some(words) => {
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                Kind::OneOf(words.leak())
+            }
+        },
+        required: field.required,
+    });
+    Block {
+        id: &spec.id,
+        title: &spec.title,
+        palette: spec.palette.as_deref(),
+        about: &spec.about,
+        group: spec.group,
+        fields: fields.collect::<Vec<_>>().leak(),
+        makes: None,
+    }
+}
+
 pub fn block(id: &str) -> Option<&'static Block> {
-    BLOCKS.iter().find(|block| block.id == id)
+    blocks().iter().find(|block| block.id == id)
 }
 
 /// What starts a run, with the fields each kind takes.
@@ -399,10 +496,7 @@ pub const TRIGGERS: &[Trigger] = &[
         id: "issue",
         title: "Issue",
         fields: &[
-            needed(
-                "source",
-                Kind::OneOf(&["github", "gitlab", "jira", "linear"]),
-            ),
+            needed("source", Kind::From(Role::Issues)),
             field("label", Kind::Text),
             WATCH,
         ],
