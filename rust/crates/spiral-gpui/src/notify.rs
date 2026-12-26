@@ -37,6 +37,12 @@ pub const INSTANCE_FILE: &str = "instance";
 pub const INSTANCE_STALE_SECS: u64 = 30;
 /// One forwarded payload's file, under the handoff directory.
 pub const PAYLOAD_FILE: &str = "payload.json";
+/// The raise request a plain second launch leaves for the running
+/// instance (issue #3944): the fresh process writes it and exits, the
+/// running app raises and focuses its window instead of the launch
+/// vanishing. A file, not a signal, so it needs no permissions and the
+/// running instance answers it on its next tick.
+pub const FOCUS_FILE: &str = "focus";
 
 /// One notification's deep-link payload (issue #1517): what the toast
 /// carries — the class, the target the click resolves to, and the
@@ -155,6 +161,9 @@ pub enum Handoff {
     /// Another instance is up: the payload was forwarded and this
     /// process should exit.
     Forwarded,
+    /// Another instance is up and no payload came: it was asked to
+    /// raise its window (issue #3944), and this process should exit.
+    FocusRequested,
     /// No instance is up: this process is the one to run.
     Started,
 }
@@ -169,6 +178,8 @@ pub struct HandoffPaths {
     pub instance: PathBuf,
     /// The forwarded payload's file.
     pub payload: PathBuf,
+    /// The raise request's file (issue #3944).
+    pub focus: PathBuf,
 }
 
 impl HandoffPaths {
@@ -179,6 +190,7 @@ impl HandoffPaths {
         Self {
             instance: dir.join(INSTANCE_FILE),
             payload: dir.join(PAYLOAD_FILE),
+            focus: dir.join(FOCUS_FILE),
             dir,
         }
     }
@@ -191,12 +203,53 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Is an instance up (issue #1517): the marker exists and is fresher
-/// than the deadline. A dead marker (an instance that crashed without
-/// cleaning up) reads as "no instance", so a notification click after
-/// a crash launches instead of forwarding into the void.
+/// The marker's content (issue #3944): the owning process id, then the
+/// claim's unix seconds. The pid is what makes a crashed instance's
+/// marker read as dead at once; the time keeps the staleness deadline.
+fn marker_text() -> String {
+    format!("{} {}", std::process::id(), now_secs())
+}
+
+/// The process id a marker names (issue #3944): only the two-token
+/// format carries one. A lone number is an older build's timestamp,
+/// not a pid, and answers `None` so the caller falls back to the age.
+fn marker_pid(text: &str) -> Option<u32> {
+    let mut parts = text.split_whitespace();
+    let pid = parts.next()?.parse().ok()?;
+    parts.next().map(|_| pid)
+}
+
+/// Is `pid` a live process (issue #3944)? Signal 0 asks the kernel
+/// without delivering anything; `EPERM` still means the process exists
+/// — it just is not ours to signal.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: signal 0 performs only the existence/permission check;
+    // it delivers nothing and touches no memory.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Without a portable way to probe a pid, the deadline alone is the
+/// check: the marker still expires, it just cannot be confirmed early.
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// Is an instance up (issue #1517, #3944): the marker exists, is
+/// fresher than the deadline, and the process it names is still alive.
+/// A marker left by a crashed instance reads as "no instance" the
+/// moment that process is gone — never after a 30-second wait — so a
+/// relaunch after a crash opens at once.
 #[must_use]
 pub fn instance_alive(paths: &HandoffPaths) -> bool {
+    let Ok(text) = std::fs::read_to_string(&paths.instance) else {
+        return false;
+    };
     let Ok(meta) = std::fs::metadata(&paths.instance) else {
         return false;
     };
@@ -206,15 +259,37 @@ pub fn instance_alive(paths: &HandoffPaths) -> bool {
     let Ok(age) = mtime.elapsed() else {
         return false;
     };
-    age.as_secs() < INSTANCE_STALE_SECS
+    if age.as_secs() >= INSTANCE_STALE_SECS {
+        return false;
+    }
+    match marker_pid(&text) {
+        Some(pid) => process_alive(pid),
+        // An older build's marker has no pid: the deadline is all
+        // there is, so a fresh one counts as alive.
+        None => true,
+    }
 }
 
-/// Claim the instance marker (issue #1517): this process writes it at
-/// startup and refreshes it beside every ingest tick, so a fresh
-/// process launched by a notification click can tell the app is up.
+/// Claim the instance marker (issue #1517): this process writes its pid
+/// and the claim time at startup and refreshes it beside every ingest
+/// tick, so a fresh process launched by a notification click can tell
+/// the app is up — and can tell a crash from a live instance.
 pub fn claim_instance(paths: &HandoffPaths) -> std::io::Result<()> {
     std::fs::create_dir_all(&paths.dir)?;
-    std::fs::write(&paths.instance, format!("{}", now_secs()))
+    std::fs::write(&paths.instance, marker_text())
+}
+
+/// Release the instance marker on a clean quit (issue #3944): the
+/// next launch then starts immediately, no deadline to wait out. Only
+/// this process's own marker is removed, so a quitting instance never
+/// erases a newer instance's claim.
+pub fn release_instance(paths: &HandoffPaths) {
+    let Ok(text) = std::fs::read_to_string(&paths.instance) else {
+        return;
+    };
+    if marker_pid(&text) == Some(std::process::id()) {
+        let _ = std::fs::remove_file(&paths.instance);
+    }
 }
 
 /// The running instance's heartbeat (issue #1517): refresh the marker
@@ -246,9 +321,26 @@ pub fn take_payload(paths: &HandoffPaths) -> Option<NotificationPayload> {
     Some(payload)
 }
 
-/// The startup handshake (issue #1517): a fresh process launched by a
-/// notification click checks whether an instance is up; when one is,
-/// it forwards its payload and exits — `Forwarded`. When none is, this
+/// Ask the running instance to raise its window (issue #3944): a plain
+/// second launch writes this and exits, so opening the app again
+/// lands on the window that is already up.
+pub fn request_focus(paths: &HandoffPaths) -> std::io::Result<()> {
+    std::fs::create_dir_all(&paths.dir)?;
+    std::fs::write(&paths.focus, format!("{}", now_secs()))
+}
+
+/// Take a pending raise request (issue #3944): the running instance
+/// removes the file as it raises, so one request raises once.
+#[must_use]
+pub fn take_focus(paths: &HandoffPaths) -> bool {
+    std::fs::remove_file(&paths.focus).is_ok()
+}
+
+/// The startup handshake (issue #1517, #3944): a fresh process checks
+/// whether an instance is up; when one is, it forwards its payload and
+/// exits — `Forwarded` — or, with no payload, asks the running window
+/// to come forward and exits — `FocusRequested`. When none is up (the
+/// marker is missing, stale, or names a process that is gone), this
 /// process claims the marker and runs — `Started`. The cold-start path
 /// the issue's pitfall names: a click on a toast when the app was not
 /// running must not open a second window, and must not navigate
@@ -258,10 +350,18 @@ pub fn startup_handoff(
     payload: Option<&NotificationPayload>,
 ) -> std::io::Result<Handoff> {
     if instance_alive(paths) {
-        if let Some(payload) = payload {
-            forward(paths, payload)?;
-        }
-        return Ok(Handoff::Forwarded);
+        return match payload {
+            Some(payload) => {
+                forward(paths, payload)?;
+                Ok(Handoff::Forwarded)
+            }
+            // Issue #3944: a plain second launch brings the running
+            // window to the front instead of exiting into nothing.
+            None => {
+                request_focus(paths)?;
+                Ok(Handoff::FocusRequested)
+            }
+        };
     }
     claim_instance(paths)?;
     Ok(Handoff::Started)
@@ -452,19 +552,95 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
+    // -- issue #3944: a crashed instance's marker must not block ------
+
+    /// A pid no process owns: spawn a child, reap it, reuse its number.
+    #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a child spawns");
+        let pid = child.id();
+        let _ = child.wait();
+        pid
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn a_stale_instance_marker_launches_instead_of_forwarding() {
-        let home = temp_home("stale");
+    fn a_crashed_instances_marker_launches_at_once() {
+        let home = temp_home("dead-pid");
         let paths = HandoffPaths::new(&home);
         fs::create_dir_all(&paths.dir).expect("the dir makes");
-        // A marker older than the deadline: the last instance died.
-        fs::write(&paths.instance, "1").expect("the marker writes");
-        let old = now_secs().saturating_sub(INSTANCE_STALE_SECS + 5);
-        // Set the mtime to the past via the file's own write time is
-        // not portable; instead assert the age logic with a fresh one
-        // and trust the deadline constant for the stale direction.
-        let _ = old;
-        assert!(instance_alive(&paths), "a fresh marker is alive");
+        // A fresh mtime, but the process it names is gone — `kill -9`
+        // left this behind. The relaunch must start, not wait out the
+        // deadline.
+        let text = format!("{} {}", dead_pid(), now_secs());
+        fs::write(&paths.instance, text).expect("the marker writes");
+        assert!(!instance_alive(&paths), "a dead pid is not alive");
+        let handoff = startup_handoff(&paths, None).expect("the handshake answers");
+        assert_eq!(handoff, Handoff::Started, "a crash does not block launch");
+        assert!(instance_alive(&paths), "the new process claims the marker");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_clean_quit_releases_the_marker() {
+        let home = temp_home("release");
+        let paths = HandoffPaths::new(&home);
+        claim_instance(&paths).expect("the marker claims");
+        assert!(instance_alive(&paths));
+        release_instance(&paths);
+        assert!(!instance_alive(&paths), "a clean quit frees the launch");
+        let handoff = startup_handoff(&paths, None).expect("the handshake answers");
+        assert_eq!(handoff, Handoff::Started, "the next launch starts at once");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_leaves_another_instances_marker_alone() {
+        let home = temp_home("release-other");
+        let paths = HandoffPaths::new(&home);
+        fs::create_dir_all(&paths.dir).expect("the dir makes");
+        // A marker naming another process: a quitting process must not
+        // erase the newer instance's claim.
+        let text = format!("{} {}", dead_pid(), now_secs());
+        fs::write(&paths.instance, text).expect("the marker writes");
+        release_instance(&paths);
+        assert!(paths.instance.exists(), "another instance's marker stays");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    // -- issue #3944: a plain second launch raises the running window --
+
+    #[test]
+    fn a_plain_second_launch_asks_the_running_window_to_raise() {
+        let home = temp_home("focus");
+        let paths = HandoffPaths::new(&home);
+        claim_instance(&paths).expect("the marker claims");
+        let handoff = startup_handoff(&paths, None).expect("the handshake answers");
+        assert_eq!(
+            handoff,
+            Handoff::FocusRequested,
+            "no payload: raise the window, do not start"
+        );
+        assert!(take_focus(&paths), "the raise request waits");
+        assert!(!take_focus(&paths), "one request, raised once");
+        // The live instance keeps its marker: the second launch never
+        // claims it.
+        assert!(instance_alive(&paths));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_payload_launch_forwards_instead_of_asking_to_raise() {
+        let home = temp_home("forward-not-focus");
+        let paths = HandoffPaths::new(&home);
+        claim_instance(&paths).expect("the marker claims");
+        let payload = payload(RUN_FAILED, "owner/repo#7");
+        let handoff = startup_handoff(&paths, Some(&payload)).expect("the handshake answers");
+        assert_eq!(handoff, Handoff::Forwarded);
+        assert!(!take_focus(&paths), "a payload launch does not raise");
         let _ = fs::remove_dir_all(&home);
     }
 
