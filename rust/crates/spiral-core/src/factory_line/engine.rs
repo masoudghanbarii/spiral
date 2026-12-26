@@ -1323,7 +1323,7 @@ impl Pending {
 pub fn is_pivot(step: &Step) -> bool {
     matches!(
         step.block.as_str(),
-        "integration.merge" | "integration.release"
+        "integration.merge" | "integration.release" | "local.git"
     )
 }
 

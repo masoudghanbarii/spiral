@@ -7,16 +7,19 @@
 //! agree on what is new. What was there before the first look starts nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use spiral_core::connectors::grants::{intake, lacking};
-use spiral_core::factory_line::engine::{Event, Run, State, What};
-use spiral_core::factory_line::triggers::{issues, pace, told, unfit, Cron, Issue, Look, Trigger};
+use spiral_core::factory_line::engine::{Act, Event, Run, State, What};
+use spiral_core::factory_line::triggers::{
+    by_members, issues, pace, told, unfit, Cron, Issue, Look, Trigger,
+};
 use spiral_core::factory_line::FILE_NAME;
 use spiral_core::intake::verify_signature;
 use spiral_core::redact::redact;
@@ -34,8 +37,15 @@ pub const PORT: u16 = 47_148;
 const TICK: Duration = Duration::from_secs(2);
 /// How many pages of issues one look reads.
 const PAGES: usize = 10;
-/// How many runs are on at once.
+/// How many a first look reads. It must know them all: one it missed would
+/// look new later.
+const FIRST: usize = 100;
+/// How many runs work at once, and how many may be on, most of them waiting.
 const MOST: usize = 4;
+const OPEN: usize = 100;
+/// How many webhooks are heard at once, and how long one may take to arrive.
+const CALLERS: usize = 16;
+const ARRIVES: Duration = Duration::from_secs(10);
 /// The longest message a webhook may bring.
 const LONGEST: u64 = 1024 * 1024;
 
@@ -77,6 +87,30 @@ struct Message {
     event: String,
     delivery: String,
     body: String,
+    /// GitHub or GitLab sent it, so its event may be anyone's doing.
+    code: bool,
+}
+
+/// A connection with an end: a sender may give a byte at a time.
+struct Timed<'a> {
+    stream: &'a mut TcpStream,
+    end: Instant,
+    stop: &'a (dyn Fn() -> bool + Sync),
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if Instant::now() >= self.end || (self.stop)() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            match self.stream.read(into) {
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                other => return other,
+            }
+        }
+    }
 }
 
 impl Watcher {
@@ -109,18 +143,38 @@ impl Watcher {
         if let Err(error) = &listener {
             say(&format!("No webhooks: port {PORT} is not free ({error})."));
         }
+        let callers = &AtomicUsize::new(0);
         std::thread::scope(|scope| {
             let mut over = BTreeSet::new();
             let mut on: BTreeMap<String, std::thread::ScopedJoinHandle<()>> = BTreeMap::new();
+            let mut told: BTreeSet<String> = BTreeSet::new();
             while !stop() {
                 for line in self.look(now(), offset()) {
                     say(&line);
                 }
                 on.retain(|_, run| !run.is_finished());
+                // A run that waits for a person must not keep others out.
+                let mut works = 0;
+                let mut news = BTreeSet::new();
+                for id in on.keys() {
+                    let (idle, asks) = self.stands(id);
+                    works += usize::from(!idle);
+                    news.extend(asks);
+                }
                 for id in self.waiting(&mut over) {
-                    if on.len() >= MOST || on.contains_key(&id) {
+                    if on.contains_key(&id) {
                         continue;
                     }
+                    if on.len() >= OPEN {
+                        news.insert(format!(
+                            "{OPEN} runs wait. No other one begins until one of them ends."
+                        ));
+                        break;
+                    }
+                    if works >= MOST {
+                        break;
+                    }
+                    works += 1;
                     let own = id.clone();
                     let drive = move || {
                         let words = match self.runner.drive(&own, stop) {
@@ -133,14 +187,24 @@ impl Watcher {
                     };
                     on.insert(id, scope.spawn(drive));
                 }
-                let end = std::time::Instant::now() + TICK;
-                while std::time::Instant::now() < end && !stop() {
-                    if let Ok((stream, _)) = listener.as_ref().map_or_else(
+                for one in news.difference(&told) {
+                    say(one);
+                }
+                told = news;
+                let end = Instant::now() + TICK;
+                while Instant::now() < end && !stop() {
+                    if callers.load(Ordering::Relaxed) >= CALLERS {
+                        std::thread::sleep(Duration::from_millis(100));
+                    } else if let Ok((stream, _)) = listener.as_ref().map_or_else(
                         |_| Err(std::io::ErrorKind::WouldBlock.into()),
                         TcpListener::accept,
                     ) {
                         // One slow sender must not hold up the rest.
-                        scope.spawn(move || self.hear(stream, say));
+                        callers.fetch_add(1, Ordering::Relaxed);
+                        scope.spawn(move || {
+                            self.hear(stream, stop, say);
+                            callers.fetch_sub(1, Ordering::Relaxed);
+                        });
                     } else {
                         std::thread::sleep(Duration::from_millis(100));
                     }
@@ -148,6 +212,57 @@ impl Watcher {
             }
         });
         Ok(())
+    }
+
+    /// Whether a run only waits, for a person or for a time, and what a person
+    /// should know of it.
+    fn stands(&self, id: &str) -> (bool, Vec<String>) {
+        let runs = self.runner.runs();
+        let line = runs.yaml(id).ok().and_then(|yaml| read(&yaml).ok());
+        let (Some(line), Ok(events)) = (line, runs.events(id)) else {
+            return (false, Vec::new());
+        };
+        let blocked = runs.blocked(id);
+        let mut say: Vec<String> = blocked
+            .iter()
+            .map(|(step, why)| redact(&format!("Run {id}: {step} is blocked: {}", why.join(". "))))
+            .collect();
+        let run = Run::of(&line, &events);
+        let mut idle = !events.is_empty();
+        for turn in run.turns.iter().filter(|turn| turn.state == State::Running) {
+            let step = &line.steps[turn.step];
+            if step.block == "flow.approval" {
+                let who = step.text("who").unwrap_or("owner");
+                let what = step.text("ask").unwrap_or("Go on?");
+                say.push(redact(&format!(
+                    "Run {id} asks {who}: {what}  (spiral factory line answer {id} {} yes|no)",
+                    step.id
+                )));
+            } else if step.text("line").is_some() {
+                // Another line's runs do its work.
+                let mut parts = runs.all();
+                parts.retain(|one| one.parent.as_deref() == Some(id));
+                let mut waits = !parts.is_empty();
+                for part in parts {
+                    let over = runs.events(&part.id).is_ok_and(|all| ended(&all));
+                    if !over {
+                        let (part, asks) = self.stands(&part.id);
+                        waits &= part;
+                        say.extend(asks);
+                    }
+                }
+                idle &= waits;
+            } else if step.block != "flow.wait" && !blocked.contains_key(&step.id) {
+                idle = false;
+            }
+        }
+        // With no step on, it is between two of them, or waits for a proof.
+        let on = run.turns.iter().any(|turn| turn.state == State::Running);
+        let asks = run
+            .next(now())
+            .iter()
+            .any(|act| matches!(act, Act::Prove(_)));
+        (idle && (on || asks), say)
     }
 
     /// The runs of watched projects that are not over, oldest first.
@@ -164,8 +279,7 @@ impl Watcher {
                 return false;
             }
             let events = self.runner.runs().events(id).unwrap_or_default();
-            let ended = |one: &Event| matches!(one.what, What::Ended { .. });
-            let ended = events.iter().any(ended);
+            let ended = ended(&events);
             if ended {
                 over.insert(id.clone());
             }
@@ -289,14 +403,17 @@ impl Watcher {
             Trigger::Schedule { cron } => {
                 health.mode = "Schedule, by this computer's clock".into();
                 health.next = (at / 60 + 1) * 60;
-                let local = |at: u64| at.saturating_add_signed(offset);
+                // Each by the clock of its own time: when the clocks go
+                // forward, the hour they leave out lies between the two.
+                let then = health.offset.replace(offset).unwrap_or(offset);
+                let local = |at: u64, offset: i64| at.saturating_add_signed(offset);
                 let found = Cron::parse(cron);
                 health.why = found.as_ref().err().cloned();
                 // The first look only learns the time.
                 let from = if before == 0 { at } else { before };
                 let time = found
                     .ok()
-                    .and_then(|cron| cron.last(local(from), local(at)));
+                    .and_then(|cron| cron.last(local(from, then), local(at, offset)));
                 let start = time.map(|time| Start {
                     prompt: format!("The schedule `{cron}` came."),
                     item: None,
@@ -396,7 +513,8 @@ impl Watcher {
         let mut found = Vec::new();
         let mut next: Option<String> = None;
         let mut tag = None;
-        for page in 1..=PAGES {
+        let most = if known.is_some() { PAGES } else { FIRST };
+        for page in 1..=most {
             let mut request = question(source, &repo, label, page, next.as_deref());
             let old = before.tag.as_ref().filter(|_| page == 1 && known.is_some());
             if let Some(old) = old {
@@ -424,16 +542,33 @@ impl Watcher {
             if old || !(full || next.is_some()) {
                 break;
             }
+            if page == FIRST {
+                return Err(format!(
+                    "{source} has more than {} open issues here. Give the trigger a `label`.",
+                    FIRST * 100
+                ));
+            }
         }
         Ok(Some((found, tag)))
     }
 
     // Webhooks.
 
-    fn hear(&self, mut stream: TcpStream, say: &(dyn Fn(&str) + Sync)) {
+    fn hear(
+        &self,
+        mut stream: TcpStream,
+        stop: &(dyn Fn() -> bool + Sync),
+        say: &(dyn Fn(&str) + Sync),
+    ) {
         let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let (status, words) = match self.message(&mut stream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let timed = Timed {
+            stream: &mut stream,
+            end: Instant::now() + ARRIVES,
+            stop,
+        };
+        let (status, words) = match self.message(timed) {
             Ok((project, message)) => {
                 let what = format!("{project}: the event `{}` came.", message.event);
                 say(&redact(&what));
@@ -455,7 +590,7 @@ impl Watcher {
     }
 
     /// Read a request, and trust it only with the project's own signature.
-    fn message(&self, stream: &mut TcpStream) -> Result<(String, Message), &'static str> {
+    fn message(&self, stream: impl Read) -> Result<(String, Message), &'static str> {
         const BAD: &str = "400 Bad Request";
         const NO: &str = "401 Unauthorized";
         let mut reader = BufReader::new(stream).take(LONGEST + 64 * 1024);
@@ -512,12 +647,13 @@ impl Watcher {
             .filter(|event| !event.is_empty())
             .ok_or(BAD)?
             .to_string();
-        let own = either([
-            "x-github-delivery",
-            "x-gitlab-event-uuid",
-            "x-spiral-delivery",
-        ]);
+        let code = header("x-github-event")
+            .or(header("x-gitlab-event"))
+            .is_some();
         let body = String::from_utf8_lossy(&body).into_owned();
+        // The signature does not cover the id a code home gives, and no two of
+        // its messages are alike, so the message itself tells them apart.
+        let own = header("x-spiral-delivery").filter(|_| !code);
         let delivery = own.map_or_else(|| span_id("body", &body), str::to_string);
         Ok((
             project,
@@ -525,6 +661,7 @@ impl Watcher {
                 event,
                 delivery,
                 body,
+                code,
             },
         ))
     }
@@ -542,6 +679,11 @@ impl Watcher {
         for trigger in Trigger::all(&read(&yaml)?) {
             match &trigger {
                 Trigger::Webhook { event } if *event == message.event => {
+                    if message.code && !by_members(event) {
+                        return Err(format!(
+                            "The event `{event}` starts nothing: it can be anyone's doing."
+                        ));
+                    }
                     let start = Start {
                         prompt: told(event, &message.body),
                         item: None,
@@ -568,6 +710,12 @@ impl Watcher {
         }
         Ok(())
     }
+}
+
+fn ended(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|one| matches!(one.what, What::Ended { .. }))
 }
 
 /// Whether some step of the run, now or later, waits for this event.

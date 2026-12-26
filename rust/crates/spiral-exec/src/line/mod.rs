@@ -284,9 +284,17 @@ impl Runner {
                     }
                     Ok(None) => {
                         later.insert(came.key, now() + self.look);
+                        if blocked.remove(&place).is_some() {
+                            self.runs.set_blocked(id, &blocked).map_err(words)?;
+                        }
                     }
                     Err(Trouble::Blocked(why)) => {
-                        later.insert(came.key, now() + AGAIN);
+                        // A fact is asked of a server, so not as often.
+                        let again = match came.key {
+                            Key::Fact(_) => self.look,
+                            Key::Part(..) => AGAIN,
+                        };
+                        later.insert(came.key, now() + again);
                         if blocked.get(&place) != Some(&why) {
                             blocked.insert(place, why);
                             self.runs.set_blocked(id, &blocked).map_err(words)?;
@@ -294,8 +302,11 @@ impl Runner {
                     }
                     Err(Trouble::Stopped) => {}
                     // Looking something up may fail; the next look may not.
-                    Err(Trouble::Failed { .. }) => {
+                    // Until then a person can see why nothing goes on.
+                    Err(Trouble::Failed { why, .. }) => {
                         later.insert(came.key, now() + self.look);
+                        blocked.insert(place, vec![why]);
+                        self.runs.set_blocked(id, &blocked).map_err(words)?;
                     }
                 }
             }

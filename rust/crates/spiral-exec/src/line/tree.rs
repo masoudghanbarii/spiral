@@ -5,6 +5,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use spiral_core::factory_line::work;
@@ -16,6 +17,8 @@ use crate::harness::Group;
 /// How long one git command may take, and how long one that asks a server.
 const LIMIT: Duration = Duration::from_secs(600);
 const FAR: Duration = Duration::from_secs(300);
+/// How long what git started may hold its pipes after git's own end.
+const LEFT: Duration = Duration::from_secs(1);
 
 /// The word for a project's code home and its name there. Both are empty
 /// where the project has none.
@@ -67,6 +70,10 @@ fn git_within(
         .arg(dir)
         // The project's hooks are for the person's own commits.
         .args(["-c", "core.hooksPath=/dev/null"])
+        // A folder that says it is a repository of its own may name programs
+        // in its settings: git must not look into one, nor ask a watcher.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "diff.ignoreSubmodules=dirty"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_COUNT", config.len().to_string())
@@ -111,10 +118,15 @@ fn git_within(
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(50));
     };
-    if status.success() {
-        return Ok(output.join().unwrap_or_default().trim_end().to_string());
+    let end = Instant::now() + LEFT;
+    let (output, errors) = (output.text(end), errors.text(end));
+    if Instant::now() >= end {
+        // A helper that outlives git, such as ssh.
+        drop(Group(child));
     }
-    let errors = errors.join().unwrap_or_default();
+    if status.success() {
+        return Ok(output.trim_end().to_string());
+    }
     let last = errors.lines().rev().find(|line| !line.trim().is_empty());
     Err(format!(
         "git {name}: {}",
@@ -122,15 +134,37 @@ fn git_within(
     ))
 }
 
-/// Read a pipe to its end beside the waiting: a full one would hold git up.
-fn read(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut text);
+/// What a pipe has brought so far, read beside the waiting: a full one would
+/// hold git up.
+struct Pipe {
+    text: Arc<Mutex<Vec<u8>>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let into = text.clone();
+    let reader = std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut part = [0; 8192];
+        while let Ok(size @ 1..) = pipe.read(&mut part) {
+            let mut text = into.lock().unwrap_or_else(PoisonError::into_inner);
+            text.extend_from_slice(&part[..size]);
         }
+    });
+    Pipe { text, reader }
+}
+
+impl Pipe {
+    /// All it brought. Something git started may keep it open after git's own
+    /// end, so there is a limit.
+    fn text(&self, end: Instant) -> String {
+        while !self.reader.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let text = self.text.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8_lossy(&text).into_owned()
-    })
+    }
 }
 
 /// A run's worktree, and what it stands on.
@@ -226,7 +260,7 @@ impl Tree {
     /// build's own store.
     pub fn drop_changes(&self) -> Result<(), String> {
         git(&self.dir, &["reset", "-q", "--hard"])?;
-        git(&self.dir, &["clean", "-fdq"]).map(|_| ())
+        git(&self.dir, &["clean", "-ffdq"]).map(|_| ())
     }
 
     fn sent_note(&self) -> PathBuf {

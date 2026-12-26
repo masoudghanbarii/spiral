@@ -124,6 +124,7 @@ impl Services {
                 pulls[0]["draft"] = json!(false);
                 (200, json!({ "data": {} }))
             }
+            ("GET", path) if path.contains("/reviews") => (200, json!([])),
             ("GET", path) if path.contains("/check-runs") => {
                 let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
                 let status = if done { "completed" } else { "in_progress" };
@@ -894,6 +895,16 @@ fn what_leads_out_is_refused_and_red_tests_stop_the_line() -> Try {
         ),
         (
             "folders",
+            "block: local.folder, from: .GIT/hooks".into(),
+            "not a path",
+        ),
+        (
+            "shell",
+            "block: local.shell, run: \"echo gitdir: /tmp > .git\"".into(),
+            "changed the folder's `.git`",
+        ),
+        (
+            "folders",
             "block: local.folder, from: code.txt, to: /tmp/x".into(),
             "not a path",
         ),
@@ -956,6 +967,41 @@ fn requests_and_webhooks_go_to_the_one_address() -> Try {
     Ok(())
 }
 
+/// Drive a run until something blocks it, and say why.
+fn blocks(shop: &Shop, yaml: &str) -> Result<String, String> {
+    let id = shop.begin(&format!("{HEAD}{yaml}"))?;
+    let why = || -> Vec<String> {
+        let all = shop.runner.runs().blocked(&id);
+        all.into_values().flatten().collect()
+    };
+    let hangs = patience();
+    let ended = shop.runner.drive(&id, &|| hangs() || !why().is_empty())?;
+    match ended {
+        Some((how, why)) => Err(format!("it ended: {how:?} {why}")),
+        None if why().is_empty() => Err(format!("{:?}", shop.runner.runs().events(&id))),
+        None => Ok(why().join(" ")),
+    }
+}
+
+#[test]
+fn a_run_says_what_nothing_can_prove() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let why = blocks(
+        &shop,
+        "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: look, block: agent.review, agent: review-agent}\n  - {id: again, block: flow.condition, when: look.verdict == approved, yes: words, no: build}\n  - {id: words, block: agent.docs, agent: claude}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge, requires: [review-approved]}\nlimits: {rounds: 3, minutes: 60}\n",
+    )?;
+    assert_eq!(why, "`look` read an older version of the code.");
+    let shop = self::shop()?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let why = blocks(
+        &shop,
+        "steps:\n  - {id: build, block: agent.coding}\ndone: {criteria: [tests-green]}\n",
+    )?;
+    assert!(why.contains("whether `tests-green` holds"), "{why}");
+    Ok(())
+}
+
 #[test]
 fn a_tool_of_an_mcp_server_is_called_once() -> Try {
     let shop = shop()?;
@@ -976,5 +1022,68 @@ fn a_tool_of_an_mcp_server_is_called_once() -> Try {
     assert_eq!(std::fs::read_to_string(&count).map_err(words)?, "call\n");
     write(&home, "[servers.docs]\nurl = \"http://evil.test\"\n")?;
     assert!(crate::mcp::servers(shop.connector.home()).is_err());
+    Ok(())
+}
+
+#[test]
+fn what_git_leaves_behind_does_not_hold_the_run() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    git(at.path(), &["init", "-q"])?;
+    let begun = std::time::Instant::now();
+    let left = ["-c", "alias.left=!echo said; sleep 20 & exit 0", "left"];
+    assert_eq!(tree::git(at.path(), &left)?, "said");
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    Ok(())
+}
+
+#[test]
+fn a_kept_change_goes_out_with_the_pull_request() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.allow("shell", "")?;
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: gen, block: local.shell, run: echo made > made.txt, changes: keep}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    let branch = shop.values(&id, "gen")?.remove("commit");
+    assert!(branch.is_some());
+    Ok(())
+}
+
+/// What stands in the person's own checkout is not done over.
+#[test]
+fn a_local_merge_happens_once() -> Try {
+    let shop = shop()?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    shop.allow("local-git", "")?;
+    let (_, how, _) = shop.end(
+        "limits: {rounds: 3, minutes: 60}\nsteps:\n  - {id: build, block: agent.coding}\n  - {id: into, block: local.git, action: merge}\ndone: {criteria: [{name: big, when: into.merged == nothing}]}\n",
+    )?;
+    assert_eq!(how, How::Failed);
+    let merges = git(&shop.project, &["rev-list", "--count", "--merges", "HEAD"])?;
+    assert_eq!(merges, "1");
+    Ok(())
+}
+
+#[test]
+fn a_server_that_stops_reading_is_let_go() -> Try {
+    let shop = shop()?;
+    let hello = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; sleep 30"#;
+    let command = ["/bin/sh", "-c", hello].map(String::from).to_vec();
+    let server = crate::mcp::Server {
+        command,
+        ..Default::default()
+    };
+    let begun = std::time::Instant::now();
+    let input = json!({ "text": "x".repeat(300_000) });
+    let call = crate::mcp::Call {
+        server: ("deaf", &server),
+        dir: shop.at.path(),
+        tool: "t",
+        input: &input,
+        stop: &|| begun.elapsed() > Duration::from_millis(500),
+    };
+    assert!(call.run(&shop.connector).is_err());
+    assert!(begun.elapsed() < Duration::from_secs(8));
     Ok(())
 }
