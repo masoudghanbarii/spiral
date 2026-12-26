@@ -166,6 +166,25 @@ impl Services {
 
 impl Http for Services {
     fn send(&self, request: &Request) -> Result<Response, String> {
+        if let Some(path) = request.url.strip_prefix("https://api.acme.test") {
+            let said = |name: &str| {
+                let found = request.headers.iter().find(|(key, _)| key == name);
+                found.map(|(_, value)| value.clone()).unwrap_or_default()
+            };
+            let body = request.body.clone().unwrap_or_default();
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.push(format!(
+                "{} {path} [{}] [{}] {body}",
+                request.method,
+                said("Authorization"),
+                said("X-Spiral-Signature")
+            ));
+            return Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: "{\"id\":7}".into(),
+            });
+        }
         let hosts = ["https://api.github.com", "https://slack.com"];
         let path = hosts.iter().find_map(|host| request.url.strip_prefix(host));
         let path = path.ok_or_else(|| format!("asked elsewhere: {}", request.url))?;
@@ -541,5 +560,187 @@ fn a_line_runs_another_for_each_item() -> Try {
     let (how, why) = runner.drive(&id, &patience())?.ok_or("stopped")?;
     assert_eq!(how, How::Failed);
     assert!(why.contains("5 deep"), "{why}");
+    Ok(())
+}
+
+impl Shop {
+    /// Allow something on this computer, or connect the generic address.
+    fn allow(&self, id: &str, account: &str) -> Try {
+        let one = spiral_core::connectors::manifest(id).ok_or("no manifest")?;
+        let generic = one.auth().is_some_and(|auth| auth.host.is_some());
+        let wish = Wish {
+            id: id.into(),
+            scopes: one.scopes.iter().map(|scope| scope.id.clone()).collect(),
+            reach: Reach::Projects(vec![project_of(&self.project)?]),
+            host: generic.then(|| "api.acme.test".to_string()),
+            account: account.into(),
+        };
+        if generic {
+            return self.connector.with_key(&wish, "sesame-key").map(|_| ());
+        }
+        let trip = self.connector.begin(&wish)?;
+        self.connector.finish(&wish, trip, &|| false).map(|_| ())
+    }
+
+    fn end(&self, yaml: &str) -> Result<(String, How, String), String> {
+        let id = self.begin(&format!("{HEAD}{yaml}"))?;
+        let ended = self.runner.drive(&id, &patience())?;
+        let (how, why) = ended.ok_or("it hangs")?;
+        Ok((id, how, why))
+    }
+}
+
+#[test]
+fn a_line_works_on_this_computer_alone() -> Try {
+    let shop = shop()?;
+    // No home for the code: this project lives here only.
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let out = shop.at.path().join("out");
+    std::fs::create_dir_all(&out).map_err(words)?;
+    for (id, account) in [
+        ("shell", ""),
+        ("local-tests", ""),
+        ("local-git", ""),
+        ("folders", &*out.display().to_string()),
+    ] {
+        shop.allow(id, account)?;
+    }
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding, instructions: \"$(touch pwned)\"}\n  - {id: test, block: gate.tests, run: grep -q step code.txt}\n  - {id: gen, block: local.shell, run: \"echo made > made.txt; echo '{{build.summary}}'; pwd\", changes: keep}\n  - {id: junk, block: local.shell, run: echo junk > junk.txt}\n  - {id: out, block: local.folder, from: made.txt, to: sub/made.txt}\n  - {id: merge, block: local.git, action: merge}\n  - {id: tag, block: local.git, action: tag, text: v1}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    let answer = shop
+        .values(&id, "gen")?
+        .remove("answer")
+        .unwrap_or_default();
+    assert!(answer.starts_with("{{build.summary}}\n"), "{answer}");
+    let there = |path: &str| shop.project.join(path).exists();
+    assert!(there("code.txt") && there("made.txt") && !there("junk.txt") && !there("pwned"));
+    let copied = std::fs::read_to_string(out.join("sub/made.txt")).map_err(words)?;
+    assert_eq!(copied, "made\n");
+    let at = |name: &str| git(&shop.project, &["rev-parse", name]);
+    assert_eq!(at("v1^{commit}")?, at("HEAD")?);
+    Ok(())
+}
+
+#[test]
+fn what_leads_out_is_refused_and_red_tests_stop_the_line() -> Try {
+    let line = |shop: &Shop, step: &str| {
+        shop.end(&format!(
+            "steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, {step}}}\n"
+        ))
+    };
+    let shop_with = |id: &str| -> Result<Shop, String> {
+        let shop = shop()?;
+        let out = shop.at.path().join("out");
+        std::fs::create_dir_all(&out).map_err(words)?;
+        shop.allow(id, &out.display().to_string())?;
+        Ok(shop)
+    };
+    for (id, step, says) in [
+        (
+            "local-tests",
+            "block: gate.tests, run: echo no >&2; exit 1".to_string(),
+            "no",
+        ),
+        (
+            "shell",
+            "block: local.shell, run: exit 3".into(),
+            "ended with an error",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: ../run.json".into(),
+            "not a path",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: .git".into(),
+            "not a path",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: code.txt, to: /tmp/x".into(),
+            "not a path",
+        ),
+        (
+            "local-git",
+            "block: local.git, action: tag, text: \"-d\"".into(),
+            "no name",
+        ),
+    ] {
+        let (_, how, why) = line(&shop_with(id)?, &step)?;
+        assert!(
+            how == How::Failed && why.contains(says),
+            "{step}: {how:?} {why}"
+        );
+    }
+    // A link in the run's folder leads nowhere, and changes at hand stay.
+    let shop = shop_with("folders")?;
+    std::os::unix::fs::symlink("/etc", shop.project.join("etc")).map_err(words)?;
+    git(&shop.project, &["add", "-A"])?;
+    git(&shop.project, &["commit", "-qm", "link"])?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let (_, how, why) = line(&shop, "block: local.folder, from: etc/hosts")?;
+    assert!(how == How::Failed && why.contains("leads out"), "{why}");
+    let shop = shop_with("local-git")?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    write(&shop.project.join("README.md"), "mine\n")?;
+    let (_, how, why) = line(&shop, "block: local.git, action: merge")?;
+    assert!(how == How::Failed && why.contains("not committed"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn requests_and_webhooks_go_to_the_one_address() -> Try {
+    let shop = shop()?;
+    shop.allow("rest", "")?;
+    shop.allow("webhook-out", "")?;
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding}\n  - {id: ask, block: integration.rest, method: POST, path: /v1/things, body: '{\"note\":\"{{build.summary}} \\\" x\"}'}\n  - {id: tell, block: notify.webhook, path: /hook, name: shipped, message: 'got {{ask.answer}}'}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(
+        shop.values(&id, "ask")?.get("status").map(String::as_str),
+        Some("200")
+    );
+    let asked = shop
+        .services
+        .asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let (rest, hook) = (&asked[asked.len() - 2], &asked[asked.len() - 1]);
+    assert_eq!(
+        rest,
+        "POST /v1/things [Bearer sesame-key] [] {\"note\":\"Made it. \\\" x\"}"
+    );
+    let (head, body) = hook.split_once("] {").unwrap_or_default();
+    let signature = spiral_core::intake::sign("sesame-key", format!("{{{body}").as_bytes());
+    assert_eq!(head, format!("POST /hook [] [{signature}"));
+    assert!(body.contains(r#""message":"got {\"id\":7}""#), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_tool_of_an_mcp_server_is_called_once() -> Try {
+    let shop = shop()?;
+    shop.allow("mcp", "")?;
+    // It asks something back, and says other things on the way.
+    let server = r#"echo hello; while read -r line; do case "$line" in *initialize\"*) echo '{"jsonrpc":"2.0","id":9,"method":"roots/list"}'; echo '{"jsonrpc":"2.0","id":1,"result":{}}';; *tools/call*) echo call >> "$COUNT"; case "$line" in *bad*) echo '{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"no such page"}]}}';; *) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"found"}]}}';; esac;; esac; done"#;
+    let count = shop.at.path().join("count");
+    let server = server.replace("$COUNT", &count.display().to_string());
+    let command = json!(["/bin/sh", "-c", server]);
+    let home = shop.at.path().join("home/mcp.toml");
+    write(&home, &format!("[servers.docs]\ncommand = {command}\n"))?;
+    let (id, how, why) = shop.end("steps:\n  - {id: look, block: integration.mcp, server: docs, tool: search, input: '{\"q\":\"x\"}'}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(
+        shop.values(&id, "look")?.get("answer").map(String::as_str),
+        Some("found")
+    );
+    assert_eq!(std::fs::read_to_string(&count).map_err(words)?, "call\n");
+    write(&home, "[servers.docs]\nurl = \"http://evil.test\"\n")?;
+    assert!(crate::mcp::servers(shop.connector.home()).is_err());
     Ok(())
 }

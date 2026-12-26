@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -127,12 +127,8 @@ pub fn run(job: Job) -> Result<Said, String> {
     if let (Some(key), Some(name)) = (job.key, job.agent.key_env()) {
         command.env(name, key);
     }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let child = command
-        .spawn()
-        .map_err(|error| format!("{title} did not start: {error}"))?;
-    let mut child = Group(child);
+    let mut child =
+        Group::start(&mut command).map_err(|error| format!("{title} did not start: {error}"))?;
     let mut stdin = child.0.stdin.take();
     let prompt = job.prompt.to_string();
     // Beside the reading: a long prompt fills the pipe.
@@ -218,7 +214,19 @@ pub fn run(job: Job) -> Result<Said, String> {
 
 /// An agent and every command it started. Dropping it ends them all, also
 /// those that outlive the agent itself.
-struct Group(Child);
+pub(crate) struct Group(Child);
+
+impl Group {
+    pub(crate) fn start(command: &mut Command) -> std::io::Result<Group> {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        command.spawn().map(Group)
+    }
+
+    pub(crate) fn pipes(&mut self) -> (Option<ChildStdin>, Option<ChildStdout>) {
+        (self.0.stdin.take(), self.0.stdout.take())
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {

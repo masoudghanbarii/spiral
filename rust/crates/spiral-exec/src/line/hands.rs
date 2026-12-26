@@ -35,7 +35,7 @@ const NO_CHECKS: Duration = Duration::from_secs(180);
 
 /// The hands that do real work.
 pub struct Real {
-    connector: Connector,
+    pub(super) connector: Connector,
     /// The last answers of the services, by address, with their ETag: asking
     /// again costs nothing while nothing changed.
     seen: Mutex<BTreeMap<String, (String, Value)>>,
@@ -72,6 +72,14 @@ impl Hands for Real {
             "integration.slack" | "notify.slack" => desk.slack(),
             "integration.jira" => desk.jira(),
             "integration.linear" => desk.linear(),
+            "integration.rest" => desk.rest(),
+            "integration.mcp" => desk.mcp(),
+            "notify.webhook" => desk.webhook(),
+            "gate.tests" => desk.tests(),
+            "local.shell" => desk.shell(),
+            "local.docker" => desk.docker(),
+            "local.folder" => desk.folder(),
+            "local.git" => desk.local_git(),
             other => Err(Trouble::for_good(format!(
                 "This version of Spiral cannot do `{other}`."
             ))),
@@ -118,10 +126,11 @@ pub struct Desk<'a> {
     pub(super) work: &'a Work<'a>,
 }
 
-type Sent<T> = Result<T, (bool, Trouble)>;
+/// The error says whether the work may have been done all the same.
+pub(super) type Sent<T> = Result<T, (bool, Trouble)>;
 
 impl Desk<'_> {
-    fn connections(&self) -> Result<Connections, Trouble> {
+    pub(super) fn connections(&self) -> Result<Connections, Trouble> {
         connections::read(self.hands.connector.home())
             .map_err(|error| Trouble::failed(error.to_string()))
     }
@@ -165,7 +174,7 @@ impl Desk<'_> {
         Ok((key.key, host.and_then(|one| one.host)))
     }
 
-    fn ask(&self, (connector, scope): (&str, &str), request: Request) -> Sent<Response> {
+    pub(super) fn ask(&self, (connector, scope): (&str, &str), request: Request) -> Sent<Response> {
         self.may(connector, scope).map_err(|why| (false, why))?;
         let name = manifest(connector).map_or(connector, |one| &one.name);
         self.hands.connector.ask(connector, request).map_err(|why| {
@@ -273,13 +282,18 @@ impl Desk<'_> {
 
     /// Do what cannot be looked up later. A mark goes first, so a run that
     /// was cut off does not do it again without knowing.
-    fn once(&self, go: impl FnOnce() -> Sent<()>) -> Result<(), Trouble> {
+    pub(super) fn once<T: Kept>(&self, go: impl FnOnce() -> Sent<T>) -> Result<T, Trouble> {
         let failed = |error: std::io::Error| Trouble::failed(error.to_string());
         let dir = self.work.folder.join("sent");
         std::fs::create_dir_all(&dir).map_err(failed)?;
         let mark = dir.join(format!("{}-{}", self.work.step.id, self.work.round));
         match std::fs::read_to_string(&mark) {
-            Ok(text) if text == "done" => return Ok(()),
+            Ok(text) if !text.is_empty() => {
+                if let Some(kept) = T::back(&text) {
+                    return Ok(kept);
+                }
+                return Err(Trouble::for_good("What this step left cannot be read."));
+            }
             Ok(_) => {
                 return Err(Trouble::for_good(
                     "The run was cut off while this went out. Look whether it arrived.",
@@ -288,7 +302,10 @@ impl Desk<'_> {
             Err(_) => std::fs::write(&mark, "").map_err(failed)?,
         }
         match go() {
-            Ok(()) => std::fs::write(&mark, "done").map_err(failed),
+            Ok(made) => {
+                std::fs::write(&mark, made.text()).map_err(failed)?;
+                Ok(made)
+            }
             Err((true, trouble)) => Err(trouble),
             Err((false, trouble)) => {
                 std::fs::remove_file(&mark).map_err(failed)?;
@@ -310,17 +327,17 @@ impl Desk<'_> {
     }
 
     /// The newest value of this name that any step recorded.
-    fn value(&self, name: &str) -> Option<String> {
+    pub(super) fn value(&self, name: &str) -> Option<String> {
         self.turns()
             .find_map(|turn| turn.out.values.get(name).cloned())
     }
 
-    fn merged(&self) -> Option<String> {
+    pub(super) fn merged(&self) -> Option<String> {
         self.value("merged")
     }
 
     /// The step's own words, with what other steps recorded filled in.
-    fn text(&self, field: &str) -> Option<String> {
+    pub(super) fn text(&self, field: &str) -> Option<String> {
         let text = self.work.step.text(field)?;
         Some(self.work.run.filled(text))
     }
@@ -332,7 +349,7 @@ impl Desk<'_> {
         step.text("agent").unwrap_or(&step.id).to_string()
     }
 
-    fn tree(&self) -> Result<Tree, Trouble> {
+    pub(super) fn tree(&self) -> Result<Tree, Trouble> {
         let about = self.work.about;
         let project = Path::new(&about.project);
         Tree::of(self.work.folder, project, &about.line, &about.id).map_err(Trouble::failed)
@@ -372,11 +389,7 @@ impl Desk<'_> {
             .agent(word, project, &harness::installed())
             .map_err(Trouble::for_good)?;
         let key = harness::key_of(self.hands.connector.vault(), &name).map_err(Trouble::failed)?;
-        let logs = self.work.folder.join("logs");
-        let failed = |error: std::io::Error| Trouble::failed(error.to_string());
-        std::fs::create_dir_all(&logs).map_err(failed)?;
-        let log = logs.join(format!("{}-{}.log", self.work.step.id, self.work.round));
-        let mut log = std::fs::File::create(log).map_err(failed)?;
+        let mut log = self.log()?;
         let said = harness::run(harness::Job {
             agent: &agent,
             may,
@@ -389,6 +402,15 @@ impl Desk<'_> {
             stop: self.work.stop,
         });
         said.map_err(Trouble::failed)
+    }
+
+    /// Where the step's program says what it does.
+    pub(super) fn log(&self) -> Result<std::fs::File, Trouble> {
+        let logs = self.work.folder.join("logs");
+        let failed = |error: std::io::Error| Trouble::failed(error.to_string());
+        std::fs::create_dir_all(&logs).map_err(failed)?;
+        let log = logs.join(format!("{}-{}.log", self.work.step.id, self.work.round));
+        std::fs::File::create(log).map_err(failed)
     }
 
     fn write_code(&self) -> Result<Outcome, Trouble> {
@@ -498,11 +520,16 @@ impl Desk<'_> {
         let instructions = self.text("instructions");
         let prompt = work::docs(self.task(&instructions), &work::shortened(&diff));
         let merged = self.merged();
+        // Without a home for the code there is nobody to send it to.
+        let homeless = self.work.about.code.is_empty();
         // The branch of a merged change is history: its documentation goes
         // out as a change of its own.
         let at = match &merged {
-            Some(_) => {
-                let onto = Code::of(self)?.fetch(&tree)?;
+            Some(made) => {
+                let onto = match homeless {
+                    true => made.clone(),
+                    false => Code::of(self)?.fetch(&tree)?,
+                };
                 let project = Path::new(&self.work.about.project);
                 Tree::after(self.work.folder, project, &tree, &onto).map_err(Trouble::failed)?
             }
@@ -520,7 +547,9 @@ impl Desk<'_> {
             out.values.remove("commit");
             out.values.remove("branch");
         }
-        if changed && (merged.is_some() || self.value("pr").is_some()) {
+        if changed && merged.is_some() && homeless {
+            out.values.insert("docs-branch".into(), at.branch.clone());
+        } else if changed && (merged.is_some() || self.value("pr").is_some()) {
             let mut sent = Outcome::default();
             self.publish(&at, &said.text, &mut sent).map_err(spent)?;
             let name = if merged.is_some() { "docs-pr" } else { "pr" };
@@ -534,7 +563,7 @@ impl Desk<'_> {
 
     // The code home.
 
-    fn outcome(&self, by: &str) -> Outcome {
+    pub(super) fn outcome(&self, by: &str) -> Outcome {
         Outcome {
             by: by.into(),
             ..Outcome::default()
@@ -583,7 +612,7 @@ impl Desk<'_> {
     }
 
     /// The commit the run's code stands at, and it must have gone out.
-    fn commit(&self) -> Result<String, Trouble> {
+    pub(super) fn commit(&self) -> Result<String, Trouble> {
         self.value("commit")
             .ok_or_else(|| Trouble::for_good("No step of this run wrote code."))
     }
@@ -619,7 +648,7 @@ impl Desk<'_> {
         }
     }
 
-    fn long(&self, time: Duration) -> Duration {
+    pub(super) fn long(&self, time: Duration) -> Duration {
         self.hands.second * u32::try_from(time.as_secs()).unwrap_or(u32::MAX)
     }
 
@@ -666,7 +695,7 @@ impl Desk<'_> {
 
     /// No reviewer of this run may still ask for changes, and none may have
     /// read other code than what is merged.
-    fn agreed(&self, commit: &str) -> Result<(), Trouble> {
+    pub(super) fn agreed(&self, commit: &str) -> Result<(), Trouble> {
         for (place, step) in self.work.line.steps.iter().enumerate() {
             if step.block != "agent.review" {
                 continue;
@@ -889,6 +918,31 @@ impl Desk<'_> {
     }
 }
 
+/// What a step that ran once leaves, so a second try has it too.
+pub(super) trait Kept: Sized {
+    /// Never empty: an empty mark is one of a step that was cut off.
+    fn text(&self) -> String;
+    fn back(text: &str) -> Option<Self>;
+}
+
+impl Kept for () {
+    fn text(&self) -> String {
+        "done".into()
+    }
+    fn back(text: &str) -> Option<()> {
+        (text == "done").then_some(())
+    }
+}
+
+impl Kept for Outcome {
+    fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "?".into())
+    }
+    fn back(text: &str) -> Option<Outcome> {
+        serde_json::from_str(text).ok()
+    }
+}
+
 /// Whether work that ended so may have been done all the same.
 fn unknown(trouble: &Trouble) -> bool {
     matches!(
@@ -901,7 +955,7 @@ fn unknown(trouble: &Trouble) -> bool {
 }
 
 /// A service's no, in its own words.
-fn refused(connector: &str, answer: &Response) -> Trouble {
+pub(super) fn refused(connector: &str, answer: &Response) -> Trouble {
     let name = manifests().iter().find(|one| one.id == connector);
     let name = name.map_or(connector, |one| &one.name);
     let said = answer.json();

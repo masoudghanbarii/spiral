@@ -9,13 +9,14 @@ pub mod vault;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http::{encoded, form, Http, Request, Response};
 use serde_json::Value;
 use spiral_core::connectors::{manifest, Auth, Connection, Flow, Header, Manifest, Reach};
+use spiral_core::intake::sign;
 use spiral_store::connections;
 use spiral_store::credentials::sha256;
 use vault::{Key, Vault};

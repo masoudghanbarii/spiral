@@ -85,6 +85,23 @@ Others add a person's word to its events, and the driver takes it up.
   then gets the names of the failed checks.
 - **Lines that run lines** take them from `.spiral/lines/<name>.yaml`, five deep at most.
 
+## Blocks on this computer, and for any service
+
+- **A program here is allowed, not signed in to.** Shell, local tests, Docker, folders, the
+  project's own checkout and MCP servers have a card on the Connectors page like any service: a
+  person allows each, for the projects they choose, and a step without it is blocked.
+- **A command runs as the file writes it.** What other steps recorded never goes into a command, an
+  image or a path. Into JSON it goes after the JSON was read, so words stay words.
+- **A command's changes are dropped** unless the step says `changes: keep`. A container sees the
+  run's folder only, and no network unless the step says so.
+- **`gate.tests` proves `tests-green`**, as Spiral runs the tests on the commit that goes out.
+- **A line works without a remote**: `local.git` merges the reviewed commit into the project's own
+  checkout when that is clean and on the right branch, and tags it.
+- **REST and webhooks go to one address**, the one a person connected. A webhook carries
+  `X-Spiral-Signature`, and the key itself never leaves.
+- **MCP servers stand in `mcp.toml`** in the Spiral home, never in a repository. Spiral calls one
+  tool with the input in the file and gives the server no other key.
+
 ## How a line starts by itself
 
 `spiral factory line watch` stays and starts the lines of the projects a person turned on with

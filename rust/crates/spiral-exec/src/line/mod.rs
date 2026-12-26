@@ -30,7 +30,9 @@ use spiral_store::trace::TraceStore;
 use crate::connect::{now, project_of};
 
 mod code;
+mod generic;
 pub mod hands;
+mod local;
 mod tree;
 pub mod watch;
 
