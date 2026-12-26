@@ -822,13 +822,6 @@ impl Shop {
         let trip = self.connector.begin(&wish)?;
         self.connector.finish(&wish, trip, &|| false).map(|_| ())
     }
-
-    fn end(&self, yaml: &str) -> Result<(String, How, String), String> {
-        let id = self.begin(&format!("{HEAD}{yaml}"))?;
-        let ended = self.runner.drive(&id, &patience())?;
-        let (how, why) = ended.ok_or("it hangs")?;
-        Ok((id, how, why))
-    }
 }
 
 #[test]
