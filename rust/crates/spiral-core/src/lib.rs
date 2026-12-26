@@ -117,6 +117,7 @@ pub mod plugins;
 pub mod plural;
 pub mod pr_import;
 pub mod profiles;
+pub mod projects;
 pub mod provenance;
 pub mod quality;
 pub mod quota;

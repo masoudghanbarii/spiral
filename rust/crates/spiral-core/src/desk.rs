@@ -183,6 +183,12 @@ pub struct Desk {
     /// by item - the list re-orders between ingests, so indices are no
     /// key, and the full item ref keeps two repos' issue numbers apart.
     pub expanded: BTreeSet<ItemRef>,
+    /// The Projects sidebar's search text.
+    pub project_query: String,
+    /// The projects a click opened or closed, by `owner/repo`.
+    pub open_projects: BTreeMap<String, bool>,
+    /// The projects with a folder on this machine, by `owner/repo`.
+    pub folders: BTreeMap<String, crate::projects::ProjectFolder>,
 }
 
 /// One message to the desk.
@@ -207,6 +213,9 @@ pub enum DeskMsg {
     SetAgentQuery(String),
     /// Open or close one item's run drill-down (issue #1545).
     ToggleExpanded(ItemRef),
+    SetProjectQuery(String),
+    /// Open or close one project of the sidebar.
+    ToggleProject(String),
 }
 
 /// Fold one desk message into the state.
@@ -248,6 +257,13 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
                 state.desk.expanded.remove(&item);
             }
         }
+        DeskMsg::SetProjectQuery(query) => state.desk.project_query = query,
+        DeskMsg::ToggleProject(key) => {
+            let open = crate::projects::projects(state)
+                .iter()
+                .any(|project| project.key == key && project.open);
+            state.desk.open_projects.insert(key, !open);
+        }
     }
     Vec::new()
 }
@@ -284,7 +300,7 @@ pub fn feed_status(state: &AppState) -> FeedStatus {
     FeedStatus { healthy, age }
 }
 
-fn repo_of(item: &ItemRef) -> String {
+pub(crate) fn repo_of(item: &ItemRef) -> String {
     format!("{}/{}", item.owner, item.repo)
 }
 
