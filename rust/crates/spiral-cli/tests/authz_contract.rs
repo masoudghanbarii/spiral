@@ -122,7 +122,7 @@ fn request(
 ) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut head = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n");
     for (name, value) in headers {
@@ -298,7 +298,7 @@ fn ws_upgrade(
     };
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
     for (name, value) in headers {

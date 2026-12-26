@@ -215,7 +215,7 @@ fn urlencode(item: &str) -> String {
 fn post(port: u16, path: &str, body: &[u8]) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,

@@ -139,7 +139,7 @@ fn get(port: u16, path: &str) -> (u16, String, HashMap<String, String>) {
         Err(e) => panic!("connect: {e}"),
     };
     let set_timeout = stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .is_ok()
         && stream
             .set_write_timeout(Some(Duration::from_secs(10)))

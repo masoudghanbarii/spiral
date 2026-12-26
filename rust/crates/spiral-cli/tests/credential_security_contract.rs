@@ -61,9 +61,13 @@ fn request(
     extra: Headers,
     body: Option<&[u8]>,
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    // 30s: the first request can include the serve-side boot (the desktop
+    // provider's detect and sandbox) — it can exceed 10s while the
+    // co-hosted factory run saturates the box; a wedged server still
+    // fails the read inside 30s.
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let head = match body {
         Some(bytes) => format!(

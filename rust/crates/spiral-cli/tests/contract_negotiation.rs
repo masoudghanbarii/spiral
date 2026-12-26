@@ -83,7 +83,7 @@ fn post(port: u16, path: &str, body: &str) -> (u16, Value) {
     let mut stream = ck("connect", TcpStream::connect(("127.0.0.1", port)));
     ck(
         "read timeout",
-        stream.set_read_timeout(Some(Duration::from_secs(10))),
+        stream.set_read_timeout(Some(Duration::from_secs(30))),
     );
     ck(
         "write",
@@ -120,7 +120,7 @@ fn get_json(port: u16, path: &str) -> (u16, Value) {
     let mut stream = ck("connect", TcpStream::connect(("127.0.0.1", port)));
     ck(
         "read timeout",
-        stream.set_read_timeout(Some(Duration::from_secs(10))),
+        stream.set_read_timeout(Some(Duration::from_secs(30))),
     );
     ck(
         "write",

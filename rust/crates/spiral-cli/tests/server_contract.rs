@@ -183,7 +183,7 @@ fn test_discover_sources_ledger_candidates() {
 fn get(port: u16, path: &str) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
     let mut buf = Vec::new();
@@ -1761,7 +1761,7 @@ fn test_page_contract_board_and_debounced_stage_filter() {
 fn post(port: u16, path: &str, body: &[u8]) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
@@ -2423,7 +2423,7 @@ fn test_retry_refuses_an_oversized_body() {
     let (port, _) = retry_dashboard(home.clone());
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
@@ -3164,7 +3164,7 @@ fn test_rename_contract_shapes() {
     // An oversized body is refused unread with 413.
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
@@ -4613,7 +4613,7 @@ fn test_archive_routes_alias_and_the_oversized_body_refuses() {
     // 413 arrives before any body read.
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
