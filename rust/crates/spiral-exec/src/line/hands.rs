@@ -90,8 +90,13 @@ impl Hands for Real {
         let Some(commit) = desk.value("commit") else {
             return Ok(None);
         };
-        let code = Code::of(&desk)?;
         let by = work.about.code.clone();
+        if by.is_empty() {
+            return Err(Trouble::Blocked(vec![format!(
+                "Nothing can say whether `{fact}` holds: the project's code is at neither GitHub nor GitLab."
+            )]));
+        }
+        let code = Code::of(&desk)?;
         match fact {
             "ci-green" | "tests-green" => Ok(match desk.settled(&code, &commit)? {
                 Checks::Green => Some((true, by)),
@@ -103,9 +108,15 @@ impl Hands for Real {
                 let Some(pull) = code.pull(For::Pull, &tree.branch)? else {
                     return Ok(None);
                 };
-                let yes = code.reviews(&pull)?;
                 let wanted = fact == "review-approved";
-                Ok(yes.map(|yes| (yes == wanted, by)))
+                match code.reviews(&pull)? {
+                    Some(yes) => Ok(Some((yes == wanted, by))),
+                    // The run does not go on by itself from here.
+                    None => Err(Trouble::Blocked(vec![match desk.agreed(&commit) {
+                        Err(Trouble::Failed { why, .. }) => why,
+                        _ => format!("Nobody has reviewed {} yet.", pull.url),
+                    }])),
+                }
             }
             _ => Ok(None),
         }

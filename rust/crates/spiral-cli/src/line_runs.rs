@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use spiral_core::factory_line::engine::{Event, How, Run, State, What};
+use spiral_core::factory_line::engine::{Act, Event, How, Run, State, What};
 use spiral_core::factory_line::{Line, FILE_NAME};
 use spiral_core::redact::redact;
 use spiral_exec::connect::{now, Connector};
@@ -31,7 +31,8 @@ reads the prompt from stdin. The same --delivery twice is one run. A run that
 was cut off goes on with `go`. Exits 0 when the run is done, 1 when it failed
 or something is wrong, 2 on usage";
 
-/// Set for the program that does the work while another one holds it.
+/// Which program holds the one that does the work. An agent of the run hands
+/// it on to what it starts, so only the holder's own child goes by it.
 const HELD: &str = "SPIRAL_LINE_HELD";
 
 /// Run `spiral factory line <args>` as a program of its own that lives as long
@@ -43,7 +44,7 @@ fn held(args: &[&str]) -> Result<i32, String> {
     command
         .args(["factory", "line"])
         .args(args)
-        .env(HELD, "1")
+        .env(HELD, std::process::id().to_string())
         .stdin(Stdio::piped());
     // Ctrl-C is for this one alone.
     #[cfg(unix)]
@@ -53,6 +54,14 @@ fn held(args: &[&str]) -> Result<i32, String> {
     let _line = child.stdin.take();
     let status = child.wait().map_err(words)?;
     Ok(status.code().unwrap_or(1))
+}
+
+fn is_held() -> bool {
+    #[cfg(unix)]
+    let parent = std::os::unix::process::parent_id().to_string();
+    #[cfg(not(unix))]
+    let parent = std::env::var(HELD).unwrap_or_default();
+    std::env::var(HELD).is_ok_and(|by| by == parent)
 }
 
 /// Says when whoever holds this program is gone.
@@ -139,7 +148,7 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
     let runner = runner();
     let done = match (verb, asked.words.as_slice()) {
         ("run", []) => begin(&runner, &asked),
-        ("go", [id]) if std::env::var_os(HELD).is_some() => drive(&runner, id),
+        ("go", [id]) if is_held() => drive(&runner, id),
         ("go", [id]) => held(&["go", id]),
         ("runs", []) => {
             list(&runner);
@@ -245,8 +254,9 @@ fn drive(runner: &Runner, id: &str) -> Result<i32, String> {
     })
 }
 
-/// How far each run was told: its events, and what it waits for.
-type Told = BTreeMap<String, (usize, Blocked)>;
+/// How far each run was told: its events, what blocks it, and the facts it
+/// waits for.
+type Told = BTreeMap<String, (usize, Blocked, Vec<String>)>;
 
 /// The run and the runs that are parts of it, each with what goes before its
 /// lines.
@@ -272,7 +282,7 @@ fn family(runner: &Runner, id: &str) -> Vec<(String, String)> {
 }
 
 /// Say what is new in one run.
-fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked)) {
+fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked, Vec<String>)) {
     let events = runner.runs().events(id).unwrap_or_default();
     let line = runner
         .runs()
@@ -295,6 +305,16 @@ fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked)) {
         }
     }
     told.0 = events.len();
+    let acts = line.map(|line| Run::of(&line, &events).next(now()));
+    let facts = acts.into_iter().flatten().filter_map(|act| match act {
+        Act::Prove(fact) => Some(fact),
+        _ => None,
+    });
+    let facts: Vec<String> = facts.collect();
+    for fact in facts.iter().filter(|fact| !told.2.contains(fact)) {
+        println!("◌ {name}waits until `{fact}` holds");
+    }
+    told.2 = facts;
     let now = runner.runs().blocked(id);
     if now != told.1 {
         for (step, why) in &now {

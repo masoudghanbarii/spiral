@@ -124,6 +124,7 @@ impl Services {
                 pulls[0]["draft"] = json!(false);
                 (200, json!({ "data": {} }))
             }
+            ("GET", path) if path.contains("/reviews") => (200, json!([])),
             ("GET", path) if path.contains("/check-runs") => {
                 let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
                 let status = if done { "completed" } else { "in_progress" };
@@ -782,5 +783,51 @@ fn a_line_runs_another_for_each_item() -> Try {
     let (how, why) = runner.drive(&id, &patience())?.ok_or("stopped")?;
     assert_eq!(how, How::Failed);
     assert!(why.contains("5 deep"), "{why}");
+    Ok(())
+}
+
+/// Drive a run until something blocks it, and say why.
+fn blocks(shop: &Shop, yaml: &str) -> Result<String, String> {
+    let id = shop.begin(&format!("{HEAD}{yaml}"))?;
+    let why = || -> Vec<String> {
+        let all = shop.runner.runs().blocked(&id);
+        all.into_values().flatten().collect()
+    };
+    let hangs = patience();
+    let ended = shop.runner.drive(&id, &|| hangs() || !why().is_empty())?;
+    match ended {
+        Some((how, why)) => Err(format!("it ended: {how:?} {why}")),
+        None if why().is_empty() => Err(format!("{:?}", shop.runner.runs().events(&id))),
+        None => Ok(why().join(" ")),
+    }
+}
+
+#[test]
+fn a_run_says_what_nothing_can_prove() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let why = blocks(
+        &shop,
+        "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: look, block: agent.review, agent: review-agent}\n  - {id: again, block: flow.condition, when: look.verdict == approved, yes: words, no: build}\n  - {id: words, block: agent.docs, agent: claude}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge, requires: [review-approved]}\nlimits: {rounds: 3, minutes: 60}\n",
+    )?;
+    assert_eq!(why, "`look` read an older version of the code.");
+    let shop = self::shop()?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let why = blocks(
+        &shop,
+        "steps:\n  - {id: build, block: agent.coding}\ndone: {criteria: [tests-green]}\n",
+    )?;
+    assert!(why.contains("whether `tests-green` holds"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn what_git_leaves_behind_does_not_hold_the_run() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    git(at.path(), &["init", "-q"])?;
+    let begun = std::time::Instant::now();
+    let left = ["-c", "alias.left=!echo said; sleep 20 & exit 0", "left"];
+    assert_eq!(tree::git(at.path(), &left)?, "said");
+    assert!(begun.elapsed() < Duration::from_secs(10));
     Ok(())
 }
