@@ -349,6 +349,7 @@ pub(super) fn drawn() -> View {
             reach: Reach::Shared,
             scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
             expired,
+            ..Connection::default()
         };
         (id.to_string(), connection)
     };

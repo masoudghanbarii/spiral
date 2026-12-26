@@ -59,6 +59,31 @@ restart goes on where the run was.
 - **For each** runs another line once for each recorded item, at most `at-most`, side by side up
   to `together`.
 
+## How a service is connected
+
+`spiral connect` and the Connectors tab share one way in. A manifest's `[auth]` part names the
+service's addresses, how it signs a person in, and what shows that a key works; `[needs]` names
+the scopes each block needs there.
+
+- **The key stands in the system's keychain only**, and passes over a pipe, so no file, log,
+  trace or process list holds it. `connections.json` in the Spiral home holds the account, the
+  scopes granted and the projects that may use them.
+- **Sign-in uses no app secret**: a code to type (GitHub) or the browser coming back to
+  `http://localhost:47147/connected` with PKCE (GitLab, Slack, Linear). Spiral's client id for
+  each service stands in `apps.toml` in the Spiral home, as `github = "<id>"`, and for a host of
+  one's own as `"gitlab@git.example.com" = "<id>"`. Without one, and for Jira, a person makes a
+  key and hands it over on stdin.
+- **A key is tried before it is kept**, changed for the next one shortly before it ends, and
+  marked expired once the service refuses it.
+- **A step without its scope is blocked, not failed.** It says what it lacks: connect,
+  reconnect, allow in this project, or grant the scope. Intake scopes, which let Spiral learn of
+  work, stand apart from those a step works with.
+- **A key goes to its own service only**: a request names a path, never a host, and no redirect
+  is followed.
+
+A service may hold a key to less or more than the scopes named here: a key made by hand carries
+what its maker chose. Spiral then keeps to the granted scopes itself.
+
 ## How the trace names a step
 
 Every step leaves proof under the id it has in the file. Spans keep schema version 1; four

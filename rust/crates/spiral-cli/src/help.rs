@@ -53,6 +53,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "validate, serialise or live-sync the factory definition of a checkout",
             ),
             e(
+                "connect",
+                "spiral connect list|check|grant|remove|<id> [--scope <scope>] [--project <dir>] [--key-stdin]",
+                "connect a service for factory blocks; its key stands in the system's keychain",
+            ),
+            e(
                 "governance",
                 "spiral governance intake --body-file <path> [--record] [--check] [...]",
                 "the improvement-PR intake: judge a pull request's governance-proposal block",
@@ -320,6 +325,7 @@ mod tests {
             "ci",
             "assignment",
             "automation",
+            "connect",
             "credproxy",
             "ingest",
             "intake",

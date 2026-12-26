@@ -4,6 +4,7 @@ code = "gitlab"
 
 [[scopes]]
 id = "gitlab-repo"
+asks = ["read_repository", "read_api"]
 name = "Repos · read"
 short = "repos read"
 about = "Clone and read code in selected projects"
@@ -11,6 +12,7 @@ use = "work"
 
 [[scopes]]
 id = "gitlab-mr"
+asks = ["api"]
 name = "Merge requests · write"
 short = "MR write"
 about = "Open draft MRs, comment, mark ready"
@@ -18,7 +20,33 @@ use = "work"
 
 [[scopes]]
 id = "gitlab-pipelines"
+asks = ["read_api"]
 name = "Pipelines · read"
 short = "pipelines read"
 about = "Read CI status for gates"
 use = "work"
+
+[[scopes]]
+id = "gitlab-code"
+asks = ["api", "write_repository"]
+name = "Code · write"
+short = "code write"
+about = "Push branches, merge a merge request"
+use = "work"
+
+[auth]
+flow = "pkce"
+host = "gitlab.com"
+start = "https://{host}/oauth/authorize"
+token = "https://{host}/oauth/token"
+api = "https://{host}/api/v4"
+check = "/user"
+account = "/username"
+page = "https://{host}/-/user_settings/personal_access_tokens"
+
+[needs]
+"artifact.draft-pr" = ["gitlab-code", "gitlab-mr"]
+"gate.mark-ready" = ["gitlab-mr"]
+"integration.merge" = ["gitlab-code"]
+"gate.ci" = ["gitlab-pipelines"]
+"integration.code" = ["gitlab-mr", "gitlab-issues"]

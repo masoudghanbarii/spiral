@@ -4,6 +4,7 @@ issues = "linear"
 
 [[scopes]]
 id = "linear-intake"
+asks = ["read"]
 name = "Issues · read"
 short = "issues read"
 about = "Start a line when an issue is assigned or moved"
@@ -11,7 +12,19 @@ use = "intake"
 
 [[scopes]]
 id = "linear-issues"
+asks = ["read", "write"]
 name = "Issues · write"
 short = "issues write"
 about = "Comment, move, link the pull request"
 use = "work"
+
+[auth]
+flow = "pkce"
+start = "https://linear.app/oauth/authorize"
+token = "https://api.linear.app/oauth/token"
+api = "https://api.linear.app"
+check = "/graphql"
+query = "{ viewer { email } }"
+account = "/data/viewer/email"
+page = "https://linear.app/settings/account/security"
+header = "plain"

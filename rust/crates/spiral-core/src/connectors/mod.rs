@@ -6,6 +6,7 @@
 //!     scopes a person grants, in plain words, and the blocks it adds to the
 //!     factory line: the canvas's palette, the checks and the published
 //!     schema take them from here. It holds no secret and no way to one.
+//!   - [`grants`]: whether a step may use a connector, and what it lacks.
 //!   - [`page`]: the Connectors page, as the rows it shows.
 //!
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
@@ -13,10 +14,11 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::factory_line::blocks::Group as Shelf;
 
+pub mod grants;
 pub mod page;
 
 /// What a scope lets Spiral do. Seeing a message is not touching the code:
@@ -43,6 +45,71 @@ pub struct Scope {
     pub about: String,
     #[serde(rename = "use")]
     pub used: Use,
+    /// The service's own words for it, asked for at sign-in.
+    #[serde(default)]
+    pub asks: Vec<String>,
+}
+
+/// How a browser signs a person in to a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flow {
+    /// The person types a short code on the service's page.
+    Device,
+    /// The browser comes back to this machine.
+    Pkce,
+    /// Only with a key the person made.
+    None,
+}
+
+/// How a key is shown to the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Header {
+    #[default]
+    Bearer,
+    /// With the account's name.
+    Basic,
+    /// The bare key, when a person made it.
+    Plain,
+}
+
+/// How to reach a service and prove who asks. Addresses, never a key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Auth {
+    pub flow: Flow,
+    /// The service's own host, where a company may run its own. Empty when
+    /// every company has one.
+    pub host: Option<String>,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub token: String,
+    /// Where in the answer the key stands.
+    #[serde(default)]
+    pub within: String,
+    /// The name of the scopes' field.
+    pub scopes: Option<String>,
+    pub api: String,
+    /// What to ask to see whether a key works.
+    pub check: String,
+    /// The check's words, for a service that takes questions.
+    pub query: Option<String>,
+    /// Where in the check's answer the account's name stands.
+    pub account: String,
+    /// Where a person makes a key.
+    pub page: String,
+    #[serde(default)]
+    pub header: Header,
+}
+
+impl Auth {
+    /// An address of the service, at the host a connection names.
+    pub fn at(&self, address: &str, host: Option<&str>) -> String {
+        let host = host.or(self.host.as_deref()).unwrap_or("");
+        address.replace("{host}", host)
+    }
 }
 
 /// A connector that exists.
@@ -56,10 +123,27 @@ pub struct Manifest {
     pub code: Option<String>,
     /// The word a line names it by as the place its issues come from.
     pub issues: Option<String>,
+    /// The connector whose sign-in this one uses.
+    pub via: Option<String>,
     pub scopes: Vec<Scope>,
+    pub auth: Option<Auth>,
+    /// The scopes each block needs here.
+    #[serde(default)]
+    pub needs: BTreeMap<String, Vec<String>>,
     /// The blocks only this connector has.
     #[serde(default)]
     pub blocks: Vec<BlockSpec>,
+}
+
+impl Manifest {
+    pub fn auth(&self) -> Option<&Auth> {
+        let via = || manifest(self.via.as_deref()?)?.auth.as_ref();
+        self.auth.as_ref().or_else(via)
+    }
+
+    pub fn scope(&self, id: &str) -> Option<&Scope> {
+        self.scopes.iter().find(|scope| scope.id == id)
+    }
 }
 
 /// A block a connector adds to the factory line. It does its work and the
@@ -160,22 +244,37 @@ pub fn catalog() -> &'static [Group] {
 }
 
 /// Who may use a connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Reach {
     /// Every project.
+    #[default]
     Shared,
     /// These projects.
     Projects(Vec<String>),
 }
 
 /// A connector that is connected: what was granted, never the key itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Connection {
     pub reach: Reach,
     /// The ids of the granted scopes.
     pub scopes: Vec<String>,
     /// The key ran out or was taken back.
     pub expired: bool,
+    /// Who is signed in there.
+    pub account: String,
+    /// A host of the company's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// A person made the key, not the sign-in.
+    pub by_hand: bool,
+    /// When the key ends, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+    /// When it last worked.
+    pub checked: u64,
 }
 
 /// The connections by their connector's id.

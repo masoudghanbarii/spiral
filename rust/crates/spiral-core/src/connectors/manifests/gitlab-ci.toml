@@ -1,8 +1,10 @@
 id = "gitlab-ci"
 name = "GitLab CI"
+via = "gitlab"
 
 [[scopes]]
 id = "gitlab-pipelines"
+asks = ["read_api"]
 name = "Pipelines · read"
 short = "pipelines read"
 about = "Read CI status for gates"
@@ -10,6 +12,7 @@ use = "work"
 
 [[scopes]]
 id = "gitlab-ci"
+asks = ["api"]
 name = "Pipelines · write"
 short = "pipelines write"
 about = "Start and rerun pipelines"
@@ -17,7 +20,11 @@ use = "work"
 
 [[scopes]]
 id = "gitlab-release"
+asks = ["api"]
 name = "Releases · write"
 short = "releases write"
 about = "Publish a release with its notes"
 use = "work"
+
+[needs]
+"integration.release" = ["gitlab-release"]
