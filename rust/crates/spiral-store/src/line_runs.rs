@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use spiral_core::factory_line::engine::{Event, What};
@@ -183,10 +184,18 @@ impl LineRuns {
     /// Take the run to drive it; `None` while another program does.
     pub fn drive(&self, id: &str) -> io::Result<Option<Driving>> {
         let file = File::create(self.folder(id)?.join("driver.lock"))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Driving { _lock: file })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+        // A program being started holds its parent's locks for a moment, so
+        // one that was just given back may not be free yet.
+        let end = Instant::now() + Duration::from_secs(1);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Driving { _lock: file })),
+                Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
         }
     }
 
