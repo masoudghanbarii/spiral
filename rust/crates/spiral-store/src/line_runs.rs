@@ -56,7 +56,9 @@ pub struct LineRuns {
 }
 
 /// Held by the one program that drives a run.
-pub struct Driving(#[allow(dead_code)] File);
+pub struct Driving {
+    _lock: File,
+}
 
 impl LineRuns {
     pub fn open(home: &Path) -> LineRuns {
@@ -182,7 +184,7 @@ impl LineRuns {
     pub fn drive(&self, id: &str) -> io::Result<Option<Driving>> {
         let file = File::create(self.folder(id)?.join("driver.lock"))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Driving(file))),
+            Ok(()) => Ok(Some(Driving { _lock: file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error),
         }

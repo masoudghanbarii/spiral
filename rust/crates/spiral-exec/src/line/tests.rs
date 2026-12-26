@@ -1,0 +1,545 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, PoisonError};
+
+use serde_json::Value;
+use spiral_core::connectors::Reach;
+
+use super::hands::Real;
+use super::tree::git;
+use super::*;
+use crate::connect::http::{Http, Request, Response};
+use crate::connect::vault::Memory;
+use crate::connect::{Connector, Wish};
+
+type Try = Result<(), String>;
+
+fn words(error: std::io::Error) -> String {
+    error.to_string()
+}
+
+fn write(path: &Path, text: &str) -> Try {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(words)?;
+    }
+    std::fs::write(path, text).map_err(words)
+}
+
+/// A project with one commit, and a home of its code beside it.
+fn project(at: &Path) -> Result<PathBuf, String> {
+    let (dir, origin) = (at.join("shop"), at.join("origin.git"));
+    std::fs::create_dir_all(&dir).map_err(words)?;
+    git(&dir, &["init", "-q", "-b", "main"])?;
+    for (key, value) in [
+        ("user.name", "Ada"),
+        ("user.email", "ada@example.test"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&dir, &["config", key, value])?;
+    }
+    write(&dir.join("README.md"), "shop\n")?;
+    git(&dir, &["add", "-A"])?;
+    git(&dir, &["commit", "-q", "-m", "first"])?;
+    let path = origin.display().to_string();
+    git(
+        at,
+        &["clone", "-q", "--bare", &dir.display().to_string(), &path],
+    )?;
+    git(
+        &dir,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    )?;
+    let instead = format!("url.file://{path}.insteadOf");
+    git(&dir, &["config", &instead, "https://github.com/o/r.git"])?;
+    git(&dir, &["fetch", "-q", "origin"])?;
+    Ok(dir)
+}
+
+/// GitHub and Slack, as far as a line needs them.
+#[derive(Default)]
+struct Services {
+    origin: PathBuf,
+    asked: Mutex<Vec<String>>,
+    /// The checks of a commit are asked for this often before they end.
+    looks: AtomicUsize,
+    pulls: Mutex<Vec<Value>>,
+    releases: Mutex<BTreeMap<String, Value>>,
+    said: Mutex<Vec<Value>>,
+}
+
+impl Services {
+    fn asked(&self, part: &str) -> usize {
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.iter().filter(|one| one.contains(part)).count()
+    }
+
+    fn answer(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let lock =
+            |all: &Mutex<Vec<Value>>| all.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let head = |branch: &str| {
+            git(
+                &self.origin,
+                &["rev-parse", &format!("refs/heads/{branch}")],
+            )
+            .unwrap_or_default()
+        };
+        let mut pulls = self.pulls.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut releases = self.releases.lock().unwrap_or_else(PoisonError::into_inner);
+        match (method, path) {
+            ("GET", "/user") => (200, json!({ "login": "ada" })),
+            ("GET" | "POST", "/api/auth.test") => (200, json!({ "ok": true, "user": "ada" })),
+            ("POST", "/api/chat.postMessage") => {
+                let mut said = lock(&self.said);
+                said.push(body.clone());
+                *self.said.lock().unwrap_or_else(PoisonError::into_inner) = said;
+                (200, json!({ "ok": true }))
+            }
+            ("GET", path) if path.starts_with("/repos/o/r/pulls?") => {
+                let found = pulls.iter().filter(|one| {
+                    let branch = one["branch"].as_str().unwrap_or("-").replace('/', "%2F");
+                    path.ends_with(&format!("head=o:{branch}"))
+                });
+                let found = found.map(|one| {
+                    let mut one = one.clone();
+                    if one["state"] == "open" {
+                        one["head"] = json!({ "sha": head(one["branch"].as_str().unwrap_or("")) });
+                    }
+                    one
+                });
+                (200, found.collect())
+            }
+            ("POST", "/repos/o/r/pulls") => {
+                let number = pulls.len() + 1;
+                pulls.push(json!({
+                    "number": number, "node_id": format!("n{number}"), "state": "open",
+                    "html_url": format!("https://github.com/o/r/pull/{number}"),
+                    "title": body["title"], "draft": body["draft"], "branch": body["head"],
+                    "body": body["body"], "merged_at": null,
+                }));
+                (201, pulls[number - 1].clone())
+            }
+            ("POST", "/graphql") => {
+                pulls[0]["draft"] = json!(false);
+                (200, json!({ "data": {} }))
+            }
+            ("GET", path) if path.contains("/check-runs") => {
+                let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
+                let status = if done { "completed" } else { "in_progress" };
+                (
+                    200,
+                    json!({ "check_runs": [
+                    { "name": "tests", "status": status, "conclusion": "success" }
+                ] }),
+                )
+            }
+            ("GET", path) if path.contains("/status") => (200, json!({ "statuses": [] })),
+            ("PUT", "/repos/o/r/pulls/1/merge") => {
+                let commit = body["sha"].as_str().unwrap_or("");
+                if commit != head(pulls[0]["branch"].as_str().unwrap_or("")) {
+                    return (409, json!({ "message": "Head branch was modified" }));
+                }
+                let moved = git(&self.origin, &["update-ref", "refs/heads/main", commit]);
+                pulls[0]["merged_at"] = json!("now");
+                pulls[0]["state"] = json!("closed");
+                (
+                    if moved.is_ok() { 200 } else { 500 },
+                    json!({ "sha": commit }),
+                )
+            }
+            ("GET", "/repos/o/r/releases/latest") => (200, json!({ "tag_name": "v1.2.9" })),
+            ("GET", path) if path.contains("/releases/tags/") => {
+                let tag = path.rsplit('/').next().unwrap_or("");
+                releases
+                    .get(tag)
+                    .map_or((404, Value::Null), |one| (200, one.clone()))
+            }
+            ("POST", "/repos/o/r/releases") => {
+                let tag = body["tag_name"].as_str().unwrap_or("").to_string();
+                let one = json!({ "html_url": format!("https://github.com/o/r/releases/{tag}") });
+                releases.insert(tag, one.clone());
+                (201, one)
+            }
+            _ => (404, json!({ "message": format!("no {method} {path}") })),
+        }
+    }
+}
+
+impl Http for Services {
+    fn send(&self, request: &Request) -> Result<Response, String> {
+        let hosts = ["https://api.github.com", "https://slack.com"];
+        let path = hosts.iter().find_map(|host| request.url.strip_prefix(host));
+        let path = path.ok_or_else(|| format!("asked elsewhere: {}", request.url))?;
+        let body = request.body.as_deref().unwrap_or("null");
+        let body = serde_json::from_str(body).unwrap_or_default();
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(format!("{} {path}", request.method));
+        drop(asked);
+        let (status, answer) = self.answer(request.method, path, &body);
+        Ok(Response {
+            status,
+            headers: Vec::new(),
+            body: answer.to_string(),
+        })
+    }
+}
+
+/// A desk with real git, agents that are shell scripts, and services that
+/// live in memory.
+struct Shop {
+    at: tempfile::TempDir,
+    project: PathBuf,
+    services: Arc<Services>,
+    connector: Connector,
+    runner: Runner,
+}
+
+const WRITER: &str = r#"grep -q 'Bring the project' && { echo note >> docs.md; echo 'Wrote the docs.'; exit 0; }; echo step >> code.txt; [ -n "$GITHUB_TOKEN$SECRET_KEY" ] && echo leaked >> code.txt; echo "Made it.""#;
+/// It asks for changes until the code has two lines.
+const REVIEWER: &str = r#"cat > /dev/null; if [ "$(wc -l < code.txt)" -gt 1 ]; then echo '{"verdict":"approved","remarks":[]}'; else echo '{"verdict":"changes-requested","remarks":["add a second line"]}'; fi"#;
+
+fn shop() -> Result<Shop, String> {
+    let at = tempfile::tempdir().map_err(words)?;
+    let project = project(at.path())?;
+    let services = Arc::new(Services {
+        origin: at.path().join("origin.git"),
+        ..Services::default()
+    });
+    let home = at.path().join("home");
+    let agent = |name: &str, script: &str| {
+        let command = json!(["/bin/sh", "-c", script]);
+        format!("[agents.{name}]\nprogram = \"custom\"\ncommand = {command}\n")
+    };
+    let agents = [
+        agent("claude", WRITER),
+        agent("review-agent", REVIEWER),
+        agent("pr-review-agent", REVIEWER),
+    ];
+    let default = "default = \"claude\"\n".to_string();
+    write(&home.join("agents.toml"), &(default + &agents.concat()))?;
+    let connector = Connector::new(home.clone(), Arc::new(Memory::default()), services.clone());
+    let mut hands = Real::new(connector.clone());
+    hands.second = Duration::from_millis(1);
+    let mut runner = Runner::new(home, Arc::new(hands));
+    runner.look = 1;
+    Ok(Shop {
+        at,
+        project,
+        services,
+        connector,
+        runner,
+    })
+}
+
+impl Shop {
+    fn connect(&self, id: &str, scopes: &[&str]) -> Try {
+        let wish = Wish {
+            id: id.into(),
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+            reach: Reach::Projects(vec![project_of(&self.project)?]),
+            ..Wish::default()
+        };
+        self.connector.with_key(&wish, "sesame-key").map(|_| ())
+    }
+
+    fn connect_all(&self) -> Try {
+        self.connect("github", &["github-code", "github-pr", "github-checks"])?;
+        self.connect("github-actions", &["github-release"])?;
+        self.connect("slack", &["slack-post"])
+    }
+
+    fn begin(&self, yaml: &str) -> Result<String, String> {
+        let start = Start {
+            prompt: "Add a line".into(),
+            trigger: "prompt".into(),
+            delivery: "one".into(),
+            ..Start::default()
+        };
+        Ok(self.runner.begin(&self.project, yaml, start)?.0)
+    }
+
+    fn values(&self, id: &str, step: &str) -> Result<BTreeMap<String, String>, String> {
+        let events = self.runner.runs().events(id).map_err(words)?;
+        let found = events.into_iter().rev().find_map(|event| match event.what {
+            What::Done { step: one, out, .. } if one == step => Some(out.values),
+            _ => None,
+        });
+        found.ok_or_else(|| format!("{step} was not done"))
+    }
+}
+
+/// Stops a run that hangs, so a test fails and does not wait for ever.
+fn patience() -> impl Fn() -> bool + Sync {
+    let begun = std::time::Instant::now();
+    move || begun.elapsed() > Duration::from_secs(25)
+}
+
+const SHIP: &str = include_str!("../../../spiral-core/src/factory_line/samples/standard-ship.yaml");
+
+#[test]
+fn the_standard_line_ships_from_prompt_to_slack() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let id = shop.begin(SHIP)?;
+    let ended = shop.runner.drive(&id, &patience())?;
+    let events = shop.runner.runs().events(&id).map_err(words)?;
+    let hangs = shop.runner.runs().blocked(&id);
+    let done = Some((How::Done, "5/5 criteria hold.".into()));
+    assert_eq!(ended, done, "{events:#?}\n{hangs:?}");
+
+    let build = shop.values(&id, "build")?;
+    assert_eq!(build.get("pr").map(String::as_str), Some("1"));
+    assert_eq!(build.get("files").map(String::as_str), Some("1"));
+    let rounds = events
+        .iter()
+        .filter(|event| matches!(&event.what, What::Started { step, .. } if step == "build"));
+    assert_eq!(rounds.count(), 2, "the reviewer sent it back once");
+    let merged = shop.values(&id, "merge")?;
+    assert_eq!(merged.get("merged"), build.get("commit"));
+    let origin = shop.at.path().join("origin.git");
+    let code = git(&origin, &["show", "main:code.txt"])?;
+    assert_eq!(code, "step\nstep", "no key reached the agent");
+    let author = git(&origin, &["log", "-1", "--format=%an %b", "main"])?;
+    assert_eq!(author.trim(), "Ada");
+    assert_eq!(
+        shop.services.asked("POST /repos/o/r/pulls"),
+        2,
+        "the change and its docs"
+    );
+    let said = shop
+        .services
+        .said
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(said[0]["text"], "Shipped: v1.2.10");
+
+    // The trace names every action with its connector and scope, and no key
+    // stands in it or in the run's files.
+    let store = TraceStore::open(shop.at.path().join("home")).map_err(words)?;
+    let spans = store.fleet_spans();
+    let actions: Vec<String> = spans
+        .iter()
+        .filter(|span| span.kind == "line.action")
+        .map(|span| {
+            let attr = |key: &str| span.attrs[key].as_str().unwrap_or("").to_string();
+            format!("{} {}", attr("scope"), attr("action"))
+        })
+        .collect();
+    for wanted in [
+        "github-pr open a draft pull request",
+        "github-pr mark #1 ready",
+        "github-release release v1.2.10",
+        "slack-post post to #shipped",
+    ] {
+        assert!(
+            actions.iter().any(|one| one == wanted),
+            "{wanted}: {actions:#?}"
+        );
+    }
+    let mut look = vec![shop.at.path().join("home")];
+    while let Some(path) = look.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).map_err(words)?.flatten() {
+                look.push(entry.path());
+            }
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(words)?;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("sesame-key"), "{}", path.display());
+    }
+    // The same delivery again is the same run, and it is over.
+    assert_eq!(shop.begin(SHIP)?, id);
+    let again = shop.runner.drive(&id, &patience())?;
+    assert_eq!(again.map(|(how, _)| how), Some(How::Done));
+    assert_eq!(shop.services.asked("chat.postMessage"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_step_without_its_grant_waits_for_it() -> Try {
+    let shop = shop()?;
+    let id = shop.begin("version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: tell, block: notify.slack, channel: \"#a\", message: hi}\n")?;
+    let seen = Mutex::new(Vec::new());
+    let stop = || {
+        let blocked = shop.runner.runs().blocked(&id);
+        if let Some(why) = blocked.get("tell") {
+            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.clone_from(why);
+            return true;
+        }
+        false
+    };
+    assert_eq!(shop.runner.drive(&id, &stop)?, None);
+    let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(seen, ["Connect Slack: Messages · write"]);
+    assert_eq!(shop.services.asked("chat"), 0);
+    shop.connect("slack", &["slack-post"])?;
+    let ended = shop.runner.drive(&id, &patience())?;
+    assert_eq!(ended.map(|(how, _)| how), Some(How::Done));
+    assert!(shop.runner.runs().blocked(&id).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_message_cut_off_on_its_way_is_not_sent_twice() -> Try {
+    let shop = shop()?;
+    shop.connect("slack", &["slack-post"])?;
+    let id = shop.begin("version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: tell, block: notify.slack, channel: \"#a\", message: hi}\n")?;
+    let folder = shop.runner.runs().folder(&id).map_err(words)?;
+    write(&folder.join("sent/tell-1"), "")?;
+    let ended = shop.runner.drive(&id, &patience())?;
+    let (how, why) = ended.ok_or("stopped")?;
+    assert_eq!(how, How::Failed);
+    assert!(why.contains("Look whether it arrived"), "{why}");
+    assert_eq!(shop.services.asked("chat"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_merge_wants_the_code_that_was_reviewed() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    // The second reviewer never agrees, and nothing asks it.
+    let yaml = "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: look, block: agent.review, agent: review-agent}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge}\n";
+    let id = shop.begin(yaml)?;
+    let ended = shop.runner.drive(&id, &patience())?;
+    let why = ended.map(|(_, why)| why).unwrap_or_default();
+    assert_eq!(why, "`ship` failed: `look` still asks for changes.");
+    assert_eq!(shop.services.asked("/merge"), 0);
+    Ok(())
+}
+
+/// Hands that answer from a list and count what they did.
+#[derive(Default)]
+struct Fake {
+    did: Mutex<Vec<String>>,
+    /// These steps never end by themselves.
+    slow: Vec<&'static str>,
+}
+
+impl Hands for Fake {
+    fn work(&self, work: &Work) -> Result<Outcome, Trouble> {
+        let id = work.step.id.clone();
+        let lock = || self.did.lock().unwrap_or_else(PoisonError::into_inner);
+        lock().push(format!("{id} {} {}", work.round, work.about.prompt));
+        while self.slow.contains(&id.as_str()) {
+            if (work.stop)() {
+                return Err(Trouble::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if id == "break" {
+            return Err(Trouble::for_good("broke"));
+        }
+        Ok(Outcome {
+            by: id,
+            values: [("list".to_string(), "[\"a\",\"b\"]".to_string())].into(),
+            tokens: 10,
+            ..Outcome::default()
+        })
+    }
+
+    fn prove(&self, _: &Work, fact: &str) -> Result<Option<(bool, String)>, Trouble> {
+        Ok(Some((fact == "ci-green", "outside".into())))
+    }
+}
+
+fn faked(slow: &[&'static str]) -> Result<(tempfile::TempDir, Arc<Fake>, Runner), String> {
+    let at = tempfile::tempdir().map_err(words)?;
+    let fake = Arc::new(Fake {
+        slow: slow.to_vec(),
+        ..Fake::default()
+    });
+    let runner = Runner::new(at.path().join("home"), fake.clone());
+    Ok((at, fake, runner))
+}
+
+const HEAD: &str = "version: 1\nname: x\ntrigger: {type: prompt}\n";
+
+fn start(delivery: &str) -> Start {
+    Start {
+        prompt: "p".into(),
+        delivery: delivery.into(),
+        ..Start::default()
+    }
+}
+
+#[test]
+fn a_run_that_was_stopped_goes_on_where_it_was() -> Try {
+    let (at, fake, runner) = faked(&["b"])?;
+    let yaml = format!(
+        "{HEAD}steps:\n  - {{id: a, block: agent.docs}}\n  - {{id: b, block: agent.docs}}\n"
+    );
+    let (id, fresh) = runner.begin(at.path(), &yaml, start("one"))?;
+    assert!(fresh);
+    let on_b = || {
+        let did = fake.did.lock().unwrap_or_else(PoisonError::into_inner);
+        did.len() == 2
+    };
+    assert_eq!(runner.drive(&id, &on_b)?, None);
+    let quick = Runner::new(at.path().join("home"), Arc::new(Fake::default()));
+    let ended = quick.drive(&id, &patience())?;
+    assert_eq!(ended, Some((How::Done, "0/0 criteria hold.".into())));
+    let did = fake.did.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(*did, ["a 1 p", "b 1 p"], "`a` was done once");
+    Ok(())
+}
+
+#[test]
+fn a_person_answers_a_run_from_outside() -> Try {
+    let (at, _, runner) = faked(&[])?;
+    let yaml = format!("{HEAD}steps:\n  - {{id: ask, block: flow.approval, who: Ada}}\n  - {{id: gate, block: flow.condition, when: ci-green, yes: a, no: done}}\n  - {{id: a, block: agent.docs}}\n");
+    let (id, _) = runner.begin(at.path(), &yaml, start("one"))?;
+    let ended = std::thread::scope(|scope| {
+        let driving = scope.spawn(|| runner.drive(&id, &patience()));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let mut said = Err("not yet".to_string());
+        while said.is_err() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+            said = runner.say(&id, |run| run.answered("ask", 1, "Ada", true));
+        }
+        said?;
+        driving.join().map_err(|_| "it fell over".to_string())?
+    })?;
+    assert_eq!(ended.map(|(how, _)| how), Some(How::Done));
+    let late = runner.say(&id, |run| run.answered("ask", 1, "Ada", true));
+    assert_eq!(late, Err("The run is over.".into()));
+    let events = runner.runs().events(&id).map_err(words)?;
+    assert!(events.iter().any(|event| matches!(&event.what,
+        What::Proven { fact, holds: true, .. } if fact == "ci-green")));
+    Ok(())
+}
+
+#[test]
+fn a_line_runs_another_for_each_item() -> Try {
+    let (at, fake, runner) = faked(&[])?;
+    let part = format!("{HEAD}steps:\n  - {{id: fix, block: agent.docs}}\n");
+    write(&at.path().join(".spiral/lines/fix-one.yaml"), &part)?;
+    let yaml = format!("{HEAD}steps:\n  - {{id: a, block: agent.docs}}\n  - {{id: each, block: flow.for-each, items: a.list, line: fix-one, at-most: 3, together: 2}}\n");
+    let (id, _) = runner.begin(at.path(), &yaml, start("one"))?;
+    let ended = runner.drive(&id, &patience())?;
+    assert_eq!(ended.map(|(how, _)| how), Some(How::Done));
+    let mut did = fake
+        .did
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    did.sort();
+    assert_eq!(
+        did,
+        [
+            "a 1 p",
+            "fix 1 a\n\nThis is one part of: p",
+            "fix 1 b\n\nThis is one part of: p"
+        ]
+    );
+    assert_eq!(runner.runs().all().len(), 3);
+
+    let circle = part.replace("block: agent.docs", "block: flow.sub-line, line: fix-one");
+    write(&at.path().join(".spiral/lines/fix-one.yaml"), &circle)?;
+    let (id, _) = runner.begin(at.path(), &yaml, start("two"))?;
+    let (how, why) = runner.drive(&id, &patience())?.ok_or("stopped")?;
+    assert_eq!(how, How::Failed);
+    assert!(why.contains("5 deep"), "{why}");
+    Ok(())
+}

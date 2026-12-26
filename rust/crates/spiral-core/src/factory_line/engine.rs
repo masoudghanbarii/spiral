@@ -298,6 +298,11 @@ impl<'a> Run<'a> {
         turns.rposition(|turn| turn.step == step && turn.round == round)
     }
 
+    /// A step's id.
+    pub fn id(&self, step: usize) -> &str {
+        &self.line.steps[step].id
+    }
+
     /// The last time through a step.
     pub fn last(&self, step: usize) -> Option<&Turn> {
         self.turns.iter().rfind(|turn| turn.step == step)

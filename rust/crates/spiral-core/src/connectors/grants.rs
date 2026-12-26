@@ -64,10 +64,15 @@ pub fn needs(step: &Step, code: &str) -> Vec<Need> {
         if family(one) && !at_home(one) {
             continue;
         }
-        let Some(scopes) = one.needs.get(&step.block) else {
-            continue;
-        };
-        let scopes = scopes.iter().filter(|scope| fits(step, scope));
+        // An agent whose work goes out as a pull request does two blocks' work.
+        let opens = matches!(step.text("output"), Some("draft-pr" | "docs"));
+        let opens = opens.then_some("artifact.draft-pr");
+        let blocks = [Some(step.block.as_str()), opens];
+        let scopes = blocks
+            .into_iter()
+            .flatten()
+            .filter_map(|id| one.needs.get(id));
+        let scopes = scopes.flatten().filter(|scope| fits(step, scope));
         found.extend(scopes.map(|scope| Need {
             connector: &one.id,
             scope: scope.clone(),
@@ -97,6 +102,14 @@ fn fits(step: &Step, scope: &str) -> bool {
 
 /// What stands in the way of a step in `project`.
 pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections) -> Vec<Blocked> {
+    let needs = needs(step, code).into_iter();
+    needs
+        .filter_map(|need| lacking(need, project, connections))
+        .collect()
+}
+
+/// What stands in the way of one need in `project`.
+pub fn lacking(need: Need, project: &str, connections: &Connections) -> Option<Blocked> {
     let lack = |need: &Need| {
         let Some(one) = connections.get(need.connector) else {
             return Some(Lack::NotConnected);
@@ -112,15 +125,10 @@ pub fn blocked(step: &Step, code: &str, project: &str, connections: &Connections
             _ => None,
         }
     };
-    let needs = needs(step, code).into_iter();
-    needs
-        .filter_map(|need| {
-            Some(Blocked {
-                lack: lack(&need)?,
-                need,
-            })
-        })
-        .collect()
+    Some(Blocked {
+        lack: lack(&need)?,
+        need,
+    })
 }
 
 /// The scopes of a trigger: only what lets Spiral learn of work.

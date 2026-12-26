@@ -149,7 +149,7 @@ fn letters(bytes: &[u8], alphabet: &[u8; 64]) -> String {
 }
 
 /// Base64 as a "Basic" header has it.
-fn basic(text: &str) -> String {
+pub(crate) fn basic(text: &str) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = letters(text.as_bytes(), LETTERS);
     while !out.len().is_multiple_of(4) {
@@ -171,6 +171,10 @@ impl Connector {
     /// The person's own keychain and the network.
     pub fn system(home: PathBuf) -> Connector {
         Connector::new(home, Arc::new(vault::Keychain), Arc::new(http::Curl))
+    }
+
+    pub(crate) fn vault(&self) -> &dyn Vault {
+        &*self.vault
     }
 
     pub fn home(&self) -> &std::path::Path {
