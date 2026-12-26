@@ -8,7 +8,9 @@
 //! where the named frame draws it; nothing decorative.
 
 pub mod loader;
+pub mod logo;
 pub mod press;
+pub mod sidebar;
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, App, SharedString, StyledText, TextRun, Window};
@@ -19,10 +21,10 @@ use spiral_core::run_log;
 use crate::theme::{
     BADGE_FAMILY, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
     CODE_SIZE, CONTROL_HEIGHT_MD, CONTROL_LINE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_MONO,
-    FONT_UI, GOLD400, GOLD600, GOLD900, HEADING_WEIGHT, KNOB, LABEL_SIZE, LABEL_WEIGHT,
-    MICRO_FAMILY, MICRO_LINE, MICRO_SIZE, MICRO_WEIGHT, ON_GOLD, RADIUS_CONTROL, RADIUS_LG,
-    RADIUS_MD, RADIUS_SM, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SPACE_S5, SURFACE1, SURFACE2,
-    SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    FONT_UI, GOLD400, GOLD600, GOLD900, HEADING_WEIGHT, KNOB, LABEL_SIZE, LABEL_WEIGHT, ON_GOLD,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4,
+    SPACE_S5, SURFACE1, SURFACE2, SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE,
+    TITLE_WEIGHT, WARNING,
 };
 
 /// A flat surface card: hairline border, 12px radius, and rows 18px apart.
@@ -865,132 +867,4 @@ pub fn section_label(label: &str) -> impl IntoElement {
                 .left(px(step * place as f32))
                 .child(letter.to_string())
         }))
-}
-
-/// A session tab in the vertical tabs panel (SPR-2592). The main frame uses
-/// 10×12 padding, an 8px radius, a 13px/600 title and an 11px detail row;
-/// selection is the surface2 card fill, not a gold edge.
-#[derive(Clone)]
-pub struct SessionTab {
-    pub glyph: SharedString,
-    pub title: SharedString,
-    /// The session is at work: the Flow loader stands in the glyph's place,
-    /// and the detail says so.
-    pub busy: bool,
-    pub shortcut: SharedString,
-    pub detail: Option<SharedString>,
-}
-
-pub fn session_tab(tab: &SessionTab) -> impl IntoElement {
-    let detail = match (&tab.detail, tab.busy) {
-        (Some(detail), true) => Some(format!("{detail} · working").into()),
-        (None, true) => Some("working".into()),
-        (detail, false) => detail.clone(),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .py(px(10.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE2))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .gap(px(SPACE_S1))
-                .text_size(px(CODE_SIZE))
-                .line_height(px(17.0))
-                .font_weight(gpui::FontWeight(600.0))
-                .text_color(rgb(TEXT))
-                .child(if tab.busy {
-                    working("session-working", SURFACE2, tab.title.clone()).into_any_element()
-                } else {
-                    div()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .child(format!("{} {}", tab.glyph, tab.title))
-                        .into_any_element()
-                })
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .font_weight(gpui::FontWeight(400.0))
-                        .text_color(rgb(TEXT_MUTED))
-                        .child(tab.shortcut.clone()),
-                ),
-        )
-        .when_some(detail, |card, detail: SharedString| {
-            card.child(
-                div()
-                    .mt(px(2.0))
-                    .text_size(px(CAPTION_SIZE))
-                    .line_height(px(14.0))
-                    .font_weight(gpui::FontWeight(400.0))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(detail),
-            )
-        })
-}
-
-/// One agent row in the Fleet sidebar (SPR-2592): coloured status glyph,
-/// agent name, shortcut, and a muted `stage · issue` line.
-#[derive(Clone)]
-pub struct FleetAgent {
-    pub name: SharedString,
-    pub shortcut: SharedString,
-    pub glyph: SharedString,
-    pub glyph_color: u32,
-    pub detail: SharedString,
-    pub active: bool,
-}
-
-pub fn fleet_agent_row(agent: &FleetAgent) -> impl IntoElement {
-    let mut row = div()
-        .flex()
-        .flex_col()
-        .py(px(9.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_MD));
-    if agent.active {
-        row = row.border_1().border_color(rgb(BORDER)).bg(rgb(SURFACE2));
-    }
-    row.child(
-        div()
-            .flex()
-            .flex_row()
-            .justify_between()
-            .text_size(px(CODE_SIZE))
-            .line_height(px(line_of(CODE_SIZE, CONTROL_LINE, &agent.glyph)))
-            .text_color(rgb(TEXT))
-            .child(colored(
-                FONT_UI,
-                LABEL_WEIGHT,
-                vec![
-                    (agent.glyph.clone(), agent.glyph_color),
-                    (format!(" {}", agent.name).into(), TEXT),
-                ],
-            ))
-            .child(
-                div()
-                    .font_family(MICRO_FAMILY)
-                    .font_weight(gpui::FontWeight(MICRO_WEIGHT as f32))
-                    .text_size(px(MICRO_SIZE))
-                    .line_height(px(MICRO_LINE))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(agent.shortcut.clone()),
-            ),
-    )
-    .child(
-        div()
-            .mt(px(2.0))
-            .text_size(px(CAPTION_SIZE))
-            .line_height(px(14.0))
-            .font_weight(gpui::FontWeight(400.0))
-            .text_color(rgb(TEXT_MUTED))
-            .child(agent.detail.clone()),
-    )
 }

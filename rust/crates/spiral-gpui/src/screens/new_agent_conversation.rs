@@ -11,12 +11,11 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
-use super::settings::settings_card;
 use crate::kit::press::Feel;
-use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind, SessionTab};
+use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind};
 use crate::shell::{
-    acts, card_list, framed, inert, message, notice, notice_card, tabs_panel, title_bar, Chrome,
-    Field, OnAction, PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
+    acts, card_list, framed_screen, inert, message, notice, notice_card, Field, OnAction,
+    PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
 };
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_UI, LABEL_SIZE,
@@ -47,52 +46,22 @@ pub struct View {
     pub replying: bool,
 }
 
-/// The tabs panel and the conversation beside it, below the title bar.
+/// The conversation, beside the Projects sidebar.
 pub fn new_agent_conversation(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let title = view.talk.as_ref().map(|talk| talk.title.as_str());
     div()
         .flex()
-        .flex_row()
+        .flex_col()
         .flex_1()
-        .min_h(px(0.0))
+        .min_w(px(0.0))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(tabs_panel(&session_card(view), &settings_card(), on))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(header(&view.back, title.unwrap_or(NAME), on))
-                .child(match &view.talk {
-                    Some(talk) => talking(talk, view, scroll, on).into_any_element(),
-                    None => start(view, on).into_any_element(),
-                })
-                .child(composer(view, on)),
-        )
-}
-
-/// The tabs panel's card for the conversation.
-pub fn session_card(view: &View) -> SessionTab {
-    let title = view.talk.as_ref().map(|talk| tab_title(&talk.title));
-    let branch = view.tree.as_ref().and_then(|tree| tree.branch.as_ref());
-    SessionTab {
-        glyph: "●".into(),
-        title: title.unwrap_or_else(|| NAME.into()).into(),
-        busy: view.replying,
-        shortcut: "⌘1".into(),
-        detail: branch.map(|branch| format!("⎇ {branch}").into()),
-    }
-}
-
-/// The tab card has room for this much of a prompt.
-fn tab_title(title: &str) -> String {
-    const ROOM: usize = 20;
-    match title.char_indices().nth(ROOM) {
-        Some((at, _)) => format!("{}…", title[..at].trim_end()),
-        None => title.to_string(),
-    }
+        .child(header(&view.back, title.unwrap_or(NAME), on))
+        .child(match &view.talk {
+            Some(talk) => talking(talk, view, scroll, on).into_any_element(),
+            None => start(view, on).into_any_element(),
+        })
+        .child(composer(view, on))
 }
 
 fn header(back: &SharedString, title: &str, on: &OnAction) -> impl IntoElement {
@@ -363,20 +332,12 @@ impl Render for Preview {
             top_up: Some("$10 / 555 credits".into()),
             ..View::default()
         };
-        framed()
-            .child(title_bar(
-                Chrome::Drawn,
-                Some(TitleBarStatus::Diff {
-                    added: 996,
-                    removed: 104,
-                }),
-                &SearchText::default(),
-                &inert(),
-            ))
-            .child(new_agent_conversation(
-                &view,
-                &PaneScroll::default(),
-                &inert(),
-            ))
+        framed_screen(
+            Some(TitleBarStatus::Diff {
+                added: 996,
+                removed: 104,
+            }),
+            new_agent_conversation(&view, &PaneScroll::default(), &inert()),
+        )
     }
 }
