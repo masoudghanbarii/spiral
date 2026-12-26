@@ -18,6 +18,7 @@
 //! program = "custom"
 //! command = ["my-agent", "--stdin"]
 //! key-env = "MY_AGENT_KEY"        # the key itself stands in the keychain
+//! read-only = true                # you vouch that it changes no file
 //!
 //! [projects."/Users/me/shop".agents.reviewer]
 //! program = "claude"
@@ -27,6 +28,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::credential_scopes::is_credential_env_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,6 +85,10 @@ pub struct Agent {
     pub command: Vec<String>,
     /// The variable a brought key goes to.
     pub key_env: Option<String>,
+    /// The person's word that a custom agent changes nothing. Spiral cannot
+    /// hold a strange command to it, so without this it reviews nothing.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl Agent {
@@ -91,7 +98,70 @@ impl Agent {
             model: None,
             command: Vec::new(),
             key_env: None,
+            read_only: false,
         }
+    }
+
+    /// Whether the agent can be held to what it may do.
+    pub fn fits(&self, may: May, session: Option<&str>) -> Result<(), String> {
+        if self.program != Program::Custom {
+            return Ok(());
+        }
+        if may == May::Read && !self.read_only {
+            return Err("Spiral cannot keep a custom agent from writing. Choose another for this step, or say `read-only = true` for it in agents.toml if it changes nothing.".into());
+        }
+        match session {
+            Some(_) => Err("A custom agent cannot go on with an earlier talk.".into()),
+            None => Ok(()),
+        }
+    }
+
+    /// What the program's environment says besides, to hold it to `may`. A
+    /// repository's own settings must not widen it: a pull request may have
+    /// brought them.
+    pub fn env(&self, may: May) -> &'static [(&'static str, &'static str)] {
+        match (self.program, may) {
+            (Program::OpenCode, May::Read) => &[
+                ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
+                ("OPENCODE_CONFIG_PROJECT_DISABLE", "1"),
+                (
+                    "OPENCODE_CONFIG_CONTENT",
+                    r#"{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}"#,
+                ),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// Whether a variable of Spiral's own environment stays out of the
+    /// agent's: another service's key, or the mark of an agent that Spiral
+    /// itself runs in.
+    pub fn foreign(&self, name: &str, value: &str) -> bool {
+        let claude = self.program == Program::Claude;
+        let sign_in = [
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_VERTEX",
+        ];
+        if self.key_env() == Some(name) || claude && sign_in.contains(&name) {
+            return false;
+        }
+        let upper = name.to_ascii_uppercase();
+        let named = is_credential_env_name(name)
+            || upper
+                .split('_')
+                .any(|part| ["PAT", "PASSWD"].contains(&part));
+        let nested = name == "CLAUDECODE" || name.starts_with("CLAUDE_CODE_");
+        // A proxy's password is how the agent gets out at all.
+        let proxy = upper.ends_with("_PROXY");
+        let inside = value.split_once("://").is_some_and(|(_, rest)| {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let user = host.rsplit_once('@').map_or("", |(user, _)| user);
+            user.contains(':')
+        });
+        named || nested || !proxy && (inside || looks_secret(value))
     }
 
     pub fn key_env(&self) -> Option<&str> {
@@ -127,6 +197,12 @@ impl Roster {
         let roster: Roster = toml::from_str(text).map_err(|error| error.message().to_string())?;
         let own = roster.projects.values().flat_map(|own| &own.agents);
         for (name, agent) in roster.agents.iter().chain(own) {
+            let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+            if name.is_empty() || !name.bytes().all(plain) {
+                return Err(format!(
+                    "`{name}` is no name for an agent. Use letters, digits, `-` and `_`."
+                ));
+            }
             let custom = agent.program == Program::Custom;
             if custom == agent.command.is_empty() {
                 return Err(match custom {
@@ -213,7 +289,8 @@ impl Agent {
                     r#"{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}"#,
                 ]);
                 match may {
-                    May::Read => add(&["--tools", "Read,Grep,Glob"]),
+                    // Restricted: the repository's own hooks stay out.
+                    May::Read => add(&["--restricted", "--tools", "Read,Grep,Glob"]),
                     May::Write => {
                         add(&["--tools", "Read,Grep,Glob,Edit,Write,Bash"]);
                         add(&["--permission-mode", "acceptEdits", "--allowedTools", "Bash"]);
@@ -425,6 +502,53 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_keeps_only_its_own_key() {
+        let mut own = Agent::of(Program::Custom);
+        own.key_env = Some("MY_AGENT_KEY".into());
+        let (claude, codex) = (Agent::of(Program::Claude), Agent::of(Program::Codex));
+        for (name, value) in [
+            ("GITHUB_PAT", "x"),
+            ("DATABASE_URL", "postgres://ada:sesame@db.test/shop"),
+            ("NOTE", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "x"),
+        ] {
+            for agent in [&own, &claude, &codex] {
+                assert!(agent.foreign(name, value), "{name}");
+            }
+        }
+        for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            assert!(!claude.foreign(name, "x"));
+            assert!(codex.foreign(name, "x") && own.foreign(name, "x"), "{name}");
+        }
+        assert!(!own.foreign("MY_AGENT_KEY", "x"));
+        for (name, value) in [
+            ("PATH", "/usr/bin"),
+            ("HTTPS_PROXY", "http://ada:sesame@proxy.test"),
+            ("HOMEPAGE", "https://a.test/x@y:z"),
+        ] {
+            assert!(!own.foreign(name, value), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_strange_command_reviews_only_on_the_persons_word() -> Result<(), String> {
+        let roster = Roster::parse(
+            "[agents.my_own]\nprogram = \"custom\"\ncommand = [\"x\"]\nread-only = true\n",
+        )?;
+        let (_, vouched) = roster.agent(Some("my_own"), "/p", &[])?;
+        assert!(vouched.fits(May::Read, None).is_ok());
+        assert!(vouched.fits(May::Write, Some("s")).is_err());
+        assert!(Agent::of(Program::Custom).fits(May::Read, None).is_err());
+        let reader = Agent::of(Program::OpenCode).env(May::Read);
+        assert!(reader
+            .iter()
+            .any(|(_, value)| value.contains(r#""*":"deny""#)));
+        assert!(Agent::of(Program::OpenCode).env(May::Write).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn a_step_finds_its_agent() -> Result<(), String> {
         let roster = Roster::parse(
             "default = \"mine\"\n[agents.mine]\nprogram = \"custom\"\ncommand = [\"x\"]\n[agents.reviewer]\nprogram = \"codex\"\n[projects.\"/p\".agents.reviewer]\nprogram = \"claude\"\n",
@@ -444,6 +568,7 @@ mod tests {
             "[agents.a]\nprogram = \"custom\"",
             "[agents.a]\nprogram = \"claude\"\ncommand = [\"x\"]",
             "[agents.a]\nprogram = \"claude\"\nkey = \"x\"",
+            "[agents.\"a b\"]\nprogram = \"claude\"",
             "[agents.a]\nprogram = \"custom\"\ncommand = [\"x\", \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\"]",
         ] {
             assert!(Roster::parse(wrong).is_err(), "{wrong}");

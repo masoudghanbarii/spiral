@@ -160,14 +160,17 @@ impl SettingsWindow {
         };
         let connection = self.connectors.connections.get(&manifest.id).cloned();
         let folder = (self.outside.folder)(cx);
+        let host = connection.as_ref().and_then(|one| one.host.as_deref());
+        let signs_in = self.outside.connector.signs_in(&manifest.id, host);
         self.connectors.sheet = Some(Sheet {
             manifest,
             reach: connection
                 .as_ref()
                 .map_or(Reach::Shared, |one| one.reach.clone()),
+            was: connection.clone(),
             step: match connection {
                 Some(connection) => sheet::Step::Connected(connection),
-                None if self.outside.connector.signs_in(&manifest.id) => sheet::Step::Ready,
+                None if signs_in => sheet::Step::Ready,
                 None => sheet::Step::Key,
             },
             project: folder.and_then(|dir| connect::project_of(&dir).ok()),
@@ -209,12 +212,13 @@ impl SettingsWindow {
                 self.say("Copied. Run it in a terminal", command, cx);
             }
             Does::MakeKey => {
-                let page = sheet.manifest.auth().map(|auth| auth.at(&auth.page, None));
-                if let Err(why) = connect::open(&page.unwrap_or_default()) {
+                if let Err(why) = connect::open(&sheet.page().unwrap_or_default()) {
                     self.say("The page did not open", why, cx);
                 }
             }
-            Does::Authorize if self.outside.connector.signs_in(&id) => self.sign_in(cx),
+            Does::Authorize if self.outside.connector.signs_in(&id, sheet.host()) => {
+                self.sign_in(cx)
+            }
             Does::Authorize => sheet.step = sheet::Step::Key,
         }
     }
@@ -224,20 +228,11 @@ impl SettingsWindow {
         let Some(sheet) = &mut self.connectors.sheet else {
             return;
         };
-        let host = match &sheet.step {
-            sheet::Step::Connected(one) => one.host.clone(),
-            _ => None,
-        };
         let wish = Wish {
             id: sheet.manifest.id.clone(),
-            scopes: sheet
-                .manifest
-                .scopes
-                .iter()
-                .map(|one| one.id.clone())
-                .collect(),
+            scopes: sheet.scopes(),
             reach: sheet.reach.clone(),
-            host,
+            host: sheet.host().map(str::to_string),
             account: String::new(),
         };
         sheet.step = sheet::Step::Waiting(None);
@@ -286,7 +281,10 @@ impl SettingsWindow {
         self.read_connections();
         if let Some(sheet) = &mut self.connectors.sheet {
             sheet.step = match made {
-                Ok(connection) => sheet::Step::Connected(connection),
+                Ok(connection) => {
+                    sheet.was = Some(connection.clone());
+                    sheet::Step::Connected(connection)
+                }
                 Err(why) => sheet::Step::Failed(why),
             };
         }

@@ -211,3 +211,18 @@ fn every_manifest_can_be_signed_in_to_and_names_its_own_scopes() {
         .iter()
         .all(|need| need.scope == "linear-intake"));
 }
+
+#[test]
+fn a_misspelled_scope_blocks_and_an_open_draft_needs_its_scopes() -> Result<(), String> {
+    let text = "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: a, block: agent.coding, output: draft-pr}\n  - {id: b, block: agent.docs, secrets: [scope:github-prr]}\n";
+    let line = crate::factory_line::parse(text).map_err(|_| "unsound")?;
+    let own: Vec<String> = grants::needs(&line.steps[0], "github")
+        .into_iter()
+        .map(|need| need.scope)
+        .collect();
+    assert_eq!(own, ["github-code", "github-pr"]);
+    let lacks = grants::blocked(&line.steps[1], "github", "/p", &Connections::new());
+    let lacks: Vec<String> = lacks.iter().map(ToString::to_string).collect();
+    assert_eq!(lacks, ["No connector has the scope `github-prr`"]);
+    Ok(())
+}
