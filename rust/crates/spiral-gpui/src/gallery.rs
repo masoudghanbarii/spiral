@@ -9,7 +9,7 @@ use crate::kit::{
     badge, block_card, button, compact_button, composer_chip, fleet_agent_row, menu_item,
     menu_panel, mono_chip, nav_item, panel, section_label, select, session_tab, settings_row,
     slider, stat_card, state_badge, switch, tab_card, text_box, toggle, work_item_child_row,
-    work_item_row, BlockCard, ButtonKind, FleetAgent, NavItem, SessionTab,
+    work_item_row, BlockCard, BlockLine, ButtonKind, FleetAgent, NavItem, SessionTab,
 };
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,
@@ -291,8 +291,8 @@ impl Render for FrameParts {
                 section("Menu").child(
                     menu_panel()
                         .w(px(300.0))
-                        .child(menu_item("Settings…".into(), "⌘,".into()))
-                        .child(menu_item("Hide Spiral".into(), "⌘H".into())),
+                        .child(menu_item("Settings…".into(), "⌘,".into(), true))
+                        .child(menu_item("Hide Spiral".into(), "⌘H".into(), true)),
                 ),
             )
             .child(
@@ -324,10 +324,10 @@ impl Render for FrameParts {
                 meta: "2.4s · exit 0".into(),
                 meta_color: TEXT_MUTED,
                 border: BORDER,
-                lines: vec![vec![
+                lines: vec![BlockLine::Plain(vec![
                     ("test result: ok.".into(), SUCCESS),
                     (" 148 passed".into(), TEXT_SOFT),
-                ]],
+                ])],
             })));
         sheet(
             "Frame parts",

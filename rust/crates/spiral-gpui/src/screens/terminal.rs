@@ -9,7 +9,7 @@ use gpui::{div, px, rgb};
 
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
 use super::settings::settings_card;
-use crate::kit::{block_card, mono_chip, BlockCard, SessionTab};
+use crate::kit::{block_card, mono_chip, BlockCard, BlockLine, SessionTab};
 use crate::shell::{
     card_list, framed, inert, tabs_panel, title_bar, Chrome, Field, OnAction, PaneScroll, PaneView,
     SearchText, ShellAction, WorkingTree,
@@ -113,7 +113,7 @@ impl Render for Preview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let soft = |line: &'static str| vec![(line.into(), TEXT_SOFT)];
+        let soft = |line: &'static str| BlockLine::Plain(vec![(line.into(), TEXT_SOFT)]);
         let blocks = [
             BlockCard {
                 glyph: "●".into(),
@@ -124,10 +124,10 @@ impl Render for Preview {
                 border: BORDER,
                 lines: vec![
                     soft("running 148 tests"),
-                    vec![
+                    BlockLine::Plain(vec![
                         ("test result: ok.".into(), SUCCESS),
                         (" 148 passed; 0 failed; finished in 1.92s".into(), TEXT_SOFT),
-                    ],
+                    ]),
                 ],
             },
             BlockCard {
@@ -140,10 +140,10 @@ impl Render for Preview {
                 lines: vec![
                     soft("Reading release gate annotations…"),
                     soft("Editing scripts/ci.sh — token validator path"),
-                    vec![
+                    BlockLine::Plain(vec![
                         ("● verifying".into(), INFO),
                         (" running design token validation".into(), TEXT_SOFT),
-                    ],
+                    ]),
                 ],
             },
             BlockCard {
