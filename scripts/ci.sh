@@ -9,7 +9,7 @@
 #
 # Pull requests run "full" once, scoped to what they touched (the GUI
 # track and the script tests only run when their paths changed; unknown
-# scopes and pushes run everything — checks fail open, never skip
+# scopes and pushes run everything - checks fail open, never skip
 # silently). Pushes to master run "fast".
 #
 # Owner-maintained and frozen for agents (ADR-0001, D11): do not weaken a check here.
@@ -53,7 +53,7 @@ py() {
 # The paths a pull request changed (empty on pushes and anything without a
 # PR context). Computed via the API with the workflow's base/head so the
 # hosted-clone fallback never needs a deep fetch; an empty result means
-# "unknown — run the scoped steps" (checks fail open, never skip silently).
+# "unknown - run the scoped steps" (checks fail open, never skip silently).
 touched_paths() {
   if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
     # A compare answer lists at most 300 files; a full page may be cut short,
@@ -267,7 +267,7 @@ run_full() {
 # ── Shard modes (docs/adr/0003-ci-throughput.md, 2026-12-25) ────────────────
 # The workflow splits the pull-request "full" run into three PARALLEL jobs so
 # two (or more) runners can work on one PR at once. Every step below is the
-# SAME function `full` runs — the shard union is exactly `full`; nothing is
+# SAME function `full` runs - the shard union is exactly `full`; nothing is
 # weakened (D14/D16) and each shard still reports every step it runs.
 run_lint() { # no compile steps: parse/format/token checks only
   step "factory files parse" check_factory_files

@@ -2,7 +2,7 @@
 //! one test per field of the spec table, the outcome rows
 //! (`shipped`/`parked`/`answered`/`failed`/`in_flight`), the time-window
 //! attribution of runless spans, and the RFC 3339 → epoch helper. The
-//! purity of `scorecards` needs no test here — `tests/purity.rs` scans
+//! purity of `scorecards` needs no test here - `tests/purity.rs` scans
 //! the whole crate.
 
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span 
 }
 
 /// One runless span (the GitHub-derived facts carry no run number,
-/// ADR-0001 F6) — attributed to a run by its time window.
+/// ADR-0001 F6) - attributed to a run by its time window.
 fn fact(ts: &str, kind: &str, attrs: serde_json::Value) -> Span {
     Span::new(
         span_id("github", &format!("{ts}:{kind}")),
@@ -70,7 +70,7 @@ fn answered_run_with_exit(run: u64) -> Vec<Span> {
 
 /// A run the empty-run gate failed at the wire (issue #177): the agent
 /// left, its worktree read empty, the runner recorded the finish as
-/// `failed` — no `empty_run` span here yet (the caller appends it).
+/// `failed` - no `empty_run` span here yet (the caller appends it).
 fn failed_empty_run(run: u64) -> Vec<Span> {
     vec![
         sp("2026-12-10T09:00:00Z", "run_started", Some(run), json!({})),
@@ -125,8 +125,8 @@ fn factory_is_the_run_started_span_factory() {
 
 // ------------------------------------------------- source_identity (#106)
 
-/// A run's scorecard carries the item's intake `source_identity` — the
-/// first-carried one of the item's spans (issue #106) — so the metrics
+/// A run's scorecard carries the item's intake `source_identity` - the
+/// first-carried one of the item's spans (issue #106) - so the metrics
 /// layer can group finished runs under the stable identity without
 /// re-reading the spans.
 #[test]
@@ -169,7 +169,7 @@ fn scorecard_of_unattributed_spans_has_no_source_identity() {
 /// The criterion-7 regression (issue #151): a run whose discrete actions
 /// include a `failed` action is never reported as fully successful. The
 /// card counts the failures and a successful finish without a pull
-/// request scores `Failed` — the green-run-with-failures mask, the
+/// request scores `Failed` - the green-run-with-failures mask, the
 /// scorecard's mirror of the item fold's mask.
 #[test]
 fn a_failed_action_counts_on_the_card_and_masks_the_answered_outcome() {
@@ -245,7 +245,7 @@ fn succeeded_actions_do_not_mask_the_answered_outcome() {
     assert_eq!(card.outcome, Outcome::Answered);
 }
 
-/// A `Shipped` run keeps its repo fact (the merge is real) — the mask
+/// A `Shipped` run keeps its repo fact (the merge is real) - the mask
 /// corrects only the agent-reported success (issue #151), and the card
 /// still carries the in-run failure count.
 #[test]
@@ -294,7 +294,7 @@ fn a_runless_failed_action_inside_the_window_counts_on_the_run() {
 }
 
 /// A runless `action_failed` span before the run's window belongs to no
-/// card (the same rule every runless span obeys — the window opens at
+/// card (the same rule every runless span obeys - the window opens at
 /// `run_started` and, with no later run, never closes).
 #[test]
 fn a_runless_failed_action_outside_the_window_counts_on_no_run() {
@@ -554,7 +554,7 @@ fn finished_ts_is_the_run_finished_ts_or_null() {
 // ------------------------------------------------------- the outcomes
 
 /// A run with `run_started` and no `run_finished`: outcome `in_flight`,
-/// `duration_s` null — the acceptance pair, asserted once more here.
+/// `duration_s` null - the acceptance pair, asserted once more here.
 #[test]
 fn in_flight_run_has_no_duration() {
     let cards = scorecards(&[sp(
@@ -567,7 +567,7 @@ fn in_flight_run_has_no_duration() {
     assert_eq!(cards[0].duration_s, None);
 }
 
-/// The acceptance shape: two `ci_completed` spans, failure then success —
+/// The acceptance shape: two `ci_completed` spans, failure then success -
 /// `ci_runs` 2, `ci_red` 1, `first_pass_ci` false.
 #[test]
 fn failure_then_success_scores_two_runs_one_red_no_first_pass() {
@@ -620,7 +620,7 @@ fn outcome_answered_on_success_without_a_pr() {
     assert_eq!(cards[0].outcome, Outcome::Answered);
 }
 
-/// `failed`: a finished run in every other case — a failed finish, a
+/// `failed`: a finished run in every other case - a failed finish, a
 /// success with an opened-but-merged-nowhere PR, or a finish with no
 /// usable status.
 #[test]
@@ -647,7 +647,7 @@ fn outcome_failed_in_every_other_case() {
     assert_eq!(finish_without_status[0].outcome, Outcome::Failed);
 }
 
-/// A `pr_merged` run without a `run_finished` is still in flight — the
+/// A `pr_merged` run without a `run_finished` is still in flight - the
 /// finish gates every other outcome.
 #[test]
 fn in_flight_wins_over_a_merge() {
@@ -661,8 +661,8 @@ fn in_flight_wins_over_a_merge() {
 // --------------------------------- the lifecycle resilience classes
 
 /// `interrupted` (issue #257): an `agent_exit` span with no following
-/// `run_finished` — the agent left, the finish was never recorded (the
-/// run's process died with the daemon, the stale-restart population) —
+/// `run_finished` - the agent left, the finish was never recorded (the
+/// run's process died with the daemon, the stale-restart population) -
 /// and the outcome is the stop the trace proves on its own, never a
 /// live in-flight and never a failure.
 #[test]
@@ -697,7 +697,7 @@ fn a_run_without_an_agent_exit_is_still_in_flight() {
     assert_eq!(cards[0].outcome, Outcome::InFlight);
 }
 
-/// `agent_exit` followed by `run_finished` is the normal chain — the
+/// `agent_exit` followed by `run_finished` is the normal chain - the
 /// interrupted class is only for the agent left with no finish.
 #[test]
 fn an_agent_exit_with_a_finish_is_not_interrupted() {
@@ -706,7 +706,7 @@ fn an_agent_exit_with_a_finish_is_not_interrupted() {
 }
 
 /// `no_change_needed` (issue #257): the empty-run gate's own span has
-/// been the run's only negative fact — a recorded finish (the wire's
+/// been the run's only negative fact - a recorded finish (the wire's
 /// `failed`, issue #177), no pull request, no red CI, no failed
 /// verdict, no failed or ambiguous action. The measured no-op is a
 /// stop the classifier never calls a failure. The item-side flip the
@@ -747,7 +747,7 @@ fn an_empty_run_with_red_ci_still_fails() {
 }
 
 /// A failed action beside the measured empty worktree is a real
-/// failure too — the empty-run span is no excuse.
+/// failure too - the empty-run span is no excuse.
 #[test]
 fn an_empty_run_with_a_failed_action_still_fails() {
     let mut spans = failed_empty_run(5);
@@ -875,7 +875,7 @@ fn one_scorecard_per_run_number_with_a_run_started() {
         sp("2026-12-10T09:30:00Z", "run_finished", Some(1), json!({})),
         // Run 2 has spans but no run_started: not scored.
         sp("2026-12-10T10:00:00Z", "run_finished", Some(2), json!({})),
-        // Run 3 opens before run 1's window ends — runs are ordered by
+        // Run 3 opens before run 1's window ends - runs are ordered by
         // their own starts, and run 3's spans stay its own.
         sp("2026-12-10T09:10:00Z", "run_started", Some(3), json!({})),
         sp("2026-12-10T09:15:00Z", "run_finished", Some(3), json!({})),
@@ -900,7 +900,7 @@ fn one_scorecard_per_run_number_with_a_run_started() {
     assert_eq!(cards[0].duration_s, Some(1800.0));
 }
 
-/// Scorecards takes the spans in any order — the same set folded twice
+/// Scorecards takes the spans in any order - the same set folded twice
 /// in different orders gives the same scorecards.
 #[test]
 fn scorecards_is_order_independent() {
@@ -1030,7 +1030,7 @@ fn an_empty_trace_has_no_scorecards() {
 // ------------------------------- the runner-spelled stop statuses (#217)
 
 /// The runner's own `interrupted` spelling (issue #217): the finish's
-/// status names the stop — a limit kill or a signal kill — and the
+/// status names the stop - a limit kill or a signal kill - and the
 /// outcome is the same non-failure stop the trace-proven class (issue
 /// #257) answers. The legacy `timeout` spelling reads the same.
 #[test]
@@ -1074,7 +1074,7 @@ fn an_interrupted_status_is_never_masked_by_negative_facts() {
 }
 
 /// The runner's `split` spelling (issue #217): the agent marked the
-/// work a deliberate split — a terminal non-failure stop the
+/// work a deliberate split - a terminal non-failure stop the
 /// classifier never calls a failure.
 #[test]
 fn the_runners_split_status_scores_split() {
@@ -1097,7 +1097,7 @@ fn the_runners_split_status_scores_split() {
 }
 
 /// The split mark is masked by the run's own negative facts: red CI on
-/// a marked run is a real failure — the agent's word never hides one.
+/// a marked run is a real failure - the agent's word never hides one.
 #[test]
 fn a_split_status_with_negative_facts_is_masked_failed() {
     for mask in [
@@ -1246,7 +1246,7 @@ fn rfc3339_utc_to_epoch_converts_the_schema_timestamps() {
     assert_eq!(rfc3339_utc_to_epoch("2026-13-40T99:99:99Z"), None);
 }
 
-/// Durations across a month boundary and a leap year stay exact — the
+/// Durations across a month boundary and a leap year stay exact - the
 /// civil-date conversion the helper hides.
 #[test]
 fn epoch_durations_survive_month_boundaries() {
@@ -1275,7 +1275,7 @@ fn epoch_durations_survive_month_boundaries() {
 // ------------------------------------------------- issue_url (#121)
 
 /// A run's scorecard carries the external issue URL the run started
-/// from — read off its own `run_started` span's `attrs.issue_url`
+/// from - read off its own `run_started` span's `attrs.issue_url`
 /// (issue #121), kept apart from the scorecard's internal identity
 /// (`item`, `run`).
 #[test]
@@ -1304,7 +1304,7 @@ fn scorecard_carries_the_run_started_issue_url() {
 }
 
 /// The URL comes only from the `run_started` span: a run whose
-/// `run_started` carries none leaves `issue_url` unset — never an empty
+/// `run_started` carries none leaves `issue_url` unset - never an empty
 /// string, never a placeholder, never derived from the run number.
 #[test]
 fn scorecard_leaves_the_url_unset_when_the_run_carries_none() {
@@ -1327,7 +1327,7 @@ fn scorecard_leaves_the_url_unset_when_the_run_carries_none() {
 }
 
 /// The pinned rotation member and its turn (issue #210): read off the
-/// run's own `run_started` span — both fields independently, `None`
+/// run's own `run_started` span - both fields independently, `None`
 /// on an unpinned run.
 #[test]
 fn the_scorecard_names_the_pinned_member_and_turn() {
@@ -1363,7 +1363,7 @@ fn the_scorecard_names_the_pinned_member_and_turn() {
 /// The requested and executed models stay apart (issue #190): the
 /// first `run_started`'s `attrs.model` is the requested chain entry
 /// and the last `run_finished`'s `attrs.model` is the model that
-/// actually produced — so a fallback promotion (executed differing
+/// actually produced - so a fallback promotion (executed differing
 /// from requested) reads as exactly that, never silently conflated.
 #[test]
 fn the_scorecard_keeps_the_requested_and_executed_models_apart() {
@@ -1413,7 +1413,7 @@ fn the_scorecard_keeps_the_requested_and_executed_models_apart() {
 
 /// The requested model is pinned at the run's first `run_started`
 /// (issue #190): a later start of the same run never rewrites the
-/// snapshot — the trace's first spelling wins, so a mid-flight
+/// snapshot - the trace's first spelling wins, so a mid-flight
 /// config change rewrites nothing the fold reads.
 #[test]
 fn the_requested_model_is_pinned_at_the_first_start() {
@@ -1447,7 +1447,7 @@ fn the_requested_model_is_pinned_at_the_first_start() {
 }
 
 /// A run halted before the SDK produced is filterable (issue #190):
-/// the executed model stays absent and `reached_sdk` reads `false` —
+/// the executed model stays absent and `reached_sdk` reads `false` -
 /// the explicit absence marker separating a pre-SDK halt from a
 /// completed run. The agent's own exit is the positive evidence of
 /// SDK execution even when the finish recorded no producing model.
@@ -1481,7 +1481,7 @@ fn a_run_halted_before_the_sdk_reads_reached_sdk_false() {
     );
     assert!(!card.reached_sdk);
 
-    // The agent ran and left — the SDK was reached, whatever the
+    // The agent ran and left - the SDK was reached, whatever the
     // finish's null model said after.
     let exited = vec![
         sp(
@@ -1509,7 +1509,7 @@ fn a_run_halted_before_the_sdk_reads_reached_sdk_false() {
 }
 
 /// The schema evolution is additive (issue #190): a card line the
-/// pre-#190 binary wrote — no model fields at all — deserializes with
+/// pre-#190 binary wrote - no model fields at all - deserializes with
 /// the fields defaulted (absent Options, `reached_sdk` false), and
 /// the absent Options skip serialization (the old readers see the
 /// same keys it always wrote, changed by nothing).
@@ -1524,8 +1524,8 @@ fn older_cards_deserialize_with_the_model_fields_defaulted() {
     assert!(line.get("model_executed").is_none());
     assert_eq!(line["reached_sdk"], serde_json::json!(false));
 
-    // The pre-#190 line: the same JSON with `reached_sdk` deleted —
-    // the old binary never wrote it — parses to the defaulted card
+    // The pre-#190 line: the same JSON with `reached_sdk` deleted -
+    // the old binary never wrote it - parses to the defaulted card
     // (from a line of bytes, as the reader sees it).
     let legacy = line
         .as_object()
@@ -1543,7 +1543,7 @@ fn older_cards_deserialize_with_the_model_fields_defaulted() {
 }
 
 /// Re-folding a trace is byte-for-byte stable (issue #190): the folds
-/// read the spans' recorded attrs, never live config — so recomputing
+/// read the spans' recorded attrs, never live config - so recomputing
 /// the records after any change of the workspace default, the chain
 /// or the model catalog produces the same bytes. (The fold is pure
 /// over its input; the spelling of a card is a function of the trace
@@ -1571,7 +1571,7 @@ fn re_folding_a_trace_is_byte_for_byte_stable() {
         ),
     ];
     let first = serde_json::to_string(&scorecards(&trace)[0]).unwrap();
-    // The "config changed" pass: the identical trace folded again —
+    // The "config changed" pass: the identical trace folded again -
     // with no config input at all, nothing recomputes.
     let second = serde_json::to_string(&scorecards(&trace)[0]).unwrap();
     assert_eq!(first, second, "byte-for-byte identical");
@@ -1616,7 +1616,7 @@ fn compacted(ts: &str, run: u64, bucket: &str, before: u64, after: u64) -> Span 
 /// The profile-switch regression (issue #295, the hardcoded-default
 /// pitfall): the run starts on the default bucket (8000, older), then
 /// a profile switch introduces a UUID-suffixed bucket (3000, newer).
-/// The meter reports the new bucket's reading — never the frozen
+/// The meter reports the new bucket's reading - never the frozen
 /// default.
 #[test]
 fn context_fill_follows_the_profile_switch_bucket() {
@@ -1655,7 +1655,7 @@ fn context_fill_follows_the_profile_switch_bucket() {
 }
 
 /// The pinned-meter regression (issue #295, the max-across-all-buckets
-/// pitfall): agent 10000, condenser 2000, post-compaction agent 3000 —
+/// pitfall): agent 10000, condenser 2000, post-compaction agent 3000 -
 /// the fill reports 3000, never the 10000 the plain maximum would pin
 /// at; the compaction the drop carried is the recorded event's, and
 /// the peak stays the honest high-water.
@@ -1759,7 +1759,7 @@ fn compaction_count_reads_the_recorded_events() {
 
 /// The no-non-condenser-bucket fallback (issue #295): with only
 /// condenser-role entries, the selection falls back to the maximum
-/// across all entries — 5000, the reading the run's only bucket
+/// across all entries - 5000, the reading the run's only bucket
 /// reached.
 #[test]
 fn context_fill_falls_back_to_max_with_no_agent_role() {
@@ -1796,7 +1796,7 @@ fn context_fill_falls_back_to_max_with_no_agent_role() {
 }
 
 /// A run the meter never recorded for reads both fills `null` and the
-/// count 0 — the pre-#295 shape, and an old recorded card without the
+/// count 0 - the pre-#295 shape, and an old recorded card without the
 /// fields still deserializes (never a refusal).
 #[test]
 fn context_fields_absent_without_the_meter_and_old_cards_round_trip() {
@@ -1823,7 +1823,7 @@ fn context_fields_absent_without_the_meter_and_old_cards_round_trip() {
 
 /// A misreported observation touches nothing: a `context_usage` span
 /// missing its role (or its count or bucket) never becomes a reading,
-/// never a silent agent default — the meter is fed only by what its
+/// never a silent agent default - the meter is fed only by what its
 /// writers actually stamped.
 #[test]
 fn malformed_usage_observations_never_become_readings() {
@@ -1914,7 +1914,7 @@ fn digest_span(ts: &str, run: u64, entries: usize, covered_bytes: u64) -> Span {
 }
 
 /// The delivered payload bytes (issue #1966): the run's fold spans'
-/// own recorded `covered_bytes`, summed — what the parent did not have
+/// own recorded `covered_bytes`, summed - what the parent did not have
 /// to carry verbatim through its folds.
 #[test]
 fn delivered_payload_bytes_sum_the_run_folds_recorded_figures() {
@@ -1940,7 +1940,7 @@ fn digest_count_reads_the_recorded_digests() {
 }
 
 /// A fold span whose attrs name no readable byte figure counts the
-/// fold but adds nothing to the bytes — the readers never invent a
+/// fold but adds nothing to the bytes - the readers never invent a
 /// figure from a malformed attr.
 #[test]
 fn malformed_fold_attrs_count_but_never_invent_bytes() {
@@ -1957,7 +1957,7 @@ fn malformed_fold_attrs_count_but_never_invent_bytes() {
     assert_eq!(card.delivered_payload_bytes, 500);
 }
 
-/// A run the fold never recorded for reads zero — the pre-#1966 shape,
+/// A run the fold never recorded for reads zero - the pre-#1966 shape,
 /// and an old recorded card without the fields still deserializes.
 #[test]
 fn result_delivery_fields_absent_by_default_and_old_cards_round_trip() {

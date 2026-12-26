@@ -1,4 +1,4 @@
-//! Pure lifecycle-core tests — pairing, queue, stream health, assignment,
+//! Pure lifecycle-core tests - pairing, queue, stream health, assignment,
 //! contract shape and robustness. Originally the 1:1 mirror of the Python
 //! core suite (issue #7: rewrite Spiral in Rust; issue #11: moved into
 //! `spiral-core`; issue #56: removed that Python suite once these were the
@@ -183,10 +183,10 @@ fn test_pair_in_flight() {
         "event": "issues", "action": "opened",
         "started_iso": ts(t_started), "elapsed_s": 30.0,
         "agent": serde_json::Value::Null, "turn": serde_json::Value::Null,
-        // The executed model (issue #190): null here — the fixture's
+        // The executed model (issue #190): null here - the fixture's
         // in-flight run has no exit line recording a producing model.
         "model": serde_json::Value::Null,
-        // The runner fleet (issue #184): null here — the fixture's
+        // The runner fleet (issue #184): null here - the fixture's
         // line stamps no runner, the pre-#208 log's shape.
         "runner": serde_json::Value::Null,
         // The environment identifier (issue #1816): null for this
@@ -228,7 +228,7 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
     // Regression (issue #117): a run dispatched by a custom automation
     // keeps the automation's own name (the display label) and its stage
     // key (the board column) as separate fields through the lifecycle
-    // fold — pass-through only, guess-free.
+    // fold - pass-through only, guess-free.
     let (t0, t2) = (100.0, 111.5);
     let p = build(
         vec![one_text(vec![
@@ -300,7 +300,7 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
     assert_eq!(r["automation"], serde_json::json!("verify-nightly-sweep"));
     assert_eq!(r["stage"], serde_json::json!("sweep"));
 
-    // A plain built-in run keeps both keys present and null — the row
+    // A plain built-in run keeps both keys present and null - the row
     // shape is stable, and no UI can substring-match an absent name.
     let (t0, t2) = (100.0, 111.5);
     let p = build(
@@ -319,7 +319,7 @@ fn a_run_row_carries_the_automations_name_and_stage_key() {
 #[test]
 fn a_run_row_carries_the_dedicated_run_type_discriminator() {
     // Regression (issue #289): the run type is a dedicated discriminator
-    // that rides the lifecycle fold untouched — never guessed from a
+    // that rides the lifecycle fold untouched - never guessed from a
     // shared field (command id, automation name, event label). Two runs
     // that share the same command id but differ in origin must render
     // distinct labels, which is only possible if the fold carries the
@@ -430,7 +430,7 @@ fn a_run_row_carries_the_dedicated_run_type_discriminator() {
         ]
     );
 
-    // A run with no type anywhere keeps the key present and null — the
+    // A run with no type anywhere keeps the key present and null - the
     // row shape is stable, and the page simply renders no badge.
     let (t0, t2) = (100.0, 111.5);
     let p = build(
@@ -448,7 +448,7 @@ fn a_run_row_carries_the_dedicated_run_type_discriminator() {
 fn a_run_row_surfaces_the_pinned_owner_and_turn() {
     // The pinned ownership (issue #210) folds from four homes at once:
     // the daemon's start line, a ledger row (the backfill), the queue
-    // line, and the assignment map — pass-through only, `null` when
+    // line, and the assignment map - pass-through only, `null` when
     // the sources name neither (the pre-#210 posture serialises
     // exactly as before).
     let (t0, t2) = (100.0, 111.5);
@@ -509,7 +509,7 @@ fn a_run_row_surfaces_the_pinned_owner_and_turn() {
     );
 
     // 2. The start line predates the naming: the ledger row backfills
-    //    both — a run whose dispatch was logged pre-pin still reads.
+    //    both - a run whose dispatch was logged pre-pin still reads.
     let ledger = serde_json::json!({"runs": [{"ts": ts(t2), "ts_epoch": t2,
         "run_id": 5, "repo": "masoudghanbarii/R", "issue": 30, "status": "success",
         "duration_s": 12.0, "agent": "agent-b", "turn": 3}]});
@@ -522,7 +522,7 @@ fn a_run_row_surfaces_the_pinned_owner_and_turn() {
     assert_eq!(r["agent"], serde_json::json!("agent-b"));
     assert_eq!(r["turn"], serde_json::json!(3));
 
-    // 3. Neither source names a pin: both keys present and null — the
+    // 3. Neither source names a pin: both keys present and null - the
     //    row shape is stable, and an unpinned (legacy or duplicate)
     //    run serialises exactly as before.
     let p = build(
@@ -541,7 +541,7 @@ fn a_run_row_surfaces_the_pinned_owner_and_turn() {
 #[test]
 fn a_markdown_link_automation_reaches_the_dashboard_plain() {
     // Regression (issue #117, the plain-text trap): the payload the
-    // dashboard paints from carries the automation's text — the name —
+    // dashboard paints from carries the automation's text - the name -
     // and never its markdown. A run named by a link template shows its
     // name in the label cell, not the markup; the stage key passes
     // through whole, machine data as ever.
@@ -840,7 +840,7 @@ fn test_queue_drops_recorded() {
 
 /// A fast-path resolution is never an in-flight run (issue #169,
 /// pitfall 4): the lifecycle's assignment map and the in-flight list
-/// stay empty for an item the intake answered — a resolved ping must
+/// stay empty for an item the intake answered - a resolved ping must
 /// not look like work the pipeline is running.
 #[test]
 fn test_assignment_map_ignores_the_fast_path() {
@@ -883,7 +883,7 @@ fn test_assignment_map_only_in_flight() {
 }
 
 /// The assignment map carries the executed model (issue #190): the
-/// latest attempt's producing model the run's own exits record — the
+/// latest attempt's producing model the run's own exits record - the
 /// newest exit wins, and a run whose exits recorded none carries null
 /// (never a guess off the requested chain). Not-in-flight runs map
 /// nowhere, whatever their exits recorded.
@@ -940,8 +940,8 @@ fn test_assignment_map_reports_the_executed_model() {
 }
 
 /// The assignment map carries the runner fleet (issue #184): the
-/// in-flight run's own stamp names the fleet it resolved onto — the
-/// map's answer to "which runner pool is this run holding" — and a
+/// in-flight run's own stamp names the fleet it resolved onto - the
+/// map's answer to "which runner pool is this run holding" - and a
 /// fleet-less run (the pre-#208 logs) carries null.
 #[test]
 fn test_assignment_map_carries_the_runner() {
@@ -972,8 +972,8 @@ fn test_assignment_map_carries_the_runner() {
 }
 
 /// The run row carries the runner fleet (issue #184): the start
-/// record's own stamp — the top-level `runner` spelling (the daemon
-/// line) or the routed one (`attrs.runner`) — names the row's fleet,
+/// record's own stamp - the top-level `runner` spelling (the daemon
+/// line) or the routed one (`attrs.runner`) - names the row's fleet,
 /// and a stamp-less line (the pre-#208 logs) serialises exactly null.
 #[test]
 fn test_run_rows_carry_the_runner() {
@@ -1273,8 +1273,8 @@ fn owner_names(payload: &serde_json::Value) -> serde_json::Map<String, serde_jso
 
 #[test]
 fn grouping_by_owner_falls_back_to_status_sections() {
-    // The context-switch fallback: `group_by` anything but "owner" —
-    // including a value this build never heard of — passes the payload
+    // The context-switch fallback: `group_by` anything but "owner" -
+    // including a value this build never heard of - passes the payload
     // through untouched and flags it `grouped_by: "status"`. Zero owner
     // lookups: the resolver is never called.
     let p = build(
@@ -1319,7 +1319,7 @@ fn grouping_by_owner_falls_back_to_status_sections() {
 #[test]
 fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
     // The owner-ID fallback rules: an owner whose ID the resolver does
-    // not know (a departed account) reads under its raw ID string —
+    // not know (a departed account) reads under its raw ID string -
     // never dropped, never panicking; a missing or null owner lands in
     // the shared `unnamed` bucket; and the lookup runs once for the whole
     // query, not once per item.
@@ -1362,7 +1362,7 @@ fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
             .collect()
     });
     assert_eq!(grouped["grouped_by"], serde_json::json!("owner"));
-    // One batched lookup per query — and only for the owners actually
+    // One batched lookup per query - and only for the owners actually
     // present (the null-owner run contributes nothing).
     let mut seen_ids = lookups.borrow().clone();
     seen_ids.sort();
@@ -1377,7 +1377,7 @@ fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
     let runs = arr(&grouped, "recent_runs");
     assert_eq!(runs.len(), 3, "no item is dropped");
     // Sections: first-seen owner order, the unnamed bucket last.
-    // (run_started at t=100 opens run 1; run 2 at t=101 — the sort
+    // (run_started at t=100 opens run 1; run 2 at t=101 - the sort
     // below must not depend on wall-clock tie-breaks, so compare the
     // owner sets per section instead.)
     let mut named: Vec<&String> = Vec::new();
@@ -1409,8 +1409,8 @@ fn grouping_by_owner_buckets_unknown_and_unnamed_owners() {
 #[test]
 fn grouping_by_owner_never_panics_on_odd_owner_shapes() {
     // The robustness rule: non-string owners, blank strings and
-    // owner-less entries all read as "no owner" — the shared unnamed
-    // bucket — and every item still lands in exactly one section.
+    // owner-less entries all read as "no owner" - the shared unnamed
+    // bucket - and every item still lands in exactly one section.
     let lines = vec![
         run_line_kw(
             100.0,
@@ -1450,14 +1450,14 @@ fn self_suffix_marks_the_current_user_case_insensitively() {
 // ------------------------------------------------- liveness (issue #1570)
 // The liveness derivation over the real fold: `build_lifecycle` stamps
 // each in-flight run with its `liveness` word, derived from span-ingest
-// freshness — never from a stored flag — so the API, the desktop UI and
+// freshness - never from a stored flag - so the API, the desktop UI and
 // the CLI all read the same fold.
 
 /// A run whose newest span landed inside the freshness window reads
 /// `working`: the ingest is recent enough that the run is moving.
 #[test]
 fn liveness_working_from_recent_ingest() {
-    // The run started 5s before now — inside the 30s window.
+    // The run started 5s before now - inside the 30s window.
     let p = build(
         vec![one_text(vec![seen_line(100.0, "d1"), run_line(105.0, 7)])],
         None,
@@ -1476,7 +1476,7 @@ fn liveness_working_from_recent_ingest() {
 /// still in-flight (no exit/finish line), but nothing has arrived lately.
 #[test]
 fn liveness_stalled_when_ingest_goes_stale() {
-    // The run started 120s before now — far outside the window.
+    // The run started 120s before now - far outside the window.
     let p = build(
         vec![one_text(vec![seen_line(100.0, "d1"), run_line(0.0, 7)])],
         None,
@@ -1544,7 +1544,7 @@ fn liveness_is_stamped_on_in_flight_runs_only() {
     );
 }
 
-/// The same run reads differently as time passes without ingest — the
+/// The same run reads differently as time passes without ingest - the
 /// working → stalled transition the operator sees: at t=110 the run is
 /// working, at t=200 (nothing arrived since) it is stalled. One fold,
 /// one derivation, no flags.
@@ -1568,7 +1568,7 @@ fn liveness_reads_working_then_stalled_as_time_passes() {
 #[test]
 fn liveness_idle_without_any_stamp() {
     // A queued line only: no run_started, so the run is queued, not
-    // in-flight — but the derive path still reads idle for a run record
+    // in-flight - but the derive path still reads idle for a run record
     // with no freshness stamp (the in_flight fixture without a start).
     let p = build(
         vec![one_text(vec![seen_line(100.0, "d1")])],

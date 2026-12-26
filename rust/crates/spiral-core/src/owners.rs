@@ -1,7 +1,7 @@
-//! spiral_core::owners — owner identity for factory targets (issue #126).
+//! spiral_core::owners - owner identity for factory targets (issue #126).
 //!
 //! Every `[[target]]` may name an `owner`: the human accountable for the
-//! repository, written as an **email address** — the portable spelling
+//! repository, written as an **email address** - the portable spelling
 //! (`who@example.com`), never an opaque internal account id, because ids
 //! do not survive any other system while an email does. The identity a
 //! factory carries and serialises is the email, everywhere: configuration,
@@ -18,10 +18,10 @@
 //! 5. the account's subscription must be connected.
 //!
 //! One unresolvable owner never blinds the others: `resolve_targets`
-//! walks every target and collects every failure — no first-fail abort.
+//! walks every target and collects every failure - no first-fail abort.
 //! A target with no `owner` is untouched by all of it.
 //!
-//! Pure: takes data and returns data — the durable half (the
+//! Pure: takes data and returns data - the durable half (the
 //! `owner_directory/` store) lives in `spiral_store::owner_directory`
 //! (ADR-0001 D2).
 
@@ -34,7 +34,7 @@ use std::fmt;
 
 /// One directory account: what a real account system would tell the
 /// factory about a person (issue #126). `id` is the system's opaque
-/// numeric identifier — carried, never surfaced outside this resolution
+/// numeric identifier - carried, never surfaced outside this resolution
 /// (the factory speaks emails only). `email` is the resolution key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -137,12 +137,12 @@ impl Account {
 
 /// The identity a resolved owner carries (issue #126): the account's
 /// directory id (for the account system's conversation, if one is ever
-/// needed) and the email — the spelling every surface keeps.
+/// needed) and the email - the spelling every surface keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerIdentity {
     /// The directory's opaque numeric id of the account.
     pub account_id: u64,
-    /// The account's email — the factory's only spelling of the owner.
+    /// The account's email - the factory's only spelling of the owner.
     pub email: String,
 }
 
@@ -199,7 +199,7 @@ impl fmt::Display for OwnerError {
             OwnerError::NotEmail(v) => write!(
                 f,
                 "owner {v:?} is not an email address; use an email address \
-                 (the form person@example.com) — opaque account ids are not portable"
+                 (the form person@example.com) - opaque account ids are not portable"
             ),
             OwnerError::UnknownEmail(v) => write!(
                 f,
@@ -225,7 +225,7 @@ impl fmt::Display for OwnerError {
     }
 }
 
-/// The owner value a target carries must be an email address — the
+/// The owner value a target carries must be an email address - the
 /// portable spelling, never an opaque id (issue #126). `None` when it is;
 /// `Some(phrase)` names the problem for the validate report (the calling
 /// site prefixes `factory.toml: target[i].owner "…"` and the value).
@@ -244,7 +244,7 @@ pub fn owner_problem(owner: &str) -> Option<String> {
 /// Whether `text` is an email address of the shape the factory accepts:
 /// exactly one `@`, a non-empty local part, a dotted domain
 /// (`who@example.com`), no whitespace, and a domain that neither starts
-/// nor ends on a dot. This is a shape check, not a delivery guarantee —
+/// nor ends on a dot. This is a shape check, not a delivery guarantee -
 /// resolution (the directory) decides whether the address means anyone.
 pub fn is_email(text: &str) -> bool {
     let parts: Vec<&str> = text.split('@').collect();
@@ -271,7 +271,7 @@ pub struct AccountDirectory {
 
 impl AccountDirectory {
     /// Build from the store's rows. Two accounts on one email, or one
-    /// opaque id, are a directory defect — named, never resolved by
+    /// opaque id, are a directory defect - named, never resolved by
     /// "first one wins".
     pub fn build(accounts: Vec<Account>) -> Result<AccountDirectory, String> {
         let mut directory = AccountDirectory::default();
@@ -306,7 +306,7 @@ impl AccountDirectory {
     }
 
     /// Resolve one owner spelling (issue #126): the five conditions in
-    /// order, first failure named — a value that is not even an email
+    /// order, first failure named - a value that is not even an email
     /// fails at (1) and never reaches the directory.
     pub fn resolve(&self, owner: &str) -> Result<OwnerIdentity, OwnerError> {
         if !is_email(owner) {
@@ -351,7 +351,7 @@ impl AccountDirectory {
 }
 
 /// The owner resolutions of one factory's targets (issue #126): both
-/// sides kept — the resolved identities, by target `owner/name`, and the
+/// sides kept - the resolved identities, by target `owner/name`, and the
 /// failures, each with its named reason.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TargetOwners {
@@ -384,7 +384,7 @@ impl TargetOwners {
 }
 
 /// One item's owner as it was first carried (issue #126): the first span
-/// in the store's slice order whose `attrs.owner` is a non-empty string —
+/// in the store's slice order whose `attrs.owner` is a non-empty string -
 /// the intake-time spelling the item was queued under, read the same way
 /// `attribution::first_in` reads its fields. `None` when no span carries
 /// one (pre-#126 items and owner-less targets serialise exactly as

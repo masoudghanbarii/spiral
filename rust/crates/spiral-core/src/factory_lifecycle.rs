@@ -1,4 +1,4 @@
-//! spiral_core::factory_lifecycle — the pure half of the factory-spec
+//! spiral_core::factory_lifecycle - the pure half of the factory-spec
 //! lifecycle (issue #299): the spec document model, the preflight
 //! validation (valid / no-op / destructive / affected resources), the
 //! deterministic confirmation token of destructive applies, and the
@@ -6,7 +6,7 @@
 //!
 //! Takes data and returns data: no I/O, no clock; the pure layer of
 //! ADR-0001 D2. The persistence half lives in `spiral_store::factory_specs`,
-//! the API half in `spiral_cli::factory_spec` — all of them validate
+//! the API half in `spiral_cli::factory_spec` - all of them validate
 //! through exactly this preflight, so `spiral factory check`, the JSON
 //! API and the QA runner cannot drift apart.
 
@@ -25,7 +25,7 @@ const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 /// member-protection flag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpecDocument {
-    /// The unique spec identifier — lowercase letters, digits and `-`.
+    /// The unique spec identifier - lowercase letters, digits and `-`.
     pub id: String,
     /// The factory name the spec governs (unique across installed specs).
     pub name: String,
@@ -35,7 +35,7 @@ pub struct SpecDocument {
     pub invariants_toml: String,
     /// Whether the factory is member-protected once installed: generic
     /// mutation paths (rename, bulk patch) are refused for it. Absent is
-    /// `true` — one installed spec installs protected (issue #299,
+    /// `true` - one installed spec installs protected (issue #299,
     /// pitfall 1: a generic rename must never bypass the protection).
     #[serde(default = "default_protected")]
     pub member_protected: bool,
@@ -91,7 +91,7 @@ impl SpecView {
 /// The preflight verdict of one proposed spec against the current state
 /// (issue #299, handoff step 2): whether it parses and validates,
 /// whether it would change nothing, what would be destroyed, and what
-/// would be affected. Collected in full — never first-fail.
+/// would be affected. Collected in full - never first-fail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreflightReport {
     /// `true` when the proposed pair parses and validates.
@@ -123,14 +123,14 @@ impl fmt::Display for MemberProtected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "factory is member-protected: governed by spec {:?}; {} through a generic path is refused — use the spec lifecycle (preview, then apply)",
+            "factory is member-protected: governed by spec {:?}; {} through a generic path is refused - use the spec lifecycle (preview, then apply)",
             self.spec_id, self.op
         )
     }
 }
 
 /// `spiral_core::factory::Mode`-free spec-id shape: lowercase letters,
-/// digits and `-`, non-empty, at most 64 characters — the shape the
+/// digits and `-`, non-empty, at most 64 characters - the shape the
 /// store's file names and stream ids carry.
 pub fn spec_id_is_valid(id: &str) -> bool {
     !id.is_empty()
@@ -145,7 +145,7 @@ pub fn spec_id_is_valid(id: &str) -> bool {
 /// The outcome-stream id one spec version writes to (issue #299, step 7):
 /// new entries of an updated spec go to the new version-scoped stream,
 /// while the entries written before stay queryable under their original
-/// id — history is never re-pointed.
+/// id - history is never re-pointed.
 pub fn outcome_stream(id: &str, version: u64) -> String {
     format!("{id}-v{version}")
 }
@@ -197,8 +197,8 @@ pub fn preflight_install(factory: &Factory, invariants: &Invariants) -> Vec<Stri
 }
 
 /// The preflight of a proposed document (issue #299, step 2): with a
-/// current document this is the update preflight — no-op detection,
-/// the named destructive changes and the affected resources — without
+/// current document this is the update preflight - no-op detection,
+/// the named destructive changes and the affected resources - without
 /// one it is the install preflight (parse + validate only). A document
 /// that does not parse or validate answers `ok: false` with its errors;
 /// the other fields stay empty. Both the preview phase and the QA
@@ -295,7 +295,7 @@ fn update_affected_resources(
 }
 
 /// The destructive changes of one update (issue #299): targets removed,
-/// budgets reduced and frozen paths changed — each named as one entry,
+/// budgets reduced and frozen paths changed - each named as one entry,
 /// so a destructive apply is never silently rejected; the apply asks for
 /// its confirmation token instead (pitfall 3). Expanding budgets or
 /// adding targets is growth, not destruction.
@@ -375,7 +375,7 @@ pub fn destructive_changes(
 
 /// The deterministic confirmation token of one destructive apply
 /// (issue #299 step 4): FNV-1a over the spec id, the version transition
-/// and both TOML texts — re-derived at apply time, so any drift between
+/// and both TOML texts - re-derived at apply time, so any drift between
 /// the preview that armed the token and the apply that presents it is
 /// refused. Spelled `sp-` over a 12-hex digest.
 pub fn confirm_token(
@@ -406,7 +406,7 @@ pub fn confirm_token(
 }
 
 /// Whether a presented token is the expected one (issue #299): a plain
-/// equality — the token is an opaque capability string, compared once at
+/// equality - the token is an opaque capability string, compared once at
 /// the apply gate.
 pub fn token_matches(token: &str, expected: &str) -> bool {
     token == expected
@@ -416,7 +416,7 @@ pub fn token_matches(token: &str, expected: &str) -> bool {
 /// can mutate a factory's name or structural properties calls this
 /// before mutating. A spec-managed (`member_protected`) factory rejects
 /// a requested rename through a generic path with a clear error; the
-/// authorized lifecycle path is exempt by construction — it never renames.
+/// authorized lifecycle path is exempt by construction - it never renames.
 pub fn guard_member_mutation(
     spec: Option<&SpecView>,
     op: &str,

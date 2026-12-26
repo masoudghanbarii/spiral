@@ -1,4 +1,4 @@
-//! The Kite frame "Main — New agent conversation"
+//! The Kite frame "Main - New agent conversation"
 //! (`033311f9-67a0-4ab1-ba4f-0abb792a1e0e`): the main window.
 //!
 //! What the frame draws but the app cannot know is an `Option` here. The

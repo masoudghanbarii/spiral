@@ -7,7 +7,7 @@
 //! this module is the app's instantiation of it: the actions the app
 //! actually runs, the scope stack the current state implies, and the
 //! platform flag. [`resolve_press`] resolves one egui key press against
-//! the registry and returns the messages it produced — the same
+//! the registry and returns the messages it produced - the same
 //! messages [`crate::ui::keyboard_msgs`] used to build by hand.
 //!
 //! The mapping is deliberately one action per message, in the fold's
@@ -60,7 +60,7 @@ pub enum KeyAction {
 impl KeyAction {
     /// The message the fold runs for this action. `None` when the action
     /// needs context the caller must supply (never: the fold reads the
-    /// state itself for every action today — this hook keeps the seam
+    /// state itself for every action today - this hook keeps the seam
     /// honest if that changes).
     pub fn to_msg(self) -> Msg {
         match self {
@@ -76,7 +76,7 @@ impl KeyAction {
             KeyAction::NextTab => Msg::SelectNextTab,
             KeyAction::PrevTab => Msg::SelectPrevTab,
             // The screen jumps map to `Msg::ShowScreen` with the
-            // digit's screen — `resolve_press` handles them; the fold
+            // digit's screen - `resolve_press` handles them; the fold
             // never sees this arm.
             KeyAction::ScreenJump(_) => Msg::ShowScreen(Screen::default()),
             KeyAction::CloseAgentSheet => Msg::CloseAgentSheet,
@@ -84,7 +84,7 @@ impl KeyAction {
     }
 }
 
-/// Build a leaked binding — the table is static for the process's life.
+/// Build a leaked binding - the table is static for the process's life.
 fn binding(
     scope: Scope,
     key: Key,
@@ -116,28 +116,28 @@ fn mac_binding(
 /// The table mirrors what [`crate::ui::keyboard_msgs`] answered to by
 /// hand before this issue, plus the two new MRU tab walks:
 ///
-/// - **Window scope** — the global combos: ⌘K opens the palette, ⌘Enter
+/// - **Window scope** - the global combos: ⌘K opens the palette, ⌘Enter
 ///   submits the staged comment, and the MRU tab walks (⌘⇧T / ⌃Tab
 ///   forward, ⌃⇧Tab back). The ⌘-digit screen jumps are marked
 ///   mac-reserved: on macOS the OS owns them. ⌘9 is the automations
 ///   panel (issue #1650).
-/// - **Palette scope** — the palette's own keys while it shows: the
+/// - **Palette scope** - the palette's own keys while it shows: the
 ///   arrows, Enter, Escape.
-/// - **Sheet scope** — the agent sheet (issue #1709) owns Escape while
+/// - **Sheet scope** - the agent sheet (issue #1709) owns Escape while
 ///   it shows; every other key falls through to the screen beneath.
-/// - **Screen scope** — the arrow keys walk the selection, Escape
+/// - **Screen scope** - the arrow keys walk the selection, Escape
 ///   clears it.
 ///
-/// The caret keys belong to a focused text edit — egui's text editing
-/// owns them there — so they are not in this table: the registry's
+/// The caret keys belong to a focused text edit - egui's text editing
+/// owns them there - so they are not in this table: the registry's
 /// fall-through (a scope that does not claim a key lets it pass) is what
 /// keeps them working, not a binding.
 ///
 /// The automations editor (issue #1650) owns Escape while it shows: the
 /// gate in [`resolve_press`] routes Escape to
 /// [`Msg::CancelAutomationEdit`] whenever the automations draft is open,
-/// ahead of the registry. The draft is state, not a scope — the table
-/// stays static and the scope stack is untouched — so the sheet's own
+/// ahead of the registry. The draft is state, not a scope - the table
+/// stays static and the scope stack is untouched - so the sheet's own
 /// Escape (inner scope, still claimed first) and every other screen's
 /// Escape are unaffected.
 ///
@@ -151,7 +151,7 @@ pub fn keybinding_table() -> &'static Registry<KeyAction> {
         let mut registry = Registry::<KeyAction>::new();
         // -- Window scope: the global combos ------------------------------
         // ⌘K opens the palette from anywhere, even over a focused text
-        // field (the focus gate lifts for it — see [`resolve_press`]).
+        // field (the focus gate lifts for it - see [`resolve_press`]).
         registry.push(binding(
             Scope::Window,
             Key::Char('k'),
@@ -161,7 +161,7 @@ pub fn keybinding_table() -> &'static Registry<KeyAction> {
         ));
         // ⌘Enter submits the staged comment (issue #31). The guard
         // declines it while no draft is staged, so the press falls
-        // through — and nothing claims it (the palette's own Enter is
+        // through - and nothing claims it (the palette's own Enter is
         // a modifier-less press), so the keypress is left to egui.
         registry.push(binding(
             Scope::Window,
@@ -172,7 +172,7 @@ pub fn keybinding_table() -> &'static Registry<KeyAction> {
         ));
         // The MRU tab walks (issue #1707). ⌘⇧T is the documented
         // next-tab combo (macOS); the ctrl pair follows the universal
-        // convention — ⌃Tab walks forward, ⌃⇧Tab walks back. All three
+        // convention - ⌃Tab walks forward, ⌃⇧Tab walks back. All three
         // fire on every platform: ⌘ is Ctrl off macOS, so the combos
         // never collide, and none of them is OS-reserved.
         registry.push(binding(
@@ -327,7 +327,7 @@ fn translate_key(key: egui::Key) -> Key {
 
 /// Translate egui's modifier flags into the registry's [`Modifiers`].
 /// egui's `mac_cmd` is the platform command key (⌘ on macOS, Ctrl
-/// elsewhere) — the same meaning as the registry's `command`.
+/// elsewhere) - the same meaning as the registry's `command`.
 fn translate_modifiers(mods: &egui::Modifiers) -> Modifiers {
     Modifiers {
         alt: mods.alt,
@@ -374,7 +374,7 @@ fn scope_stack(state: &AppState, text_edit_focused: bool) -> Vec<Scope> {
 /// Resolve one egui key press against the registry (issue #1707) and
 /// return the messages it produced. The focus gate runs first: a plain
 /// key while a text edit holds the caret is typing, not a shortcut
-/// (unless the palette is open over it — its own keys own the
+/// (unless the palette is open over it - its own keys own the
 /// navigation). The scope stack comes from the live state, so an inner
 /// scope claims its keys and the rest fall through.
 ///
@@ -392,7 +392,7 @@ pub fn resolve_press(
     let sheet_open = !matches!(state.agent_sheet, spiral_core::app::AgentSheetState::Closed);
 
     // The automations editor's Escape (issue #1650): while the draft
-    // shows, a plain Escape cancels the edit and consumes the press —
+    // shows, a plain Escape cancels the edit and consumes the press -
     // it never reaches the screen's clear-selection. The gate sits
     // before the focus gate because the editor's YAML text area holds
     // the caret: a plain Escape there is the operator's cancel, not
@@ -408,7 +408,7 @@ pub fn resolve_press(
     }
 
     // The rename editor's keys (issue #1595): while a rename draft is
-    // open, Escape cancels it and Enter submits it — the same state-driven
+    // open, Escape cancels it and Enter submits it - the same state-driven
     // gate pattern as the automations editor above, and for the same
     // reason: the inline title text edit holds the caret, so a plain
     // Escape or Enter there is the operator's cancel/submit, not typing.
@@ -426,7 +426,7 @@ pub fn resolve_press(
     // The focus gate: a plain key over a focused text edit is typing
     // (unless the palette is open over it). Same rule as the app's
     // pre-#1707 gating: the agent sheet has no text field of its own,
-    // so while it shows the gate lifts for plain keys too — the sheet
+    // so while it shows the gate lifts for plain keys too - the sheet
     // only silences what the screen beneath claims.
     let gate_focused = text_edit_focused && !sheet_open;
     if !focus_gate_passes(press, gate_focused, state.palette.open) {
@@ -436,10 +436,10 @@ pub fn resolve_press(
     let scopes = scope_stack(state, text_edit_focused);
     // The guard: an action whose context makes it a no-op declines, so
     // the outer scope still sees the press. The MRU tab walks decline
-    // when the history has nothing else to walk to — and while the
+    // when the history has nothing else to walk to - and while the
     // palette shows, which is modal: the operator's keyboard belongs to
     // the palette, so the tab walks stay blocked (issue #1707's focus
-    // gating). ⌘K and ⌘Enter — the palette's own combos — stay live.
+    // gating). ⌘K and ⌘Enter - the palette's own combos - stay live.
     let guard = |action: &KeyAction| match action {
         KeyAction::NextTab | KeyAction::PrevTab => {
             !state.palette.open && mru_target(state, *action).is_some()
@@ -457,7 +457,7 @@ pub fn resolve_press(
                 .unwrap_or_default(),
             // The staged comment posts exactly as the editor holds it
             // (ADR-0001 D3): the draft rides the message, not the
-            // action — the table stays payload-free. The guard already
+            // action - the table stays payload-free. The guard already
             // declined the press when no draft is staged.
             KeyAction::SubmitText => state
                 .palette
@@ -467,7 +467,7 @@ pub fn resolve_press(
                 .unwrap_or_default(),
             action => vec![action.to_msg()],
         },
-        // Declined or unbound: the press is not consumed — egui's own
+        // Declined or unbound: the press is not consumed - egui's own
         // handling (caret, text editing) owns it.
         Resolve::Declined { .. } | Resolve::Unbound => Vec::new(),
     }
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn a_plain_key_while_a_text_edit_holds_the_caret_is_typing() {
         // The issue's focus gate: the screen-scope arrows must not fire
-        // while a text edit owns the caret — the press is typing, and
+        // while a text edit owns the caret - the press is typing, and
         // egui's own handling keeps it.
         let state = state_with_mru();
         let msgs = press(
@@ -602,7 +602,7 @@ mod tests {
         // The palette's own keys ride its scope: the arrows move the
         // cursor, Enter runs, Escape closes. The gate lifts for the
         // palette (its query edit is focused, but the palette owns the
-        // navigation — the same rule as the app's pre-#1707 gating).
+        // navigation - the same rule as the app's pre-#1707 gating).
         let mut state = state_with_mru();
         state.palette.open = true;
         assert_eq!(
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn the_automations_editor_owns_escape_while_its_draft_shows() {
         // Issue #1650's Escape gate: while the automations draft is
-        // open, a plain Escape cancels the edit — even while the YAML
+        // open, a plain Escape cancels the edit - even while the YAML
         // text area holds the caret (the editor's own text edit), and
         // on any screen the draft survives into.
         let mut state = state_with_mru();
@@ -726,7 +726,7 @@ mod tests {
             ),
             vec![Msg::ShowScreen(Screen::Factory)]
         );
-        // With the draft closed, Escape belongs to the screen again —
+        // With the draft closed, Escape belongs to the screen again -
         // the gate is the draft's, never the screen's.
         state.automation_draft = None;
         assert_eq!(
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn the_tab_walks_decline_while_the_palette_shows_or_history_is_empty() {
         // The palette is modal: the tab walks stay blocked while it
-        // shows (issue #1707's focus gating) — ⌘K and ⌘Enter stay live.
+        // shows (issue #1707's focus gating) - ⌘K and ⌘Enter stay live.
         let mut state = state_with_mru();
         state.palette.open = true;
         assert_eq!(
@@ -793,7 +793,7 @@ mod tests {
         );
 
         // The guard declines the walk when the history has nothing else
-        // to walk to — the first press on a fresh state is a no-op, not
+        // to walk to - the first press on a fresh state is a no-op, not
         // a crash.
         let fresh = AppState::default();
         assert_eq!(
@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn the_digit_jumps_fire_off_macos_and_are_skipped_on_macos() {
         // The platform conditionality (issue #1707): the ⌘-digit jumps
-        // fire off macOS and are skipped there — the OS owns ⌘-digit on
+        // fire off macOS and are skipped there - the OS owns ⌘-digit on
         // macOS, so the registry drops the bindings entirely.
         let state = state_with_mru();
         assert_eq!(
@@ -917,7 +917,7 @@ mod tests {
     fn the_submit_combo_carries_the_staged_draft_and_declines_without_one() {
         // The guard declines ⌘Enter while no draft is staged, and
         // nothing claims the press (the palette's own Enter is a
-        // modifier-less press) — the keypress is left to egui.
+        // modifier-less press) - the keypress is left to egui.
         let mut state = state_with_mru();
         state.palette.open = true;
         state.palette.pending_text = None;
@@ -932,7 +932,7 @@ mod tests {
             Vec::<Msg>::new()
         );
         // With a draft staged, ⌘Enter posts it: the draft rides the
-        // message, not the action — the table stays payload-free.
+        // message, not the action - the table stays payload-free.
         state.palette.pending_text = Some("ship it".to_string());
         assert_eq!(
             press(

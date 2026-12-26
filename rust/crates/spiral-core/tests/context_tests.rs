@@ -3,7 +3,7 @@
 //! deterministic (the same spans in any order assemble the same
 //! envelope); the override language renders, augments and replaces; and
 //! the two spans the dispatch records carry the observability the
-//! pipeline promises. Pure fakes only — nothing reads a store.
+//! pipeline promises. Pure fakes only - nothing reads a store.
 
 use spiral_core::context::{
     apply_override, assemble, context_assembled_span, context_fallback_span, modes_map,
@@ -78,7 +78,7 @@ fn span(kind: &str, ts: &str, run: Option<u64>, attrs: &[(&str, serde_json::Valu
 }
 
 /// The fixture trail: a first run's agent exit, a CI completion on the
-/// diff, and the current run's start — in scattered order. The fold of
+/// diff, and the current run's start - in scattered order. The fold of
 /// the same spans is the view [`assemble`] reads the live state from.
 fn trail() -> Vec<Span> {
     let item = item();
@@ -235,7 +235,7 @@ fn the_ci_notes_carry_the_completed_results_oldest_first() {
 /// The retry context reads the recovery (issue #169, pitfall 3): after
 /// an attempt never started, the next dispatch's envelope carries the
 /// newest `agent_startup_failed` span's structured recovery
-/// instructions — and the `context_assembled` span names `recovery`
+/// instructions - and the `context_assembled` span names `recovery`
 /// among the fields the injection promised. An older failure's
 /// instructions never shadow the newest one's.
 #[test]
@@ -297,7 +297,7 @@ fn the_envelope_without_a_startup_failure_carries_no_recovery() {
 #[test]
 fn the_history_carries_the_recent_trail_oldest_first() {
     let envelope = assemble(&job(), Some(&view()), &trail(), config());
-    // The fixture's three spans, in timestamp order — each entry the
+    // The fixture's three spans, in timestamp order - each entry the
     // kind, the lowercase stage and the run it names.
     let kinds: Vec<&str> = envelope
         .span_history
@@ -347,8 +347,8 @@ fn the_envelope_is_deterministic_whatever_order_the_spans_arrive_in() {
     let direct = assemble(&job(), Some(&view()), &trail(), config());
     let reversed = assemble(&job(), Some(&view()), &shuffled, config());
     assert_eq!(direct, reversed);
-    // The store's canonical order — the spans sorted by timestamp then
-    // id, the order retry reads them in — assembles the same envelope.
+    // The store's canonical order - the spans sorted by timestamp then
+    // id, the order retry reads them in - assembles the same envelope.
     let mut sorted = trail();
     sorted.sort_by(|left, right| (left.ts_key(), &left.id).cmp(&(right.ts_key(), &right.id)));
     assert_eq!(direct, assemble(&job(), Some(&view()), &sorted, config()));
@@ -361,7 +361,7 @@ fn a_trailless_item_assembles_with_no_state_runs_or_history() {
     assert!(envelope.runs.is_empty());
     assert!(envelope.span_history.is_empty());
     assert!(envelope.ci.is_empty());
-    // The identity still stands — the envelope is never empty.
+    // The identity still stands - the envelope is never empty.
     assert_eq!(envelope.item, "octo/spiral#41");
     assert_eq!(envelope.criteria.len(), 2);
 }
@@ -671,7 +671,7 @@ fn the_fallback_span_carries_the_empty_override_reason() {
 #[test]
 fn the_unknown_kinds_change_no_fold_state() {
     // The dispatch's two new kinds ride the trail without moving the
-    // folded state — the fold ignores kinds it does not know.
+    // folded state - the fold ignores kinds it does not know.
     let baseline = view();
     let mut spans = trail();
     spans.push(context_assembled_span(
@@ -710,8 +710,8 @@ fn the_empty_override_reason_is_one_public_constant() {
 
 #[test]
 fn the_envelope_serializes_without_the_new_keys_when_no_skill_rode() {
-    // Backward compatibility (issue #153): the default envelope — no
-    // skill selected, no principles — serializes to exactly the keys
+    // Backward compatibility (issue #153): the default envelope - no
+    // skill selected, no principles - serializes to exactly the keys
     // issue #136's shape has; the routing fields exist only when a
     // selection rode.
     use spiral_core::context::{assemble, ContextConfig};

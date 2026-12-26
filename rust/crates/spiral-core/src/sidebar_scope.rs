@@ -1,4 +1,4 @@
-//! spiral_core::sidebar_scope — the sidebar scope/filter resolution
+//! spiral_core::sidebar_scope - the sidebar scope/filter resolution
 //! layer (issue #1853): the one place that turns the sidebar's scope
 //! choices (repo, lifecycle state, pinned-first) into the item set the
 //! sidebar's work-items list shows, with the skip-when-empty semantics
@@ -10,7 +10,7 @@
 //!   choices set is *unset*: [`resolve_sidebar_scope`] answers
 //!   [`ResolvedScope::None`] without touching the items, and the
 //!   consumer (the work-items panel in `spiral_app::ui`) paints the
-//!   plain unfiltered list. An unset scope is never an empty result —
+//!   plain unfiltered list. An unset scope is never an empty result -
 //!   "no selection" is a *null*, not a filter that intersects to nothing.
 //! - **Skip-work-when-empty lives here, in spiral-core, not in the UI.**
 //!   [`resolve_sidebar_scope`] returns before any archived exclusion or
@@ -23,7 +23,7 @@
 //!   existing (newest-first) relative order; unpinned items follow, also
 //!   stable.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The sidebar's paint path
 //! (`spiral_app::ui::fleet_sidebar`/`work_items_panel`) and the app's
 //! message handling consume this module; nothing here knows about egui.
@@ -35,7 +35,7 @@ use crate::state::{ItemState, ItemView};
 /// The sidebar's scope: the choices the operator made in the sidebar
 /// that narrow the work-items view. Each key is `None`/`false` when the
 /// operator never chose it; a scope whose keys are all unset is
-/// *unset* — see [`SidebarScope::is_unset`].
+/// *unset* - see [`SidebarScope::is_unset`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarScope {
     /// The repo row the operator picked (`None` = every repo).
@@ -67,8 +67,8 @@ impl SidebarScope {
 
     /// One scope key is set (non-empty): the repo name is present and
     /// non-empty, the state is present, or pinned-first is on. The
-    /// app state stores scope keys and *removes* a key on clear — an
-    /// empty string is never a sentinel value — but this guards the
+    /// app state stores scope keys and *removes* a key on clear - an
+    /// empty string is never a sentinel value - but this guards the
     /// resolver against an empty repo string ever reaching it.
     #[must_use]
     pub fn any_set(&self) -> bool {
@@ -92,7 +92,7 @@ impl SidebarScope {
     /// Clears one scope key: the repo or state key becomes `None` (the
     /// key is removed, not rewritten to an empty-string sentinel), the
     /// pinned-first key becomes `false`. Clearing a key that was never
-    /// set is a no-op — the scope stays exactly as unrestricted as it
+    /// set is a no-op - the scope stays exactly as unrestricted as it
     /// was, and the view stays unrestricted (issue #1853, regression C).
     #[must_use]
     pub fn without(&self, key: ScopeKey) -> Self {
@@ -132,7 +132,7 @@ pub enum ScopeKey {
 #[derive(Debug, Clone)]
 pub enum ResolvedScope<'a> {
     /// No scope is active: the caller paints the plain (unfiltered,
-    /// un-ordered) list. The items were never looked at — no archived
+    /// un-ordered) list. The items were never looked at - no archived
     /// exclusion and no pinned ordering ran.
     None,
     /// An active scope produced this item set: archived items excluded,
@@ -143,7 +143,7 @@ pub enum ResolvedScope<'a> {
 impl ResolvedScope<'_> {
     /// The scoped item set: the resolved items when the scope is active,
     /// and the empty slice when it is unset. The caller paints exactly
-    /// this — the empty result never happens for an unset scope: that
+    /// this - the empty result never happens for an unset scope: that
     /// is [`ResolvedScope::None`], not an empty [`ResolvedScope::Items`].
     #[must_use]
     pub fn items(&self) -> &[&ItemView] {
@@ -165,7 +165,7 @@ impl ResolvedScope<'_> {
 /// The skip-work-when-empty contract, in order:
 ///
 /// 1. Unset scope → [`ResolvedScope::None`], immediately. No archived
-///    exclusion, no repo/state filtering, no pinned-first ordering —
+///    exclusion, no repo/state filtering, no pinned-first ordering -
 ///    none of it is invoked (regression A).
 /// 2. Active scope → archived items are excluded (`view.archived`),
 ///    the repo and state keys apply when set, and pinned items sort
@@ -177,7 +177,7 @@ impl ResolvedScope<'_> {
 /// it ever lands) is the same flag this resolves on.
 pub fn resolve_sidebar_scope<'a>(scope: &SidebarScope, items: &'a [ItemView]) -> ResolvedScope<'a> {
     if scope.is_unset() {
-        // Regression A: the hot paint path pays nothing — the skip
+        // Regression A: the hot paint path pays nothing - the skip
         // decision is made here, in spiral-core, and the archived
         // exclusion and pinned ordering below are never reached.
         return ResolvedScope::None;
@@ -232,7 +232,7 @@ pub fn resolve_sidebar_scope<'a>(scope: &SidebarScope, items: &'a [ItemView]) ->
 
 /// The work-items list the sidebar paints for `scope` (issue #1853):
 /// the resolved scope's items when the scope is active, and the whole
-/// input untouched when it is unset — the unrestricted view an unset
+/// input untouched when it is unset - the unrestricted view an unset
 /// scope means, and the answer "clearing a never-set key leaves the
 /// view unrestricted" reads through.
 #[must_use]
@@ -248,7 +248,7 @@ mod tests {
     use super::*;
     use crate::span::ItemRef;
 
-    /// One folded view: identity and state, no runs, no timestamps —
+    /// One folded view: identity and state, no runs, no timestamps -
     /// the shape the resolver reads.
     fn view(ref_: &str, state: ItemState) -> ItemView {
         let item = ref_
@@ -273,7 +273,7 @@ mod tests {
     /// `owner/repo#issue` fixtures. The parse is fallible on paper but
     /// these fixtures are well-formed by construction; an unparseable
     /// one yields no reference and fails the assertion as an empty
-    /// vector — never a panic (the quality ratchet counts panicking
+    /// vector - never a panic (the quality ratchet counts panicking
     /// calls: unwraps and expects).
     fn expected_refs(refs: &[&str]) -> Vec<ItemRef> {
         refs.iter()
@@ -281,8 +281,8 @@ mod tests {
             .collect()
     }
 
-    /// Regression A: an unset scope resolves to `ResolvedScope::None` —
-    /// the null, never "match everything" and never an empty set — and
+    /// Regression A: an unset scope resolves to `ResolvedScope::None` -
+    /// the null, never "match everything" and never an empty set - and
     /// the archived exclusion and pinned ordering are never invoked.
     #[test]
     fn unset_scope_resolves_to_none_without_touching_the_items() {
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// Regression C: clearing a never-set key leaves the view
-    /// unrestricted — the scope stays unset and resolves to `None`.
+    /// unrestricted - the scope stays unset and resolves to `None`.
     #[test]
     fn clearing_a_never_set_key_leaves_the_scope_unset() {
         let scope = SidebarScope::empty();
@@ -472,8 +472,8 @@ mod tests {
     }
 
     /// Regression D's exact contract, named for the issue: the
-    /// pinned-flag-only scope is a non-null resolution — `None` is
-    /// never the answer while the scope asks for something — and the
+    /// pinned-flag-only scope is a non-null resolution - `None` is
+    /// never the answer while the scope asks for something - and the
     /// resolution leads with the pinned items.
     #[test]
     fn pinned_flag_only_scope_is_a_non_null_resolution_with_pinned_leading() {
@@ -488,7 +488,7 @@ mod tests {
         let resolved = resolve_sidebar_scope(&scope, &items);
         assert!(
             resolved.is_active(),
-            "a pinned-first scope is active — never the null"
+            "a pinned-first scope is active - never the null"
         );
         assert!(
             !resolved.items().is_empty(),

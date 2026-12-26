@@ -1,8 +1,8 @@
-//! spiral-core::graph — the pure half of the worktree commit graph
+//! spiral-core::graph - the pure half of the worktree commit graph
 //! reader (issue #1775): caps, ref filters, rev-list argument building, and
 //! record-stream parsing with honest truncation.
 //!
-//! Pure per ADR-0001 D2: no I/O, no process spawning — the single bounded
+//! Pure per ADR-0001 D2: no I/O, no process spawning - the single bounded
 //! `git rev-list` invocation lives in the server layer (`serve.rs`), which
 //! feeds [`parse_rev_list`] the bytes it produced. Everything here is
 //! "bytes in, structure out", so every bound and every refusal is testable
@@ -18,7 +18,7 @@
 //!   server-side; a plain `git log` walk would drag unrelated branches in.
 //! - **Truncation is honest.** [`GraphRead::truncated`] marks a read that
 //!   dropped records, and a record cut in half by the byte cap is never
-//!   rendered — it is counted instead.
+//!   rendered - it is counted instead.
 
 /// Hard cap on rendered records (the `--max-count` handed to rev-list).
 pub const MAX_COMMITS: usize = 512;
@@ -40,7 +40,7 @@ pub struct GraphCommit {
 }
 
 impl GraphCommit {
-    /// The first 12 hex characters — the short hash the graph renders.
+    /// The first 12 hex characters - the short hash the graph renders.
     pub fn short_hash(&self) -> String {
         self.hash.chars().take(12).collect()
     }
@@ -60,7 +60,7 @@ impl GraphCommit {
 /// truncation markers.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct GraphRead {
-    /// Complete records only — a partial trailing record is dropped, never
+    /// Complete records only - a partial trailing record is dropped, never
     /// rendered.
     pub commits: Vec<GraphCommit>,
     /// Records dropped because a cap cut the stream short.
@@ -72,10 +72,10 @@ pub struct GraphRead {
 
 /// Build the rev-list invocation arguments for one graph read: the count
 /// cap, the parents field, the item's own ref namespace as the revision,
-/// and the `--` terminator after the revision list (issue #1775 — a file
+/// and the `--` terminator after the revision list (issue #1775 - a file
 /// named `HEAD` must never be read as a revision). The terminator goes
 /// after the revisions, never before: `git rev-list <opts> -- <rev>` is a
-/// usage error (exit 129) — `--` only terminates the revision list against
+/// usage error (exit 129) - `--` only terminates the revision list against
 /// paths, and an empty revision list falls back to HEAD without one.
 pub fn rev_list_args(refs: &[String]) -> Vec<String> {
     let mut args = vec![
@@ -92,7 +92,7 @@ pub fn rev_list_args(refs: &[String]) -> Vec<String> {
 /// list, for the `+` marker the truncated graph shows next to the rendered
 /// count (issue #1775). `--count` replaces the record stream with the
 /// total, so it is a second, cheap invocation (no object reading) rather
-/// than an extra field of the bounded one — `--max-count` clips records,
+/// than an extra field of the bounded one - `--max-count` clips records,
 /// never the count. The `--` terminator rides last, exactly as in
 /// [`rev_list_args`].
 pub fn rev_count_args(refs: &[String]) -> Vec<String> {
@@ -104,7 +104,7 @@ pub fn rev_count_args(refs: &[String]) -> Vec<String> {
 
 /// The total a `rev-list --count` stream reports: the single line of text
 /// it prints. `None` for anything else (empty, malformed, more than one
-/// line) — the caller then has no total and must not invent one.
+/// line) - the caller then has no total and must not invent one.
 pub fn parse_count(output: &[u8]) -> Option<usize> {
     let text = std::str::from_utf8(output).ok()?.trim();
     let mut lines = text.lines();
@@ -180,7 +180,7 @@ pub fn parse_rev_list(output: &[u8]) -> GraphRead {
         }
         match parse_record(text) {
             Some(commit) => commits.push(commit),
-            // A record the byte cap cut in half — dropped, never rendered.
+            // A record the byte cap cut in half - dropped, never rendered.
             None => {
                 dropped += 1;
             }

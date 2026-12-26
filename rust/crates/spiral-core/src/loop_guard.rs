@@ -1,13 +1,13 @@
-//! spiral_core::loop_guard — the webhook loop guard (issue #139).
+//! spiral_core::loop_guard - the webhook loop guard (issue #139).
 //!
 //! The daemon acts on webhook events, and every action it takes is
 //! itself a webhook: the comment it posts, the status it sets. Without
-//! a guard a single run can enqueue its own successor forever — an
+//! a guard a single run can enqueue its own successor forever - an
 //! unbounded chain that burns budget and floods the queue. The guard
 //! sits at the webhook ingestion layer, before events reach the queue:
 //!
-//!   - the author's **stable identity** — a GitHub numeric account id,
-//!     never the mutable display name — is compared against the agent's
+//!   - the author's **stable identity** - a GitHub numeric account id,
+//!     never the mutable display name - is compared against the agent's
 //!     own account id and against the registered bot identities; the
 //!     conservative default rejects every `Bot`-typed sender;
 //!   - a **per-item run-count ceiling** bounds a runaway to at most
@@ -21,7 +21,7 @@
 //!   - every rejection names its reason on a `loop_guard_rejection`
 //!     span (the spans live in [`crate::intake`]).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no store
+//! Pure: takes data and returns data - no I/O, no clock, no store
 //! (ADR-0001 D2); the known-commit set and the ceilings arrive as
 //! parameters.
 
@@ -32,7 +32,7 @@ use crate::intake::WebhookEvent;
 /// span-attribute spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardReason {
-    /// The sender is the agent's own account — its numeric id matched
+    /// The sender is the agent's own account - its numeric id matched
     /// the configured identity key, whatever display name the payload
     /// carries (a rename can never dodge the check, and a name clash
     /// can never fake it).
@@ -68,7 +68,7 @@ impl GuardReason {
 }
 
 /// The identity verdict of the loop guard (issue #139): `Some(reason)`
-/// when the event's author must never trigger a run. Order matters —
+/// when the event's author must never trigger a run. Order matters -
 /// the agent's own identity is judged first, so a self-matched account
 /// that is also a registered bot rejects as the agent it is.
 pub fn author_rejection(event: &WebhookEvent, guard: &LoopGuardConfig) -> Option<GuardReason> {
@@ -97,14 +97,14 @@ pub fn ceiling_rejection(runs_in_window: usize, guard: &LoopGuardConfig) -> Opti
 }
 
 /// The commit hash a webhook payload carries, before normalisation
-/// (issue #139) — [`normalize_commit_sha`]'s seed. The first
+/// (issue #139) - [`normalize_commit_sha`]'s seed. The first
 /// commit-shaped field the payload names.
 pub fn webhook_commit_sha(event: &WebhookEvent) -> Option<&str> {
     event.commit_seed()
 }
 
 /// The trace store's known commits (issue #139): every 40-character hex
-/// `sha` attribute the spans carry (`attrs["sha"]` — the merge and verify
+/// `sha` attribute the spans carry (`attrs["sha"]` - the merge and verify
 /// evidence the store already holds, decide-time's exact-match currency).
 /// Case-folded to lowercase so a payload's spelling and a span's never
 /// disagree about case; anything shorter, longer or non-hex is not a
@@ -127,7 +127,7 @@ pub fn known_commit_shas(spans: &[crate::span::Span]) -> std::collections::BTree
 /// #139): lowercased, hex-only; a full 40-character hash is itself, and
 /// a short form resolves to the *exactly one* known commit that starts
 /// with it. A seed with zero or several prefix matches resolves to
-/// nothing — a silent-lookup failure is turned into an explicit
+/// nothing - a silent-lookup failure is turned into an explicit
 /// `unmatched_webhook` instead of a false correlation. Anything that is
 /// not hex (a SHA-512 digest, a truncated sha3, a random word) is
 /// equally unmatched.
@@ -209,8 +209,8 @@ mod tests {
         );
     }
 
-    /// A seed no known commit prefixes — or one with several matches, or
-    /// not hex at all — resolves to nothing: an explicit unmatched, the
+    /// A seed no known commit prefixes - or one with several matches, or
+    /// not hex at all - resolves to nothing: an explicit unmatched, the
     /// precondition of the warning path.
     #[test]
     fn an_unknown_or_ambiguous_or_non_hex_seed_resolves_to_none() {
@@ -235,7 +235,7 @@ mod tests {
         );
     }
 
-    /// The agent's own account rejects by its numeric id alone — a
+    /// The agent's own account rejects by its numeric id alone - a
     /// renamed agent, or an id that arrives under a display name the
     /// trusted list happens to spell differently, is still the agent
     /// (issue #139's rename trap).
@@ -262,7 +262,7 @@ mod tests {
     }
 
     /// Under the conservative default a `Bot`-typed sender rejects, and
-    /// so does any registered bot id — a different bot's comment never
+    /// so does any registered bot id - a different bot's comment never
     /// queues a run; a human the trusted list knows still passes.
     #[test]
     fn bot_identities_reject_under_the_default() {
@@ -331,8 +331,8 @@ mod tests {
     }
 
     /// The known-commit scan takes exactly the 40-character hex `sha`
-    /// attributes the spans carry — the store's merge and verify
-    /// evidence — lowercased; a 64-character context `sha` (the
+    /// attributes the spans carry - the store's merge and verify
+    /// evidence - lowercased; a 64-character context `sha` (the
     /// span-id currency), a short prefix or a non-hex value takes no
     /// seat (issue #139).
     #[test]

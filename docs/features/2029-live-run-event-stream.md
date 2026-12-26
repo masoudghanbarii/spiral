@@ -8,8 +8,8 @@ date: 2026-12-21
 # Live run event streams: ordered buffering, boundary flushes, fencing (issue #2029)
 
 A `GET /api/stream?item=<ref>&events=1` WebSocket subscription now carries a
-continuous per-run event feed — span-activity ticks, every state-fold
-transition, and health ticks — instead of the one-shot snapshot plus pings.
+continuous per-run event feed - span-activity ticks, every state-fold
+transition, and health ticks - instead of the one-shot snapshot plus pings.
 Publishes are batched into single transport writes with a flush only at
 boundary events (state transitions, gap markers, stream close), so a fast
 span fold no longer trickles at transport latency.

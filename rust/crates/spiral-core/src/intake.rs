@@ -1,7 +1,7 @@
-//! spiral_core::intake — the pure half of the intake capability
+//! spiral_core::intake - the pure half of the intake capability
 //! (ADR-0001 D1, issue #40, Phase 5). The Python daemon's front door,
 //! ported: parse an SSE frame from the relay, verify the webhook
-//! signature, and decide what an event may do — run, only notify, or be
+//! signature, and decide what an event may do - run, only notify, or be
 //! skipped with a named reason.
 //!
 //! The gate pipeline and every effective value follow the owner-provided
@@ -22,7 +22,7 @@
 //!
 //! Every skip names its reason and is never silent; a full queue drops the
 //! new event under its own span kind (`queue_full_drop`). Relay
-//! configuration — the relay URL and hook secret — lives at the edge and
+//! configuration - the relay URL and hook secret - lives at the edge and
 //! is never part of a span; signature verification here takes the secret
 //! as a parameter. Nothing in this module reads a file, a clock or a
 //! process: time arrives as `now`, bytes arrive as parameters (ADR-0001
@@ -90,7 +90,7 @@ pub fn is_notify_only(event: &str, action: &str) -> bool {
 /// One event of a `text/event-stream` chunk, as [`parse_sse`] framed it:
 /// the GitHub event type (`x-github-event`), the delivery GUID
 /// (`x-github-delivery`), the forwarded signature header when the relay
-/// passes one through, and the data payload — multi-line `data:` fields
+/// passes one through, and the data payload - multi-line `data:` fields
 /// joined with `\n`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SseEvent {
@@ -203,7 +203,7 @@ pub struct WebhookEvent {
 impl WebhookEvent {
     /// The webhook event behind an SSE event. A relay like smee.io
     /// forwards the webhook as a parsed JSON envelope
-    /// `{"headers": {…}, "body": {…}}` — there the event type, delivery
+    /// `{"headers": {…}, "body": {…}}` - there the event type, delivery
     /// and signature come from `headers["x-github-event"]`,
     /// `headers["x-github-delivery"]` and `headers["x-hub-signature-256"]`
     /// (falling back to the frame's own fields), and the body is the
@@ -261,7 +261,7 @@ impl WebhookEvent {
 
     /// The issue's label names (`issue.labels[].name`), when the
     /// payload carries them. The intake routing's `labels` list
-    /// matches against these (issue #127) — an issue event carries its
+    /// matches against these (issue #127) - an issue event carries its
     /// own labels, an `issue_comment` payload carries the labels of
     /// the issue the comment is on.
     pub fn label_names(&self) -> Vec<&str> {
@@ -275,7 +275,7 @@ impl WebhookEvent {
     }
 
     /// The comment's GitHub id of an `issue_comment` event, when the
-    /// payload carries one — the comment's identity in the intake
+    /// payload carries one - the comment's identity in the intake
     /// registry's event key (issue #127).
     pub fn comment_id(&self) -> Option<u64> {
         self.pick(&["comment", "id"]).and_then(Value::as_u64)
@@ -297,7 +297,7 @@ impl WebhookEvent {
     }
 
     /// The work item the event is about: `owner/repo#issue`. `None` when
-    /// the payload lacks either half — the first gate fails it closed.
+    /// the payload lacks either half - the first gate fails it closed.
     pub fn item(&self) -> Option<ItemRef> {
         let repo = self.repo()?;
         let issue = self.issue_number()?;
@@ -311,7 +311,7 @@ impl WebhookEvent {
     }
 
     /// The sender's GitHub numeric account id (issue #139): the stable
-    /// identity the loop guard keys on — the id survives a rename, a
+    /// identity the loop guard keys on - the id survives a rename, a
     /// login does not. A numeric string is accepted too; anything else
     /// has no id to key on.
     pub fn sender_id(&self) -> Option<u64> {
@@ -328,10 +328,10 @@ impl WebhookEvent {
     }
 
     /// The commit hash the payload carries, before normalisation (issue
-    /// #139): the first commit-shaped field the payload names — a
+    /// #139): the first commit-shaped field the payload names - a
     /// `status`'s `sha`, a check run's or suite's `head_sha`, a pull
     /// request's `head.sha`, a comment's `commit_id`, a workflow run's
-    /// `head_sha`. `None` when the payload names no commit — issue and
+    /// `head_sha`. `None` when the payload names no commit - issue and
     /// comment events correlate by item, not by commit.
     pub fn commit_seed(&self) -> Option<&str> {
         const PATHS: [&[&str]; 6] = [
@@ -355,8 +355,8 @@ impl WebhookEvent {
 /// The relay configuration of a `local.toml` text (issue #40): the
 /// `[intake]` table's `relay_url` and `hook_secret`, read where the
 /// watcher's `health_urls` table is read. Unknown tables and keys are
-/// ignored; a missing table, a missing key, or an empty value — a
-/// signature against an empty secret verifies nothing — is no intake,
+/// ignored; a missing table, a missing key, or an empty value - a
+/// signature against an empty secret verifies nothing - is no intake,
 /// and the caller refuses to run with neither configured.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IntakeConfig {
@@ -422,9 +422,9 @@ pub fn verify_signature(secret: &str, body: &[u8], header: &str) -> bool {
 
 /// Verify a signature over a *relayed* event. The relay re-serialises the
 /// webhook body, so the original bytes are gone (snapshot §1): first the
-/// raw `data` bytes, then the body's four canonical serialisations —
+/// raw `data` bytes, then the body's four canonical serialisations -
 /// compact, with and without sorted keys, with and without ASCII
-/// escaping — exactly the four `json.dumps(body, separators=(",", ":"))`
+/// escaping - exactly the four `json.dumps(body, separators=(",", ":"))`
 /// shapeshifts the Python accepts.
 pub fn verify_signature_relayed(
     secret: &str,
@@ -466,7 +466,7 @@ fn hex_digest(hex: &str) -> Option<Vec<u8>> {
 
 /// The compact JSON of `value`: no spaces, keys in insertion order
 /// (`sorted: false`) or ascending order (`sorted: true`), strings left as
-/// UTF-8 (`ascii: false`) or ASCII-escaped (`ascii: true`) — the
+/// UTF-8 (`ascii: false`) or ASCII-escaped (`ascii: true`) - the
 /// canonical serialisations the relay's signature may have been computed
 /// over (snapshot §1).
 fn canonical(value: &Value, sorted: bool, ascii: bool) -> String {
@@ -497,7 +497,7 @@ fn write_value(out: &mut String, value: &Value, sorted: bool, ascii: bool) {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             if sorted {
                 // Python's `sort_keys` orders by Unicode code point, which
-                // is the byte order UTF-8 gives — `str`'s own `Ord`.
+                // is the byte order UTF-8 gives - `str`'s own `Ord`.
                 entries.sort_by(|first, second| first.0.cmp(second.0));
             }
             for (i, (key, value)) in entries.iter().enumerate() {
@@ -514,8 +514,8 @@ fn write_value(out: &mut String, value: &Value, sorted: bool, ascii: bool) {
 }
 
 /// One JSON string, compact: the short escapes, lowercase `\u00xx` for
-/// control characters, and (with `ascii`) lowercase `\uXXXX` — with
-/// surrogate pairs above the basic plane — for every non-ASCII character.
+/// control characters, and (with `ascii`) lowercase `\uXXXX` - with
+/// surrogate pairs above the basic plane - for every non-ASCII character.
 fn write_string(out: &mut String, text: &str, ascii: bool) {
     out.push('"');
     for ch in text.chars() {
@@ -563,23 +563,23 @@ pub struct IntakeJob {
     pub action: String,
     /// The delivery GUID; the run's audit trail back to the event.
     pub delivery: String,
-    /// The enqueue epoch — from `now` (the cooldown's key, snapshot §7).
+    /// The enqueue epoch - from `now` (the cooldown's key, snapshot §7).
     pub queued_epoch: f64,
     /// The webhook body the job was queued from (issue #41): the
     /// builder prompt's issue material (title, body, labels,
     /// assignees, the sender's login and any triggering comment) reads
     /// straight off it, exactly as the daemon's prompt builder did.
-    /// `None` when the body was not a JSON object — a queued job always
+    /// `None` when the body was not a JSON object - a queued job always
     /// has one (a payload without an item cannot pass the gates).
     pub payload: Option<Value>,
     /// The target's resolved owner (issue #126): the email the factory
-    /// speaks — never an opaque account id. `None` when the target
+    /// speaks - never an opaque account id. `None` when the target
     /// names no owner (or the job was built before the resolution
     /// wired); the queued span carries it as `attrs.owner`, the run
     /// spans inherit it.
     pub owner: Option<String>,
     /// The resolved runner fleet (issue #208): what the job's own
-    /// workspace resolved to at enqueue time — the target's explicit
+    /// workspace resolved to at enqueue time - the target's explicit
     /// selection, the workspace's own configuration or the labeled
     /// fallback, decided then, stamped on the queued span as
     /// `attrs.runner` (beside `attrs.runner_via` at the edges) and
@@ -590,31 +590,31 @@ pub struct IntakeJob {
     /// resolution wired.
     pub runner: Option<String>,
     /// The requested model (issue #190): the chain entry the job's own
-    /// planning resolved at enqueue — the dispatch plan's first entry
+    /// planning resolved at enqueue - the dispatch plan's first entry
     /// (`crate::model_fallback::dispatch` over the factory's models),
     /// canonical: aliases routed off. Decided once, stamped on the
     /// queued span as `attrs.model`, and never re-resolved at the
     /// dispatch (the fleet resolution's #208 shape): a later change of
-    /// the workspace default or of the chain rewrites nothing — the
+    /// the workspace default or of the chain rewrites nothing - the
     /// record snapshots what was planned, the folds read the trace,
     /// never live config. `None` when the factory names no resolvable
-    /// chain — the queued span carries no `model` at all (the pre-#190
+    /// chain - the queued span carries no `model` at all (the pre-#190
     /// serialisation), never an empty string.
     pub model: Option<String>,
     /// The manual force-start flag (issue #141): the run was invoked by
-    /// an operator, not by a gate — the pre-analysis checks never ran
+    /// an operator, not by a gate - the pre-analysis checks never ran
     /// for it, and the enqueue went out with elevated priority. The
     /// automatic path never sets it: every `IntakeJob` the gate
     /// pipeline queues carries `false`.
     pub force_start: bool,
     /// The stage the dispatch enters (issue #200): the entry stage's
-    /// key when the line declares stages, empty on the flat queue —
+    /// key when the line declares stages, empty on the flat queue -
     /// the pre-#200 spelling. The queued span stamps it as
     /// `attrs.stage`; the dispatch resolves the row's capacity
     /// against the live definition, falling back to the snapshot.
     pub stage: String,
-    /// The step the job's row is (issue #200): empty at intake — the
-    /// dispatch names the step(s) when it fans out — and stamped on
+    /// The step the job's row is (issue #200): empty at intake - the
+    /// dispatch names the step(s) when it fans out - and stamped on
     /// the queued span as `attrs.step` only when set, never an empty
     /// string.
     pub step: String,
@@ -646,27 +646,27 @@ pub enum SkipReason {
     QueueFull,
     /// The webhook signature did not verify (snapshot §1): the
     /// transport gate's verdict, fail-closed on a missing header too.
-    /// `admit` never returns it — the runner verifies before it admits.
+    /// `admit` never returns it - the runner verifies before it admits.
     BadSignature,
     /// The intake routing (issue #127): the event's source is outside
     /// this definition's declared responsibility, so another
     /// definition owns the event. `admit` returns it as its gate 1b.
     NotRouted,
     /// The intake registry (issue #127): another pipeline definition
-    /// already claimed the event — the claim edge's verdict, after the
+    /// already claimed the event - the claim edge's verdict, after the
     /// gates passed, before anything is queued. `admit` never returns
     /// it (the registry is an edge: the file side lives in
     /// `spiral_store::intake_claims`).
     ClaimedElsewhere,
     /// The admission ledger (issues #234, #249): the event is already
-    /// admitted — a durable record exists under the event's admission
+    /// admitted - a durable record exists under the event's admission
     /// key, whatever its disposition (the failed-acknowledgement one
     /// included) and whatever happened to the job it queued. One
     /// event, at most one run; the ledger refuses the rest.
     AlreadyAdmitted,
     /// The admission ledger cannot account for the event (issue #249):
     /// a ledger that reads or writes not. Queueing would bypass the
-    /// durable admission record, so the event drops instead — the
+    /// durable admission record, so the event drops instead - the
     /// ledger edge's fail-closed verdict, like the registry's.
     AdmissionUnavailable,
     /// The intake registry cannot account for the event (issue #127):
@@ -675,36 +675,36 @@ pub enum SkipReason {
     /// so the event drops instead. The claim edge's verdict.
     RegistryUnavailable,
     /// The target's owner does not resolve (issue #126): the account
-    /// is unknown, inactive, not human, or disconnected — the reason's
+    /// is unknown, inactive, not human, or disconnected - the reason's
     /// detail rides the span's `owner_reason` attribute, the configured
     /// email rides `owner`. The gate is directory-dependent, so the
     /// intake judges it, `admit` does not.
     OwnerUnresolved,
     /// The loop guard (issue #139): the sender is the agent's own
-    /// account — the event's author matched the configured stable
+    /// account - the event's author matched the configured stable
     /// account id, identity the guard keys on instead of the display
     /// name. The agent's own action never triggers another run.
     AgentSelfIdentity,
     /// The loop guard (issue #139): the sender is a registered bot
-    /// identity — or a `Bot`-typed sender, under the conservative
+    /// identity - or a `Bot`-typed sender, under the conservative
     /// default. Automation's comments and actions never trigger runs.
     BotIdentity,
     /// The loop guard (issue #139): the item already has
     /// `loop_guard.max_runs_per_item` enqueues inside the count window,
     /// so this one would exceed the per-issue and per-pull-request
-    /// ceiling — count-based, in addition to the time-based cooldown.
+    /// ceiling - count-based, in addition to the time-based cooldown.
     RunsPerItem,
     /// The repository slug (issue #225): the payload's
-    /// `repository.full_name` is not a valid `owner/name` slug — a
+    /// `repository.full_name` is not a valid `owner/name` slug - a
     /// traversal sequence, all dots, an off-alphabet owner among the
-    /// causes — so the event is adversarial or foreign to the forge.
+    /// causes - so the event is adversarial or foreign to the forge.
     /// The dot-prefixed special repositories (`.github` among them) are
     /// valid; they never land here.
     BadRepoSlug,
     /// The resolved runner fleet refuses the principal (issue #208):
     /// the workspace's resolution landed on a restricted fleet and the
     /// run's owner (the resolved email, issue #126) is
-    /// not among its members — or the restricted fleet's resolution
+    /// not among its members - or the restricted fleet's resolution
     /// carried no principal at all. Deterministic: the same input
     /// denies with the same reason every time, never a sibling member
     /// or another fleet. The gate is wiring-dependent (the fleet
@@ -715,14 +715,14 @@ pub enum SkipReason {
     FleetUnauthorized,
     /// The serialized payload the event queues exceeds the worker
     /// delivery's bound (issue #175): the bytes the runner would hand
-    /// its agent — the context envelope is built from this payload —
+    /// its agent - the context envelope is built from this payload -
     /// cross `[delivery_limits]`'s ceiling, and a delivery the worker
     /// cannot take never queues. Deterministic: the same body refuses
     /// every time; the size and the bound ride the skip's span as
     /// `payload_bytes` and `max_payload_bytes`.
     PayloadTooLarge,
     /// The subscription runner's flag is off (issue #162): the event
-    /// names a subscription runner the deployment has not opened — the
+    /// names a subscription runner the deployment has not opened - the
     /// flag (`SPIRAL_FLAG_SUBSCRIPTION_RUNNER`) gates the whole path at
     /// the intake edge, so the event drops with this reason instead of
     /// queueing a run the dispatch would refuse anyway. Deterministic:
@@ -768,7 +768,7 @@ impl SkipReason {
     }
 
     /// The loop-guard rejections (issue #139) as the guard module's own
-    /// reasons — the rejections whose verdict lands as a
+    /// reasons - the rejections whose verdict lands as a
     /// `loop_guard_rejection` span, not the generic `skipped` kind.
     pub fn loop_guard_reason(&self) -> Option<crate::loop_guard::GuardReason> {
         match self {
@@ -789,7 +789,7 @@ impl fmt::Display for SkipReason {
 }
 
 /// What [`admit`] decided for one event.
-// `Queue` carries the event's own webhook body (issue #41's payload) —
+// `Queue` carries the event's own webhook body (issue #41's payload) -
 // the whole job rides by value through one queue push and one pop, so
 // the variant's size is deliberate, not an accident to box away.
 #[allow(clippy::large_enum_variant)]
@@ -816,27 +816,27 @@ pub struct IntakeState {
     /// The enqueue epochs, windowed to the last hour (snapshot §8).
     pub run_timestamps: Vec<f64>,
     /// Work item → the enqueue epochs inside the per-item count window
-    /// (issue #139) — the loop guard's count ledger, the count-based
+    /// (issue #139) - the loop guard's count ledger, the count-based
     /// bound on a runaway that the time-based cooldown alone is not.
     pub runs_by_item: HashMap<ItemRef, Vec<f64>>,
     /// The FIFO queue of admitted jobs (snapshot §9).
     pub queue: VecDeque<IntakeJob>,
     /// Issue #234 (safety layer 2): the DURABLE admission ledger, keyed
-    /// by the event's dedupe identity (its delivery GUID) — independent
+    /// by the event's dedupe identity (its delivery GUID) - independent
     /// of a job's lifecycle, so deleting job history cannot erase the
     /// record that prevents the same event from re-queueing. The entry
     /// carries the admission epoch and, for the audit, the item it was
     /// admitted for. Cleared only by the ledger's own prune.
     pub admissions: BTreeMap<String, AdmissionEntry>,
     /// Issue #249: the durable ADMISSION ledger's folded view, keyed by
-    /// the event's admission key — the delivery-independent identity
+    /// the event's admission key - the delivery-independent identity
     /// (`crate::admission::admission_key`), one entry whatever relay
     /// carried the event or GUID it rode. The FILE
     /// (`spiral_store::intake_admissions`, `intake/admissions.jsonl`)
     /// is the authority: the intake seeds this map from it at startup
     /// and refolds it on every ledger consult, and the pure gates read
     /// only the map (ADR-0001 D5). A deletion of job history touches
-    /// neither the file nor this cache — both outlive everything the
+    /// neither the file nor this cache - both outlive everything the
     /// job lifecycle clears.
     pub durable_admissions: BTreeMap<String, LedgerEntry>,
 }
@@ -860,7 +860,7 @@ impl IntakeState {
     }
 
     /// Issue #234 (safety layer 2): admits an event into the durable
-    /// ledger. Called once per ADMITTED event (not merely seen) — the
+    /// ledger. Called once per ADMITTED event (not merely seen) - the
     /// entry survives terminal-job deletion, so a delete-then-re-admit
     /// attempt is refused by [`IntakeState::was_admitted`] regardless of
     /// job existence.
@@ -874,7 +874,7 @@ impl IntakeState {
     }
 
     /// Issue #234: whether the durable ledger already holds this event's
-    /// admission — checked BEFORE the job-existence dedupe, so terminal
+    /// admission - checked BEFORE the job-existence dedupe, so terminal
     /// job deletion cannot re-open the admission.
     pub fn was_admitted(&self, delivery: &str) -> bool {
         self.admissions.contains_key(delivery)
@@ -882,7 +882,7 @@ impl IntakeState {
 
     /// Issue #249: fold one ledger entry into the durable view (the
     /// seeded startup view or a consult's re-read). The file is the
-    /// authority — this map is the cache the pure gates read.
+    /// authority - this map is the cache the pure gates read.
     pub fn record_durable_entry(&mut self, entry: LedgerEntry) {
         self.durable_admissions.insert(entry.key.clone(), entry);
     }
@@ -915,7 +915,7 @@ impl IntakeState {
     }
 
     /// Issue #249: note the run id the event's job took at enqueue. A
-    /// note for a key the map holds not creates the entry — a consumed
+    /// note for a key the map holds not creates the entry - a consumed
     /// event's note can arrive after a seed missed it, and the run is
     /// evidence either way.
     pub fn record_durable_run(&mut self, key: &str, run: u64, now: f64) {
@@ -938,7 +938,7 @@ impl IntakeState {
     }
 
     /// Issue #249: note the event job's acknowledgement disposition.
-    /// The entry is never removed by a disposition — a
+    /// The entry is never removed by a disposition - a
     /// failed-acknowledgement note keeps the event consumed (pitfall
     /// 2), and a later acknowledgement still wins the recency the
     /// compaction reads.
@@ -962,7 +962,7 @@ impl IntakeState {
     }
 
     /// Issue #249: whether the durable ledger views the event as
-    /// admitted — every disposition counts (pitfall 2): a
+    /// admitted - every disposition counts (pitfall 2): a
     /// failed-acknowledgement entry refuses re-admission exactly like a
     /// successful one.
     pub fn was_durable_admitted(&self, key: &str) -> bool {
@@ -987,13 +987,13 @@ impl IntakeState {
         self.queue.push_back(job);
     }
 
-    /// Issue #169: record a fast-path resolution — every window
+    /// Issue #169: record a fast-path resolution - every window
     /// `record_queued` feeds except the queue itself. The event counts
     /// (the seen record, the durable admission, the item's cooldown
     /// anchor, the hourly cap and the per-item count ledger): a
     /// resolved-with-no-build event costs the same bookkeeping its
     /// queued sibling would, so cap and cooldown stay honest either
-    /// way. The queue gets nothing — a fast-path item is never a
+    /// way. The queue gets nothing - a fast-path item is never a
     /// waiting job.
     pub fn record_fast_path(&mut self, delivery: &str, item: &ItemRef, now: f64) {
         self.record_seen(delivery, now);
@@ -1030,7 +1030,7 @@ impl IntakeState {
     }
 
     /// The item's enqueues inside its count window (issue #139), read
-    /// for the ceiling gate — timestamps after `now` are clock skew and
+    /// for the ceiling gate - timestamps after `now` are clock skew and
     /// count toward neither edge.
     pub fn runs_by_item_in_window(&self, item: &ItemRef, now: f64, window_s: u64) -> usize {
         self.runs_by_item
@@ -1045,7 +1045,7 @@ impl IntakeState {
 
     /// Drop a per-item count entry older than the item's count window
     /// (issue #139); an item with nothing left keeps no empty ledger.
-    /// The edge calls it with the configured window — the state takes
+    /// The edge calls it with the configured window - the state takes
     /// no clock, and the window is the factory's business.
     pub fn prune_runs_by_item(&mut self, now: f64, window_s: u64) {
         let cutoff = now - window_s as f64;
@@ -1063,11 +1063,11 @@ impl IntakeState {
 }
 
 /// The gate pipeline (the issue's `admit`): apply the gates below in
-/// order and return the verdict. Reads only — recording is the caller's, through
+/// order and return the verdict. Reads only - recording is the caller's, through
 /// [`IntakeState::record_queued`] and [`IntakeState::record_seen`]:
 ///
-/// 1. the repository slug itself is valid (issue #225: a refused slug —
-///    traversal, all dots, an off-alphabet owner — gets its own reason
+/// 1. the repository slug itself is valid (issue #225: a refused slug -
+///    traversal, all dots, an off-alphabet owner - gets its own reason
 ///    before anything else runs),
 /// 2. the repo is a factory target and the payload names a work item,
 /// 3. the event's source is inside the definition's intake routing
@@ -1075,8 +1075,8 @@ impl IntakeState {
 /// 4. the action is subscribed,
 /// 5. the delivery id was not seen before,
 /// 6. the loop guard's author identity (issue #139): the sender's
-///    stable account id — a rename-proof identity, never the display
-///    login — is neither the agent's own account nor a bot's (under
+///    stable account id - a rename-proof identity, never the display
+///    login - is neither the agent's own account nor a bot's (under
 ///    the conservative default, every `Bot`-typed sender),
 /// 7. the sender is in `trusted_authors`,
 /// 8. an issue comment does not carry the daemon marker,
@@ -1089,8 +1089,8 @@ impl IntakeState {
 ///     bound (issue #175).
 pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: f64) -> Admit {
     // 1. The repository slug (issue #225): a full name the one slug
-    //    validator refuses — a traversal sequence, all dots, an
-    //    off-alphabet owner — is refused here with its own reason,
+    //    validator refuses - a traversal sequence, all dots, an
+    //    off-alphabet owner - is refused here with its own reason,
     //    before any target match, so an adversarial payload cannot hide
     //    in a repository name and the verdict names the cause.
     if event
@@ -1128,7 +1128,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(SkipReason::DuplicateDelivery);
     }
 
-    // 3.5. Issue #234 (safety layer 2): the DURABLE admission ledger —
+    // 3.5. Issue #234 (safety layer 2): the DURABLE admission ledger -
     // independent of job lifecycle. A previously-admitted event whose job
     // was deleted is still refused: the terminal history's deletion
     // cannot erase the record that prevents a duplicate run.
@@ -1139,12 +1139,12 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
     // 3.6. Issues #234 and #249: the admission ledger's durable view.
     // The event's admission key is its delivery-independent identity
     // with the body's own occurrence fixed onto it, so a redelivery on
-    // a fresh GUID — a new relay, a restart having forgotten the GUID
-    // window, a user re-delivering — still reads as one consumed event.
+    // a fresh GUID - a new relay, a restart having forgotten the GUID
+    // window, a user re-delivering - still reads as one consumed event.
     // Every disposition counts (pitfall 2): a failed-acknowledgement
     // entry refuses re-admission exactly like a successful one. A
     // payload that fixes no identity skips the gate (the claim
-    // registry's own identity check refuses it later — events are
+    // registry's own identity check refuses it later - events are
     // never queued without a claimable identity).
     if let Some(key) = crate::admission::admission_key(event) {
         if state.was_durable_admitted(&key) {
@@ -1153,7 +1153,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
     }
 
     // 4. The loop guard's author identity (issue #139): who the sender
-    //    *is* — its numeric account id, stable across a rename — not
+    //    *is* - its numeric account id, stable across a rename - not
     //    what the payload says. The agent's own account and the
     //    registered bots never trigger a run; the verdict rides to its
     //    own span kind through [`SkipReason::loop_guard_reason`].
@@ -1186,7 +1186,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
     }
 
     // 8. The per-item run-count ceiling (issue #139): the count-based
-    //    bound beside the time-based cooldown — a runaway whose every
+    //    bound beside the time-based cooldown - a runaway whose every
     //    run re-triggers it stops at the configured count inside the
     //    item's count window, whatever the tempo.
     let counts_in_window =
@@ -1226,8 +1226,8 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         .unwrap_or_default();
 
     // 11b. The entry stage's admission limit (issue #200): a line that
-    // declares stages admits against stage 0's live capacity — the
-    // stage a dispatch enters — while the global ceiling above still
+    // declares stages admits against stage 0's live capacity - the
+    // stage a dispatch enters - while the global ceiling above still
     // applies. Occupancy is the open jobs already queued for the
     // entry stage: the flat queue's own jobs (their stage empty) count
     // there too, because the dispatch re-keys them INTO the entry
@@ -1245,8 +1245,8 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
     }
 
     // 12. The worker delivery's bound (issue #175): the payload's
-    //     serialized bytes are what the runner would hand its agent —
-    //     the context envelope is built from this body — so a payload
+    //     serialized bytes are what the runner would hand its agent -
+    //     the context envelope is built from this body - so a payload
     //     over `[delivery_limits]`'s ceiling never queues. The same
     //     bound the runner's delivery gate re-reads at the attempt;
     //     `0` disables it, and a body that serializes not measures
@@ -1272,12 +1272,12 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // edge, where the workspace's own `local.toml` configuration
         // rides: the priority order (the target's explicit selection,
         // the workspace default, the labeled fallback) is judged there,
-        // before the job enters the queue — never re-resolved silently
+        // before the job enters the queue - never re-resolved silently
         // at the dispatch.
         runner: None,
         // The requested model (issue #190): the dispatch plan's first
-        // entry over the factory's models — canonical, aliases routed
-        // off — resolved here, at planning, and carried on the job so
+        // entry over the factory's models - canonical, aliases routed
+        // off - resolved here, at planning, and carried on the job so
         // the queued span snapshots it. A chain the plan refuses (an
         // empty one) leaves it `None`: the span carries no `model`,
         // never a placeholder.
@@ -1308,7 +1308,7 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
 /// One intake span. `item` rides for the event-level kinds; the stream
 /// kinds (`stream_open`, `stream_error`, `stream_recovered`) belong to no
 /// item and land in the fleet file (ADR-0001 D4). The `ts` (RFC 3339 UTC)
-/// and factory version are the caller's — the core takes no clock.
+/// and factory version are the caller's - the core takes no clock.
 #[allow(clippy::too_many_arguments)]
 fn intake_span(
     raw: String,
@@ -1344,7 +1344,7 @@ fn event_attrs(event: &WebhookEvent) -> Map<String, Value> {
 }
 
 /// The issue's label names a webhook payload carries (`issue.labels`
-/// as `[{name: …}, …]`), or an empty list — the same read
+/// as `[{name: …}, …]`), or an empty list - the same read
 /// [`WebhookEvent::label_names`] makes, on the stored body of a job.
 pub fn payload_label_names(payload: Option<&Value>) -> Vec<String> {
     let Some(labels) = payload
@@ -1362,7 +1362,7 @@ pub fn payload_label_names(payload: Option<&Value>) -> Vec<String> {
 }
 
 /// `event_seen`: the event passed the transport's gates and is of a
-/// watched item — one per admitted-or-judged event, before the verdict.
+/// watched item - one per admitted-or-judged event, before the verdict.
 pub fn event_seen_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
     let raw = format!(
         "event_seen|{}|{}|{}",
@@ -1390,13 +1390,13 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
     attrs.insert("queued_epoch".into(), json!(job.queued_epoch));
     // The owner identity (issue #126): the resolved email rides the
-    // queued span — the intake-time spelling the fold and the API later
+    // queued span - the intake-time spelling the fold and the API later
     // surface. Absent for an owner-less target, never an empty string.
     if let Some(owner) = &job.owner {
         attrs.insert("owner".into(), json!(owner));
     }
     // The queued event's labels (issue #242): the issue's label names
-    // the payload carries — the scheduler's priority, group and
+    // the payload carries - the scheduler's priority, group and
     // retry reads ride the admission record. Absent when the payload
     // names none, never an empty list.
     let labels = payload_label_names(job.payload.as_ref());
@@ -1406,7 +1406,7 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     // The resolved runner (issue #208): the fleet the job's own
     // workspace resolved to, decided at enqueue and stamped for every
     // later surface (the queue rows, the scorecards' runner). The edges
-    // stamp `runner_via` beside it — the resolution's step, so a
+    // stamp `runner_via` beside it - the resolution's step, so a
     // changed workspace default lands on the record, never silently.
     if let Some(runner) = job.runner.as_deref().map(str::trim) {
         if !runner.is_empty() {
@@ -1416,7 +1416,7 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     // The requested model (issue #190): the chain entry the job's
     // planning resolved at enqueue, decided once and stamped for every
     // later surface (the queue rows, the queue snapshot). A model-less
-    // job (no resolvable chain — and every pre-#190 producer) carries
+    // job (no resolvable chain - and every pre-#190 producer) carries
     // no `model` at all: absent, never an empty string.
     if let Some(model) = job.model.as_deref().map(str::trim) {
         if !model.is_empty() {
@@ -1425,7 +1425,7 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
     }
     // The stage the dispatch enters (issue #200): the entry stage's
     // key, the board column the queued item waits behind. Absent on
-    // the flat queue — the pre-#200 logs serialise exactly as
+    // the flat queue - the pre-#200 logs serialise exactly as
     // before. The step rides only when set (the dispatch's to
     // name), never an empty string.
     if !job.stage.is_empty() {
@@ -1447,13 +1447,13 @@ pub fn queued_span(job: &IntakeJob, ts: &str, factory: &str) -> Span {
 }
 
 /// `fast_path_resolved` (issue #169): the intake's own answer to an
-/// item that asked for no code work — one span, one response, no
+/// item that asked for no code work - one span, one response, no
 /// build job, no run. The span carries the item's classified
 /// `intent` (snake_case, exactly [`crate::intent::TaskIntent`]'s
 /// spelling) and the `response` the item's comment carried: the
 /// fold's state transition and the audit's why-no-build both read
 /// from it. Everything else about the event is spelled the way
-/// `queued` spells its own — the same event/action/delivery, owner
+/// `queued` spells its own - the same event/action/delivery, owner
 /// and labels, so the two admissions read side by side.
 pub fn fast_path_span(
     job: &IntakeJob,
@@ -1515,7 +1515,7 @@ pub fn skipped_span(
     span
 }
 
-/// `notify_only`: a no-op action (snapshot §6) — logged and notified.
+/// `notify_only`: a no-op action (snapshot §6) - logged and notified.
 pub fn notify_only_span(event: &WebhookEvent, ts: &str, factory: &str) -> Span {
     let mut span = intake_span(
         format!("notify_only|{}", event.delivery),
@@ -1567,7 +1567,7 @@ pub fn claimed_elsewhere_span(
 
 /// The guard's verdict (issue #224): what the configured `policy`
 /// decided about an event whose item already had a run queued or in
-/// flight, and which runs were involved — the contender's id with the
+/// flight, and which runs were involved - the contender's id with the
 /// state it was seen in (`existing_state`: `in_flight` or `queued`)
 /// and, when `replace` retired a waiting run, that run's id.
 pub struct ContentionVerdict {
@@ -1579,10 +1579,10 @@ pub struct ContentionVerdict {
 }
 
 /// `contention` (issue #224): a rerun or reply event arrived while its
-/// item's run was already queued or in flight — the guard's verdict
+/// item's run was already queued or in flight - the guard's verdict
 /// span. The configured `policy` and the resolution actually taken are
 /// named apart (a `replace` with nothing waiting resolves as
-/// `elevated`), and absent run ids are absent attrs — never empty
+/// `elevated`), and absent run ids are absent attrs - never empty
 /// strings.
 pub fn contention_span(
     event: &WebhookEvent,
@@ -1610,10 +1610,10 @@ pub fn contention_span(
     span
 }
 
-/// `loop_guard_rejection`: the loop guard said no (issue #139) — its own
+/// `loop_guard_rejection`: the loop guard said no (issue #139) - its own
 /// kind, so the anti-loop verdict reads apart from the ordinary gate
 /// skips. The `reason` names the verdict; the author's **stable
-/// identity** rides with it — the numeric account id and the payload's
+/// identity** rides with it - the numeric account id and the payload's
 /// type string, whatever the login said. The per-item ceiling's counts
 /// (`runs_in_window`, `ceiling`) are the caller's insert, like the
 /// owner gate's `owner`.
@@ -1644,7 +1644,7 @@ pub fn loop_guard_rejection_span(
 }
 
 /// `unmatched_webhook` (issue #139): the payload names a commit hash the
-/// trace store's known commits cannot explain — observed and warned,
+/// trace store's known commits cannot explain - observed and warned,
 /// never silently correlated, never silently dropped. `provided` is the
 /// raw spelling the payload carried.
 pub fn unmatched_webhook_span(
@@ -1684,12 +1684,12 @@ pub fn queue_full_drop_span(event: &WebhookEvent, ts: &str, factory: &str) -> Sp
 }
 
 /// `plugin_denied` (issue #293): a job's target carries plugin and
-/// extension references and one of them did not resolve at queue time —
+/// extension references and one of them did not resolve at queue time -
 /// the job was denied before anything inserted, one span per failed
 /// reference. The failure's class rides the stable `error_class` code
 /// beside the plugin's name, its source and, when the failure is about
 /// one, the revision pin, the cached identifier or the secret
-/// reference; `detail` carries the whole prose, never truncated — the
+/// reference; `detail` carries the whole prose, never truncated - the
 /// API and the dashboard read the same fields.
 pub fn plugin_denied_span(
     item: &ItemRef,
@@ -1728,7 +1728,7 @@ pub fn plugin_denied_span(
 }
 
 /// `plugin_check` (issue #293): the load-time plugin validation's
-/// record — one span for a definition that carries plugins, the
+/// record - one span for a definition that carries plugins, the
 /// checked reference count and every error whole on the attributes.
 /// Fleet-level (no item): the definition's own verdict, the same shape
 /// `factory_reload_rejected` records its load failures in.
@@ -1760,7 +1760,7 @@ pub fn stream_open_span(ts: &str, factory: &str) -> Span {
 }
 
 /// `stream_error`: the stream broke. `error` is a safe class (an exit
-/// code, an error kind) — never the relay URL or the secret.
+/// code, an error kind) - never the relay URL or the secret.
 pub fn stream_error_span(error: &str, ts: &str, factory: &str) -> Span {
     let mut attrs = Map::new();
     attrs.insert("error".into(), json!(error));
@@ -1776,8 +1776,8 @@ pub fn stream_error_span(error: &str, ts: &str, factory: &str) -> Span {
 
 /// `stream_error` with the classified failure (issue #123): the safe
 /// class stays in `error`; the classifier's variant name, the status
-/// code and the concise message ride beside it as structured fields —
-/// `class`, `status`, `message` — and never a raw body or a relay URL.
+/// code and the concise message ride beside it as structured fields -
+/// `class`, `status`, `message` - and never a raw body or a relay URL.
 pub fn stream_error_classified_span(
     error: &str,
     classified: &crate::error_classification::ClassifiedError,
@@ -1815,7 +1815,7 @@ pub fn stream_recovered_span(gap_s: f64, ts: &str, factory: &str) -> Span {
 }
 
 /// `drain_started` (issue #155): the daemon saw a changed definition and
-/// stopped dequeuing — in-flight runs finish, waiting jobs are re-queued
+/// stopped dequeuing - in-flight runs finish, waiting jobs are re-queued
 /// with fresh run ids. Fleet-level: `pending` is the waiting jobs' count,
 /// `in_flight` the run id still running (or null).
 pub fn drain_started_span(pending: usize, in_flight: Option<u64>, ts: &str, factory: &str) -> Span {
@@ -1836,7 +1836,7 @@ pub fn drain_started_span(pending: usize, in_flight: Option<u64>, ts: &str, fact
 }
 
 /// `run_requeued` (issue #155): one waiting job handed from the drained
-/// queue to the fresh one, with a fresh run id — `from_run` the old
+/// queue to the fresh one, with a fresh run id - `from_run` the old
 /// number and `run` the new one, so the fold's run list only ever grows.
 pub fn run_requeued_span(
     job: &IntakeJob,
@@ -1862,7 +1862,7 @@ pub fn run_requeued_span(
 }
 
 /// `factory_reload_rejected` (issue #155): the changed definition does
-/// not load — every problem named, path-qualified (`factory.toml: …`);
+/// not load - every problem named, path-qualified (`factory.toml: …`);
 /// the daemon keeps its current wiring until the files load. Fleet-level.
 pub fn factory_reload_rejected_span(errors: &[String], ts: &str, factory: &str) -> Span {
     let mut attrs = Map::new();
@@ -1893,7 +1893,7 @@ pub fn factory_reloaded_span(version: &str, ts: &str, factory: &str) -> Span {
     )
 }
 
-/// `drain_cleanup` (issue #155): the reload cycle's cleanup sweep —
+/// `drain_cleanup` (issue #155): the reload cycle's cleanup sweep -
 /// dead git-worktree stubs pruned, the drained queue's in-flight slot
 /// released. Fleet-level.
 pub fn drain_cleanup_span(worktrees_pruned: usize, ts: &str, factory: &str) -> Span {

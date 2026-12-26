@@ -1,19 +1,19 @@
-//! spiral_core::force_start — the operator's manual run trigger (issue
+//! spiral_core::force_start - the operator's manual run trigger (issue
 //! #141, ADR-0001 D2). An operator who is confident an agent can handle
 //! a work item force-starts it: the pre-analysis gates are skipped, the
 //! run is queued through the normal queue with an elevated priority
 //! flag, and the manual origin is recorded on the span. The pure half:
 //!
 //!   - [`plan`], the pure check: whether an item accepts a manual
-//!     invocation right now, and why not when it does not — an enabled
+//!     invocation right now, and why not when it does not - an enabled
 //!     trigger missing (the manual path does not exist without one),
 //!     a run already in flight, a manual run already queued, or the
 //!     state not accepting manual invocation;
 //!   - [`status`], the button state: visible, allowed, pending and the
-//!     linked attempt — the same projection [`crate::retry::status`]
+//!     linked attempt - the same projection [`crate::retry::status`]
 //!     gives the retry button, read off the same spans;
 //!   - [`FORCE_START_KIND`], the span kind the server (and the desktop
-//!     app's worker) appends on a successful force-start — a new span
+//!     app's worker) appends on a successful force-start - a new span
 //!     linked to the same work item, never a rewrite of the item's
 //!     history (the store is append-only).
 //!
@@ -22,7 +22,7 @@
 //! through the normal queue, and every span of every earlier run stays
 //! readable in place.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The clock-shaped double-submit guard is the server's
 //! edge concern (`spiral-cli::serve` owns it); the core only sees the
 //! spans.
@@ -45,7 +45,7 @@ pub const FORCE_START_KIND: &str = "force_started";
 pub const ORIGIN_ATTR: &str = "origin";
 
 /// The manual trigger origin's spelling (issue #141): the operator
-/// pressed the button (or named the endpoint) — no gate passed it.
+/// pressed the button (or named the endpoint) - no gate passed it.
 pub const ORIGIN_MANUAL: &str = "manual";
 
 /// The `attrs` key carrying the operator identity (issue #141): *who*
@@ -61,7 +61,7 @@ pub const PRIORITY_ATTR: &str = "priority";
 pub const PRIORITY_ELEVATED: &str = "elevated";
 
 /// The `attrs` key of the force-start flag itself (issue #141): the
-/// boolean that marks the span — and the queued run it starts — as a
+/// boolean that marks the span - and the queued run it starts - as a
 /// manual override of the pre-analysis gates.
 pub const FLAG_ATTR: &str = "force_start";
 
@@ -77,19 +77,19 @@ pub const DEFAULT_OPERATOR: &str = "operator";
 /// pitfalls). The codes are the API's `reason` spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejection {
-    /// No enabled trigger rule covers the work item — the manual path
+    /// No enabled trigger rule covers the work item - the manual path
     /// is the trigger's own capability, and it does not exist without
     /// one (pitfall: configuration mismatch between trigger setup and
     /// the manual path).
     TriggerNotConfigured,
-    /// A force-start is already queued and no run has linked yet — a
+    /// A force-start is already queued and no run has linked yet - a
     /// second invocation would enqueue duplicate agent work (pitfall:
     /// concurrent invocations).
     RunAlreadyPending,
-    /// The work item already has a run in flight — a manual run would
+    /// The work item already has a run in flight - a manual run would
     /// collide with the live attempt.
     AttemptInFlight { run: u64 },
-    /// The item's state does not accept manual invocation — only a
+    /// The item's state does not accept manual invocation - only a
     /// `seen`, `queued` or `parked` item does (issue #141).
     NotInvokable { state: Option<String> },
 }
@@ -110,25 +110,25 @@ impl Rejection {
     pub fn message(&self) -> String {
         match self {
             Rejection::TriggerNotConfigured => {
-                "no enabled trigger covers this work item — the manual \
+                "no enabled trigger covers this work item - the manual \
                  run path only exists for a configured trigger"
                     .to_string()
             }
             Rejection::RunAlreadyPending => {
-                "a manual run of this work item is already queued — it \
+                "a manual run of this work item is already queued - it \
                  has not started yet"
                     .to_string()
             }
             Rejection::AttemptInFlight { run } => {
-                format!("run {run} is still in flight — a manual run would collide with it")
+                format!("run {run} is still in flight - a manual run would collide with it")
             }
             Rejection::NotInvokable { state: None } => {
-                "the work item has no lifecycle state yet — there is \
+                "the work item has no lifecycle state yet - there is \
                  nothing to force-start"
                     .to_string()
             }
             Rejection::NotInvokable { state: Some(state) } => format!(
-                "the work item is in the {state} state — manual runs \
+                "the work item is in the {state} state - manual runs \
                  only start seen, queued or parked items"
             ),
         }
@@ -137,7 +137,7 @@ impl Rejection {
 
 /// Whether an enabled trigger rule covers `item` (issue #141): exactly
 /// the same rules table the backend reads (`GET /api/triggers`, the
-/// trigger artifact) — a rule counts when it is enabled and its scopes
+/// trigger artifact) - a rule counts when it is enabled and its scopes
 /// reach the item (no repo scope matches any repo, a set one matches
 /// the item's repo; the item scope, when set, must name this item).
 pub fn trigger_configured(rules: &[TriggerRule], item: &ItemRef) -> bool {
@@ -164,22 +164,22 @@ pub fn trigger_configured(rules: &[TriggerRule], item: &ItemRef) -> bool {
 /// The operator-facing words under the desktop button's disabled state
 /// (issue #141): the reason code the [`status`] fold writes, spelled as
 /// the one-liner the inspector paints. Same story as [`Rejection::message`]
-/// on the API side — explaining, never blaming.
+/// on the API side - explaining, never blaming.
 pub fn reason_words(reason: &str) -> &'static str {
     match reason {
-        "attempt_in_flight" => "A run is in flight — the manual run would collide with it.",
-        "run_already_pending" => "A manual run is already queued — it has not started yet.",
+        "attempt_in_flight" => "A run is in flight - the manual run would collide with it.",
+        "run_already_pending" => "A manual run is already queued - it has not started yet.",
         "trigger_not_configured" => "No enabled trigger covers this work item.",
         "not_invokable" => "This item's state does not accept a manual run.",
         // The allowed status carries an empty reason; anything else is a
-        // code this build does not know — the general words, never a lie.
+        // code this build does not know - the general words, never a lie.
         _ => "The item cannot take a manual run right now.",
     }
 }
 
 /// The item states the manual path starts (issue #141): seen, queued or
-/// parked. Everything else — runs in flight, the done states, the
-/// failed states the retry owns — does not.
+/// parked. Everything else - runs in flight, the done states, the
+/// failed states the retry owns - does not.
 fn invokable(state: Option<ItemState>) -> bool {
     matches!(
         state,
@@ -212,7 +212,7 @@ fn rejection(spans: &[Span], trigger_configured: bool) -> Option<Rejection> {
     }
     // Pitfall: concurrent invocations enqueueing duplicate runs. A
     // force-start span with no run linked after it is already in the
-    // queue — the second invocation refuses here, whatever the
+    // queue - the second invocation refuses here, whatever the
     // server's double-submit guard window said.
     if let Some(at) = spans.iter().rposition(|span| span.kind == FORCE_START_KIND) {
         if !spans[at + 1..]
@@ -242,7 +242,7 @@ fn rejection(spans: &[Span], trigger_configured: bool) -> Option<Rejection> {
 /// `id`). The checks, in the guards' order:
 ///
 ///   1. the trigger configuration is on ([`Rejection::TriggerNotConfigured`])
-///      — the manual path without a trigger would be an ungated
+///      - the manual path without a trigger would be an ungated
 ///      duplicate of every run path;
 ///   2. a run still in flight collides ([`Rejection::AttemptInFlight`]);
 ///   3. a manual run already queued (and not yet linked to an attempt)
@@ -258,10 +258,10 @@ pub fn plan(spans: &[Span], trigger_configured: bool) -> Result<(), Rejection> {
 
 /// The manual run still owed to the operator (issue #141): the item's
 /// latest `force_started` span while no later span says the queue
-/// served it — a `run_started` (the attempt picked it up), a `queued`
+/// served it - a `run_started` (the attempt picked it up), a `queued`
 /// (the enqueue's own record, the way the engine's reconcile writes it)
 /// or a `run_denied` (issue #208's deterministic refusal: the ticket
-/// was served — by a refusal, never by a rerun) all answer. This is the
+/// was served - by a refusal, never by a rerun) all answer. This is the
 /// reconcile's pickup key: the invocation surfaces (the API, the CLI,
 /// the desktop button) only ever append the span; the runner queue
 /// lives in the runner process, so the span is the cross-process queue
@@ -281,7 +281,7 @@ pub fn pickup(spans: &[Span]) -> Option<&Span> {
 
 /// The manual-run button's state (issue #141), folded out of the same
 /// spans the API serves and the same trigger configuration the backend
-/// reads: whether the button renders at all (`visible` — an active
+/// reads: whether the button renders at all (`visible` - an active
 /// trigger and a state that accepts manual invocation, with the
 /// in-flight and already-queued moments still visible but disabled),
 /// whether a click would be accepted (`allowed`), why not (`reason`),
@@ -290,14 +290,14 @@ pub fn pickup(spans: &[Span]) -> Option<&Span> {
 pub struct ForceStartStatus {
     /// The button renders: the trigger is active and the item is
     /// either invokable or in one of the disabled moments (a run in
-    /// flight, a manual run queued) — the button never disappears
+    /// flight, a manual run queued) - the button never disappears
     /// mid-flight while the trigger stands (pitfall 2), it disables.
     pub visible: bool,
     /// A manual run may start now (`plan` accepts the spans).
     pub allowed: bool,
     /// [`Rejection::code`] spelling when not allowed; `""` when allowed.
     pub reason: String,
-    /// A force-start span exists and no later run started — the queued
+    /// A force-start span exists and no later run started - the queued
     /// manual run has not been picked up yet.
     pub pending: bool,
     /// The linked attempt's run id once a `run_started` span followed
@@ -327,7 +327,7 @@ pub fn status(spans: &[Span], trigger_configured: bool) -> ForceStartStatus {
     };
     // Visible whenever the trigger stands and the item's folded state
     // is in the manual-invocation lifecycle window: `seen`, `queued` or
-    // `parked` (invokable) — or `building`, the disabled moment while a
+    // `parked` (invokable) - or `building`, the disabled moment while a
     // run is in flight (the acceptance criterion's disabled state). A
     // done, failed or merged state hides the button; no transient read
     // can blank it while the trigger stands (pitfall 2).
@@ -353,7 +353,7 @@ pub fn status(spans: &[Span], trigger_configured: bool) -> ForceStartStatus {
 /// force-start (issue #141): linked to the same work item, kind
 /// [`FORCE_START_KIND`], with the manual trigger origin, the operator
 /// identity, the force-start flag and the elevated priority on its
-/// `attrs` — the words the fold and the audit trail read back. The
+/// `attrs` - the words the fold and the audit trail read back. The
 /// operator identity is never an empty string: an unnamed operator is
 /// [`DEFAULT_OPERATOR`], a named one is trimmed and capped at 200
 /// characters. A trimmed-empty note rides nothing.
@@ -394,7 +394,7 @@ pub fn force_start_span(item: &ItemRef, ts: f64, operator: &str, note: Option<&s
 
 /// The queue entry one un-served [`pickup`] becomes (issue #141): the
 /// manual run is a queue-front job with no webhook identity of its own
-/// — the event names `manual`, the delivery is the force-start span's
+/// - the event names `manual`, the delivery is the force-start span's
 /// own id (unique per invocation, so the dispatch turn-taking sees one
 /// event per request), the payload is `None` (the builder degrades to
 /// the repo/issue it already reads) and the force-start flag rides the
@@ -410,7 +410,7 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         // The requested model (issue #190): the force-start path has no
-        // factory context here — the exec edge stamps the dispatch
+        // factory context here - the exec edge stamps the dispatch
         // chain's first entry on the queued span.
         model: None,
         force_start: true,
@@ -423,7 +423,7 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
 }
 
 /// The enqueue's own record (issue #141): kind `queued`, on the item,
-/// carrying the manual facts beside the auto path's queued epoch — the
+/// carrying the manual facts beside the auto path's queued epoch - the
 /// origin, the operator and the note from the force-start span, the
 /// force-start flag and the run number the queue assigned at the head
 /// insert. This span is also the pickup's served marker: once the
@@ -432,11 +432,11 @@ pub fn job(item: &ItemRef, force_span_id: &str, epoch: f64) -> IntakeJob {
 /// job never started.
 ///
 /// The stamp is the one subtlety: trace readers order canonically by
-/// `ts`, then `id` — and ids are opaque hashes, so a marker stamped in
+/// `ts`, then `id` - and ids are opaque hashes, so a marker stamped in
 /// the same second as its ticket could canonically sort *before* it and
 /// read back unserved forever (the ticket would re-enqueue on every
 /// reconcile). The stamp therefore always moves at least one whole
-/// second past the force span's own stamp — strictly after, whichever
+/// second past the force span's own stamp - strictly after, whichever
 /// of the reconcile clock and the request clock ran later.
 #[must_use]
 pub fn queued_span(item: &ItemRef, run: u64, force_span: &Span, epoch: f64, factory: &str) -> Span {
@@ -490,7 +490,7 @@ mod tests {
         )
     }
 
-    /// One of [`work_span`]'s spans carrying a run number — the shape a
+    /// One of [`work_span`]'s spans carrying a run number - the shape a
     /// real runner-written span has.
     fn running_span(
         kind: &str,
@@ -597,7 +597,7 @@ mod tests {
         spans.push(work_span(FORCE_START_KIND, 1, attrs_manual()));
         assert_eq!(plan(&spans, true), Err(Rejection::RunAlreadyPending));
         // The run linked: the pending refusal clears and the live
-        // attempt takes over — an in-flight run is a collision, the
+        // attempt takes over - an in-flight run is a collision, the
         // same refusal a second manual press gets once the agent is
         // actually working.
         spans.push(running_span("run_started", 2, Map::new(), 51));
@@ -648,7 +648,7 @@ mod tests {
         assert!(!st.allowed);
         assert!(st.pending);
         // The run linked: pending clears, the attempt run recorded, the
-        // button still renders (disabled — the in-flight moment, the
+        // button still renders (disabled - the in-flight moment, the
         // acceptance criterion's disabled state).
         spans.push(running_span("run_started", 2, Map::new(), 51));
         let st = status(&spans, true);
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn the_served_marker_stamps_strictly_after_its_ticket() {
         // The reconcile clock and the request clock can land in the same
-        // whole second — and trace readers order canonically by `ts`,
+        // whole second - and trace readers order canonically by `ts`,
         // then by hash `id`, so an equal-second marker could sort before
         // its own force span and read back unserved forever. The stamp
         // always moves past the ticket's own stamp.
@@ -690,7 +690,7 @@ mod tests {
         assert!(marker.ts > span.ts, "the marker sorts after, even at ties");
 
         // And the served read holds in the store's canonical order:
-        // `(ts, id)` — exactly what `read_item` returns.
+        // `(ts, id)` - exactly what `read_item` returns.
         let mut spans = vec![marker.clone(), span.clone()];
         spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
         assert!(pickup(&spans).is_none(), "the ticket reads served");

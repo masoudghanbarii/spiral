@@ -1,4 +1,4 @@
-//! spiral_store::ingest — file-side ingest of daemon records into the
+//! spiral_store::ingest - file-side ingest of daemon records into the
 //! trace store (ADR-0001 F3, issue #13). One pass reads
 //!
 //! ```text
@@ -8,17 +8,17 @@
 //! ```
 //!
 //! and appends every converted span through [`TraceStore::append`], which
-//! drops duplicates — so a whole-file re-read is safe and the pass is
+//! drops duplicates - so a whole-file re-read is safe and the pass is
 //! idempotent (ADR-0001 D4). A missing file counts as zero records and is
 //! not an error.
 //!
-//! Issue #198 splits the pass in two. The **planning** half — the record
+//! Issue #198 splits the pass in two. The **planning** half - the record
 //! reads and conversions, the cursor positions, the exact list of spans
-//! the pass will append — moved to [`crate::sync_plan`]
+//! the pass will append - moved to [`crate::sync_plan`]
 //! ([`crate::sync_plan::plan_daemon_sync`]), where it runs against the
 //! store's read-only handle and can neither fail on, nor stall behind, a
 //! concurrent writer. This module is the **apply** half: the span
-//! appends, the atomic cursor rewrite, the run-log mirror — every write
+//! appends, the atomic cursor rewrite, the run-log mirror - every write
 //! the pass makes, in functions that take a real [`TraceStore`]. The
 //! public entry points are unchanged; each pass is now plan, then apply,
 //! and a pass that plans but never applies has written nothing.
@@ -26,22 +26,22 @@
 //! Cursors: `cursors/daemon.json` holds one byte offset per file. The
 //! JSONL logs are append-only, so the offset is a resume position; when a
 //! file is shorter than its cursor (rotation), reading restarts at
-//! offset 0 — any overlap is dropped by the store as duplicates. The
+//! offset 0 - any overlap is dropped by the store as duplicates. The
 //! ledger is a rewritten JSON document, not an append-only log, so byte
 //! offsets cannot resume into it: every pass re-reads the whole document
 //! (its cursor stays 0, the "restart" position) and relies on the
 //! duplicate drop for the rows it has seen before.
 //!
 //! The per-run log files (`logs/runs/`, ADR-0001 A4) are also the
-//! daemon's — but the app reads them through the store, not the daemon
+//! daemon's - but the app reads them through the store, not the daemon
 //! (issue #82: reads outside its own area are what trip macOS's privacy
 //! prompts). Every pass therefore mirrors them with [`sync_run_logs`]: a
 //! best-effort copy that can never fail the pass.
 //!
 //! Hardening (issue #220) is unchanged: each log read is bounded (see
 //! [`LOG_PASS_CAP`]), the cursor file is written atomically (temporary
-//! file, fsync, rename — a crash mid-write leaves the previous cursors
-//! whole), and only a *missing* cursor file reads as an empty cursor —
+//! file, fsync, rename - a crash mid-write leaves the previous cursors
+//! whole), and only a *missing* cursor file reads as an empty cursor -
 //! any other read error is a real failure of the plan, never a silent
 //! reset of the positions (issue #220's error-differentiation pitfall).
 
@@ -74,7 +74,7 @@ pub struct IngestReport {
     pub corrupted_items: usize,
 }
 
-/// Run one ingest pass. `daemon_dir` may be missing altogether — the
+/// Run one ingest pass. `daemon_dir` may be missing altogether - the
 /// pass then sees zero records and yields an all-zero report.
 pub fn ingest_daemon(
     store: &TraceStore,
@@ -97,7 +97,7 @@ pub fn ingest_daemon(
 ///
 /// Issue #198's shape: the pass **plans** against the store's lock-free
 /// read-only handle and then **applies** the plan's writes. A plan error
-/// — a cursor artifact that genuinely cannot be read — is the pass's
+/// - a cursor artifact that genuinely cannot be read - is the pass's
 /// error; the io::Error the fused callers see spells the attempt-tagged
 /// detail, so the daemon's log line and every error surface carry the
 /// same attempt id. An apply error aborts before any cursor write: the
@@ -121,7 +121,7 @@ pub fn ingest_daemon_capped(
         Ok(plan) => apply_daemon_sync(store, plan, daemon_dir),
         // The error's detail (never the safe message) is the log
         // spelling: the attempt id rides along, so a failed pass is
-        // traceable from the caller's log line back — under the exact
+        // traceable from the caller's log line back - under the exact
         // io kind the pass has always propagated (a PermissionDenied
         // cursor stays PermissionDenied, an InvalidData stays InvalidData).
         Err(e) => Err(io::Error::from(e)),
@@ -131,7 +131,7 @@ pub fn ingest_daemon_capped(
 /// Perform one planned ingest pass (issue #198): the plan's spans append
 /// through [`TraceStore::append`] (the store drops duplicates, ADR-0001
 /// D4), the plan's cursor offsets land atomically, the run-log mirror and
-/// the stage-context index finish the pass. Writes only — and the
+/// the stage-context index finish the pass. Writes only - and the
 /// reports' `read`/`parse_errors` come from the plan; the append counts
 /// accrue here, where they happen.
 pub fn apply_daemon_sync(
@@ -163,7 +163,7 @@ pub fn apply_daemon_sync(
     sync_run_logs(store, daemon_dir);
 
     // The stage-context index (issue #103) is refreshed when the
-    // migration's up path created it — a down-migrated store stays down.
+    // migration's up path created it - a down-migrated store stays down.
     if crate::stage_index::present(store.home()) {
         let _ = crate::stage_index::migrate_up(store);
     }
@@ -176,8 +176,8 @@ pub fn apply_daemon_sync(
 /// newer than its mirror's (a missing mirror is always older) is copied
 /// to `<home>/logs/runs/`, created `0700` when it does not exist yet.
 /// Best-effort and silent: an unreadable daemon run or a failed copy is
-/// skipped (the next pass retries it); the pass's verdict — the trace
-/// spans — is unaffected, so the return is only how many copies were
+/// skipped (the next pass retries it); the pass's verdict - the trace
+/// spans - is unaffected, so the return is only how many copies were
 /// written. A missing daemon directory copies nothing at all.
 pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(daemon_dir.join(RUNS)) else {
@@ -186,7 +186,7 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
     let dest_dir = store.home().join(RUNS);
     let mut copied = 0usize;
     // The snapshot stamp (issue #117): after this pass's copy decision,
-    // how far each mirrored log has landed — the one store-side truth
+    // how far each mirrored log has landed - the one store-side truth
     // the dashboard and the desktop app read for the finished-run gate.
     // Only a missing stamp file reads as empty (a fresh store); any
     // other read error keeps the previous stamps untouched and skips
@@ -207,7 +207,7 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
         let dest = dest_dir.join(entry.file_name());
         if let Ok(held) = fs::metadata(&dest) {
             // Unwritten since the last copy: skip. A clock either side
-            // cannot tell (an unreadable time): rewrite — the copies are
+            // cannot tell (an unreadable time): rewrite - the copies are
             // small and the app-side reader tail-reads whole lines anyway.
             if let (Ok(held_time), Ok(source_time)) = (held.modified(), source.modified()) {
                 if held_time >= source_time {
@@ -238,7 +238,7 @@ pub fn sync_run_logs(store: &TraceStore, daemon_dir: &Path) -> usize {
         );
     }
     // Stamp best-effort and silent, like the copies: a failed write is
-    // retried next pass (the readers answer `unknown` — pending — and
+    // retried next pass (the readers answer `unknown` - pending - and
     // finished runs stay gated meanwhile).
     if write_cursors(&run_log_stamp_path(store), &stamps).is_err() {
         // The cursors directory may not exist yet on a fresh store.
@@ -268,7 +268,7 @@ fn cursor_path(store: &TraceStore) -> PathBuf {
 /// Write the cursor map back, owner-only (ADR-0001 D12: files 0600) and
 /// atomically (issue #220's atomic-write pitfall): the bytes land in a
 /// uniquely named `0600` temporary sibling, are flushed and fsynced, then
-/// rename over the target — a crash mid-write leaves the previous
+/// rename over the target - a crash mid-write leaves the previous
 /// cursors whole, and no reader ever sees a truncated document.
 fn write_cursors(path: &Path, offsets: &Map<String, Value>) -> io::Result<()> {
     use std::io::Write;

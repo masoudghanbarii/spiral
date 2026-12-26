@@ -1,5 +1,5 @@
 # self-improvement (issue #153): the skill the factory's own repairs
-# route through — and the one whose runaway behavior the stop rules
+# route through - and the one whose runaway behavior the stop rules
 # exist for. The `no_criteria` rule is the anti-loop gate: no concrete,
 # verifiable improvement criterion on the item, no qualifying work, and
 # the agent halts without producing changes.

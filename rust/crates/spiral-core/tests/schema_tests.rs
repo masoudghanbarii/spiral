@@ -1,4 +1,4 @@
-//! schema module tests (issue #3914): one declaration per schema — the
+//! schema module tests (issue #3914): one declaration per schema - the
 //! derived JSON Schema document and the direct check are the same rules,
 //! an unrepresentable rule refuses with the field named (never a partial
 //! document), the JSON spell of undefined (an explicit null on a
@@ -18,7 +18,7 @@ fn verdict(schema: &Schema, value: &Value) -> Result<(), SchemaError> {
 
 /// (handoff 6) One shape declared twice, in two places: the derived
 /// documents are equal and both checks accept and reject the same
-/// fixtures — no drift.
+/// fixtures - no drift.
 #[test]
 fn the_same_shape_declared_twice_derives_and_validates_identically() {
     let in_the_module = span_shape();
@@ -96,7 +96,7 @@ fn the_same_shape_declared_twice_derives_and_validates_identically() {
 
 /// (handoff 7 + pitfall: silently passing) A refinement with no JSON
 /// Schema equivalent refuses the derivation, names the field, and no
-/// document is emitted — never a partial document that would pass a
+/// document is emitted - never a partial document that would pass a
 /// payload the original declaration rejects.
 #[test]
 fn an_unrepresentable_rule_refuses_derivation_and_names_the_field() {
@@ -140,7 +140,7 @@ fn an_unrepresentable_rule_refuses_derivation_and_names_the_field() {
 }
 
 /// (handoff 8) An optional property serialized as an explicit undefined
-/// (the JSON `null` spell) validates as if the key were absent — on both
+/// (the JSON `null` spell) validates as if the key were absent - on both
 /// the direct check and a consumer of the derived document (which
 /// normalizes first itself); a required key carrying null stays a
 /// violation.

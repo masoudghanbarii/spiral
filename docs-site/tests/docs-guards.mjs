@@ -22,7 +22,7 @@ walk(docsDir);
 
 let failures = 0;
 
-// Guard 1: navigation completeness — every page slug in the sidebar config.
+// Guard 1: navigation completeness - every page slug in the sidebar config.
 for (const page of pages) {
   const rel = relative(docsDir, page).replace(/\\/g, "/").replace(/\.md$/, "");
   if (!config.includes(`"${rel}"`)) {
@@ -31,7 +31,7 @@ for (const page of pages) {
   }
 }
 
-// Guard 2: style purity — no inline styles or css imports outside src/styles.
+// Guard 2: style purity - no inline styles or css imports outside src/styles.
 const styleScan = (dir) => {
   if (!existsSync(dir)) return;
   for (const f of readdirSync(dir, { withFileTypes: true })) {
@@ -61,4 +61,4 @@ for (const page of pages) {
 }
 
 assert.equal(failures, 0, `${failures} guard failure(s)`);
-console.log(`guards: ok — ${pages.length} page(s) checked`);
+console.log(`guards: ok - ${pages.length} page(s) checked`);

@@ -1,5 +1,5 @@
 //! The `spiral retry` contract (issue #3706): the command line's retry-of
-//! surface. Argument discipline is the subject — presence and blankness are
+//! surface. Argument discipline is the subject - presence and blankness are
 //! separate facts, a blank `--retry-of` is refused before any store I/O, a
 //! well-formed but unknown reference is a distinct refusal that starts
 //! nothing, and a resolvable failed run re-queues through the same pure

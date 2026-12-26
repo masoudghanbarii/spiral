@@ -1,8 +1,8 @@
-//! spiral_core::stage_action — the stage-action catalog (issue #188).
+//! spiral_core::stage_action - the stage-action catalog (issue #188).
 //!
-//! Stage transitions of a work item — `queued`, `building`, `verifying`,
+//! Stage transitions of a work item - `queued`, `building`, `verifying`,
 //! `merged`, `released`, `live`, `closed`, `failed`, `parked`, `rolled
-//! back`, and `backlog` (the re-open stage, the fold's `seen`) — happen
+//! back`, and `backlog` (the re-open stage, the fold's `seen`) - happen
 //! today implicitly: spans the daemon ingests fold into states, but
 //! nothing can *ask* for a move under explicit authority. This module is
 //! the shared, typed answer: a registry of transition actions both the
@@ -12,47 +12,47 @@
 //!
 //! The pieces and their jobs:
 //!
-//!   - [`TargetStage`] — the stage vocabulary a move names, mapped onto
+//!   - [`TargetStage`] - the stage vocabulary a move names, mapped onto
 //!     the fold's [`ItemState`]; the special stages are classified here
 //!     once ([`TargetStage::closes_item`], the Done-like stages;
 //!     [`TargetStage::reopens_item`], back into Backlog) instead of
 //!     sprouting ad-hoc `if` chains along the write path;
-//!   - [`Caller`] and [`authorize`] — the authority model: a caller
+//!   - [`Caller`] and [`authorize`] - the authority model: a caller
 //!     presenting a run identity may move only the item the run
 //!     belongs to, only within its own scope, and a superseded caller
-//!     (the item's run set moved past its run — a retry, a fallback)
+//!     (the item's run set moved past its run - a retry, a fallback)
 //!     fails authorization at the attempt, so a stale caller can never
 //!     double-advance an item;
-//!   - [`StageHooks`] and [`hook_firing`] — the per-stage enter/leave
+//!   - [`StageHooks`] and [`hook_firing`] - the per-stage enter/leave
 //!     automation hooks, declared alongside the stage table so
 //!     automations are wired in from the start (leaving verifying
 //!     checks the release policy; entering parked is recorded) rather
 //!     than bolted on;
-//!   - [`UpdateFields`] and [`merge_update`] — the update-style fields
+//!   - [`UpdateFields`] and [`merge_update`] - the update-style fields
 //!     of a move, every one `Option` internally so a partially
 //!     specified update never clears a flag it did not name (omitted =
 //!     keep current value), and [`current_fields`], the folded current
 //!     value read back off the item's newest move span;
-//!   - [`admission`] — the admission check a move shares with the
+//!   - [`admission`] - the admission check a move shares with the
 //!     queue: the per-item cooldown the intake already applies
 //!     (`factory.toml` `[budgets] cooldown_seconds`);
-//!   - [`plan`] — the whole decision in one pure function: capability
-//!     mode, authority, optimistic from-stage, merge gate, admission —
+//!   - [`plan`] - the whole decision in one pure function: capability
+//!     mode, authority, optimistic from-stage, merge gate, admission -
 //!     returning the append recipe the edge applies, in shadow mode as
 //!     a record-only decision that the fold ignores;
-//!   - [`catalog`] — the catalog itself: the typed action definitions
+//!   - [`catalog`] - the catalog itself: the typed action definitions
 //!     with input schemas, built once into a static ([`OnceLock`]) and
-//!     reused by every request that names it — never reconstructed per
+//!     reused by every request that names it - never reconstructed per
 //!     call, the pitfall a hot request path would pay on every
 //!     request.
 //!
 //! The merge gate: raw merge operations stay internal to the store
-//! edge — the catalog carries only the guarded [`CATALOG_MERGE`]
+//! edge - the catalog carries only the guarded [`CATALOG_MERGE`]
 //! action, whose plan refuses to merge without a passing verdict (and
 //! a live reviewer's approval when the item sits at the human review
 //! gate), so no caller can merge around the gate.
 //!
-//! Like every core module: pure, data in, data out — no I/O, no clock,
+//! Like every core module: pure, data in, data out - no I/O, no clock,
 //! no spawning (ADR-0001 D2). Tests may rely on [`catalog()`] returning
 //! the same static: reuse IS the contract.
 
@@ -169,7 +169,7 @@ impl TargetStage {
     /// Is this one of the Done-like, closing stages (issue #188's
     /// special lifecycle handling)? A move into one closes the item:
     /// the fold answers [`ItemState::Closed`] for `closed`, and nothing
-    /// later reopens it short of an explicit re-open. `closed` — the
+    /// later reopens it short of an explicit re-open. `closed` - the
     /// only closing stage the catalog names; `merged`/`released`/`live`
     /// are progression, not closure (their items stay open for the
     /// release-and-watch loop), `failed`/`parked`/`rolled_back` hold
@@ -189,7 +189,7 @@ impl TargetStage {
 
 /// The [`TargetStage`] a fold reader parses out of a span's `attrs`:
 /// the `to` spelling, missing or unreadable spellings skipped (the
-/// fold never guesses). The bool answers `reopened` — the re-open
+/// fold never guesses). The bool answers `reopened` - the re-open
 /// stage's fold side effect.
 pub fn fold_target(attrs: &Map<String, Value>) -> Option<(TargetStage, bool)> {
     let to = attrs.get(TO_ATTR).and_then(Value::as_str)?;
@@ -256,7 +256,7 @@ impl AuthorityRefusal {
     }
 }
 
-/// The item run a caller may act for: the item's newest run — the
+/// The item run a caller may act for: the item's newest run - the
 /// active run (the authority question is never history-wide, it is the
 /// run the item is on right now).
 pub fn active_run(view: &ItemView) -> Option<u64> {
@@ -266,7 +266,7 @@ pub fn active_run(view: &ItemView) -> Option<u64> {
 /// The authority verdict of one caller against one item's fold: the
 /// active-run identity and the scope cover. `Ok(())` moves;
 /// every refusal is typed, and a superseded caller is refused before
-/// any state is considered — the stale caller can never double-advance
+/// any state is considered - the stale caller can never double-advance
 /// (issue #188's authority model).
 pub fn authorize(item: &ItemRef, view: &ItemView, caller: &Caller) -> Result<(), AuthorityRefusal> {
     authorize_scoped(item, view, caller.run, &caller.scopes)
@@ -315,7 +315,7 @@ pub struct HookFire {
 /// (issue #188, handoff step 1): each stage names what fires around it
 /// so the automations are wired in from the start. The catalog's hook
 /// list is the *declaration*; its firing is the trigger event the move
-/// span becomes — the store pass evaluates the declared-automation
+/// span becomes - the store pass evaluates the declared-automation
 /// rules keyed on the move (see `trigger_engine::EventKind`).
 pub fn stage_hooks(to: TargetStage) -> &'static [&'static str] {
     match to {
@@ -361,10 +361,10 @@ pub fn hook_firing(to: TargetStage, current: Option<ItemState>) -> Vec<HookFire>
 
 // ------------------------------------------------------------ update fields (option-typed)
 
-/// The update-style fields a move (or a no-move update — moving to the
+/// The update-style fields a move (or a no-move update - moving to the
 /// current stage) may carry. Every field is `Option` internally: an
 /// omitted field means *keep the current value*, never *clear*
-/// (issue #188's zero-value pitfall — a partially specified update
+/// (issue #188's zero-value pitfall - a partially specified update
 /// never wipes what it did not name).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateFields {
@@ -391,7 +391,7 @@ pub fn resolve_reason(current: Option<&str>, update: &UpdateFields) -> Option<St
 
 /// The update-style fields an item currently carries, read back off
 /// its newest `stage_moved` span's attrs (the flags live there, on the
-/// span — the store is append-only, so the newest move speaks).
+/// span - the store is append-only, so the newest move speaks).
 pub fn current_fields(spans: &[Span]) -> UpdateFields {
     for span in spans.iter().rev() {
         if span.kind == STAGE_MOVED_KIND {
@@ -416,7 +416,7 @@ pub fn current_fields(spans: &[Span]) -> UpdateFields {
 // ------------------------------------------------------------ admission
 
 /// Why admission refused the move (the per-item admission the queue
-/// already applies — cooldown and the cap state, issue #188's reuse of
+/// already applies - cooldown and the cap state, issue #188's reuse of
 /// the admission point).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
@@ -428,7 +428,7 @@ pub enum AdmissionRefusal {
 
 /// The per-item cooldown the `[budgets] cooldown_seconds` applies to
 /// stage moves: a move at `last_move_ts` (its span's `ts` keyable) may
-/// move again only after the cooldown. Pure — `now_s` goes in. No
+/// move again only after the cooldown. Pure - `now_s` goes in. No
 /// prior move never refuses.
 pub fn admission(
     last_move_ts: Option<&str>,
@@ -451,7 +451,7 @@ pub fn admission(
     Ok(())
 }
 
-/// An RFC 3339 UTC timestamp in epoch seconds — the span's `ts_key`
+/// An RFC 3339 UTC timestamp in epoch seconds - the span's `ts_key`
 /// civil key folded to a comparable number (monotonic; leap-seconds
 /// ignored, the house convention).
 pub fn ts_epoch_s(ts: &str) -> Option<f64> {
@@ -482,7 +482,7 @@ pub struct MoveRequest {
     pub item: ItemRef,
     /// The target stage (the `to`).
     pub to: TargetStage,
-    /// The caller's optimistic `from` — when present, it must match the
+    /// The caller's optimistic `from` - when present, it must match the
     /// fold, otherwise the item moved under the caller.
     pub expected_from: Option<TargetStage>,
     /// The caller's reason (recorded, never gating).
@@ -495,9 +495,9 @@ pub struct MoveRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The item is already on the same stage and the request carries no
-    /// field/reason to update — a no-op move is refused.
+    /// field/reason to update - a no-op move is refused.
     SameStage { state: ItemState },
-    /// The caller's optimistic from-stage names a different state — the
+    /// The caller's optimistic from-stage names a different state - the
     /// item moved under the caller; re-read before moving again.
     FromStageChanged { actual: Option<String> },
     /// The capability mode is off: the action is not callable at
@@ -506,7 +506,7 @@ pub enum Refusal {
     /// The stage spelling is unknown (an open vocabulary, but the move
     /// target is the catalog's stage table).
     UnknownStage { text: String },
-    /// The caller is not authorized — see [`AuthorityRefusal`].
+    /// The caller is not authorized - see [`AuthorityRefusal`].
     Authority(AuthorityRefusal),
     /// The guarded merge's gate holds: no passing verdict (or no live
     /// approval at the review gate), so no merge.
@@ -532,7 +532,7 @@ impl Refusal {
     }
 }
 
-/// The plan's appendix — what the edge appends when accepted.
+/// The plan's appendix - what the edge appends when accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// The span id prefix seed (the edge derives the span id from it,
@@ -561,7 +561,7 @@ pub fn plan(
     cooldown_seconds: u64,
 ) -> Result<Plan, Refusal> {
     // Capability mode first: an off mode is not callable at all, even
-    // to bad requests — the refusal reveals nothing else.
+    // to bad requests - the refusal reveals nothing else.
     if capability == Mode::Off {
         return Err(Refusal::ModeOff);
     }
@@ -588,7 +588,7 @@ pub fn plan(
     }
     // The same-stage no-op gate reads the whole update: the request's
     // top-level reason is its explicit named reason (recorded, never
-    // gating) — it folds into the fields, so a reason-carrying move is
+    // gating) - it folds into the fields, so a reason-carrying move is
     // a real change and a bare move of the same stage is not.
     let update = UpdateFields {
         urgent: request.fields.urgent,
@@ -611,7 +611,7 @@ pub fn plan(
         .next_back();
     admission(last_move.as_deref(), now_s, cooldown_seconds).map_err(Refusal::Admission)?;
     // The append recipe: the fold's attrs, the carried-forward fields
-    // (omitted = keep), never a second span — single-span atomicity.
+    // (omitted = keep), never a second span - single-span atomicity.
     let effective_urgent = resolve_urgent(current_fields(spans).urgent.unwrap_or(false), &update);
     let effective_reason = resolve_reason(current_fields(spans).reason.as_deref(), &update);
     let mut attrs = Map::new();
@@ -639,14 +639,14 @@ pub fn plan(
 /// The guarded merge gate's verdict: a passing verdict is the floor;
 /// an item at the human review gate additionally needs a live
 /// reviewer's approval on file (the fold's reviewer/token pair, set by
-/// the review spans alone — issue #129's source-stamped kinds).
+/// the review spans alone - issue #129's source-stamped kinds).
 pub fn gate_allows_merge(view: &ItemView) -> bool {
     if view.verdict != Some(crate::verify::Overall::Pass) {
         return false;
     }
     if view.state == Some(ItemState::ReviewPending) {
         // A review-gated item may merge only when an approval of the
-        // current round is on file — the merge path the review module
+        // current round is on file - the merge path the review module
         // owns. The fold keeps the reviewer/token of the newest review
         // span; their presence is the approval's evidence here.
         return view.reviewer.is_some() && view.review_token.is_some();
@@ -678,7 +678,7 @@ pub fn state_spelling(state: ItemState) -> String {
     }
 }
 
-/// The fold state by its spelling — the parse the trigger event and
+/// The fold state by its spelling - the parse the trigger event and
 /// the request's `expected` use.
 pub fn state_parse(text: &str) -> Option<ItemState> {
     Some(match text {
@@ -704,7 +704,7 @@ pub fn state_parse(text: &str) -> Option<ItemState> {
 }
 
 /// The plan's appendix carried to the span builder (issue #188): the
-/// whole span the edge appends on acceptance — one span carrying the
+/// whole span the edge appends on acceptance - one span carrying the
 /// item (the move is the item's record), atomic, never a partial
 /// sequence.
 pub fn span_of(plan: &Plan, item: &ItemRef, run: u64, factory: &str, ts: String) -> Span {
@@ -733,7 +733,7 @@ pub struct ActionDef {
     pub input_schema: Value,
 }
 
-/// The catalog: the typed registry of callable stage actions — and of
+/// The catalog: the typed registry of callable stage actions - and of
 /// nothing else. The raw merge operation is deliberately absent: raw
 /// merging stays internal to the store edge, never callable through
 /// the catalog, the MCP tools, or the CLI.
@@ -742,7 +742,7 @@ pub struct Catalog {
     pub actions: Vec<ActionDef>,
 }
 
-/// The raw-merge name — a negative test asserts the catalog (and thus
+/// The raw-merge name - a negative test asserts the catalog (and thus
 /// the MCP and CLI surfaces generated from it) does NOT carry it.
 pub const RAW_MERGE_NAME: &str = "raw_merge";
 
@@ -769,7 +769,7 @@ fn build_catalog() -> Catalog {
             ActionDef {
                 name: CATALOG_MERGE,
                 description:
-                    "Merge a work item's pull request — the guarded merge: a passing verdict and, at the review gate, a live approval are required.",
+                    "Merge a work item's pull request - the guarded merge: a passing verdict and, at the review gate, a live approval are required.",
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -805,7 +805,7 @@ pub fn stage_spellings() -> [&'static str; 11] {
 pub const CATALOG_MERGE: &str = "merge";
 
 /// The catalog by its static reference: built once per process, then
-/// reused — a hot request path never rebuilds it (issue #188 pitfall;
+/// reused - a hot request path never rebuilds it (issue #188 pitfall;
 /// the regression test asserts the pointer is stable).
 pub fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();

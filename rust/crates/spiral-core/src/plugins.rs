@@ -1,4 +1,4 @@
-//! spiral_core::plugins — plugin and extension loading validation for
+//! spiral_core::plugins - plugin and extension loading validation for
 //! factory targets (issue #293).
 //!
 //! A `[[target]]` may name `plugins`, one reference per named entry:
@@ -14,16 +14,16 @@
 //!     sources resolvable, their revision pins well-formed;
 //!   - **run queue** ([`validate_at_queue`], pure, at job insertion and
 //!     re-checked at the dispatch): every reference resolves against the
-//!     current server-side state — the source is known, the revision is
+//!     current server-side state - the source is known, the revision is
 //!     available, the transport is healthy, the authentication is open
-//!     and the secret reference expands — and any failure denies the job
+//!     and the secret reference expands - and any failure denies the job
 //!     with a specific, classified error, never a silent fallback.
 //!
 //! Every failure is one of the five [`ErrorClass`] codes the issue
 //! asks for, carried on the span as its `error_class` attribute with
 //! the failing reference named in full; the prose rides as `detail`
 //! and is preserved whole through store, API and dashboard. Pure: the
-//! module takes data and returns data — the catalog snapshot is a
+//! module takes data and returns data - the catalog snapshot is a
 //! plain struct the store edge builds off its document, and no fetch
 //! ever happens here, so nothing deferred to execution can leak into
 //! an agent run.
@@ -42,7 +42,7 @@ use crate::factory::Factory;
 /// `name` the span and gate reports carry, the `source` identifier the
 /// resolution resolves, the optional `revision` pin (well-formed or the
 /// load refuses the file) and the optional `secret` reference the
-/// **server** expands at validation time — never the agent runner at
+/// **server** expands at validation time - never the agent runner at
 /// execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,14 +55,14 @@ pub struct PluginRef {
     /// concrete example.
     pub source: String,
     /// The optional revision pin. Well-formed at load ([`validate`]);
-    /// its availability is the queue-time check — a pin the source's
+    /// its availability is the queue-time check - a pin the source's
     /// resolved state does not carry is named, never replaced by a
     /// default branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     /// The optional secret reference for authentication. The expansion
     /// is the server's, at validation time ([`validate_at_queue`]); the
-    /// key material never appears in any message — a failed expansion
+    /// key material never appears in any message - a failed expansion
     /// names the reference alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
@@ -71,20 +71,20 @@ pub struct PluginRef {
 impl PluginRef {
     /// The grammar errors of one reference, `place` naming its full
     /// configuration path (the `[[target]]` line and, for the catalog
-    /// side, the plugin name) — one message per defect, a concrete
+    /// side, the plugin name) - one message per defect, a concrete
     /// example on each, matching the file's one-report posture.
     pub fn grammar_errors(&self, place: &str) -> Vec<String> {
         let mut errors = Vec::new();
         if !valid_name(&self.name) {
             errors.push(format!(
-                "factory.toml: {place} name {:?} is not a plugin name — 1..=120 \
+                "factory.toml: {place} name {:?} is not a plugin name - 1..=120 \
                  characters of letters, digits, `.`, `-`, `_` (e.g. name = \"lint-pack\")",
                 self.name
             ));
         }
         if !valid_source(&self.source) {
             errors.push(format!(
-                "factory.toml: {place} source {:?} is not a source identifier — the \
+                "factory.toml: {place} source {:?} is not a source identifier - the \
                  github:owner/repo shorthand or a full URL (e.g. source = \
                  \"github:owner/lint-plugin\")",
                 self.source
@@ -96,7 +96,7 @@ impl PluginRef {
             .is_some_and(|revision| !valid_revision(revision))
         {
             errors.push(format!(
-                "factory.toml: {place} revision {:?} is not a well-formed pin — \
+                "factory.toml: {place} revision {:?} is not a well-formed pin - \
                  1..=200 characters, no whitespace or control characters, nothing \
                  starting a git ref form (e.g. revision = \"v1.2.3\")",
                 self.revision
@@ -108,7 +108,7 @@ impl PluginRef {
             .is_some_and(|secret| !valid_secret_ref(secret))
         {
             errors.push(format!(
-                "factory.toml: {place} secret {:?} is not a secret reference — 1..=200 \
+                "factory.toml: {place} secret {:?} is not a secret reference - 1..=200 \
                  characters of letters, digits, `.`, `-`, `_` (e.g. secret = \
                  \"LINT_API_TOKEN\")",
                 self.secret
@@ -126,7 +126,7 @@ pub fn valid_name(name: &str) -> bool {
 
 /// Whether `source` is a source identifier: the `github:owner/repo`
 /// shorthand (both halves on the repo-slug alphabet) or a full
-/// `http(s)://` URL — never empty, never carrying whitespace or
+/// `http(s)://` URL - never empty, never carrying whitespace or
 /// control characters.
 pub fn valid_source(source: &str) -> bool {
     if source.is_empty() || source.len() > 400 || source.chars().any(char::is_control) {
@@ -176,7 +176,7 @@ pub fn valid_revision(revision: &str) -> bool {
 }
 
 /// Whether `secret` is a well-formed reference: 1..=200 characters of
-/// letters, digits, `.`, `-`, `_` — the shape an expansion entry is
+/// letters, digits, `.`, `-`, `_` - the shape an expansion entry is
 /// keyed by.
 pub fn valid_secret_ref(secret: &str) -> bool {
     (1..=200).contains(&secret.len())
@@ -199,7 +199,7 @@ fn valid_token(token: &str, max: usize) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The five plugin-failure classes. Each spans one stable `code`, the
-/// attribute the class rides (`error_class`) — never prose, so the same
+/// attribute the class rides (`error_class`) - never prose, so the same
 /// refusal always reads the same way to the fold, the API and the
 /// dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -229,7 +229,7 @@ impl ErrorClass {
         }
     }
 
-    /// The class a stable code stands for — the round trip the fold,
+    /// The class a stable code stands for - the round trip the fold,
     /// API and any dashboard-side classification need.
     pub fn parse_code(code: &str) -> Option<ErrorClass> {
         match code {
@@ -250,13 +250,13 @@ impl fmt::Display for ErrorClass {
 }
 
 /// One classified resolution failure: the failing reference named in
-/// full — the plugin, the source it names, the revision pin (when one
-/// rides), the cached identifier the catalog holds for it — and the
+/// full - the plugin, the source it names, the revision pin (when one
+/// rides), the cached identifier the catalog holds for it - and the
 /// whole detail, preserved verbatim through every layer ([`Display`]
 /// is the prose the span's `detail` attribute carries).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginError {
-    /// The source resolves to no catalog entry — or cannot resolve at
+    /// The source resolves to no catalog entry - or cannot resolve at
     /// all: the state the resolution needs read not, so fail-closed
     /// carries the store's own failure in its `detail`.
     SourceNotFound {
@@ -287,7 +287,7 @@ pub enum PluginError {
         secret: String,
         detail: String,
     },
-    /// The source's transport state is unreachable — the resolution
+    /// The source's transport state is unreachable - the resolution
     /// layer's last attempt failed below the protocol.
     NetworkUnreachable {
         plugin: String,
@@ -344,7 +344,7 @@ impl PluginError {
         }
     }
 
-    /// The failure's class — the `error_class` span attribute.
+    /// The failure's class - the `error_class` span attribute.
     pub fn class(&self) -> ErrorClass {
         match self {
             PluginError::SourceNotFound { .. } => ErrorClass::SourceNotFound,
@@ -363,7 +363,7 @@ impl fmt::Display for PluginError {
             if detail.is_empty() {
                 String::new()
             } else {
-                format!(" — {detail}")
+                format!(" - {detail}")
             }
         };
         match self {
@@ -374,7 +374,7 @@ impl fmt::Display for PluginError {
             } => write!(
                 f,
                 "plugin {:?} source {source:?} resolves to no entry in the plugin \
-                 catalog — source not found{}",
+                 catalog - source not found{}",
                 plugin,
                 joined(detail)
             ),
@@ -388,7 +388,7 @@ impl fmt::Display for PluginError {
                 Some(cached) => write!(
                     f,
                     "plugin {:?} source {source:?} does not carry revision \
-                     {revision:?} (the cache holds {cached:?}) — revision not \
+                     {revision:?} (the cache holds {cached:?}) - revision not \
                      available{}",
                     plugin,
                     joined(detail)
@@ -396,7 +396,7 @@ impl fmt::Display for PluginError {
                 None => write!(
                     f,
                     "plugin {:?} source {source:?} does not carry revision \
-                     {revision:?} — revision not available{}",
+                     {revision:?} - revision not available{}",
                     plugin,
                     joined(detail)
                 ),
@@ -408,7 +408,7 @@ impl fmt::Display for PluginError {
             } => write!(
                 f,
                 "plugin {:?} source {source:?} failed its source authentication \
-                 — authentication failed{}",
+                 - authentication failed{}",
                 plugin,
                 joined(detail)
             ),
@@ -418,7 +418,7 @@ impl fmt::Display for PluginError {
                 detail,
             } => write!(
                 f,
-                "plugin {:?} secret reference {secret:?} does not expand — secret \
+                "plugin {:?} secret reference {secret:?} does not expand - secret \
                  expansion failed; the reference is named so the specific one fails \
                  here, never at the runner{}",
                 plugin,
@@ -430,7 +430,7 @@ impl fmt::Display for PluginError {
                 detail,
             } => write!(
                 f,
-                "plugin {:?} source {source:?} is unreachable — the resolution's \
+                "plugin {:?} source {source:?} is unreachable - the resolution's \
                  transport record is a failure (network unreachable){}",
                 plugin,
                 joined(detail)
@@ -445,7 +445,7 @@ impl fmt::Display for PluginError {
 
 /// The server-side resolution state, as the store edge read it: the
 /// known sources with their revisions, cached identifiers, auth and
-/// transport records, and the secret-expansion table. A plain struct —
+/// transport records, and the secret-expansion table. A plain struct -
 /// the validation below is pure over it, and no fetch ever happens in
 /// the validation layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -459,7 +459,7 @@ pub struct CatalogSnapshot {
 
 impl CatalogSnapshot {
     /// Whether the snapshot carries nothing at all: a catalog whose
-    /// document is absent or empty — the first-run state, where every
+    /// document is absent or empty - the first-run state, where every
     /// declared reference fails closed as `source_not_found`.
     pub fn is_absent(&self) -> bool {
         self.sources.is_empty() && self.secrets.is_empty()
@@ -467,7 +467,7 @@ impl CatalogSnapshot {
 
     /// The all-references-unresolvable verdict of a snapshot that could
     /// not be read: one [`PluginError::SourceNotFound`] per reference,
-    /// the store's own failure carried whole in each `detail` — the
+    /// the store's own failure carried whole in each `detail` - the
     /// gate fails closed, never quiet.
     pub fn unresolved(plugins: &[PluginRef], reason: &str) -> Vec<PluginError> {
         plugins
@@ -476,7 +476,7 @@ impl CatalogSnapshot {
                 plugin: plugin.name.clone(),
                 source: plugin.source.clone(),
                 detail: format!(
-                    "the plugin snapshot reads not ({reason}) — the source cannot be \
+                    "the plugin snapshot reads not ({reason}) - the source cannot be \
                      resolved, and the check fails closed"
                 ),
             })
@@ -485,7 +485,7 @@ impl CatalogSnapshot {
 }
 
 /// One source's resolved state: the revisions the resolution carries
-/// (a pin outside them is [`ErrorClass::RevisionNotAvailable`] — never
+/// (a pin outside them is [`ErrorClass::RevisionNotAvailable`] - never
 /// a fallback to a default), the cached identifier the source's cache
 /// holds, the auth and transport records.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -493,14 +493,14 @@ pub struct SourceRecord {
     /// The revisions the source's resolved state carries.
     pub revisions: Vec<String>,
     /// The cached identifier the source is checked out as, when a
-    /// cache holds one — the identifier a cache-failure span names.
+    /// cache holds one - the identifier a cache-failure span names.
     pub cached_as: Option<String>,
     /// The source's authentication record.
     pub auth: SourceAuth,
     /// The source's transport record.
     pub transport: SourceTransport,
     /// The source's free detail (the last failure's message, when one
-    /// was recorded) — carried whole onto the span.
+    /// was recorded) - carried whole onto the span.
     pub detail: String,
 }
 
@@ -520,13 +520,13 @@ pub enum SourceTransport {
     /// The transport's last state is healthy (the default).
     #[default]
     Reachable,
-    /// The transport failed — the resolution's layer below the
+    /// The transport failed - the resolution's layer below the
     /// protocol could not be reached.
     Unreachable,
 }
 
 /// One secret-expansion entry: whether the server can expand the
-/// named reference (the material itself is never carried — the
+/// named reference (the material itself is never carried - the
 /// expansion record is the resolvability, never the value).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretRecord {
@@ -541,12 +541,12 @@ pub struct SecretRecord {
 // ---------------------------------------------------------------------------
 
 /// The queue-time validation (issue #293): every reference of one
-/// target resolves against the snapshot and any failure is collected —
+/// target resolves against the snapshot and any failure is collected -
 /// the caller denies the job with one span per failure and queues
 /// nothing. The classes are decided per reference in a deterministic
 /// precedence (secret, source, transport, authentication, revision), so
 /// the same state always classifies the same way; the failing
-/// reference's every field rides the error. No fetch happens here —
+/// reference's every field rides the error. No fetch happens here -
 /// the snapshot is the resolution, and nothing is deferred to the run.
 pub fn validate_at_queue(
     plugins: &[PluginRef],
@@ -567,7 +567,7 @@ pub fn validate_at_queue(
 }
 
 /// One reference's queue-time verdict, `None` when it resolves: the
-/// deterministic class precedence — secret expansion (the server's
+/// deterministic class precedence - secret expansion (the server's
 /// check, first because a secret that does not expand decides the
 /// failure whatever the source's state), source presence, transport,
 /// authentication, revision availability.
@@ -637,7 +637,7 @@ fn queue_error(plugin: &PluginRef, snapshot: &CatalogSnapshot) -> Option<PluginE
 }
 
 /// The definition-load errors of one factory (issue #293): the schema
-/// gate (the `plugins` key is a schema-2 feature — a schema-1 file
+/// gate (the `plugins` key is a schema-2 feature - a schema-1 file
 /// that carries it is told to bump, the same judgement the `[switch]`
 /// table passes), each reference's grammar, and the duplicate-name
 /// check inside one target. Collect-all, `factory.toml:` prefixed,
@@ -664,7 +664,7 @@ pub fn definition_errors(factory: &Factory) -> Vec<String> {
             errors.extend(plugin.grammar_errors(&format!("{place}. name")));
             if !names.insert(plugin.name.clone()) {
                 errors.push(format!(
-                    "factory.toml: {place} name {:?} is a duplicate in this target — one \
+                    "factory.toml: {place} name {:?} is a duplicate in this target - one \
                      name, one reference",
                     plugin.name
                 ));
@@ -675,7 +675,7 @@ pub fn definition_errors(factory: &Factory) -> Vec<String> {
 }
 
 /// The load-time resolvability check (issue #293): every declared
-/// reference's source must resolve against the catalog snapshot —
+/// reference's source must resolve against the catalog snapshot -
 /// the grammar and schema half is [`definition_errors`], this is the
 /// source half. One message per defect, prefixed `plugin catalog:` and
 /// naming the target, the plugin, the class and the whole detail.
@@ -692,7 +692,7 @@ pub fn load_time_errors(factory: &Factory, snapshot: &CatalogSnapshot) -> Vec<St
                 None => {
                     errors.push(format!(
                         "plugin catalog: target {:?} plugin {:?}: source {:?} resolves to \
-                         no entry in the plugin catalog — source not found",
+                         no entry in the plugin catalog - source not found",
                         target.repo, plugin.name, plugin.source
                     ));
                     continue;
@@ -701,7 +701,7 @@ pub fn load_time_errors(factory: &Factory, snapshot: &CatalogSnapshot) -> Vec<St
             if record.transport == SourceTransport::Unreachable {
                 errors.push(format!(
                     "plugin catalog: target {:?} plugin {:?}: source {:?} is unreachable \
-                     — network unreachable{}",
+                     - network unreachable{}",
                     target.repo,
                     plugin.name,
                     plugin.source,
@@ -719,7 +719,7 @@ fn join_detail(detail: &str) -> String {
     if detail.is_empty() {
         String::new()
     } else {
-        format!(" — {detail}")
+        format!(" - {detail}")
     }
 }
 
@@ -754,7 +754,7 @@ mod tests {
     /// trusted target, and the `[[target.plugins]]` fragment the test
     /// names. A fragment that carries references rides `schema = 2`
     /// (the schema the references demand); an empty fragment rides
-    /// `schema = 1` — the un-bumped file, exact pre-#293 shape.
+    /// `schema = 1` - the un-bumped file, exact pre-#293 shape.
     fn factory_with(plugins_fragment: &str) -> crate::factory::Factory {
         let schema = if plugins_fragment.is_empty() { 1 } else { 2 };
         crate::factory::Factory::parse(&format!(
@@ -1017,7 +1017,7 @@ mod tests {
         assert_eq!(
             prose,
             "plugin \"lint\" source \"github:octo/lint-plugin\" does not carry revision \
-             \"v9.9.9\" (the cache holds \"lint-plugin@v1.2.3\") — revision not available"
+             \"v9.9.9\" (the cache holds \"lint-plugin@v1.2.3\") - revision not available"
         );
     }
 

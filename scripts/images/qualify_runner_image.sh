@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# qualify_runner_image.sh — the hosted-fleet qualification gate (issue
+# qualify_runner_image.sh - the hosted-fleet qualification gate (issue
 # #197). It reads the smoke reports a build produced
 # (.spiral-images/<arch>.smoke), applies the qualification contract and
 # writes qualification.json, then exits 0 only for an eligible image:
 #
 #   * every required architecture (amd64, arm64) must carry a smoke
-#     report — an amd64-only report leaves arm64 "unverified" and the
+#     report - an amd64-only report leaves arm64 "unverified" and the
 #     image out of the fleet, however healthy amd64 looks;
 #   * every report must be the IN-IMAGE run (checked_in_image=true): a
 #     host-side or skipped check proves nothing about the image;
-#   * the outcome must be `loaded` with `fetches=0` — any fetch attempt
+#   * the outcome must be `loaded` with `fetches=0` - any fetch attempt
 #     with networking disabled, or any load failure, fails the image;
 #   * an absent report is the contract's worst verdict: an image that
 #     skips the in-image check is never fleet-eligible.
@@ -72,9 +72,9 @@ IFS=',' read -r -a required_list <<< "$REQUIRED"
 for arch in "${required_list[@]}"; do
   report="$(read_report "$arch")"
   if [ -z "$report" ]; then
-    # No report at all: the worst verdict — the check never ran, the
+    # No report at all: the worst verdict - the check never ran, the
     # arch is tracked as unverified and the image cannot be eligible.
-    push_reason "$arch: unverified — no in-image offline smoke report; the qualification contract requires the check on every required architecture"
+    push_reason "$arch: unverified - no in-image offline smoke report; the qualification contract requires the check on every required architecture"
     eligible="false"
     if [ -n "$arch_json_entries" ]; then
       arch_json_entries="$arch_json_entries,\"$arch\":{\"status\":\"unverified\"}"

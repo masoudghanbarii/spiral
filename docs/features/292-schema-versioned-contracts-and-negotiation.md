@@ -15,7 +15,7 @@ capability mismatch before any effect, and every JSON answer is
 stamped with the version it was written for. The server publishes
 a capability manifest and speaks a handshake that answers the
 negotiated version, the shared capabilities, the per-route field
-floor and the flags it does not support — what the daemon offers,
+floor and the flags it does not support - what the daemon offers,
 discoverable without reading its source. Whatever a body carries
 beyond a route's named fields rides as opaque extensions, stored
 verbatim on the records it changes: trigger rules, reviews, retries

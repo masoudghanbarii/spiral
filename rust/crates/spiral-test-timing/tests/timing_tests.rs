@@ -1,5 +1,5 @@
 //! The deterministic-timing regression tests (issue #156): every
-//! pitfall the issue named, demonstrated on the harness itself — no
+//! pitfall the issue named, demonstrated on the harness itself - no
 //! wall-clock sleep anywhere in this file, no arbitrary delay, and the
 //! assertions hold identically under any load.
 
@@ -18,7 +18,7 @@ const TIMEOUT: Duration = Duration::from_millis(300);
 /// Regression (issue #156, handoff step 6): the fixed-duration sleep is
 /// gone. Under a virtual clock, a poll loop whose timeout would sit on
 /// a real sleep behaves identically no matter when the clock is
-/// consulted — the whole timeline below advances in microseconds, while
+/// consulted - the whole timeline below advances in microseconds, while
 /// a hardcoded `thread::sleep(300ms)` test would have waited the full
 /// 300 ms (and, under load, timed out against its own window).
 #[test]
@@ -62,7 +62,7 @@ fn a_poll_cycle_under_simulated_load_waits_on_the_virtual_clock_never_the_wall()
 }
 
 /// The same schedule on the wall clock really sleeps: the shipping
-/// [`WallClock`] is honest — that contrast is what makes the virtual
+/// [`WallClock`] is honest - that contrast is what makes the virtual
 /// clock the test instrument (the assertion only names the sleep, it
 /// does not re-run the 280 ms; the drift guard is the elapsed check).
 #[test]
@@ -88,7 +88,7 @@ fn the_wall_clock_sleeps_for_real_and_the_virtual_one_does_not() {
 // ------------------------------------------------ concurrent startup race
 
 /// Regression (issue #156, handoff step 7): two concurrent tasks
-/// coordinate through the gate — the worker signals readiness the
+/// coordinate through the gate - the worker signals readiness the
 /// moment it exists, the test blocks on the signal. The old pattern
 /// (`sleep(200 ms)` and hope) is gone: the wait ends on the actual
 /// state change, in microseconds here, on load-proportional time in
@@ -100,7 +100,7 @@ fn concurrent_tasks_synchronize_through_the_gate_not_through_a_delay() {
     let worker_done = ReadinessGate::new();
     let worker_wait = worker_done.clone();
     let handle = std::thread::spawn(move || {
-        // The readiness end: the guard signals exactly when it drops —
+        // The readiness end: the guard signals exactly when it drops -
         // here, the moment the task is up (not sometime later).
         drop(worker_ready.guard());
         // ...the task's own work would go here; the worker then waits
@@ -147,7 +147,7 @@ fn a_gate_wait_times_out_bounded_when_nothing_signals() {
 }
 
 /// Signalling before waiting: a late waiter reads the latched signal at
-/// once (idempotent, lost-signal-proof — the channel-adjacent shape a
+/// once (idempotent, lost-signal-proof - the channel-adjacent shape a
 /// one-shot `mpsc` would not give for free).
 #[test]
 fn a_signal_issued_before_the_wait_is_not_lost() {
@@ -166,7 +166,7 @@ fn a_signal_issued_before_the_wait_is_not_lost() {
 
 /// Regression (issue #156, handoff step 8): timestamp ordering under the
 /// virtual clock. Events emitted at controlled ticks read back in a
-/// strictly monotonic order — the assertions are deterministic, no
+/// strictly monotonic order - the assertions are deterministic, no
 /// wall-clock sleep separates the emissions, and the same test runs
 /// identically on any machine any day.
 #[test]
@@ -207,7 +207,7 @@ fn events_emitted_on_controlled_ticks_order_deterministically() {
 }
 
 /// Monotonic by construction (issue #156): every manual or wait-driven
-/// step only ever grows the clock — zero and repeated advances hold
+/// step only ever grows the clock - zero and repeated advances hold
 /// still, no API reaches backwards.
 #[test]
 fn the_virtual_clock_never_goes_backwards() {
@@ -229,7 +229,7 @@ fn the_virtual_clock_never_goes_backwards() {
 // ------------------------------------------------------- build-once cache
 
 /// Regression (issue #156, handoff step 9): the shared setup builds
-/// exactly once however many tests (threads) request it — the counting
+/// exactly once however many tests (threads) request it - the counting
 /// is visible, parallel callers share the one artifact, and the cache
 /// stays valid to name in a static.
 #[test]
@@ -328,7 +328,7 @@ fn headroom_validation_rejects_thin_margins_and_accepts_real_ones() {
     // Under the floor: rejected, in every shape the mistake takes.
     for (tick, timeout) in [
         (TICK, TICK),                      // 1x
-        (TICK, Duration::from_millis(59)), // 2.95x — just below
+        (TICK, Duration::from_millis(59)), // 2.95x - just below
         (Duration::ZERO, TIMEOUT),         // no tick: nothing to hold
         (TICK, Duration::ZERO),            // a timeout below the tick
         (TICK, Duration::from_micros(1)),  // a fraction of a tick
@@ -377,7 +377,7 @@ fn headroom_validation_rejects_thin_margins_and_accepts_real_ones() {
 
 /// The `TestClock` implementations cover the shipping mapping: a
 /// [`WallClock`] behaves for the production path (its `now` advances in
-/// real time, bounded), a [`VirtualClock`] stands still until told —
+/// real time, bounded), a [`VirtualClock`] stands still until told -
 /// and both drive the generic loop, which is the whole point of the
 /// trait (issue #156, handoff step 5: one loop, two clocks).
 #[test]

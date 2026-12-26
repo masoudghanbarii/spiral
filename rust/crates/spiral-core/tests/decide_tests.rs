@@ -1,6 +1,6 @@
 //! Tests for `spiral_core::decide` (ADR-0001 D5/D10, issue #26): the
 //! action types and their keys, the pure `decide` over folded views, and
-//! the pure `effective_mode` promotion rule. All data in, all data out —
+//! the pure `effective_mode` promotion rule. All data in, all data out -
 //! no I/O, no clock, no spawning (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
@@ -155,7 +155,7 @@ fn empty_factory() -> Factory {
         target: Vec::new(),
         quality_budget: None,
         image_variants: vec![],
-        // Issue #157: no manifest in the fixture — the permission
+        // Issue #157: no manifest in the fixture - the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
         merge: None,
@@ -285,7 +285,7 @@ fn an_item_in_any_other_state_decides_nothing() {
         let actions = decide(&[(item(1), view)], &done_keys(&[]), &[], &empty_factory());
         assert!(actions.is_empty(), "{state:?} decided an action");
     }
-    // A Building item with no evidence at all — no green CI, no verdict —
+    // A Building item with no evidence at all - no green CI, no verdict -
     // decides nothing either (issue #29: Building answers the same rules,
     // but the rules need a span to fire).
     let mut building = verifying(1, "0123456789abcdef").1;
@@ -786,7 +786,7 @@ fn an_abandoned_verifier_key_parks_with_the_unavailable_note() {
 #[test]
 fn a_building_item_answers_the_same_verdict_rules() {
     // Green CI without a verdict runs the verifier for the Building item
-    // too — the retry cycle's push goes through exactly this path.
+    // too - the retry cycle's push goes through exactly this path.
     let mut view = verifying_pr(29, SHA, 5).1;
     view.state = Some(ItemState::Building);
     let spans = vec![ci_success(29, SHA, "2026-12-11T00:00:01Z")];
@@ -846,7 +846,7 @@ fn a_new_head_sha_starts_a_new_cycle_and_old_verdicts_stay_behind() {
     assert!(actions
         .iter()
         .any(|a| a.key() == format!("verify:{REPO}:{SHA2}")));
-    // No failure or success status of the old verdict on the new SHA —
+    // No failure or success status of the old verdict on the new SHA -
     // only the pending one exists.
     assert!(actions
         .iter()
@@ -856,7 +856,7 @@ fn a_new_head_sha_starts_a_new_cycle_and_old_verdicts_stay_behind() {
 #[test]
 fn a_settled_verify_key_decides_no_verifier_run() {
     // In shadow mode the executor records the decision without running
-    // it; the settled key keeps the decide step quiet — no verdict came
+    // it; the settled key keeps the decide step quiet - no verdict came
     // out of a rehearsal, but nothing runs either.
     let view = verifying_pr(29, SHA, 5);
     let spans = vec![ci_success(29, SHA, "2026-12-11T00:00:01Z")];
@@ -938,7 +938,7 @@ fn shadow_is_promoted_after_promote_after_shadows() {
 
 #[test]
 fn a_contradiction_demotes_and_resets_the_count() {
-    // Five shadows promote; a contradiction after them demotes again —
+    // Five shadows promote; a contradiction after them demotes again -
     // and nothing after it means the count is zero.
     let spans = vec![
         evidence("action_shadow", "verify", "2026-12-11T00:00:01Z"),
@@ -1056,7 +1056,7 @@ fn evidence_reads_attrs_capability_from_a_json_object() {
 // ------------------------------------------- the standing merge (issue #229)
 
 /// The `[merge_policy]` of a test factory: armed or not, the modes it
-/// names. The rest of the fixture is `empty_factory()` — no targets, so
+/// names. The rest of the fixture is `empty_factory()` - no targets, so
 /// every stand-in target is ungated and the gate's pin check alone runs.
 fn policy_factory(policy: spiral_core::factory::MergePolicy) -> Factory {
     let mut factory = empty_factory();
@@ -1241,7 +1241,7 @@ fn the_standing_merge_waits_for_green_ci_on_the_pinned_head() {
 fn a_head_that_moved_after_ci_never_rides_the_standing_merge() {
     // The regression the policy exists to guarantee (issue #146, now
     // standing): the verifier passed SHA, CI went green on the *newer*
-    // head — the verdict is stale, the newest CI covers a commit no
+    // head - the verdict is stale, the newest CI covers a commit no
     // verdict reviewed, so nothing merges; the verifier is asked again.
     let factory = armed_policy(&["verify"]);
     let spans = vec![
@@ -1267,7 +1267,7 @@ fn a_head_that_moved_after_ci_never_rides_the_standing_merge() {
 #[test]
 fn the_merge_gate_blocks_a_diverged_head_in_the_standing_policy() {
     // The race: a pass verdict exists for the view head, but the item's
-    // *newest* `verdict` span is about a later commit — the pinned-commit
+    // *newest* `verdict` span is about a later commit - the pinned-commit
     // gate refuses the older head, so the standing policy proposes
     // nothing (issue #229 consults review::merge_gate; #146 made
     // standing).
@@ -1289,7 +1289,7 @@ fn the_merge_gate_blocks_a_diverged_head_in_the_standing_policy() {
 
 #[test]
 fn the_standing_merge_waits_for_the_gated_review_round() {
-    // A gated target: the standing policy rides the same review gate —
+    // A gated target: the standing policy rides the same review gate -
     // no round request yet blocks the merge; a live human approval
     // completes it.
     let mut factory = empty_factory();

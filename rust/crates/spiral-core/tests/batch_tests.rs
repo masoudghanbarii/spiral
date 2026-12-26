@@ -1,9 +1,9 @@
-//! Batch orchestration tests (issue #264) — the regression suite for the
+//! Batch orchestration tests (issue #264) - the regression suite for the
 //! `BatchOrchestrator` state machine:
 //!
 //!   - `submit_batch` queues every work item, and nothing dispatches
 //!     until `advance` is called;
-//!   - the concurrency limiter gates dispatch *before* a task runs —
+//!   - the concurrency limiter gates dispatch *before* a task runs -
 //!     with limit 2 no third task is ever dispatched simultaneously;
 //!   - every task and every retry attempt provisions a fresh, unique
 //!     worktree path (no cross-task sharing, no reuse across attempts);
@@ -12,7 +12,7 @@
 //!   - a task past its wall-clock timeout is killed (the action names
 //!     the process) and marked failed with the timeout reason;
 //!   - a repository whose sliding-window PR cap is reached is
-//!     dispatched around — its tasks stay queued;
+//!     dispatched around - its tasks stay queued;
 //!   - the JSONL export carries one line per task with status,
 //!     duration, retries and failure reason.
 
@@ -58,7 +58,7 @@ fn state_at(orch: &BatchOrchestrator, index: usize) -> TaskState {
     orch.tasks[index].state
 }
 
-/// The live task ids after an advance — the callers' complete/fail
+/// The live task ids after an advance - the callers' complete/fail
 /// callbacks address these.
 fn dispatched_ids(orch: &BatchOrchestrator) -> Vec<String> {
     orch.tasks
@@ -82,7 +82,7 @@ fn dispatched_of(actions: &[BatchAction]) -> Vec<&str> {
 // ----------------------------------------------------------- submission
 
 /// Regression (issue #264, handoff 2): a submitted batch has every task
-/// queued — no hidden dispatch at submit time.
+/// queued - no hidden dispatch at submit time.
 #[test]
 fn a_submitted_batch_starts_all_tasks_queued() {
     let orch = batch(&["o/r#1", "o/r#2", "o/r#3"], config(2, 600, 2));
@@ -114,7 +114,7 @@ fn submit_refuses_unusable_batches() {
         WorkItem::from_reference("o/r#9").expect("valid"),
     ];
     assert!(submit_batch("b", duplicate, cfg.clone(), "/wt").is_err());
-    // The reference shapes the orchestrator accepts — and the ones it
+    // The reference shapes the orchestrator accepts - and the ones it
     // refuses rather than guessing a repository.
     assert_eq!(
         WorkItem::from_reference("o/r#9").expect("valid").repo,
@@ -162,7 +162,7 @@ fn submit_refuses_unusable_batches() {
 // ------------------------------------------------------------ dispatch
 
 /// Regression (issue #264, handoff 3): with concurrency limit 2, no
-/// more than 2 tasks are dispatched simultaneously — the others stay
+/// more than 2 tasks are dispatched simultaneously - the others stay
 /// queued until a slot frees.
 #[test]
 fn the_concurrency_limiter_gates_dispatch_before_tasks_run() {
@@ -279,7 +279,7 @@ fn worktree_paths_are_unique_across_tasks_and_attempts() {
 }
 
 /// Regression (issue #264, handoff 5): a retried task gets a different
-/// worktree path than its previous attempt — and no filesystem state,
+/// worktree path than its previous attempt - and no filesystem state,
 /// environment or process carries over (the fresh path guarantees the
 /// fresh attempt).
 #[test]
@@ -322,7 +322,7 @@ fn a_retry_provisions_a_fresh_worktree() {
     assert_eq!(task.state, TaskState::Failed, "the retry budget is spent");
     assert_eq!(task.retries(), 2, "two retries of the initial run");
     assert_eq!(task.failure.as_deref(), Some("flaky thrice"));
-    // A spent task refuses both callbacks — no external mutation.
+    // A spent task refuses both callbacks - no external mutation.
     assert!(orch.complete_task("o/r#1", 170).is_err());
     assert!(orch.fail_task("o/r#1", "again", 170).is_err());
 }
@@ -370,7 +370,7 @@ fn a_timed_out_task_is_killed_and_marked_failed() {
     assert_eq!(task.worktree, None, "the worktree is destroyed");
 }
 
-/// With retry budget, the timeout kill re-queues the task — and the
+/// With retry budget, the timeout kill re-queues the task - and the
 /// retry's attempt is a fresh worktree, not the killed one.
 #[test]
 fn a_timed_out_task_retries_on_a_fresh_worktree() {
@@ -416,7 +416,7 @@ fn a_timed_out_task_retries_on_a_fresh_worktree() {
 // -------------------------------------------------------- rate limiting
 
 /// Regression (issue #264, handoff 7): when a repository has hit its
-/// sliding-window PR cap, dispatch of its tasks is blocked — tasks for
+/// sliding-window PR cap, dispatch of its tasks is blocked - tasks for
 /// other repositories proceed, and the window reopens as events slide
 /// out.
 #[test]
@@ -441,7 +441,7 @@ fn the_repo_rate_limit_blocks_dispatch_at_the_cap() {
     let counts = orch.counts();
     assert_eq!(
         counts.queued, 2,
-        "blocked, not cancelled — they stay queued"
+        "blocked, not cancelled - they stay queued"
     );
     assert_eq!(counts.dispatched, 1);
 

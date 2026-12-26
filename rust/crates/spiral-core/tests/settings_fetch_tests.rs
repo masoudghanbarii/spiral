@@ -1,14 +1,14 @@
 //! The three regression tests for the settings-fetch resilience layer
 //! (issue #336), one per pitfall the module's doc comment names:
 //!
-//!   1. A failed read is never indistinguishable from a fresh one —
+//!   1. A failed read is never indistinguishable from a fresh one -
 //!      the [`Freshness`] provenance travels with every
 //!      [`SettingsResponse`], and the fallback names when the last
 //!      success was (pitfall 1, the unmarked fallback).
-//!   2. A fallback is never cached as fresh — the zero-TTL rule and
+//!   2. A fallback is never cached as fresh - the zero-TTL rule and
 //!      the [`SettingsResponse::is_cacheable`] gate (pitfall 2, the
 //!      fallback cached as fresh).
-//!   3. The retry recovers within a capped exponential backoff —
+//!   3. The retry recovers within a capped exponential backoff -
 //!      starting at one second, doubling, capped at ten (pitfall 3,
 //!      the unbounded or absent retry).
 //!
@@ -26,7 +26,7 @@ const CACHED: &str = "last-known-good";
 #[test]
 fn pitfall_1_a_fallback_is_marked_and_names_its_last_success() {
     // A failed read at ts=1000 falls back with the previous success
-    // at ts=940: the answer says so — fallback provenance, and the
+    // at ts=940: the answer says so - fallback provenance, and the
     // last-success marker names the previous success, not the failure.
     let response = SettingsResponse::fallback(Some(940.0), CACHED.to_string());
     assert_eq!(response.freshness, Freshness::Fallback);
@@ -38,19 +38,19 @@ fn pitfall_1_a_fallback_is_marked_and_names_its_last_success() {
     assert_eq!(response.value, CACHED);
 
     // A first launch whose read failed has no last-known-good to
-    // name — still marked as a fallback, with no false timestamp.
+    // name - still marked as a fallback, with no false timestamp.
     let first_launch = SettingsResponse::fallback(None, CACHED.to_string());
     assert_eq!(first_launch.freshness, Freshness::Fallback);
     assert_eq!(first_launch.last_success, None);
 
     // The fresh answer of a read at ts=1000 is marked fresh, and the
-    // marker is this read's time — the two kinds never look alike.
+    // marker is this read's time - the two kinds never look alike.
     let fresh = SettingsResponse::fresh(1000.0, CACHED.to_string());
     assert_eq!(fresh.freshness, Freshness::Fresh);
     assert_eq!(fresh.last_success, Some(1000.0));
 
     // A fresh answer's last-success marker moves forward; a fallback's
-    // never does — the fold over two answers keeps the older truth.
+    // never does - the fold over two answers keeps the older truth.
     let stale = SettingsResponse::fallback(Some(940.0), CACHED.to_string());
     let newer = SettingsResponse::fresh(1200.0, CACHED.to_string());
     assert_eq!(stale.last_success, Some(940.0));
@@ -68,7 +68,7 @@ fn pitfall_2_a_fallback_is_never_cached_as_fresh() {
     const { assert!(FRESH_CACHE_TTL_SECONDS > 0) };
 
     // The cache gate: only the fresh answer is cacheable; a fallback
-    // never is — writing it would turn one transient failure into a
+    // never is - writing it would turn one transient failure into a
     // permanent lie read back as truth.
     let fallback = SettingsResponse::fallback(Some(940.0), CACHED.to_string());
     let fresh = SettingsResponse::fresh(1000.0, CACHED.to_string());
@@ -83,7 +83,7 @@ fn pitfall_2_a_fallback_is_never_cached_as_fresh() {
 
 #[test]
 fn pitfall_3_retry_starts_at_one_second_and_caps_at_ten() {
-    // The first retry waits one second — not immediately (a blip may
+    // The first retry waits one second - not immediately (a blip may
     // be a blip), not after a long wait (the operator is waiting).
     assert_eq!(retry_backoff(0), RETRY_FIRST_SECONDS);
     assert_eq!(RETRY_FIRST_SECONDS, 1);
@@ -99,7 +99,7 @@ fn pitfall_3_retry_starts_at_one_second_and_caps_at_ten() {
     );
     assert_eq!(RETRY_CAP_SECONDS, 10);
 
-    // The cap holds for every later attempt — a long outage retries
+    // The cap holds for every later attempt - a long outage retries
     // gently forever, never hammering.
     for attempt in [4u32, 5, 10, 31, 32, 63, u32::MAX] {
         assert!(
@@ -109,7 +109,7 @@ fn pitfall_3_retry_starts_at_one_second_and_caps_at_ten() {
         assert!(retry_backoff(attempt) >= RETRY_FIRST_SECONDS);
     }
 
-    // Recovery: the schedule is finite per attempt and never zero —
+    // Recovery: the schedule is finite per attempt and never zero -
     // a retry always waits at least the first delay, and the wait
     // before the attempt that finally succeeds is one of the capped
     // steps above. (The retry loop itself lives outside the pure

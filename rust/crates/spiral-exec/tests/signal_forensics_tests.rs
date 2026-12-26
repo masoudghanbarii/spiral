@@ -1,4 +1,4 @@
-//! Issue #145 — the runner's signal forensics: how each attempt ended is
+//! Issue #145 - the runner's signal forensics: how each attempt ended is
 //! captured in the outcome (the terminating signal, and whether the
 //! runner itself ended the attempt or something external did) and rides
 //! the `agent_exit` span for the trace store.
@@ -9,7 +9,7 @@ use spiral_exec::agent::{AgentRunner, BuilderContext, OpenCodeRunner, StepTuning
 use std::path::PathBuf;
 
 /// The per-file env lock: the three spawners share one process env, and
-/// cargo may run them in parallel threads — every env mutation here goes
+/// cargo may run them in parallel threads - every env mutation here goes
 /// through this lock so two fixtures cannot race `SPIRAL_HOME`.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -18,7 +18,7 @@ const VERSION: &str = "v2026.12.42-fake";
 
 /// A fake builder binary: `script` becomes an executable shell script at
 /// `path`. The fixture pins `SPIRAL_HOME` for the scope so the builder
-/// transcripts land inside it — never the operator's real store.
+/// transcripts land inside it - never the operator's real store.
 ///
 /// Returns the scope object: dropping it restores the prior env and
 /// removes the home.
@@ -113,7 +113,7 @@ fn call_tuned(
 }
 
 /// An external SIGKILL to the child: the outcome records signal 9 and
-/// marks the termination `external` — the runner did not send it. The
+/// marks the termination `external` - the runner did not send it. The
 /// exit code stays `-1` (a signal status carries no code), exactly as
 /// before.
 #[test]
@@ -128,7 +128,7 @@ fn an_external_kill_is_captured_with_its_signal() {
 }
 
 /// The runner's own timeout kill: code 124 and the termination marked as
-/// the runner's — the run ended because the limit closed in, not because
+/// the runner's - the run ended because the limit closed in, not because
 /// something outside sent a signal.
 #[test]
 fn the_timeout_kill_is_marked_as_the_runner_terminating() {
@@ -143,7 +143,7 @@ fn the_timeout_kill_is_marked_as_the_runner_terminating() {
     assert_eq!(exit.terminating_signal, Some(15));
 }
 
-/// A normal exit: no signal, no terminator — the fields stay absent so
+/// A normal exit: no signal, no terminator - the fields stay absent so
 /// the span contract keeps its daemon omission convention.
 #[test]
 fn a_normal_exit_carries_no_signal_forensics() {
@@ -211,8 +211,8 @@ fn the_span_carries_the_signal_forensics() {
 }
 
 /// Issue #213: the resolved step tuning rides the builder's explicit
-/// invocation parameters — the `-m` selector names the effort level,
-/// the prompt carries the advisor directive — and appears nowhere in
+/// invocation parameters - the `-m` selector names the effort level,
+/// the prompt carries the advisor directive - and appears nowhere in
 /// the child's environment nor in the run's private-home settings
 /// file. The run log's header line records the resolved pair.
 #[test]
@@ -299,7 +299,7 @@ fn the_invocation_params_ride_the_builder_argv_not_the_env_or_settings() {
 
 /// Issue #213, explicit-parameters acceptance: the resolved effort rides
 /// the invocation as the `-m` variant suffix and the advisor as an
-/// explicit prompt directive the same command line carries — never env
+/// explicit prompt directive the same command line carries - never env
 /// vars, and never a settings file in the run's private (ephemeral)
 /// home. The fake builder dumps its argv and its environment, so the
 /// test reads the invocation exactly as the harness received it.
@@ -352,7 +352,7 @@ fn the_invocation_params_ride_the_builder_argv_never_the_env_or_settings() {
 
     // The run log names the resolved pair in its header (the
     // dashboard's provenance), and the run's own home keeps no settings
-    // record of either value — the pipeline definition is the only home
+    // record of either value - the pipeline definition is the only home
     // the settings have.
     let run_log = std::fs::read_to_string(home.home.join("runs").join("signal-fake.log"))
         .expect("the run log");

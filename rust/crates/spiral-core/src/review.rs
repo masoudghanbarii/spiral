@@ -1,8 +1,8 @@
-//! spiral_core::review — the human review gate (issue #129). A gated
+//! spiral_core::review - the human review gate (issue #129). A gated
 //! target's work item waits between a passed verification and its merge:
 //! the fold moves it to [`crate::state::ItemState::ReviewPending`], a
 //! human reviewer is assigned, and the merge is only recorded once that
-//! reviewer's approval — of the item's **current round token** — is on
+//! reviewer's approval - of the item's **current round token** - is on
 //! the trace. Everything here is pure: decisions, staleness, reviewer
 //! validation, merge gate verdicts and the round tokens are data-in,
 //! data-out; the I/O lives in `spiral-store::review` (the decision
@@ -16,7 +16,7 @@
 //!     when a human decides; the ingest appends [`MERGE_BLOCKED`] when a
 //!     merge arrives while the gate refuses it. All of them carry the
 //!     round token in `attrs.token`, source `spiral`, stage Verify (the
-//!     gate is verification-adjacent) — and the [`fold`] ignores review
+//!     gate is verification-adjacent) - and the [`fold`] ignores review
 //!     kinds from any other source, so an agent-injected span can never
 //!     pose as a review record.
 //!   - round tokens ([`round_token`]): `r<N>-<head-sha>` where `N`
@@ -26,25 +26,25 @@
 //!   - reviewer rules ([`ReviewRules`]): the eligible reviewers and the
 //!     humans-with-write-access set from the factory definition. A
 //!     reviewer must be a human with write access ([`validate_reviewer`]
-//!     — bots by name, and logins outside the write set, are refused),
+//!     - bots by name, and logins outside the write set, are refused),
 //!     and a fallback ([`assign_reviewer`] walks past an invalid
 //!     primary) answers to the same check.
 //!   - release of a merge ([`merge_verdict`]): the pure verdict the
-//!     ingest consults before recording a `pr_merged` fact — Allow only
+//!     ingest consults before recording a `pr_merged` fact - Allow only
 //!     with a live, non-superseded approval of the current token by a
 //!     valid reviewer.
 //!   - token-scope guards ([`TokenScope`]): the runner leases a
-//!     run-scoped token (issue #122's pitfall carries over) — a run
+//!     run-scoped token (issue #122's pitfall carries over) - a run
 //!     token can never record a review decision or satisfy the merge;
 //!     only the merge-level scope can.
 //!   - event sanitization ([`sanitize_reemitted`]): a reemitted or
-//!     replayed event arrives with its source's attrs — any gate field
+//!     replayed event arrives with its source's attrs - any gate field
 //!     it carries (a review decision, an approval verdict, a round
 //!     token) is stripped, never trusted: review state comes from
 //!     review spans, and review spans come from this module's builders,
 //!     written by the daemon pass and the review API only.
 //!
-//! Like the whole core: no I/O, no clock — time is a parameter.
+//! Like the whole core: no I/O, no clock - time is a parameter.
 
 use crate::factory::Target;
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -61,7 +61,7 @@ pub const REVIEW_APPROVED: &str = "review_approved";
 /// the fold takes the item back to `Building`.
 pub const REVIEW_REJECTED: &str = "review_rejected";
 /// The span kind of a human's dismissal: the approval is withdrawn, the
-/// round is closed, and the next daemon pass opens a fresh one — a
+/// round is closed, and the next daemon pass opens a fresh one - a
 /// dismissal never restores the prior approval.
 pub const REVIEW_DISMISSED: &str = "review_dismissed";
 /// The span kind the ingest appends when a merged-pr fact arrives while
@@ -73,7 +73,7 @@ pub const MERGE_BLOCKED: &str = "merge_blocked";
 /// the review API); the fold ignores review kinds from other sources.
 pub const SOURCE: &str = "spiral";
 
-/// The review-record attrs keys a non-review event may never carry — the
+/// The review-record attrs keys a non-review event may never carry - the
 /// fields [`sanitize_reemitted`] strips from reemitted events. A review
 /// state only comes from a review span, and a review span only from
 /// [`span_review_requested`] and the API's builders.
@@ -83,7 +83,7 @@ pub const GATE_ATTR_KEYS: [&str; 3] = ["decision", "reviewer", "review_token"];
 
 /// The permission level of the token a component holds (issue #129
 /// pitfall 4). The runner's token is always [`TokenScope::Run`]: it can
-/// push a branch and nothing else — never record a review decision,
+/// push a branch and nothing else - never record a review decision,
 /// never satisfy the merge. Merge-level actions need
 /// [`TokenScope::Merge`], carried by the system (the daemon pass and the
 /// review API).
@@ -110,7 +110,7 @@ pub const RUNNER_TOKEN_SCOPE: TokenScope = TokenScope::Run;
 
 /// The reviewer rules a gated target enforces (issue #129): the eligible
 /// reviewer pool and the humans-with-write-access set. Both come off the
-/// factory definition — the `[[target]]` `reviewers` list (assignment
+/// factory definition - the `[[target]]` `reviewers` list (assignment
 /// order: the head is the primary, the next valid login is the
 /// fallback) and the factory's `trusted_authors` (the write access every
 /// reviewer, primary or fallback, must carry).
@@ -127,7 +127,7 @@ impl ReviewRules {
     /// The rules of `target`'s review gate: the target's reviewer pool
     /// and the factory-wide trusted authors (the write access every
     /// reviewer, primary or fallback, must carry). `None` when the gate
-    /// is off for the target — then nothing in the pipeline changes.
+    /// is off for the target - then nothing in the pipeline changes.
     pub fn for_target(target: &Target, trusted_authors: &[String]) -> Option<ReviewRules> {
         if !target.human_review {
             return None;
@@ -139,7 +139,7 @@ impl ReviewRules {
     }
 
     /// Whether `login` is a human with write access (issue #129): on the
-    /// write set (factory-trusted authors), and never a bot — a `[bot]`
+    /// write set (factory-trusted authors), and never a bot - a `[bot]`
     /// login is machine vocabulary by convention, whatever the write set
     /// says about it.
     pub fn is_valid_reviewer(&self, login: &str) -> bool {
@@ -154,7 +154,7 @@ impl ReviewRules {
     }
 
     /// The first valid reviewer of the pool (one call covers primary and
-    /// fallback alike: walk the list — the second valid login is the
+    /// fallback alike: walk the list - the second valid login is the
     /// fallback one).
     pub fn assign_reviewer(&self) -> Option<String> {
         self.reviewers
@@ -182,7 +182,7 @@ impl ReviewRules {
 
 // ------------------------------------------------------------- round tokens
 
-/// The round token of a fresh review round: `r<N>-<sha>` — the Nth
+/// The round token of a fresh review round: `r<N>-<sha>` - the Nth
 /// request the item's trace has seen (`spans` of one item), tied to the
 /// head SHA. Two rounds never share a token, so an approval is always
 /// about one exact request.
@@ -207,7 +207,7 @@ pub fn current_token(spans: &[Span]) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaleReason {
     /// The decision names a token no open round carries (an old round:
-    /// the item moved on — a new push, or a fresh round after a
+    /// the item moved on - a new push, or a fresh round after a
     /// dismissal).
     UnknownRound,
     /// The decision carries no token at all.
@@ -216,7 +216,7 @@ pub enum StaleReason {
 
 /// The staleness of a decision carrying `token` about the trace of one
 /// item: `Err(reason)` when the token does not equal the current round's
-/// token — the unique-index-and-state-check pair the issue asks for —
+/// token - the unique-index-and-state-check pair the issue asks for -
 /// or `Ok` when it is the current one. The store layer enforces the
 /// (item, token) uniqueness; this check enforces freshness.
 pub fn staleness(spans: &[Span], token: &str) -> Result<(), StaleReason> {
@@ -298,7 +298,7 @@ pub struct ReviewDecision {
 /// Why a decision record was refused (issue #129's edge cases).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
-    /// The (item, token) pair is already recorded — the issue's unique
+    /// The (item, token) pair is already recorded - the issue's unique
     /// index: a round is decided once.
     Duplicate,
     /// The decision's token is not the current round's (stale).
@@ -334,7 +334,7 @@ pub fn validate_decision(
         return Err(RecordError::NoRound);
     };
     // The gate has nothing to decide on without a round in the trace:
-    // distinguishable from a stale token (an old round's token) — the
+    // distinguishable from a stale token (an old round's token) - the
     // API spells the former 404, the latter 409.
     if current_token(spans).is_none() {
         return Err(RecordError::NoRound);
@@ -359,7 +359,7 @@ pub fn validate_decision(
 }
 
 /// Mark every earlier decision of `item` superseded (issue #129
-/// pitfall 2): a dismissal closes the whole round — the prior approvals
+/// pitfall 2): a dismissal closes the whole round - the prior approvals
 /// must never be restorable. Returns the updated records. Idempotent.
 pub fn supersede_decisions(records: &[ReviewDecision], item: &str) -> Vec<ReviewDecision> {
     records
@@ -378,9 +378,9 @@ pub fn supersede_decisions(records: &[ReviewDecision], item: &str) -> Vec<Review
 
 /// Strip the gate fields from a reemitted or replayed event's attrs
 /// (issue #129 pitfall 6): an event's own record may name a reviewer, a
-/// decision or a round token — none of it is trusted, and carrying it
+/// decision or a round token - none of it is trusted, and carrying it
 /// into the store could pose as review state. Returns the attrs with the
-/// gate keys removed (nested or not: only top-level keys are stripped —
+/// gate keys removed (nested or not: only top-level keys are stripped -
 /// a replayed event is one layer) and the names that were removed, so
 /// the caller can report the strip.
 pub fn sanitize_reemitted(attrs: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
@@ -405,9 +405,9 @@ pub fn is_review_span(span: &Span) -> bool {
 }
 
 /// The recorded decisions of one item, read back from its spans in trace
-/// order — the ledger rows the API's duplicate check and the readers
+/// order - the ledger rows the API's duplicate check and the readers
 /// consult. Supersession is computed, not stored: a decision whose token
-/// later carries a rejection or a dismissal reads superseded (pitfall 2 —
+/// later carries a rejection or a dismissal reads superseded (pitfall 2 -
 /// a dismissed review is never restorable).
 pub fn decisions_from_spans(spans: &[Span], item: &str) -> Vec<ReviewDecision> {
     let mut decisions: Vec<ReviewDecision> = Vec::new();
@@ -438,7 +438,7 @@ pub fn decisions_from_spans(spans: &[Span], item: &str) -> Vec<ReviewDecision> {
         let token = attr_str(span, "token").unwrap_or_default();
         if matches!(span.kind.as_str(), REVIEW_REJECTED | REVIEW_DISMISSED) {
             // A rejection or a dismissal closes its round (pitfall 2):
-            // every earlier decision of the same token reads superseded —
+            // every earlier decision of the same token reads superseded -
             // an approval of a closed round satisfies nothing, ever.
             for record in &mut decisions {
                 if record.token == token {
@@ -459,7 +459,7 @@ pub fn decisions_from_spans(spans: &[Span], item: &str) -> Vec<ReviewDecision> {
 }
 
 /// Whether the newest `verdict` span about `sha` accepted the work (`pass`
-/// or `skipped`) — the moment the gate is interested in (issue #129): a
+/// or `skipped`) - the moment the gate is interested in (issue #129): a
 /// passed verification of the head SHA, with no newer verdict.
 pub fn verification_passed(spans: &[Span], sha: &str) -> bool {
     spans
@@ -480,12 +480,12 @@ fn verdict_overall(span: &Span) -> Option<String> {
 // ---------------------------------------------------------------- the gate
 
 /// Why the gate refuses a merge (issue #129). The message is a stable
-/// class — it rides the [`MERGE_BLOCKED`] span's `attrs.reason` and the
+/// class - it rides the [`MERGE_BLOCKED`] span's `attrs.reason` and the
 /// API's errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
     /// Issue #146 (merge confidence): the pull request's head SHA diverged
-    /// from the commit that passed verification — unreviewed output would
+    /// from the commit that passed verification - unreviewed output would
     /// merge. The run parks.
     CommitDiverged,
     /// The gate is on, the verification passed, but no round is open
@@ -494,14 +494,14 @@ pub enum BlockReason {
     /// The current round has no approval at all.
     NotApproved,
     /// An approval exists but a later rejection or dismissal closed the
-    /// round: the approval is stale by the token check — and no record
+    /// round: the approval is stale by the token check - and no record
     /// of the round satisfies anything.
     ApprovalSuperseded,
     /// The approving reviewer is not a valid human with write access.
     ReviewerInvalid,
     /// Issue #237: the newest verification cycle ended with the verdict's
     /// commit status unpublished (a refused status write parked the
-    /// item) — no `spiral/verify` status covers the merge candidate, so
+    /// item) - no `spiral/verify` status covers the merge candidate, so
     /// the platform's required check and the gate cannot vouch for it.
     Unpublished,
 }
@@ -545,7 +545,7 @@ pub enum Verdict {
 }
 
 /// The merge verdict over one item's spans, with `rules: None` meaning
-/// the gate is off for this target (backward compatibility — an
+/// the gate is off for this target (backward compatibility - an
 /// ungated target merges exactly as before, without a round).
 ///
 /// The verdict reads a live approval as: the newest [`REVIEW_REQUESTED`]
@@ -554,7 +554,7 @@ pub enum Verdict {
 /// [`REVIEW_REJECTED`] / [`REVIEW_DISMISSED`] span of the same token
 /// after the approval. Anything else is one of the block reasons.
 /// Issue #146 (merge confidence): the merge gate verifies the EXACT commit
-/// — the pull request's head must match the SHA that passed verification
+/// - the pull request's head must match the SHA that passed verification
 /// (`verified_sha`; `None` skips the check when the feed carries no sha).
 pub fn merge_verdict_checked(
     spans: &[Span],
@@ -574,7 +574,7 @@ pub fn merge_verdict_checked(
 /// `verdict` span for the item carries the exact SHA it judged
 /// (`attrs.sha`, written by [`crate::verify::verdict_span`]). With no
 /// verdict yet, the newest `ci_completed` span's SHA is the best known
-/// cover — an item whose first verification has not produced a verdict
+/// cover - an item whose first verification has not produced a verdict
 /// still keeps the #146 CI-level guard. Ties fall to store order: a
 /// later span is the newer verdict.
 pub fn reviewed_sha(spans: &[Span], item: &ItemRef) -> Option<String> {
@@ -603,8 +603,8 @@ pub fn reviewed_sha(spans: &[Span], item: &ItemRef) -> Option<String> {
 
 /// Whether the item's newest verification cycle ended unpublished
 /// (issue #237): a `spiral`-sourced `parked` span carrying
-/// [`crate::decide::VERIFY_STATUS_UNPUBLISHED`] — the verdict's commit
-/// status write was refused — with no later `verdict` span for the
+/// [`crate::decide::VERIFY_STATUS_UNPUBLISHED`] - the verdict's commit
+/// status write was refused - with no later `verdict` span for the
 /// item. The next cycle's verdict clears the marker; the retry/budget
 /// parks carry different notes and never match, and a foreign-source
 /// `parked` span can never pose as the gate's hold (the review kinds'
@@ -696,7 +696,7 @@ pub fn merge_verdict(spans: &[Span], rules: Option<&ReviewRules>) -> Verdict {
 /// Whether an open review round for `sha` already exists whose fate is
 /// undecided (no approval, no rejection, no dismissal): the daemon pass
 /// must not double-request it. A satisfied or a closed round is *not*
-/// open — a closed round re-requests (a new token) on the next pass.
+/// open - a closed round re-requests (a new token) on the next pass.
 pub fn round_open_for(spans: &[Span], sha: &str) -> bool {
     let rounds: Vec<&Span> = spans
         .iter()
@@ -798,10 +798,10 @@ pub fn span_review_requested(
 }
 
 /// The span one human decision records (`approve` / `reject` /
-/// `dismiss`) — the review API appends it. The id carries **no** reviewer:
+/// `dismiss`) - the review API appends it. The id carries **no** reviewer:
 /// one round is decided once (the (item, token) unique index), so a
 /// concurrent or repeated write of the same kind lands as the same id and
-/// the store dedupes it — the first write wins, the loser is a no-op.
+/// the store dedupes it - the first write wins, the loser is a no-op.
 pub fn span_review_decision(
     ts: &str,
     item: &ItemRef,
@@ -876,7 +876,7 @@ mod tests {
     }
 
     // The tests below build spans directly; only the pure verdicts are
-    // exercised here — the store and the API live in their crates.
+    // exercised here - the store and the API live in their crates.
 
     #[test]
     fn the_gate_off_allows_everything() {

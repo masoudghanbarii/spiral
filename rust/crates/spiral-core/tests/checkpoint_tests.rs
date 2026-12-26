@@ -52,7 +52,7 @@ fn an_open_record_carries_the_request_and_the_deadline() {
     assert!(record.position_spelling().contains("fold"));
 }
 
-/// A request without a timeout names no deadline — the pause waits
+/// A request without a timeout names no deadline - the pause waits
 /// until the resume, the operator never the clock.
 #[test]
 fn a_request_without_a_timeout_names_no_deadline() {
@@ -70,7 +70,7 @@ fn a_request_without_a_timeout_names_no_deadline() {
 }
 
 /// The record's close stamps the ending: the status, the resume's
-/// answer and the closing time. The last close reads — the record
+/// answer and the closing time. The last close reads - the record
 /// names the ending that landed.
 #[test]
 fn a_close_stamps_the_status_the_answer_and_the_end() {
@@ -98,7 +98,7 @@ fn the_spare_wordings_name_an_unreadable_request() {
 }
 
 /// The refusal grammar (issue #160): a resumable pause is open and
-/// fresh — every other status refuses; a token with no record refuses
+/// fresh - every other status refuses; a token with no record refuses
 /// unknown.
 #[test]
 fn the_refusal_grammar_refuses_every_non_fresh_pause() {
@@ -148,7 +148,7 @@ fn the_deadline_compare_reads_an_open_pause_past_itself() {
     assert!(past_deadline(&open, 1_000.0));
     assert!(past_deadline(&open, 1_001.0));
     // An open pause past its deadline refuses the resume with the
-    // expiry — a too-late answer never double-runs.
+    // expiry - a too-late answer never double-runs.
     assert_eq!(resume_refusal(Some(&open), 1_001.0), Some(Refusal::Expired));
     // The closed pause: the status outranks the clock.
     open.close(CheckpointStatus::Resumed, Some("a"), "now1");

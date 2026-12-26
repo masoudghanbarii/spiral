@@ -1,8 +1,8 @@
-//! spiral_core::runner_resolve — per-workspace runner (fleet) resolution
+//! spiral_core::runner_resolve - per-workspace runner (fleet) resolution
 //! with deterministic access validation (issue #208).
 //!
 //! The orchestrator must dispatch every job to the runner fleet the job's
-//! own workspace resolves to — never to whatever a shared definition or
+//! own workspace resolves to - never to whatever a shared definition or
 //! a hardcoded default names. Resolution has one explicit priority
 //! order, every step visible:
 //!
@@ -11,13 +11,13 @@
 //! 2. the workspace's own configuration (the `local.toml`
 //!    `[workspace_runners]` override for the repo, else the flat
 //!    `runner_default`),
-//! 3. the labeled fallback fleet [`FALLBACK_FLEET`] — always the same
+//! 3. the labeled fallback fleet [`FALLBACK_FLEET`] - always the same
 //!    constant, never silently relabeled.
 //!
 //! Access validation runs at every resolution (issue #208): a fleet that
 //! declares `members` admits only listed principals (the resolved
-//! owner's email — issue #126's spelling); a fleet without members
-//! narrows nothing, and an undeclared name restricts nothing — so every
+//! owner's email - issue #126's spelling); a fleet without members
+//! narrows nothing, and an undeclared name restricts nothing - so every
 //! fleet the automations already use keeps working, and the check's
 //! blast radius is exactly the declarations someone added. A denial is
 //! deterministic: the same input denies with the same [`AccessError`]
@@ -28,7 +28,7 @@
 //! multiple automations sharing one fleet cost one underlying read per
 //! process, not one per dispatch.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The workspace's durable half is the `local.toml`
 //! runner home (the `[workspace_runners]` map and the flat
 //! `runner_default` beside it); the definition half is
@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// The labeled fallback fleet (issue #208): the resolution's step 3. A
-/// constant, never a configured value that can drift — the workspace
+/// constant, never a configured value that can drift - the workspace
 /// names its own default through `local.toml`, and a resolution that
 /// fell past both the target and the workspace lands on THIS name, with
 /// the landing logged (`runner_via = fallback` on the queued span, the
@@ -49,7 +49,7 @@ use std::fmt;
 pub const FALLBACK_FLEET: &str = "default";
 
 /// Where a resolved runner came from (issue #208). The span attribute
-/// spelling is the lowercase name — `runner_via`, stamped beside
+/// spelling is the lowercase name - `runner_via`, stamped beside
 /// `runner` on every queued span, so a changed selection (and mostly a
 /// changed fallback) is a visible event, never a silent reassignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub enum RunnerSource {
     /// The workspace's own configuration (its per-repo override or its
     /// flat default).
     Workspace,
-    /// The labeled fallback fleet — logged, on the record, every time.
+    /// The labeled fallback fleet - logged, on the record, every time.
     Fallback,
 }
 
@@ -76,7 +76,7 @@ impl RunnerSource {
 }
 
 /// One runner resolution (issue #208): the fleet it resolved to, where
-/// the selection came from, and the resolution's log — every line the
+/// the selection came from, and the resolution's log - every line the
 /// edge may print, so a changed default is a visible event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerResolution {
@@ -90,7 +90,7 @@ pub struct RunnerResolution {
 
 /// Resolve the runner for one workspace (issue #208): the target's
 /// explicit selection first, then the workspace default, then the
-/// labeled fallback — priority order fixed, every fallback logged.
+/// labeled fallback - priority order fixed, every fallback logged.
 /// Sub-helpers hold each step, so the ordering stays readable.
 #[must_use]
 pub fn resolve_runner(
@@ -142,7 +142,7 @@ fn workspace_selection(workspace_default: Option<&str>, log: &mut Vec<String>) -
     })
 }
 
-/// Step 3: the labeled fallback fleet. Always logged — the one
+/// Step 3: the labeled fallback fleet. Always logged - the one
 /// resolution step the operator did not choose, so it is visible and
 /// never silent.
 fn fallback_selection(fallback_default: &str, mut log: Vec<String>) -> RunnerResolution {
@@ -161,7 +161,7 @@ fn fallback_selection(fallback_default: &str, mut log: Vec<String>) -> RunnerRes
 /// per-repo `[workspace_runners]` override first (two workspaces with
 /// different configured agents sharing one automation each resolve
 /// their own runner), else the workspace-flat `runner_default`. `None`
-/// is no workspace default — the resolver steps past it to the labeled
+/// is no workspace default - the resolver steps past it to the labeled
 /// fallback.
 #[must_use]
 pub fn workspace_default_for(
@@ -181,14 +181,14 @@ pub fn workspace_default_for(
 }
 
 /// Why one runner resolution was refused (issue #208). `code` is the
-/// span-attribute spelling — stable, so a repeated resolution failure
+/// span-attribute spelling - stable, so a repeated resolution failure
 /// carries the identical reason (and the identical trace signature)
 /// every time; no member of a restricted fleet is ever substituted for
 /// a denied one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessError {
     /// The fleet is restricted, and the resolution carries no principal
-    /// to check against (the target names no owner at all — a target
+    /// to check against (the target names no owner at all - a target
     /// referencing a restricted fleet directly is caught at compile
     /// time; this is the workspace-default's miss).
     NoPrincipal(String),
@@ -234,7 +234,7 @@ impl fmt::Display for AccessError {
 }
 
 /// The access check for one fleet row (issue #208): `None` is an
-/// undeclared name — never a restriction, so the labeled fallback and
+/// undeclared name - never a restriction, so the labeled fallback and
 /// the fleets of the pre-#208 automations stay reachable. A fleet with
 /// no `members` narrows nothing; a restricted one admits only its
 /// members.
@@ -270,14 +270,14 @@ pub fn authorize_fleet(
 
 /// The memoizing resolver the edges hold (issue #208): every fleet
 /// read goes through [`RunnerSelector::fleet`], the cache answers the
-/// repeats — multiple automations sharing one fleet trigger one
+/// repeats - multiple automations sharing one fleet trigger one
 /// underlying read per process, not one per dispatch. `lookups` counts
 /// the underlying reads, so a test (and a dashboard read) can prove
 /// the dedup.
 pub struct RunnerSelector<L: FnMut(&str) -> Option<RunnerFleet>> {
     lookup: L,
     fleets: BTreeMap<String, Option<RunnerFleet>>,
-    /// The underlying reads so far — the dedup's evidence.
+    /// The underlying reads so far - the dedup's evidence.
     pub lookups: u64,
 }
 
@@ -292,7 +292,7 @@ impl<L: FnMut(&str) -> Option<RunnerFleet>> RunnerSelector<L> {
         }
     }
 
-    /// The fleet named — memoized. `None` for an undeclared name (the
+    /// The fleet named - memoized. `None` for an undeclared name (the
     /// fallback fleet included). One underlying read per name per
     /// process, however many automations ask.
     pub fn fleet(&mut self, name: &str) -> Option<RunnerFleet> {
@@ -313,7 +313,7 @@ impl<L: FnMut(&str) -> Option<RunnerFleet>> RunnerSelector<L> {
 
     /// Resolve and authorize in one step (issue #208): the resolver's
     /// priority ordering, then the access check through the cache. A
-    /// refused resolution resolves to nothing — the caller denies the
+    /// refused resolution resolves to nothing - the caller denies the
     /// dispatch deterministically with [`AccessError::code`], never
     /// stepping to another fleet or a sibling member.
     pub fn resolve_and_authorize(
@@ -334,7 +334,7 @@ impl<L: FnMut(&str) -> Option<RunnerFleet>> RunnerSelector<L> {
 /// The dispatch-side selections (issue #208): the factory half of the
 /// resolution, carried to the runner side of the house. `targets` is
 /// the explicit per-target fleet selection, `owners` the targets'
-/// accountable owner emails (issue #126's spelling — the access
+/// accountable owner emails (issue #126's spelling - the access
 /// check's principal where no resolved job owner rides in), `fleets`
 /// the declared declarations.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -384,7 +384,7 @@ impl RunnerSelection {
     /// The full resolve-and-authorize for one repo (issue #208), over
     /// the workspace's own maps (the `local.toml` half): the target's
     /// selection, the workspace override and default, and the principal
-    /// — `principal` when one rides in (the job's resolved owner, issue
+    /// - `principal` when one rides in (the job's resolved owner, issue
     /// #126), else the target's own configured owner (the manual-run
     /// jobs carry neither a job owner nor anything else). Denied
     /// deterministically (`not_a_member`, `no_principal`), never

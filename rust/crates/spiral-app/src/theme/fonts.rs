@@ -1,4 +1,4 @@
-//! spiral-app::theme::fonts — the three bundled text families (issue #47,
+//! spiral-app::theme::fonts - the three bundled text families (issue #47,
 //! ADR-0001 D15): Space Grotesk for display and titles, Inter for the
 //! interface, JetBrains Mono for code, ids and logs. All three are static
 //! TTF files under `assets/fonts/`, each family's SIL OFL 1.1 license
@@ -9,18 +9,18 @@ use egui::{FontData, FontDefinitions, FontFamily};
 
 // ----------------------------------------------------------- the files ---
 
-/// Space Grotesk 500 — the display family, together with the 700 below.
+/// Space Grotesk 500 - the display family, together with the 700 below.
 pub const SPACE_GROTESK_MEDIUM: &[u8] =
     include_bytes!("../../assets/fonts/SpaceGrotesk-Medium.ttf");
 /// Space Grotesk 700.
 pub const SPACE_GROTESK_BOLD: &[u8] = include_bytes!("../../assets/fonts/SpaceGrotesk-Bold.ttf");
-/// Inter 400 — the proportional default.
+/// Inter 400 - the proportional default.
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-/// Inter 500 — labels, buttons and other medium UI text.
+/// Inter 500 - labels, buttons and other medium UI text.
 pub const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
-/// Inter 600 — headers inside panels.
+/// Inter 600 - headers inside panels.
 pub const INTER_SEMI_BOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-/// JetBrains Mono 400 — the monospace default.
+/// JetBrains Mono 400 - the monospace default.
 pub const JETBRAINS_MONO_REGULAR: &[u8] =
     include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
 /// JetBrains Mono 500.
@@ -44,7 +44,7 @@ const JBM_400: &str = "JetBrains Mono Regular";
 const JBM_500: &str = "JetBrains Mono Medium";
 
 /// The text family egui uses for the 500-weight UI styles (labels, buttons,
-/// captions) — Inter Medium with Inter Regular behind it. The 400 styles
+/// captions) - Inter Medium with Inter Regular behind it. The 400 styles
 /// read `FontFamily::Proportional`, which starts with Inter Regular.
 pub const UI_MEDIUM_FAMILY: &str = "ui-medium";
 

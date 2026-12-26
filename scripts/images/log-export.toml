@@ -1,18 +1,18 @@
-# The runner host's dedicated ops-agent configuration (issue #194) —
+# The runner host's dedicated ops-agent configuration (issue #194) -
 # the file the logging agent is provisioned against, baked into the
 # runner image. Exactly three pipelines, every one writing to the
 # Spiral-owned log scope:
 #
 #   1. runner_service      the runner's own service log
-#   2. system_journal      the FILTERED system journal — the unit
+#   2. system_journal      the FILTERED system journal - the unit
 #                          allowlist plus the kernel-OOM records and
 #                          the reboot/shutdown records; never the full
 #                          journal (issue #194, pitfall 4)
-#   3. boot_provisioning   the boot/provisioning output — the early
+#   3. boot_provisioning   the boot/provisioning output - the early
 #                          boot sequence that explains why a runner
 #                          never came up
 #
-# Retention: UNVERIFIED — log survival across a host reboot AND a host
+# Retention: UNVERIFIED - log survival across a host reboot AND a host
 # deletion has not been observed for this configuration; rely on
 # nothing until a verification pass records otherwise (issue #194,
 # pitfall 6).
@@ -35,7 +35,7 @@ destination = "{scope}"
 
 # Pipeline 2 of 3: the system journal, FILTERED (issue #194, pitfall
 # 4): the runner-relevant units plus the kernel OOM and the
-# reboot/shutdown records — never the full journal.
+# reboot/shutdown records - never the full journal.
 [[pipeline]]
 name = "system_journal"
 source = "journal"
@@ -46,7 +46,7 @@ filter_kernel = ["Out of memory", "oom-killer", "Killed process"]
 filter_lifecycle = ["reboot", "shutdown"]
 destination = "{scope}"
 
-# Pipeline 3 of 3: the boot-time provisioning output — the early boot
+# Pipeline 3 of 3: the boot-time provisioning output - the early boot
 # sequence that explains why a runner never came up.
 [[pipeline]]
 name = "boot_provisioning"

@@ -1,7 +1,7 @@
 ## Feature records
 
 A pull request that changes product code (`rust/`, `scripts/`, `factory/`,
-`design/` here — the exact paths are in `docs/features/config.yml`) must add
+`design/` here - the exact paths are in `docs/features/config.yml`) must add
 `docs/features/<issue>-<slug>.md` and regenerate the capability index:
 
 ```bash

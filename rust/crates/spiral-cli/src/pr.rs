@@ -1,4 +1,4 @@
-//! spiral_cli::pr — the pull-request import's commands (issue #196):
+//! spiral_cli::pr - the pull-request import's commands (issue #196):
 //!
 //! ```text
 //! spiral pr import [--repo owner/name] [--line owner/name]
@@ -6,11 +6,11 @@
 //! ```
 //!
 //! `import` lists the open pull requests of the factory targets (one
-//! target with `--repo`, all of them without — the choice list
+//! target with `--repo`, all of them without - the choice list
 //! [`spiral_core::pr_import::declared_lines`] answers), selects the
 //! owning line for each (`--line`, or the definition's only line when
 //! it declares exactly one), and lands each import as the `queued` span
-//! [`spiral_core::pr_import::import_queued_span`] builds — the state
+//! [`spiral_core::pr_import::import_queued_span`] builds - the state
 //! fold's own enqueue spelling, so an imported item enters at `Queued`
 //! exactly as the intake's events do, with the line stamp riding the
 //! first span. `--dry-run` plans everything and appends nothing: the
@@ -118,7 +118,7 @@ fn value_of(flags: &[String], i: &mut usize, flag: &str) -> Result<String, Strin
 
 /// One import, planned: the candidate mapped through the owner's line
 /// selection and the definition's templates. Every refusal is a named
-/// [`spiral_core::pr_import::ImportError`] — the import never defaults
+/// [`spiral_core::pr_import::ImportError`] - the import never defaults
 /// a route.
 fn plan_one(
     factory: &Factory,
@@ -137,7 +137,7 @@ fn plan_one(
     pr_import::plan_import(factory, &pr, chosen_line)
 }
 
-/// One import pass over one GitHub implementation — the CLI's [`GhCli`]
+/// One import pass over one GitHub implementation - the CLI's [`GhCli`]
 /// in production, `FakeGitHub` in tests. Reads the open PRs of the
 /// requested targets, plans each import, and (unless `dry_run`) appends
 /// each queued span to the trace store at `home`. Returns the report as
@@ -243,7 +243,7 @@ pub fn import_pass<G: GitHub>(
     }))
 }
 
-/// `spiral pr import` — parse, load, run, report; the exit code is the
+/// `spiral pr import` - parse, load, run, report; the exit code is the
 /// verdict.
 fn import(flags: &[String]) -> i32 {
     let parsed = match parse_import_flags(flags) {
@@ -366,7 +366,7 @@ mod tests {
     }
 
     /// The dry-run plans and appends nothing; the real run appends the
-    /// queued spans — exactly one per planned import.
+    /// queued spans - exactly one per planned import.
     #[test]
     fn the_dry_run_plans_and_the_real_run_appends() {
         let factory = factory();

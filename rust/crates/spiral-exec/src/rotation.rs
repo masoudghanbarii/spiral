@@ -1,8 +1,8 @@
-//! spiral-exec::rotation — scoped credential rotation for agent runner
+//! spiral-exec::rotation - scoped credential rotation for agent runner
 //! tokens (issue #114). The runner's tool credentials were issued once
 //! and lived for the whole run: a compromised or finished-but-still-
 //! valid token could be replayed at any time. This module gives every
-//! run a short-lived, scope-bound token instead — issued at run start,
+//! run a short-lived, scope-bound token instead - issued at run start,
 //! renewed at 60% of its TTL before it can expire, delivered through an
 //! atomic file write the runner process can never read half-finished,
 //! and accepted only while the run's execution state still matches.
@@ -10,19 +10,19 @@
 //! The contracts, each one a regression test in `tests/rotation_tests.rs`:
 //!
 //! - a token lives five minutes ([`TOKEN_TTL_SECONDS`]) and is bound to
-//!   the runner and the task assignment ([`ScopedToken`]) — past the
+//!   the runner and the task assignment ([`ScopedToken`]) - past the
 //!   TTL it is rejected, whatever carried it;
-//! - delivery is atomic — create-temp plus rename in the same
+//! - delivery is atomic - create-temp plus rename in the same
 //!   directory ([`write_token_atomic`]); an interruption leaves a
 //!   leftover temp file at worst, never a partial token at the target;
-//! - renewal fires at 60% of the TTL ([`RENEWAL_FRACTION`]) — three
-//!   minutes for a five-minute token — so the old token is still valid
+//! - renewal fires at 60% of the TTL ([`RENEWAL_FRACTION`]) - three
+//!   minutes for a five-minute token - so the old token is still valid
 //!   when the new one lands (no expiry race), through the run loop's
 //!   checkpoints ([`RotationTicket::renew_if_due`]) and the background
 //!   scheduler thread ([`RotationTicket::start_renewal`]);
 //! - a 401 from the tool endpoint retries once with the most recently
 //!   renewed token ([`RotationTicket::with_401_retry`]) before failing;
-//! - every token HTTP client refuses redirects — a `30x` response is a
+//! - every token HTTP client refuses redirects - a `30x` response is a
 //!   typed rejection, never followed
 //!   ([`parse_authority_response`]), so the credential cannot travel
 //!   to a destination the request never asked for;
@@ -31,18 +31,18 @@
 //!   receipt, and an unconfirmed one releases the reservation (the
 //!   runner requeues the job instead of orphaning a reserved task);
 //! - acceptance checks the execution state first
-//!   ([`ScopedToken::accept`]) — tokens bound to cancelled or finished
+//!   ([`ScopedToken::accept`]) - tokens bound to cancelled or finished
 //!   tasks are stale, rejected;
 //! - the credential bind-mounts must be read-only ([`verify_mounts`]):
 //!   the startup check refuses a run whose mount list carries anything
 //!   writable, before any token exists;
 //! - initial issuance retries with exponential backoff up to a bounded
-//!   attempt count and halts immediately on a 403 — a permanent
+//!   attempt count and halts immediately on a 403 - a permanent
 //!   rejection never retries ([`issue_with_backoff`]).
 //!
 //! External effects sit behind [`TokenAuthority`] (ADR-0001 D2): the
 //! shipped [`HttpAuthority`] speaks plain HTTP/1.1 to a local token
-//! endpoint; the tests' fakes script responses — no test touches the
+//! endpoint; the tests' fakes script responses - no test touches the
 //! network. The clock and every wait are parameters, so the whole
 //! lifecycle is deterministic under tests.
 
@@ -59,8 +59,8 @@ use std::time::Duration;
 /// The token's time to live, in seconds (issue #114): five minutes.
 pub const TOKEN_TTL_SECONDS: f64 = 300.0;
 
-/// Renewal fires at this fraction of the TTL (issue #114): `0.6` —
-/// three minutes for a five-minute token — so the old token is still
+/// Renewal fires at this fraction of the TTL (issue #114): `0.6` -
+/// three minutes for a five-minute token - so the old token is still
 /// 40% alive when the new one is requested, delivered and accepted.
 pub const RENEWAL_FRACTION: f64 = 0.6;
 
@@ -70,11 +70,11 @@ pub const RENEWAL_FRACTION: f64 = 0.6;
 pub const DEFAULT_RECEIPT_TIMEOUT_SECONDS: f64 = 30.0;
 
 /// The receipt wait's poll spacing, in seconds. Real time only reaches
-/// this when the receipt genuinely waits — the in-process runner
+/// this when the receipt genuinely waits - the in-process runner
 /// confirms inline and never sleeps.
 pub const RECEIPT_POLL_SECONDS: f64 = 0.05;
 
-/// The initial issuance's default attempt bound (issue #114): four —
+/// The initial issuance's default attempt bound (issue #114): four -
 /// one try and three bounded retries. More than that and the authority
 /// is down, not deciding.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 4;
@@ -84,7 +84,7 @@ pub const DEFAULT_BACKOFF_BASE_SECONDS: f64 = 2.0;
 
 /// The refresh window's own budget, in seconds (issue #114, the
 /// additional pitfalls, pitfall 3): thirty. Every issuance and renewal
-/// starts with this whole window — retries stop when *their own*
+/// starts with this whole window - retries stop when *their own*
 /// refresh window is spent, never because the task has run long.
 pub const DEFAULT_REFRESH_BUDGET_SECONDS: f64 = 30.0;
 
@@ -96,16 +96,16 @@ pub const RENEWAL_TICK_SECONDS: f64 = 0.25;
 
 /// A run's execution state, as the token acceptance reads it (issue
 /// #114, pitfall 6): tokens bound to a cancelled or finished task are
-/// stale and rejected — only a pending or active run may hold one.
+/// stale and rejected - only a pending or active run may hold one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionState {
     /// Queued but not yet active: the receipt handshake is in flight.
     Pending,
     /// The run is live and working.
     Active,
-    /// The run was cancelled — every token bound to it is stale.
+    /// The run was cancelled - every token bound to it is stale.
     Cancelled,
-    /// The run is over — every token bound to it is stale.
+    /// The run is over - every token bound to it is stale.
     Finished,
 }
 
@@ -129,7 +129,7 @@ pub struct TaskScope {
     /// The runner identifier the token was issued to.
     pub runner: String,
     /// The task assignment identifier the token was issued for (the
-    /// queued job's delivery id — the run's audit trail to its event).
+    /// queued job's delivery id - the run's audit trail to its event).
     pub task: String,
 }
 
@@ -146,9 +146,9 @@ impl TaskScope {
 // ---------------------------------------------------------------- token
 
 /// An issued token (issue #114): the secret plus everything the scope
-/// and expiry checks read. Time is stamped by the caller's clock — the
+/// and expiry checks read. Time is stamped by the caller's clock - the
 /// same injected epoch the run's spans carry. The debug shape is
-/// hand-written below — the secret never prints.
+/// hand-written below - the secret never prints.
 pub struct ScopedToken {
     token: String,
     scope: TaskScope,
@@ -189,7 +189,7 @@ impl ScopedToken {
     }
 
     /// The released token: no secret, no lifetime. What a ticket resets
-    /// to once the run is over — nothing long-lived left in memory.
+    /// to once the run is over - nothing long-lived left in memory.
     pub fn released() -> ScopedToken {
         ScopedToken {
             token: String::new(),
@@ -200,7 +200,7 @@ impl ScopedToken {
         }
     }
 
-    /// The secret text. Never logged, never echoed — the delivery
+    /// The secret text. Never logged, never echoed - the delivery
     /// writes it straight to the temp file and the receipt carries the
     /// digest instead.
     pub fn token(&self) -> &str {
@@ -223,7 +223,7 @@ impl ScopedToken {
         self.issued
     }
 
-    /// The expiry epoch — the issue epoch plus the lifetime the
+    /// The expiry epoch - the issue epoch plus the lifetime the
     /// authority granted.
     pub fn expires(&self) -> f64 {
         self.expires
@@ -235,7 +235,7 @@ impl ScopedToken {
     }
 
     /// Whether the token is still alive at `now`: strictly before its
-    /// expiry — an expired token is rejected, whatever carried it.
+    /// expiry - an expired token is rejected, whatever carried it.
     pub fn valid_at(&self, now: f64) -> bool {
         now < self.expires
     }
@@ -246,8 +246,8 @@ impl ScopedToken {
     }
 
     /// Accept the token for a tool call (issue #114, pitfall 6): the
-    /// execution state is checked first — a token reaching a cancelled
-    /// or finished task is stale whatever its clock or scope says —
+    /// execution state is checked first - a token reaching a cancelled
+    /// or finished task is stale whatever its clock or scope says -
     /// then the expiry, then the scope.
     pub fn accept(
         &self,
@@ -271,7 +271,7 @@ impl ScopedToken {
         Ok(())
     }
 
-    /// The token's digest, hex — what the receipt carries instead of
+    /// The token's digest, hex - what the receipt carries instead of
     /// the secret itself.
     pub fn digest(&self) -> String {
         digest_of(&self.token)
@@ -287,7 +287,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The debug shape of a token: the secret never prints — a `{:?}` of a
+/// The debug shape of a token: the secret never prints - a `{:?}` of a
 /// token in a panic or a verbose log line is the leak the additional
 /// pitfall 5 closes. The digest is shown instead, enough to correlate
 /// a token across logs without revealing it.
@@ -319,18 +319,18 @@ impl std::fmt::Debug for ScopedToken {
 pub struct Issued {
     /// The secret text.
     pub token: String,
-    /// The granted lifetime, in seconds — `None` reads the configured
+    /// The granted lifetime, in seconds - `None` reads the configured
     /// TTL. A shorter grant wins: the runner never holds a token past
     /// what the authority allowed.
     pub expires_in_seconds: Option<f64>,
     /// The authorization names the grant declares (issue #114, the
     /// additional pitfalls): what the token may do, e.g. `tools:read`.
-    /// A renewal may never declare more than the token it replaces —
+    /// A renewal may never declare more than the token it replaces -
     /// the runner refuses an escalated grant before it lands.
     pub scopes: Vec<String>,
 }
 
-/// The debug shape of an issuance: the secret never prints — a `{:?}`
+/// The debug shape of an issuance: the secret never prints - a `{:?}`
 /// of a grant in a panic or a verbose log is the leak the additional
 /// pitfall 5 closes.
 impl std::fmt::Debug for Issued {
@@ -345,24 +345,24 @@ impl std::fmt::Debug for Issued {
 
 /// Why the token authority refused an issuance (issue #114). A 401
 /// retries with a renewed token; the 403 never retries. The endpoint's
-/// own refusal words — a suspended installation, an IP allow-list
-/// block, an uninstalled app, a permission or quota refusal — ride the
+/// own refusal words - a suspended installation, an IP allow-list
+/// block, an uninstalled app, a permission or quota refusal - ride the
 /// bounded `detail` field (issue #256): diagnostics, never swallowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorityError {
-    /// `401` — the presented credential was refused. Retriable.
+    /// `401` - the presented credential was refused. Retriable.
     Unauthorized {
         /// The refusal body's bounded opening, control-free.
         detail: Option<String>,
     },
-    /// `403` — permanently refused. The issuance halts immediately,
+    /// `403` - permanently refused. The issuance halts immediately,
     /// without retries (issue #114, pitfall 9).
     Forbidden {
         /// The refusal body's bounded opening, control-free.
         detail: Option<String>,
     },
     /// A redirect status answered a token request. Refused, never
-    /// followed — the credential must not travel to an unasked
+    /// followed - the credential must not travel to an unasked
     /// destination (issue #114, pitfall 4).
     Redirected(u16),
     /// Anything else the endpoint said: the status the response gave
@@ -379,10 +379,10 @@ impl AuthorityError {
         let base = match self {
             AuthorityError::Unauthorized { .. } => "the token authority answered 401".to_string(),
             AuthorityError::Forbidden { .. } => {
-                "the token authority answered 403 — permanently refused".to_string()
+                "the token authority answered 403 - permanently refused".to_string()
             }
             AuthorityError::Redirected(code) => format!(
-                "the token authority answered a redirect ({code}) — rejected, never followed"
+                "the token authority answered a redirect ({code}) - rejected, never followed"
             ),
             AuthorityError::Down { status: 0, .. } => {
                 "the token endpoint did not answer".to_string()
@@ -395,7 +395,7 @@ impl AuthorityError {
             }
         };
         // The endpoint's own words (issue #256): the bounded refusal
-        // detail rides the reason — the operator reads what the mint
+        // detail rides the reason - the operator reads what the mint
         // actually said, not only the transport's summary.
         let detail = match self {
             AuthorityError::Unauthorized { detail }
@@ -404,7 +404,7 @@ impl AuthorityError {
             _ => &None,
         };
         match detail {
-            Some(detail) => format!("{base} — it said: {detail}"),
+            Some(detail) => format!("{base} - it said: {detail}"),
             None => base,
         }
     }
@@ -415,7 +415,7 @@ impl AuthorityError {
 /// a presented token, or fails some other way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolError {
-    /// `401` — the presented token was refused.
+    /// `401` - the presented token was refused.
     Unauthorized,
     /// Anything else, trimmed text.
     Other(String),
@@ -502,12 +502,12 @@ impl TokenAuthority for HttpAuthority {
 
 /// Parse one token-endpoint HTTP response (issue #114, pitfall 4):
 /// `200` reads the body's `{"token": ..., "expires_in": ...}`; the
-/// redirect statuses are rejected as [`AuthorityError::Redirected`] —
+/// redirect statuses are rejected as [`AuthorityError::Redirected`] -
 /// refused, never followed; `401`/`403` map to their typed refusals;
 /// anything else is [`AuthorityError::Down`]. Every refusal keeps the
-/// answer body's bounded opening in the typed detail (issue #256) —
+/// answer body's bounded opening in the typed detail (issue #256) -
 /// suspended installations, allow-list blocks, permission and quota
-/// refusals stay diagnosable — but a `200` never carries one: a grant
+/// refusals stay diagnosable - but a `200` never carries one: a grant
 /// body may name the secret, and secrets never print.
 pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
     let text = String::from_utf8_lossy(raw);
@@ -542,7 +542,7 @@ pub fn parse_authority_response(raw: &[u8]) -> Result<Issued, AuthorityError> {
                 .and_then(Value::as_f64)
                 .filter(|secs| *secs > 0.0);
             // The grant's declared authorization names (issue #114, the
-            // additional pitfalls): `{"scopes": ["tools:read", ...]}` —
+            // additional pitfalls): `{"scopes": ["tools:read", ...]}` -
             // absent or empty when the authority names none. A rename
             // here is a contract break, so a non-array or non-string
             // entry leaves the field empty rather than guessing.
@@ -575,7 +575,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A temp reservation (issue #114, pitfall 2): the file exists, holds
 /// the payload whole, and either promotes (the atomic rename) or
-/// removes itself. The target path is not touched until promote — an
+/// removes itself. The target path is not touched until promote - an
 /// interruption anywhere before it leaves the target exactly as it
 /// was, a leftover temp at worst.
 pub struct TempReservation {
@@ -584,14 +584,14 @@ pub struct TempReservation {
 }
 
 impl TempReservation {
-    /// The temp path — the target's directory, so the promote is a
+    /// The temp path - the target's directory, so the promote is a
     /// rename on the target filesystem (atomic by POSIX).
     pub fn temp_path(&self) -> &Path {
         &self.temp
     }
 
     /// The atomic promote: rename the temp over the target. The runner
-    /// process reads the old token or the new one — never a partial
+    /// process reads the old token or the new one - never a partial
     /// file.
     pub fn promote(self) -> io::Result<()> {
         std::fs::rename(&self.temp, &self.target)?;
@@ -610,8 +610,8 @@ impl Drop for TempReservation {
     }
 }
 
-/// Write the token's bytes to a temp file next to `target` — same
-/// directory, created new, `0600`, fsynced — and return the
+/// Write the token's bytes to a temp file next to `target` - same
+/// directory, created new, `0600`, fsynced - and return the
 /// reservation that promotes them.
 pub fn write_temp(target: &Path, bytes: &[u8]) -> io::Result<TempReservation> {
     let dir = target
@@ -647,7 +647,7 @@ pub fn write_temp(target: &Path, bytes: &[u8]) -> io::Result<TempReservation> {
 /// The atomic token delivery (issue #114, pitfall 2): create the temp
 /// file in the target's directory, write and sync it whole, then rename
 /// it over the target. On any failure the temp is removed and the
-/// target keeps its previous bytes — the runner never reads a partial
+/// target keeps its previous bytes - the runner never reads a partial
 /// token.
 pub fn write_token_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     write_temp(target, bytes)?.promote()
@@ -660,7 +660,7 @@ fn deliver_token(config: &RotationConfig, token: &ScopedToken) -> io::Result<()>
 }
 
 /// Write the receipt (issue #114, pitfall 6): the runner's
-/// acknowledgment, carrying the token's digest — the secret never
+/// acknowledgment, carrying the token's digest - the secret never
 /// leaves its file. Atomic like the token's own delivery, so the
 /// waiter sees the receipt whole or not at all.
 pub fn write_receipt(path: &Path, token: &ScopedToken) -> io::Result<()> {
@@ -679,7 +679,7 @@ pub fn receipt_ready(path: &Path, token: &ScopedToken) -> bool {
 // --------------------------------------------------------------- mounts
 
 /// A container bind-mount for a credential file (issue #114, pitfall
-/// 7): the credential files ride read-only mounts — container-side
+/// 7): the credential files ride read-only mounts - container-side
 /// tampering writes nowhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindMount {
@@ -712,7 +712,7 @@ impl BindMount {
     }
 }
 
-/// The render of a mount list into bind flags — what a container
+/// The render of a mount list into bind flags - what a container
 /// specification carries.
 pub fn bind_flags(mounts: &[BindMount]) -> Vec<String> {
     mounts.iter().map(BindMount::flag).collect()
@@ -720,7 +720,7 @@ pub fn bind_flags(mounts: &[BindMount]) -> Vec<String> {
 
 /// The startup mount check (issue #114, pitfall 7): every credential
 /// bind-mount must be read-only, rendered as a `host:container:ro`
-/// flag. A writable one refuses the run before any token exists — the
+/// flag. A writable one refuses the run before any token exists - the
 /// tamper window opens at configuration, so the check closes there.
 pub fn verify_mounts(mounts: &[BindMount]) -> Result<(), RotationFail> {
     for mount in mounts {
@@ -739,13 +739,13 @@ pub fn verify_mounts(mounts: &[BindMount]) -> Result<(), RotationFail> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReceiptMode {
     /// The runner is in-process: it acknowledges by writing the receipt
-    /// itself at delivery time — the acquirer's first check passes.
+    /// itself at delivery time - the acquirer's first check passes.
     Inline,
     /// An out-of-process runner environment confirms by writing the
     /// receipt file; the acquirer waits for the digest to appear, up
     /// to the receipt timeout.
     External,
-    /// Nothing ever confirms — the scripted no-receipt case. The wait
+    /// Nothing ever confirms - the scripted no-receipt case. The wait
     /// runs to its timeout and the delivery stays unconfirmed.
     None,
 }
@@ -765,7 +765,7 @@ pub enum RotationFail {
         /// The `(runner, task)` the acceptance wanted.
         want: String,
     },
-    /// The token reached a cancelled or finished task — stale.
+    /// The token reached a cancelled or finished task - stale.
     Execution(ExecutionState),
     /// The receipt never confirmed within its timeout.
     Receipt(String),
@@ -774,7 +774,7 @@ pub enum RotationFail {
     Delivery(String),
     /// The startup mount check refused a writable credential bind-mount.
     Mount(String),
-    /// The tool endpoint refused the token twice — the retry's end.
+    /// The tool endpoint refused the token twice - the retry's end.
     Tool(ToolError),
     /// The renewal's grant declared an authorization the token it
     /// replaces never had (issue #114, the additional pitfalls,
@@ -800,7 +800,7 @@ impl RotationFail {
                 format!("the token is bound to `{bound}`, but the task assignment is `{want}`")
             }
             RotationFail::Execution(state) => format!(
-                "the task is {} — the token is stale and rejected",
+                "the task is {} - the token is stale and rejected",
                 state.as_str()
             ),
             RotationFail::Receipt(e) => format!("the token receipt was never confirmed: {e}"),
@@ -810,7 +810,7 @@ impl RotationFail {
             }
             RotationFail::Tool(e) => e.reason(),
             RotationFail::ScopeEscalation { original, granted } => format!(
-                "the renewal would grant `{granted}`, beyond the original grant `{original}` — \
+                "the renewal would grant `{granted}`, beyond the original grant `{original}` - \
                  a credential cannot escalate its scope through renewal"
             ),
         }
@@ -818,7 +818,7 @@ impl RotationFail {
 }
 
 /// The token authority, config-carried (issue #114): the shipped HTTP
-/// client or an injected fake — the tests build configs around their
+/// client or an injected fake - the tests build configs around their
 /// own authority. Clones share the client; equality is identity.
 #[derive(Clone)]
 pub struct Authority(Arc<dyn TokenAuthority>);
@@ -829,7 +829,7 @@ impl Authority {
         Authority(Arc::new(HttpAuthority::new(addr)))
     }
 
-    /// A shared injected client — the tests' fakes.
+    /// A shared injected client - the tests' fakes.
     pub fn shared(authority: Arc<dyn TokenAuthority>) -> Authority {
         Authority(authority)
     }
@@ -855,7 +855,7 @@ impl PartialEq for Authority {
 impl Eq for Authority {}
 
 /// The rotation's configuration (issue #114): what a run needs to hold
-/// a scoped, rotated token. Pure data — the waits happen through the
+/// a scoped, rotated token. Pure data - the waits happen through the
 /// caller's clock and sleeper, never here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotationConfig {
@@ -863,20 +863,20 @@ pub struct RotationConfig {
     pub authority: Authority,
     /// The runner identifier the tokens are issued to.
     pub runner: String,
-    /// The TTL, in seconds — five minutes ([`TOKEN_TTL_SECONDS`]).
+    /// The TTL, in seconds - five minutes ([`TOKEN_TTL_SECONDS`]).
     pub ttl_seconds: f64,
-    /// The renewal point, as a fraction of the TTL — 60%
+    /// The renewal point, as a fraction of the TTL - 60%
     /// ([`RENEWAL_FRACTION`]).
     pub renewal_fraction: f64,
-    /// The receipt wait, in seconds — thirty by default.
+    /// The receipt wait, in seconds - thirty by default.
     pub receipt_timeout_seconds: f64,
-    /// The initial issuance's attempt bound — four by default.
+    /// The initial issuance's attempt bound - four by default.
     pub max_attempts: u32,
     /// The backoff base for the retries, in seconds.
     pub backoff_base_seconds: f64,
     /// The refresh window's own budget, in seconds (issue #114, the
     /// additional pitfalls, pitfall 3): every issuance and every
-    /// renewal begins with the whole window — the budget is per
+    /// renewal begins with the whole window - the budget is per
     /// refresh, never derived from the task's elapsed time.
     pub refresh_budget_seconds: f64,
     /// Where the current token file lives (read by the runner
@@ -921,16 +921,16 @@ impl RotationConfig {
 /// The bounded issuance loop (issue #114, pitfall 9): ask the
 /// authority, retry the refusals with exponential backoff (`base * 2^n`,
 /// through the caller's sleeper) up to `max_attempts`, and on a `403`
-/// halt immediately — a permanent rejection never retries. Redirected
-/// responses refuse the issuance too — never followed — and retry
+/// halt immediately - a permanent rejection never retries. Redirected
+/// responses refuse the issuance too - never followed - and retry
 /// against the same endpoint.
 ///
 /// The retries also run inside the refresh's own budget
-/// (`refresh_budget_seconds`, issue #114 — the additional pitfalls,
+/// (`refresh_budget_seconds`, issue #114 - the additional pitfalls,
 /// pitfall 3): each wait is paid out of the window the refresh starts
 /// with, and a retry is not even attempted once that window is spent.
-/// The budget is the refresh's own — it is re-supplied whole by every
-/// acquisition and every renewal — so a task that has run long never
+/// The budget is the refresh's own - it is re-supplied whole by every
+/// acquisition and every renewal - so a task that has run long never
 /// shortens the refresh's ability to try.
 ///
 /// The stamp the token later carries is the caller's: this loop never
@@ -977,7 +977,7 @@ pub fn issue_with_backoff(
 /// The ticket's shared half: the current token, the wall-clock stamp
 /// for the background scheduler, the fault a failed renewal leaves,
 /// and the run state the acceptance reads. The mutexes are short and
-/// never nested — the file I/O and the authority calls happen outside
+/// never nested - the file I/O and the authority calls happen outside
 /// them, so no lock is ever held across a wait (issue #114, pitfall
 /// 11: no deadlock, no leaks).
 struct TicketShared {
@@ -993,12 +993,12 @@ struct TicketShared {
 #[derive(Debug, Clone)]
 struct TicketState {
     current: ScopedToken,
-    /// The same instant, on the wall clock — the background scheduler's
+    /// The same instant, on the wall clock - the background scheduler's
     /// due point, so a test-driven injected clock never schedules it.
     issued_real: f64,
     renewals: u32,
     fault: Option<RotationFail>,
-    /// The authorization names the first grant declared — the ceiling
+    /// The authorization names the first grant declared - the ceiling
     /// every renewal must stay within (issue #114, the additional
     /// pitfalls, pitfall 6).
     original_scopes: Vec<String>,
@@ -1011,7 +1011,7 @@ struct Stamp {
     real: f64,
 }
 
-/// The token's debug shape: opaque — nothing a panic print could
+/// The token's debug shape: opaque - nothing a panic print could
 /// leak, the ticket holds a secret. (Clones are PartialEq so the tests
 /// can compare states; the secret is still the field they compare.)
 impl Clone for ScopedToken {
@@ -1036,7 +1036,7 @@ impl PartialEq for ScopedToken {
     }
 }
 
-/// The wall clock, epoch seconds — the scheduler thread's only clock;
+/// The wall clock, epoch seconds - the scheduler thread's only clock;
 /// the checkpoints stay on the run's injected clock.
 fn system_epoch() -> f64 {
     std::time::SystemTime::now()
@@ -1048,7 +1048,7 @@ fn system_epoch() -> f64 {
 /// The receipt handshake (issue #114, pitfall 6): the delivered token
 /// waits for the runner's confirmation before the caller may go
 /// active. `Inline` writes the receipt in-process; the wait modes poll
-/// through the caller's clock and sleeper — an unconfirmed delivery
+/// through the caller's clock and sleeper - an unconfirmed delivery
 /// fails the acquisition when the timeout is spent, and the run
 /// releases its task reservation instead of going active on a token
 /// nobody confirmed.
@@ -1090,7 +1090,7 @@ fn confirm_receipt(
 
 /// The run's scoped token ticket (issue #114): acquired before the run
 /// goes active, renewed at 60% of the TTL while it works, halted if a
-/// renewal fails, finished — files removed, token cleared — when the
+/// renewal fails, finished - files removed, token cleared - when the
 /// run is over. The background scheduler thread (when started) shares
 /// the ticket's [`Arc`] half; the run loop's checkpoints carry the
 /// rest. Finishing is also the drop path, so an early return never
@@ -1103,7 +1103,7 @@ impl RotationTicket {
     /// Acquire the run's first token (issue #114): the startup mount
     /// check, the bounded issuance (403 halts, no retry), the atomic
     /// delivery, the receipt handshake, and the acceptance against
-    /// `state`. The clock is read once, after the authority granted —
+    /// `state`. The clock is read once, after the authority granted -
     /// the token's issue stamp (a waiting receipt mode may read it a
     /// second time per poll). A receipt failure ends the acquisition:
     /// the caller releases the reservation instead of going active on
@@ -1143,7 +1143,7 @@ impl RotationTicket {
         );
         deliver_token(config, &token).map_err(|e| RotationFail::Delivery(e.to_string()))?;
         // The delivery is retracable from here: a receipt failure or a
-        // refused acceptance removes the token file — an unconfirmed or
+        // refused acceptance removes the token file - an unconfirmed or
         // stale delivery never leaves a live secret behind.
         let retraced = || {
             let _ = std::fs::remove_file(&config.token_path);
@@ -1186,7 +1186,7 @@ impl RotationTicket {
     }
 
     /// The sync-policy renewal point (issue #114): the current token's
-    /// issue epoch plus the renewal fraction of the TTL — 180s after a
+    /// issue epoch plus the renewal fraction of the TTL - 180s after a
     /// 300s token.
     pub fn due_at(&self) -> f64 {
         self.lock_state().current.issued
@@ -1202,7 +1202,7 @@ impl RotationTicket {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Set the run state — the run loop's transitions. A terminal state
+    /// Set the run state - the run loop's transitions. A terminal state
     /// also stops the background scheduler on its next tick.
     pub fn set_run_state(&self, state: ExecutionState) {
         *self
@@ -1212,7 +1212,7 @@ impl RotationTicket {
             .unwrap_or_else(|e| e.into_inner()) = state;
     }
 
-    /// The fault a failed renewal left, if any — the run loop reads it
+    /// The fault a failed renewal left, if any - the run loop reads it
     /// at every checkpoint and halts when it is set.
     pub fn fault(&self) -> Option<RotationFail> {
         self.lock_state().fault.clone()
@@ -1226,7 +1226,7 @@ impl RotationTicket {
     /// The renewal checkpoint's sync half (issue #114): when the run's
     /// clock has reached the renewal point, fire the renewal. Whether
     /// it renewed is the answer; a failure carries the fault.
-    /// Deterministic — the caller's clock decides, the caller's sleeper
+    /// Deterministic - the caller's clock decides, the caller's sleeper
     /// pays for the backoff.
     pub fn renew_if_due(
         &self,
@@ -1248,7 +1248,7 @@ impl RotationTicket {
     }
 
     /// Force a renewal now (issue #114, pitfall 3): the 401 handler's
-    /// refresher — the most recently renewed token is in place before
+    /// refresher - the most recently renewed token is in place before
     /// the retry call.
     pub fn renew(&self, issued_at: f64, sleep: &mut dyn FnMut(f64)) -> Result<(), RotationFail> {
         self.renew_stamped(
@@ -1262,7 +1262,7 @@ impl RotationTicket {
 
     /// The renewal core, with the one-flight-at-a-time gate: another
     /// caller (the scheduler thread) mid-renewal leaves the current
-    /// token the freshest and answers `Ok` — the checkpoints re-check.
+    /// token the freshest and answers `Ok` - the checkpoints re-check.
     /// No lock is held across the authority call or the file write.
     fn renew_stamped(&self, stamp: Stamp, sleep: &mut dyn FnMut(f64)) -> Result<(), RotationFail> {
         if self
@@ -1290,10 +1290,10 @@ impl RotationTicket {
             ExecutionState::Cancelled | ExecutionState::Finished
         ) {
             // The run is over: a renewal would bind a fresh token to a
-            // stale task — refuse, and let the scheduler exit.
+            // stale task - refuse, and let the scheduler exit.
             return Err(RotationFail::Execution(run_state));
         }
-        // The refresh window is the renewal's own (issue #114 — the
+        // The refresh window is the renewal's own (issue #114 - the
         // additional pitfalls, pitfall 3): whole at every renewal,
         // never whatever is left of the task's time.
         let issued = match issue_with_backoff(
@@ -1311,11 +1311,11 @@ impl RotationTicket {
                 return Err(fail);
             }
         };
-        // The scope ceiling (issue #114 — the additional pitfalls,
+        // The scope ceiling (issue #114 - the additional pitfalls,
         // pitfall 6): the renewal's grant may never declare an
         // authorization the original token did not carry. A read-only
         // credential cannot come back from a renewal with write. The
-        // refusal happens before anything is delivered — the escalated
+        // refusal happens before anything is delivered - the escalated
         // grant never lands in the runner's environment.
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let original = state.original_scopes.clone();
@@ -1357,9 +1357,9 @@ impl RotationTicket {
             // The in-process runner acknowledges the renewed file too.
             if let Err(e) = write_receipt(&config.receipt_path, &token) {
                 // A publication failure after the renewed token landed
-                // (issue #114 — the additional pitfalls, pitfall 8): the
+                // (issue #114 - the additional pitfalls, pitfall 8): the
                 // error names the failed step, and the previously
-                // confirmed credential is restored to the file — the
+                // confirmed credential is restored to the file - the
                 // completed change is not silently discarded; the runner
                 // environment never holds a token whose receipt nobody
                 // confirmed.
@@ -1385,7 +1385,7 @@ impl RotationTicket {
     }
 
     /// The run loop's checkpoint (issue #114): a faulted renewal halts
-    /// the chain first — then a due renewal fires. The run's clock and
+    /// the chain first - then a due renewal fires. The run's clock and
     /// sleeper are the checkpoint's.
     pub fn checkpoint(
         &self,
@@ -1399,15 +1399,15 @@ impl RotationTicket {
         Ok(())
     }
 
-    /// Whether another caller is mid-renewal — the run loop's
+    /// Whether another caller is mid-renewal - the run loop's
     /// cooperative check.
     pub fn renewing(&self) -> bool {
         self.shared.renewing.load(Ordering::SeqCst)
     }
 
     /// The 401 retry handler (issue #114, pitfall 3): present the
-    /// current token to the tool endpoint; on a 401, renew once — the
-    /// most recently renewed token replaces the file — and retry the
+    /// current token to the tool endpoint; on a 401, renew once - the
+    /// most recently renewed token replaces the file - and retry the
     /// call once. The second 401 (or any other refusal) is the failure;
     /// a failed renewal comes back as [`RotationFail::Authority`].
     pub fn with_401_retry<T>(
@@ -1432,7 +1432,7 @@ impl RotationTicket {
     /// Start the background renewal scheduler (issue #114): a real-clock
     /// thread that fires the renewal once the wall-clock due point is
     /// reached, in bounded ticks that honor [`RotationTicket::finish`].
-    /// A failed spawn only loses the scheduled renewals — the run loop's
+    /// A failed spawn only loses the scheduled renewals - the run loop's
     /// checkpoints still carry the policy.
     pub fn start_renewal(&self) {
         let mut slot = self.shared.handle.lock().unwrap_or_else(|e| e.into_inner());
@@ -1448,7 +1448,7 @@ impl RotationTicket {
 
     /// The scheduler loop (issue #114): tick, exit on finish or a
     /// terminal run state, otherwise fire the renewal when the wall
-    /// clock reaches the due point — the same 60%-of-TTL point the
+    /// clock reaches the due point - the same 60%-of-TTL point the
     /// checkpoints watch, on the clock the thread owns. A failed
     /// renewal leaves its fault for the next checkpoint and ends the
     /// scheduler: no further attempts race a halt the run already
@@ -1474,7 +1474,7 @@ impl RotationTicket {
                 continue;
             }
             // One flight at a time, as everywhere: a checkpoint renewing
-            // right now keeps the current token the freshest — the next
+            // right now keeps the current token the freshest - the next
             // tick re-checks.
             if shared
                 .renewing
@@ -1500,7 +1500,7 @@ impl RotationTicket {
     /// Finish the run's token (issue #114): stop and join the
     /// scheduler, mark the run finished (no renewal binds after this),
     /// clear the in-memory token, and remove the token and receipt
-    /// files — nothing long-lived outlives the run. Idempotent.
+    /// files - nothing long-lived outlives the run. Idempotent.
     pub fn finish(&self) {
         if self.shared.finished.swap(true, Ordering::SeqCst) {
             return;
@@ -1534,7 +1534,7 @@ impl Drop for RotationTicket {
     }
 }
 
-/// The ticket's debug shape: opaque — nothing a panic print could
+/// The ticket's debug shape: opaque - nothing a panic print could
 /// leak, the ticket holds a secret.
 impl std::fmt::Debug for RotationTicket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1545,7 +1545,7 @@ impl std::fmt::Debug for RotationTicket {
     }
 }
 
-/// The scheduler's tick (issue #114): a bounded, interruptible wait —
+/// The scheduler's tick (issue #114): a bounded, interruptible wait -
 /// short steps that re-check the stop flag, so a finish never waits
 /// longer than one tick for the thread.
 fn tick(shared: &TicketShared) {

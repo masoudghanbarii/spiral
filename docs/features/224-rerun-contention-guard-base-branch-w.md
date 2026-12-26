@@ -9,10 +9,10 @@ date: 2026-12-15
 
 A rerun or reply event arriving while its item's run is already queued or
 in flight no longer slips through unnoticed: the intake's contention
-guard resolves it by the factory's `[contention]` `policy` — `reject`
+guard resolves it by the factory's `[contention]` `policy` - `reject`
 drops the event, `defer` queues it behind the active run (the previous
 behavior, the default), `replace` retires the waiting run and hands the
-queue's head to the newest event — and every verdict lands in the trail
+queue's head to the newest event - and every verdict lands in the trail
 as its own `contention` span naming the policy, the resolution and the
 contender. While a daemon stays up, a quiet branch watch also reports
 its checkouts' reality: when a repo's checked-out branch moves, the

@@ -1,5 +1,5 @@
 //! The Settings screen: the side list and the tab beside it, as the Kite
-//! frames "Settings — …" draw them.
+//! frames "Settings - …" draw them.
 //!
 //! What each tab says is [`pages`], generated from the frames. The frames
 //! draw a long tab in parts; the window shows the parts as one page.

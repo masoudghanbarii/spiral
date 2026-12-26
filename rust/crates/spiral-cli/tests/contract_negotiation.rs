@@ -1,5 +1,5 @@
 //! Contract-negotiation tests (issue #292): the live HTTP contract the
-//! server speaks — the capability manifest and the schema handshake,
+//! server speaks - the capability manifest and the schema handshake,
 //! the versioned-body gate over the write routes (an unsupported
 //! version refuses, never silently degrades), the opaque extensions
 //! persisted verbatim onto the records, and the sealed response
@@ -34,7 +34,7 @@ fn temp_home(tag: &str) -> PathBuf {
 }
 
 /// The one failure helper of this suite: a `panic!` with the site's
-/// name — the tests never carry panicking accessor calls (the quality
+/// name - the tests never carry panicking accessor calls (the quality
 /// budget counts them, even here).
 fn ck<T, E: Debug>(what: &str, result: Result<T, E>) -> T {
     match result {
@@ -201,7 +201,7 @@ const ITEM_PATH: &str = "/api/runs/masoudghanbarii%2Fspiral%23115";
 
 // ------------------------------------------------------------ the manifest
 
-/// `GET /api/manifest`: this build's contract — the schema version,
+/// `GET /api/manifest`: this build's contract - the schema version,
 /// the two contract capabilities, and every registered route with its
 /// named fields, sealed with the response envelope like every body.
 #[test]
@@ -254,7 +254,7 @@ fn get_manifest_serves_this_builds_contract() {
     );
 }
 
-/// `POST /api/manifest`: the handshake — the negotiated version (the
+/// `POST /api/manifest`: the handshake - the negotiated version (the
 /// lower of the two sides'), the shared capabilities, the per-route
 /// field floor the client is entitled to, the client's unsupported
 /// flags read out loud, and the body's own opaque keys echoed in
@@ -291,7 +291,7 @@ fn the_handshake_negotiates_the_common_ground() {
         &deal["negotiated"]["capabilities"],
         "contract.http-v2"
     ));
-    // The client's extra flag is named, not dropped — inside the
+    // The client's extra flag is named, not dropped - inside the
     // negotiated deal.
     assert!(names(
         &deal["negotiated"]["unsupported"],
@@ -381,7 +381,7 @@ fn an_unsupported_version_refuses_a_trigger_create_before_any_effect() {
 }
 
 /// The same gate over the store-write routes: the review, retry and
-/// force-start bodies answer their route family's error shape —
+/// force-start bodies answer their route family's error shape -
 /// `error`-shaped, the stable `schema_version` code.
 #[test]
 fn an_unsupported_version_refuses_the_store_writes_before_any_effect() {
@@ -447,7 +447,7 @@ fn the_manifest_body_must_be_one_object() {
 
 /// The trigger rule's opaque extensions: created with the body's extra
 /// keys verbatim, patched as the patch's whole statement, invisible
-/// once a body carries none — and the delete's envelope (`null`
+/// once a body carries none - and the delete's envelope (`null`
 /// counts as absent) still gates before the delete.
 #[test]
 fn trigger_rules_persist_their_bodies_extensions() {
@@ -528,7 +528,7 @@ fn names_extensions(value: &Value, needle: &str) -> bool {
 }
 
 /// The record sites: a retry's and a force-start's opaque extensions
-/// ride the appended span as the one `attrs` `extensions` entry —
+/// ride the appended span as the one `attrs` `extensions` entry -
 /// verbatim, and only when the body carried any.
 #[test]
 fn retry_and_force_start_extensions_ride_the_recorded_span() {

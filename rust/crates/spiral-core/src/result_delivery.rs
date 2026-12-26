@@ -1,8 +1,8 @@
-//! spiral_core::result_delivery — the compaction-safe result-delivery
+//! spiral_core::result_delivery - the compaction-safe result-delivery
 //! protocol (issue #1966).
 //!
 //! A delegating parent run parks (or is folded), a child run completes,
-//! and the child's full result would — under the old default — drop
+//! and the child's full result would - under the old default - drop
 //! verbatim into the parent's conversation and ride along through every
 //! subsequent fold: a silent resource leak, each delivered result
 //! permanently costing working headroom. This module is the deliberate
@@ -12,22 +12,22 @@
 //!   - a [`ChildResult`] is one child run's finished outcome: the parent
 //!     and child run ids (the pairing), the payload's [`PayloadKind`],
 //!     an opaque payload reference (backed by the span store), a compact
-//!     derived summary and the payload's byte length —
+//!     derived summary and the payload's byte length -
 //!   - [`result_delivered_span`] writes it to the trace store as a
 //!     [`RESULT_DELIVERED_KIND`] span; the full payload stays in the
 //!     append-only store, retrievable on demand and never re-injected,
 //!   - [`WakeDigest::from_results`] batches every result arriving in one
-//!     parent-wake window — however many, however small — into exactly one
+//!     parent-wake window - however many, however small - into exactly one
 //!     [`WakeDigest`] of summaries plus references, delivered as a single
 //!     [`RESULT_DIGEST_DELIVERED_KIND`] span ([`digest_delivered_span`]),
 //!   - the parent-wake fold ([`ParentWakeFold`] +
 //!     [`parent_wake_folded_span`]): when the parent resumes after a
 //!     park, retry or fold, only the digest's summaries and references
-//!     materialize — the span records the fold's decision,
+//!     materialize - the span records the fold's decision,
 //!   - [`PayloadKind::parse`] enumerates the payload kinds
 //!     ([`PayloadKind::Text`], [`PayloadKind::Structured`],
 //!     [`PayloadKind::Notification`], [`PayloadKind::Message`],
-//!     [`PayloadKind::Blob`]) and each carries a fold policy — a summary
+//!     [`PayloadKind::Blob`]) and each carries a fold policy - a summary
 //!     shape plus a reference shape. Unknown kinds fail closed
 //!     ([`PayloadKind::Unknown`]): folded to a reference only, never
 //!     passed through verbatim.
@@ -76,22 +76,22 @@ fn usage_span(
     span
 }
 
-/// The span kind of a delivered child result (issue #1966) — one child
+/// The span kind of a delivered child result (issue #1966) - one child
 /// run's finished outcome, recorded when the result lands.
 pub const RESULT_DELIVERED_KIND: &str = "child_result_delivered";
 
-/// The span kind of a batched wake digest (issue #1966) — every result
+/// The span kind of a batched wake digest (issue #1966) - every result
 /// of one parent-wake window, folded into summaries plus references and
 /// delivered as one span.
 pub const RESULT_DIGEST_DELIVERED_KIND: &str = "result_digest_delivered";
 
-/// The span kind of a parent-wake fold (issue #1966) — the fold the
+/// The span kind of a parent-wake fold (issue #1966) - the fold the
 /// parent performed at wake: what materialized was summaries plus
 /// references, nothing else.
 pub const PARENT_WAKE_FOLDED_KIND: &str = "parent_wake_folded";
 
 /// The derived summary of a text payload's excerpt (issue #1966): the
-/// fold policy's `Excerpt` shape — a short excerpt, never the payload.
+/// fold policy's `Excerpt` shape - a short excerpt, never the payload.
 pub fn derive_summary(shape: FoldSummaryShape, summary: &str) -> String {
     match shape {
         FoldSummaryShape::None => String::new(),
@@ -109,7 +109,7 @@ pub fn derive_summary(shape: FoldSummaryShape, summary: &str) -> String {
 }
 
 /// A child run's result payload kind (issue #1966). Every kind carries
-/// its fold policy — the summary shape and the reference shape — and no
+/// its fold policy - the summary shape and the reference shape - and no
 /// kind may ever materialize verbatim payload bytes in the parent's
 /// live context when the mode is on. Unknown kinds fail closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +188,7 @@ impl std::fmt::Display for PayloadKind {
 /// What a fold policy lets materialize in the parent's wake digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldSummaryShape {
-    /// Nothing — reference only (the fail-closed shape).
+    /// Nothing - reference only (the fail-closed shape).
     None,
     /// A short excerpt of the payload (text).
     Excerpt,
@@ -234,7 +234,7 @@ pub struct ChildResult {
     pub kind: PayloadKind,
     /// The opaque payload reference (span-store handle).
     pub payload_ref: String,
-    /// The fold policy's derived summary — never verbatim payload bytes.
+    /// The fold policy's derived summary - never verbatim payload bytes.
     pub summary: String,
     /// The payload's byte length on the record.
     pub bytes: u64,
@@ -254,7 +254,7 @@ impl ChildResult {
 }
 
 /// The record of a delivered child result, as read back from the trace
-/// store (issue #1966). The full payload is not here — it lives behind
+/// store (issue #1966). The full payload is not here - it lives behind
 /// `payload_ref` in the append-only store.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeliveredResult {
@@ -275,7 +275,7 @@ pub struct DeliveredResult {
 }
 
 /// One entry of a batched wake digest (issue #1966): the fold material,
-/// for one result — the summary (never payload bytes) plus the reference.
+/// for one result - the summary (never payload bytes) plus the reference.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DigestEntry {
     /// The producing (child) run's id.
@@ -287,14 +287,14 @@ pub struct DigestEntry {
     /// The opaque payload reference.
     pub payload_ref: String,
     /// The underlying payload's byte length, as delivered on the
-    /// result record — the figure the digest's covered bytes sum (issue
+    /// result record - the figure the digest's covered bytes sum (issue
     /// #1966).
     pub bytes: u64,
 }
 
 /// A batched wake digest (issue #1966): every child result that arrived
 /// in one parent-wake window, folded into summaries plus references and
-/// delivered as one span — batched regardless of size (AC3).
+/// delivered as one span - batched regardless of size (AC3).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WakeDigest {
     /// The delegating (parent) run's id.
@@ -307,7 +307,7 @@ pub struct WakeDigest {
 
 impl WakeDigest {
     /// The total delivered payload bytes the digest stands for: the sum
-    /// of the batched results' payload lengths — the figure the
+    /// of the batched results' payload lengths - the figure the
     /// scorecard's `delivered_payload_bytes` metric counts (issue #1966).
     /// Payload bytes, not summary bytes: the metric measures what the
     /// parent did not have to carry verbatim.
@@ -346,7 +346,7 @@ impl WakeDigest {
 }
 /// A parent-wake fold's record (issue #1966): when the parent resumes
 /// after a park, retry or fold, only the digest's summaries and
-/// references materialize — the fold's decision, on the trail.
+/// references materialize - the fold's decision, on the trail.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParentWakeFold {
     /// The delegating (parent) run's id.
@@ -365,13 +365,13 @@ pub struct ParentWakeFold {
 /// The delivery mode gate (issue #1966): what `result_delivery` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryMode {
-    /// `off` — the old verbatim path: the full child payload lands in
+    /// `off` - the old verbatim path: the full child payload lands in
     /// the parent's live context.
     Off,
-    /// `shadow` — record what the protocol would do (digest spans), but
+    /// `shadow` - record what the protocol would do (digest spans), but
     /// deliver verbatim as before.
     Shadow,
-    /// `on` — the protocol: summaries plus references only, batched.
+    /// `on` - the protocol: summaries plus references only, batched.
     On,
 }
 
@@ -408,7 +408,7 @@ impl std::fmt::Display for DeliveryMode {
 
 /// Build a delivered-result span (issue #1966): the child run's finished
 /// outcome on the trail, paired to the parent run. The full payload stays
-/// behind `payload_ref` in the append-only store — the span records the
+/// behind `payload_ref` in the append-only store - the span records the
 /// pairing, the kind, the reference, the derived summary and the byte
 /// length, never payload bytes.
 pub fn result_delivered_span(item: &ItemRef, result: &ChildResult, factory_version: &str) -> Span {
@@ -434,7 +434,7 @@ pub fn result_delivered_span(item: &ItemRef, result: &ChildResult, factory_versi
 
 /// Build a batched wake-digest span (issue #1966): every result of one
 /// parent-wake window, folded into summaries plus references, delivered
-/// as one span — batched regardless of size (AC3). The entries' `kind`
+/// as one span - batched regardless of size (AC3). The entries' `kind`
 /// and `payload_ref` carry the fold policy's shapes; the summaries never
 /// carry payload bytes.
 pub fn digest_delivered_span(item: &ItemRef, digest: &WakeDigest, factory_version: &str) -> Span {
@@ -561,8 +561,8 @@ mod tests {
 
     #[test]
     fn every_known_kind_carries_a_fold_policy() {
-        // AC4: all payload kinds covered — text, structured report,
-        // notification, inter-thread message, embedded blob — each with
+        // AC4: all payload kinds covered - text, structured report,
+        // notification, inter-thread message, embedded blob - each with
         // its own summary shape and a payload reference.
         for kind in [
             PayloadKind::Text,
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn unknown_kind_folds_to_nothing_but_the_reference() {
-        // AC4 (regression 7d): an unknown payload kind fails closed —
+        // AC4 (regression 7d): an unknown payload kind fails closed -
         // the digest entry carries no summary bytes, only the reference.
         let weird = ChildResult {
             kind: PayloadKind::Unknown,
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn digest_covered_bytes_sum_payload_bytes_not_summary_bytes() {
         // The scorecard metric measures the delivered payload bytes the
-        // fold stood in for — not the summaries' length.
+        // fold stood in for - not the summaries' length.
         let a = ChildResult {
             bytes: 5000,
             summary: "s".into(),
@@ -808,15 +808,15 @@ mod tests {
     /// The end-to-end flat-headroom verification (issue #1966 AC8): a
     /// parent delegates, parks, and wakes three times, absorbing one or
     /// more child results each wake. The bytes materialized into the
-    /// parent's live context across the three wakes — the digest
-    /// material, every entry summaries plus references only — stay flat
+    /// parent's live context across the three wakes - the digest
+    /// material, every entry summaries plus references only - stay flat
     /// (bounded, independent of payload size), while every full payload
     /// stays retrievable from the trace store behind its reference.
     #[test]
     fn parent_wakes_three_times_with_flat_headroom() {
         // The parent's delegate/park/wake timeline: the parent (run 1)
         // delegates, parks, and wakes three times, absorbing one or more
-        // child results per wake. Each window's results are large — the
+        // child results per wake. Each window's results are large - the
         // payloads would be a real headroom tax if they rode verbatim.
         const PARENT: u64 = 1;
         let windows: [(&str, Vec<ChildResult>); 3] = [
@@ -893,7 +893,7 @@ mod tests {
 
         // The wake material the parent's live context would carry: the
         // digest material per wake. With the protocol on, every wake
-        // materializes summaries plus references only — the material's
+        // materializes summaries plus references only - the material's
         // size is bounded by the entry count and the fold policy, never
         // by payload size (the flat-headroom invariant).
         let mut materials: Vec<usize> = Vec::new();
@@ -908,9 +908,9 @@ mod tests {
                 );
             }
             // The fold's covered bytes measure the payloads the fold
-            // stood in for — large payloads, never re-injected.
+            // stood in for - large payloads, never re-injected.
             assert!(fold.covered_bytes > 0);
-            // The digest material: the span's serialized size — what the
+            // The digest material: the span's serialized size - what the
             // parent's live context absorbs for this wake.
             let span = digest_delivered_span(&item(), &digest, VERSION);
             let line = crate::span::to_line(&span);
@@ -933,7 +933,7 @@ mod tests {
         }
 
         // Flat headroom: the wake material of the three wakes stays flat
-        // (bounded) — each wake's digest is one batched insertion whose
+        // (bounded) - each wake's digest is one batched insertion whose
         // size grows only with the entry count, never with the payload
         // bytes it covers. The 1.2 MB blob wake and the 1 MB unknown
         // wake cost the same headroom as the two-result windows.
@@ -952,7 +952,7 @@ mod tests {
 
         // Full payloads remain retrievable from the trace store
         // (AC7): the store's append path validates the spans and the
-        // digest entries' references are the store's record handles —
+        // digest entries' references are the store's record handles -
         // each result's payload_ref is the handle a later explicit
         // fetch would use. (The store-level round-trip lives in the
         // integration suite; here the protocol guarantees the shapes:

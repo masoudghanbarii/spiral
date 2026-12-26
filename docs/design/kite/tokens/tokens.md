@@ -16,7 +16,7 @@ system is corrected.
 - **Gold means moving.** `#FFC21A` is the only saturated accent: one primary action,
   selection, focus or live element per view. Nothing decorative.
 - **Semantic colours are muted and tiny.** success `#86A98F`, warning `#C9904F`,
-  error `#C96F63`, info `#8B95A7`. They colour only a glyph or 6px dot — never a badge,
+  error `#C96F63`, info `#8B95A7`. They colour only a glyph or 6px dot - never a badge,
   chip or button background, border or label. Labels stay textSoft; surfaces stay neutral.
 - **Danger/warning:** neutral surface, muted glyph or text only. No coloured outlines.
   Red fill only inside an actual destructive confirmation.
@@ -69,7 +69,7 @@ system is corrected.
 | font/ui | `--font-ui` | Inter |
 | font/mono | `--font-mono` | JetBrains Mono |
 
-## Spacing (7) — 4px grid
+## Spacing (7) - 4px grid
 
 | Token | CSS variable | Value |
 |---|---|---|

@@ -1,4 +1,4 @@
-//! spiral_store::hooks — the file-backed ledger of the webhook hook
+//! spiral_store::hooks - the file-backed ledger of the webhook hook
 //! lifecycle manager (issue #108). One JSON document,
 //! `$SPIRAL_HOME/hooks/hooks.json`, holds every managed repository's
 //! hook record: the hook id, the signing secret's at-rest ciphertext,
@@ -8,7 +8,7 @@
 //!
 //!   - **Short claim transactions.** [`HookStore::with_ledger`] is the
 //!     whole write window: load, one pure mutation, an atomic
-//!     rename-into-place — inside a process-local gate. Every
+//!     rename-into-place - inside a process-local gate. Every
 //!     repository API call (the create, the delete) runs *between* two
 //!     `with_ledger` calls, so no ledger lock is ever held across I/O
 //!     that can be slow. The decision state itself is serialised by the
@@ -40,8 +40,8 @@ pub fn hook_ledger_path(home: &Path) -> PathBuf {
     home.join(HOOK_LEDGER)
 }
 
-/// Read the ledger. A missing or corrupt document — including a newer
-/// schema — is an empty ledger at the current schema; the lifecycle
+/// Read the ledger. A missing or corrupt document - including a newer
+/// schema - is an empty ledger at the current schema; the lifecycle
 /// rebuilds what it needs.
 pub fn load_hook_ledger(home: &Path) -> HookLedger {
     let text = match fs::read_to_string(hook_ledger_path(home)) {
@@ -84,7 +84,7 @@ pub fn save_hook_ledger(home: &Path, ledger: &HookLedger) -> io::Result<PathBuf>
 
 /// Record one delivery a hook produced (the intake's best-effort call,
 /// issue #108): load, record, save. `false` when the repository is
-/// unknown or the save failed — the intake never fails its stream over
+/// unknown or the save failed - the intake never fails its stream over
 /// a delivery record.
 pub fn record_delivery_for(home: &Path, repo: &str, epoch_s: f64) -> bool {
     let mut ledger = load_hook_ledger(home);
@@ -95,7 +95,7 @@ pub fn record_delivery_for(home: &Path, repo: &str, epoch_s: f64) -> bool {
 }
 
 /// The spiral home's hook ledger, from the process's edge (`spiral
-/// ingest`/`serve` read `<SPIRAL_HOME>`; an explicit home wins — the
+/// ingest`/`serve` read `<SPIRAL_HOME>`; an explicit home wins - the
 /// same precedence the trace store has).
 pub fn hooks_store_of(options_home: Option<&str>) -> Option<HookStore> {
     let home = match options_home {
@@ -106,7 +106,7 @@ pub fn hooks_store_of(options_home: Option<&str>) -> Option<HookStore> {
 }
 
 /// The transactional face of the ledger (issue #108): every
-/// read-modify-write is a *short claim transaction* — the gate is held
+/// read-modify-write is a *short claim transaction* - the gate is held
 /// across one load, one mutation and one atomic rename, and never
 /// across the repository API calls (`spiral-exec`'s create/delete),
 /// which the edges run between two [`HookStore::with_ledger`] calls.
@@ -138,7 +138,7 @@ impl HookStore {
 
     /// One short claim transaction: load the ledger, let `f` decide and
     /// mutate (pure functions from `spiral_core::hooks`), and save
-    /// atomically — the gate never spans anything slower than this
+    /// atomically - the gate never spans anything slower than this
     /// cycle. `f` gets the freshly loaded ledger.
     pub fn with_ledger<T>(&self, f: impl FnOnce(&mut HookLedger) -> T) -> io::Result<T> {
         let _gate = self
@@ -158,7 +158,7 @@ impl HookStore {
     }
 
     /// Record one delivery a hook produced (the intake's call). The
-    /// outcome is `false` when the repository is unknown — no ledger
+    /// outcome is `false` when the repository is unknown - no ledger
     /// churn for unmanaged repos.
     pub fn record_delivery(&self, repo: &str, epoch_s: f64) -> bool {
         self.with_ledger(|ledger| ledger.record_delivery(repo, epoch_s))

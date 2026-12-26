@@ -1,4 +1,4 @@
-//! spiral_core::intake_source — the intake source configuration (issue #2012).
+//! spiral_core::intake_source - the intake source configuration (issue #2012).
 //!
 //! This module implements the intake source schema and precedence resolution
 //! for the factory definition file. Sources are grouped as team sources and
@@ -10,7 +10,7 @@
 //! The precedence rules:
 //! 1. Project-level rules override team-level rules for the same repository
 //! 2. Repository mappings inherit from the team source when a project omits them
-//! 3. Projectless team items must not fall back silently — they are either parked
+//! 3. Projectless team items must not fall back silently - they are either parked
 //!    with a "no project mapping" state or require an explicit fallback project
 //!
 //! Pure: takes data and returns data. No file, no clock, no process.
@@ -18,7 +18,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// The source identity of an intake source — a stable identifier that survives
+/// The source identity of an intake source - a stable identifier that survives
 /// reorganization of the UI. The identity lives in the data layer, never derived
 /// from presentation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-//! spiral_store::migrate — applying issue #106's migrations to a trace
+//! spiral_store::migrate - applying issue #106's migrations to a trace
 //! store. The pure line passes live in `spiral_core::migrate`; this
 //! module walks the store's JSONL files, rewrites the ones the pass
 //! changed, and reports what happened, so a rollback can be a fact
@@ -8,12 +8,12 @@
 //! atomically (temporary file, then rename), the temporary file is
 //! created `0600` and no existing mode is loosened; lines that are not
 //! schema spans are never rewritten (the readers already count them);
-//! blank lines are preserved verbatim; span ids never change — a
+//! blank lines are preserved verbatim; span ids never change - a
 //! migrated line keeps its identity, so re-ingest after a migration
 //! still dedupes to exactly one span. A pass is idempotent: a second
 //! run over migrated data reports `changed: 0`.
 //!
-//! The walk covers `traces/**` — the per-item files and the `_fleet`
+//! The walk covers `traces/**` - the per-item files and the `_fleet`
 //! days; cursors and every other subtree are not spans and are left
 //! alone.
 
@@ -160,7 +160,7 @@ fn rewrite_file(path: &Path, pass: fn(&str) -> LineMigration) -> io::Result<(usi
 // ----------------------------- the store's initialization runner (#3913)
 
 /// The trace store's schema-version marker, under the store home: a tiny
-/// JSON document — `{"schema": N}` — recording the version the store was
+/// JSON document - `{"schema": N}` - recording the version the store was
 /// last migrated to. Atomic write, `0600`, like every store file.
 pub const SCHEMA_MARKER: &str = "traces/schema.json";
 
@@ -186,7 +186,7 @@ pub struct InitReport {
     /// The version the store recorded before this run (`None`: the
     /// marker did not exist before).
     pub recorded_before: Option<u64>,
-    /// The version the store records after this run — always [`spiral_core::migrate::TRACE_STORE_SCHEMA_VERSION`].
+    /// The version the store records after this run - always [`spiral_core::migrate::TRACE_STORE_SCHEMA_VERSION`].
     pub recorded_after: u64,
     /// The applied migrations, in order.
     pub applied: Vec<AppliedMigration>,
@@ -198,7 +198,7 @@ pub struct InitReport {
 /// The trace store's initialization (issue #3913): idempotent, safe to
 /// call on every startup.
 ///
-/// The recorded version (the marker) decides what applies — never the
+/// The recorded version (the marker) decides what applies - never the
 /// store's emptiness: **the create-if-absent pitfall** is the reason a
 /// missing marker on a store that *carries spans* reads as v1, the
 /// pre-marker shape, and gets migrated; the emptiness of an empty store
@@ -257,7 +257,7 @@ fn marker_change_is_needed(marker_path: &Path) -> io::Result<bool> {
 }
 
 /// The directory mode the store's files live under (`0700`, ADR-0001
-/// D12) — the marker's parent is `traces/`.
+/// D12) - the marker's parent is `traces/`.
 fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let permissions = fs::metadata(dir)?.permissions();
@@ -272,7 +272,7 @@ fn current_version() -> u64 {
 }
 
 /// Read the marker's version: `Ok(None)` when it does not exist; a
-/// malformed marker counts as `Ok(None)` too — the store's read
+/// malformed marker counts as `Ok(None)` too - the store's read
 /// tolerance, the marker carries no data.
 fn read_marker(path: &Path) -> io::Result<Option<u64>> {
     match fs::read_to_string(path) {

@@ -1,5 +1,5 @@
 //! The user-state endpoint's HTTP contract (issue #297): one identity's
-//! persistent key-value map served by `spiral serve` — the empty map of
+//! persistent key-value map served by `spiral serve` - the empty map of
 //! a first run, the cross-process persistence (a second server on the
 //! same home reads what the first wrote), the compare-and-swap contract
 //! (the matching token takes, the stale token is the 409 that carries
@@ -107,7 +107,7 @@ fn request(
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => break, // the read timeout — one-shot responses ended
+            Err(_) => break, // the read timeout - one-shot responses ended
         }
     }
     let header_end = buf
@@ -141,7 +141,7 @@ fn post(port: u16, body: &str) -> (u16, Value) {
 // ------------------------------------------------------------- the map reads
 
 /// An identity with no document is the empty map: the first-run state,
-/// answered `ok` with no entries — never a 404 for the absence
+/// answered `ok` with no entries - never a 404 for the absence
 /// (issue #297).
 #[test]
 fn an_unknown_identity_reads_as_the_empty_map() {
@@ -155,7 +155,7 @@ fn an_unknown_identity_reads_as_the_empty_map() {
 }
 
 /// The map survives processes (issue #297): a second server on the
-/// same home reads what the first one's caller wrote — the
+/// same home reads what the first one's caller wrote - the
 /// persistence the desktop app's next launch folds in.
 #[test]
 fn the_map_survives_another_server() {
@@ -191,7 +191,7 @@ fn the_map_survives_another_server() {
 }
 
 /// A matching compare-and-swap token writes; a stale one is the 409
-/// that carries the current entry (issue #297) — nothing overwritten.
+/// that carries the current entry (issue #297) - nothing overwritten.
 #[test]
 fn a_matching_token_writes_and_a_stale_one_conflicts() {
     let home = temp_home("cas");
@@ -232,7 +232,7 @@ fn a_matching_token_writes_and_a_stale_one_conflicts() {
 
 /// A missing key never has a moment: a caller whose token names a
 /// state the store never had conflicts without creating anything
-/// (issue #297) — the entry stays absent.
+/// (issue #297) - the entry stays absent.
 #[test]
 fn a_stale_token_against_an_absent_key_conflicts_without_creating() {
     let home = temp_home("absent");
@@ -279,7 +279,7 @@ fn the_namespace_filter_narrows_the_read() {
 
 /// A body without the route's face fields is the 400 it deserves
 /// (issue #297); namespace and key it does carry but malformed are the
-/// store's 422 refuse — before any effect.
+/// store's 422 refuse - before any effect.
 #[test]
 fn malformed_bodies_are_refused() {
     let home = temp_home("refused");

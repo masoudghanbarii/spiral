@@ -1,4 +1,4 @@
-//! spiral_core::decide — the pure decision half of the reactor loop
+//! spiral_core::decide - the pure decision half of the reactor loop
 //! (ADR-0001 D5, issue #26, V2). `spiral run` ingests and folds; here the
 //! folded [`ItemView`]s become the [`Action`]s the executor performs, and
 //! each acting capability's [`Mode`] is resolved from its evidence
@@ -16,7 +16,7 @@
 //! capability and returns the mode the executor acts under. A
 //! `contradiction` span demotes a promoted capability back to shadow.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::factory::{Factory, Mode};
@@ -41,12 +41,12 @@ pub const VERIFY_CONTEXT: &str = "spiral/verify";
 pub const VERIFY_DESCRIPTION: &str = "waiting for verification";
 
 /// The note a parked item carries when the verifier could not judge it
-/// at all — the D6 error path's side exit (issue #29): three unusable
+/// at all - the D6 error path's side exit (issue #29): three unusable
 /// verdicts (or an abandoned verifier action) for one SHA park the item.
 pub const VERIFIER_UNAVAILABLE: &str = "verifier unavailable";
 
 /// The note a parked item carries when its verification verdict's commit
-/// status could not be published — the status write was refused
+/// status could not be published - the status write was refused
 /// (issue #237). The executor parks on the refused write; the merge gate
 /// reads the note back: a verdict whose status never went out holds the
 /// merge, so an unpublishable verdict can never wave a merge through.
@@ -101,7 +101,7 @@ impl Capability {
     }
 }
 
-/// The state of a commit status — gh's vocabulary, serialised in
+/// The state of a commit status - gh's vocabulary, serialised in
 /// lowercase: `pending`, `success`, `failure`, `error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,7 +205,7 @@ pub enum Action {
         repo: String,
         /// The issue to comment on.
         issue: u64,
-        /// The commit the cycle is at — part of the key.
+        /// The commit the cycle is at - part of the key.
         sha: String,
         /// The comment's Markdown body.
         body: String,
@@ -229,7 +229,7 @@ pub enum Action {
     /// the verify capability, and the rule proposes this merge only when
     /// CI passed on the exact head and the merge gate allows it. The
     /// executor performs it under the verify capability's effective mode
-    /// — a shadow policy records the rehearsal, an on policy merges —
+    /// - a shadow policy records the rehearsal, an on policy merges -
     /// and a head that moved after the review never merges: the gate
     /// refuses any head but the pinned `sha`.
     MergePR {
@@ -256,14 +256,14 @@ pub enum Action {
         tag: String,
         /// The commit the release points at: the default branch's head.
         target_sha: String,
-        /// The release body — the shipped items, one per line.
+        /// The release body - the shipped items, one per line.
         notes: String,
         /// The shipped items, in the decision's order (sorted).
         items: Vec<ItemRef>,
     },
     /// Probe the released target's health URL once (issue #34,
     /// ADR-0001 D7): the executor calls the URL and appends one `probe`
-    /// span with the result — the URL itself is configuration, never a
+    /// span with the result - the URL itself is configuration, never a
     /// span field (issue #34). The probe belongs to no item; its
     /// idempotency key pins the slot, and the URL rides along in the
     /// action, out of the key.
@@ -272,10 +272,10 @@ pub enum Action {
         repo: String,
         /// The released tag being watched (`v0.1.2`).
         tag: String,
-        /// The probe's slot — the count of probes the window saw so
+        /// The probe's slot - the count of probes the window saw so
         /// far, so each slot probes once (`probe:<repo>:<tag>:<slot>`).
         slot: u64,
-        /// The health URL to call — never recorded in a span.
+        /// The health URL to call - never recorded in a span.
         url: String,
     },
     /// Roll the release back to the previous tag (issue #34,
@@ -301,7 +301,7 @@ pub enum Action {
     },
     /// Open the rollback issue on `repo` (issue #34, ADR-0001 D7): the
     /// degradation reason, the window's probes and the shipped items.
-    /// Opens whatever the rollback can do — the notification never
+    /// Opens whatever the rollback can do - the notification never
     /// depends on the fix.
     OpenIssue {
         /// The repository, `owner/name`.
@@ -311,7 +311,7 @@ pub enum Action {
         /// The issue body, Markdown.
         body: String,
         /// The dedupe token the issue's key carries (`issue:<repo>:<dedupe>`)
-        /// — the degraded tag, so a tag opens its issue once.
+        /// - the degraded tag, so a tag opens its issue once.
         dedupe: String,
     },
     /// Confirm the watched window ended healthy (issue #34): append
@@ -329,8 +329,8 @@ pub enum Action {
     /// analysis's validated proposal for a recurring failure signature,
     /// labelled `factory-improvement`, under the improve capability.
     /// Unlike the watcher's [`Action::OpenIssue`] it rides the improve
-    /// effective mode — a shadowed analysis records its rehearsal, an
-    /// off one acts on nothing — and never feeds the rollback's
+    /// effective mode - a shadowed analysis records its rehearsal, an
+    /// off one acts on nothing - and never feeds the rollback's
     /// promotion evidence. The dedupe token is the signature hash: one
     /// issue per signature.
     OpenImprovementIssue {
@@ -348,8 +348,8 @@ pub enum Action {
 impl Action {
     /// The work item the action belongs to, when it has one. The item
     /// actions carry theirs; a [`Action::PublishRelease`] anchors on
-    /// its first shipped item — the decision sorts them, so the trace
-    /// anchor is stable across passes — while the watch actions
+    /// its first shipped item - the decision sorts them, so the trace
+    /// anchor is stable across passes - while the watch actions
     /// (issue #34) belong to a release, not to an item: their traces
     /// live in the fleet file, and their idempotency guard reads the
     /// spans of the pass's history.
@@ -377,7 +377,7 @@ impl Action {
     /// verify actions are part of the verify loop; the release is part
     /// of the release loop; the watch actions (issue #34) exercise the
     /// rollback capability. The improvement issue (issue #37) exercises
-    /// the improve capability — its rehearsal neither feeds nor starves
+    /// the improve capability - its rehearsal neither feeds nor starves
     /// the rollback's promotion evidence.
     pub fn capability(&self) -> Capability {
         match self {
@@ -420,7 +420,7 @@ impl Action {
             Action::Park { item, .. } => format!("park:{item}"),
             // merge:<repo>:<pr>:<sha> (issue #229): one pull request
             // merges once per pinned commit; the item rides along in the
-            // spans, not in the key — a new head a new verification
+            // spans, not in the key - a new head a new verification
             // covers proposes the merge again, under the new pinned
             // commit.
             Action::MergePR { repo, pr, sha, .. } => {
@@ -458,7 +458,7 @@ impl Action {
 }
 
 /// The base [`Mode`] of `capability` in `factory`'s `[modes]` table
-/// (ADR-0001 D10) — the input [`effective_mode`] reconciles with the
+/// (ADR-0001 D10) - the input [`effective_mode`] reconciles with the
 /// capability's evidence.
 pub fn base_mode(factory: &Factory, capability: Capability) -> Mode {
     match capability {
@@ -472,7 +472,7 @@ pub fn base_mode(factory: &Factory, capability: Capability) -> Mode {
 /// Reconcile the factory's base mode with the capability's evidence
 /// (ADR-0001 D10):
 ///
-/// - `Off` and `On` are returned unchanged — the owner decided, and no
+/// - `Off` and `On` are returned unchanged - the owner decided, and no
 ///   evidence promotes or demotes that.
 /// - `Shadow` looks at the spans of kind [`ACTION_SHADOW`] or
 ///   [`CONTRADICTION`] whose `attrs.capability` matches, in `ts` order,
@@ -505,7 +505,7 @@ pub fn effective_mode(
     evidence.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
 
     // Spans after the last contradiction: `Some(pos)` excludes spans up
-    // to and including it — the contradiction resets the count to zero
+    // to and including it - the contradiction resets the count to zero
     // there (ADR-0001 D10).
     let shadows = match evidence.iter().rposition(|s| s.kind == CONTRADICTION) {
         Some(pos) => evidence[pos + 1..]
@@ -530,14 +530,14 @@ pub fn effective_mode(
 ///   1. No pending status for the head SHA yet (a [`ItemState::Verifying`]
 ///      item): [`Action::SetStatus`] pending in [`VERIFY_CONTEXT`].
 ///   2. A `ci_completed` span with `success` for the head SHA and no
-///      `verdict` span for that SHA: [`Action::RunVerifier`] — unless the
+///      `verdict` span for that SHA: [`Action::RunVerifier`] - unless the
 ///      verifier's own action key was abandoned, which parks the item
 ///      with the note [`VERIFIER_UNAVAILABLE`] instead.
 ///   3. The latest verdict for the head SHA is `pass` or `skipped`:
 ///      [`Action::SetStatus`] success.
 ///   4. It is `fail` and the folded `retries` are below
 ///      `budgets.retries_per_item`: [`Action::SetStatus`] failure and one
-///      `feedback` [`Action::PostComment`] — without the daemon marker,
+///      `feedback` [`Action::PostComment`] - without the daemon marker,
 ///      so the daemon re-runs the builder.
 ///   5. It is `fail` at the budget: failure status, one `park` comment
 ///      ending in the marker, and [`Action::Park`].
@@ -552,7 +552,7 @@ pub fn effective_mode(
 /// in any other state suggest nothing.
 ///
 /// The `spans` argument is the pass's span history in store order (ts,
-/// then id — the reader's order), everything the rules above read; the
+/// then id - the reader's order), everything the rules above read; the
 /// `factory` argument contributes the verdict budgets. Both were part of
 /// the decision signature all along (ADR-0001 D5:
 /// `decide(state, factory, now)`); V3 makes the spans explicit.
@@ -566,7 +566,7 @@ pub fn decide(
     for (item, view) in views {
         // Rule 1 is the V2 pending status of a `Verifying` item; rules
         // 2–6 also run for a `Building` item (issue #29: the same rules)
-        // — all of them are scoped to the head SHA, so an old cycle's
+        // - all of them are scoped to the head SHA, so an old cycle's
         // verdicts never fire on a new push.
         let verifying = view.state == Some(ItemState::Verifying);
         let building = view.state == Some(ItemState::Building);
@@ -606,19 +606,19 @@ pub fn decide(
             })
             .collect();
 
-        // Rule 1 — the pending status of a fresh verification.
+        // Rule 1 - the pending status of a fresh verification.
         if verifying && verdicts.is_empty() {
             push(status(StatusState::Pending, VERIFY_DESCRIPTION));
         }
 
-        // Rules 3–6 — the verdict decides the status and the follow-up.
+        // Rules 3–6 - the verdict decides the status and the follow-up.
         if let Some(latest) = verdicts.last().copied() {
             let Some(verdict) = verdict_from_span(latest) else {
                 continue;
             };
             let criteria = criteria_from_span(latest);
             match verdict.overall {
-                // Rule 3 — accepted: the verdict completes the status —
+                // Rule 3 - accepted: the verdict completes the status -
                 // after the delivery playbook's gate (issue #231): a
                 // factory with a playbook releases the verify→merge
                 // transition only when every blocking step has a passing
@@ -633,7 +633,7 @@ pub fn decide(
                         }),
                         None => {
                             push(status(StatusState::Success, "verification passed"));
-                            // Rule 7 — the standing merge authorization
+                            // Rule 7 - the standing merge authorization
                             // (issue #229): an armed `[merge_policy]`
                             // lets the daemon merge the interactive run's
                             // pull request once CI passed on this exact
@@ -651,7 +651,7 @@ pub fn decide(
                         }
                     }
                 }
-                // Rules 4/5 — rejected: send it back, or park at budget.
+                // Rules 4/5 - rejected: send it back, or park at budget.
                 Overall::Fail => {
                     push(status(StatusState::Failure, "verification failed"));
                     let (purpose, body) = if (view.retries as u64) < budget {
@@ -681,14 +681,14 @@ pub fn decide(
                         purpose,
                     });
                 }
-                // Rule 6 — unusable: report the error and run the
+                // Rule 6 - unusable: report the error and run the
                 // verifier again on a later pass, or park at the
                 // per-SHA attempt budget.
                 Overall::Error => {
                     push(status(StatusState::Error, "verification errored"));
                     // The per-SHA attempt count (issue #29 rule 6): the
                     // error verdicts for this SHA so far. At the budget
-                    // — or with the verifier's action key abandoned —
+                    // - or with the verifier's action key abandoned -
                     // the item parks with the unavailable note.
                     let attempts = verdicts
                         .iter()
@@ -719,7 +719,7 @@ pub fn decide(
                 }
             }
         } else {
-            // Rule 2 — a green CI and no verdict: run the verifier. A
+            // Rule 2 - a green CI and no verdict: run the verifier. A
             // verifier key that was abandoned with no verdict to show
             // parks the item: the verifier is unavailable here too.
             let green = spans.iter().any(|span| {
@@ -752,7 +752,7 @@ pub fn decide(
 /// `allowed_capability_modes` (the merge rides the verify loop that
 /// produced the verdict); CI must have passed on this exact commit (the
 /// newest `ci_completed` span about the item and the pinned hash reads
-/// `success`); and the merge gate must allow the head — an ungated
+/// `success`); and the merge gate must allow the head - an ungated
 /// target allows with the pinned-commit check alone, a gated target
 /// additionally waits for its live review-round approval. A head that
 /// moved after the review blocks at
@@ -837,7 +837,7 @@ fn park_unavailable(
     }
 }
 
-/// Whether the verifier's action key for `sha` was abandoned — an
+/// Whether the verifier's action key for `sha` was abandoned - an
 /// `action_abandoned` span carrying `verify:<repo>:<sha>` (issue #29):
 /// the verifier got its full attempt budget with no usable verdict, so
 /// nothing about this SHA can run again.

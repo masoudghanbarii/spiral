@@ -1,4 +1,4 @@
-//! spiral_store::factory_files — loading `factory/` from a checkout
+//! spiral_store::factory_files - loading `factory/` from a checkout
 //! (issue #15, ADR-0001 D9): the committed files load and validate, every
 //! regular file under `factory/` takes part in the version (recursively,
 //! `/`-separated relative paths), and every problem is reported together.
@@ -49,7 +49,7 @@ fn the_committed_factory_files_load_and_validate() {
 }
 
 /// Every regular file under `dir`, as `(path relative to `base`)`
-/// pairs — the same walk the loader does, written independently.
+/// pairs - the same walk the loader does, written independently.
 fn collect(dir: &Path, base: &Path, files: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir).expect("dir").flatten() {
         let path = entry.path();

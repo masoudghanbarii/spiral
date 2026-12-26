@@ -1,4 +1,4 @@
-//! `spiral-cli::connection_lifecycle` — the owner of every connection the
+//! `spiral-cli::connection_lifecycle` - the owner of every connection the
 //! daemon and CLI establish (issue #135): the full setup sequence
 //! (connect, authenticate, declare, consume) runs inside one owned scope,
 //! the handle is stored the instant connect returns, and every failure
@@ -12,15 +12,15 @@
 //! the leak unreachable in both directions:
 //!
 //!   - [`ConnectionScope::establish`] runs the whole sequence; on any
-//!     failure after connect it calls [`ConnectionScope::cleanup`] — close
-//!     the handle, then set it to `None` — before returning the error.
+//!     failure after connect it calls [`ConnectionScope::cleanup`] - close
+//!     the handle, then set it to `None` - before returning the error.
 //!   - [`Drop`] for the scope runs the same cleanup, so a caller that
 //!     forgets an explicit close still releases the remote resources.
 //!   - [`try_begin_reconnect`] / [`begin_reconnect`] serialize the
 //!     reconnection path: only one routine holds the lock, so only one
 //!     routine can re-consume an exclusive queue.
 //!   - [`connection_count`] reports the connections currently open under
-//!     the module's management — the tests' baseline check and the
+//!     the module's management - the tests' baseline check and the
 //!     operators' leak detector.
 //!
 //! The steps of [`ConnectionScope::establish`] are closures, the tests'
@@ -39,7 +39,7 @@ static OPEN_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// The reconnection path's single lock: a second routine that arrives
 /// while a reconnect runs either skips ([`try_begin_reconnect`]) or queues
-/// ([`begin_reconnect`]) — never competes for the same exclusive queue.
+/// ([`begin_reconnect`]) - never competes for the same exclusive queue.
 static RECONNECT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn reconnect_lock() -> &'static Mutex<()> {
@@ -48,7 +48,7 @@ fn reconnect_lock() -> &'static Mutex<()> {
 
 /// The number of connections currently open under the lifecycle's
 /// management (issue #135): after every failed setup sequence the count
-/// reads the baseline again — the tests' leak check, and the metric an
+/// reads the baseline again - the tests' leak check, and the metric an
 /// operator watches when the broker reports stuck connections.
 pub fn connection_count() -> usize {
     OPEN_CONNECTIONS.load(Ordering::SeqCst)
@@ -87,7 +87,7 @@ pub enum SetupStage {
     Consume,
 }
 
-/// A setup failure: which stage failed and a one-line reason — a class
+/// A setup failure: which stage failed and a one-line reason - a class
 /// name or the tests' injected reason, never a secret or a raw wire dump.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupError {
@@ -98,7 +98,7 @@ pub struct SetupError {
 }
 
 impl SetupError {
-    /// `SetupError::at(SetupStage::Authenticate, "bad credentials")` —
+    /// `SetupError::at(SetupStage::Authenticate, "bad credentials")` -
     /// the steps' constructor, the call sites short.
     pub fn at(stage: SetupStage, reason: &str) -> Self {
         SetupError {
@@ -110,8 +110,8 @@ impl SetupError {
 
 /// Where the owned setup sequence stands. The state machine the issue's
 /// handoff asks for: from [`ScopeState::Idle`] a connect success moves the
-/// scope to [`ScopeState::Connected`] — the earliest state at which
-/// cleanup is reachable — and each passed step advances one rung until
+/// scope to [`ScopeState::Connected`] - the earliest state at which
+/// cleanup is reachable - and each passed step advances one rung until
 /// [`ScopeState::Live`]; any failure or close drops the scope back to
 /// [`ScopeState::Idle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +124,7 @@ pub enum ScopeState {
     Authenticated,
     /// The declare step passed.
     Declared,
-    /// All steps passed — the scope is live and consuming.
+    /// All steps passed - the scope is live and consuming.
     Live,
 }
 
@@ -134,7 +134,7 @@ pub enum ScopeState {
 /// cleanup guarantees hold over every connection kind.
 pub trait Connection: Send {
     /// Release the handle's remote resources. Called exactly once per
-    /// handle — never re-called on a closed handle, never called on a
+    /// handle - never re-called on a closed handle, never called on a
     /// handle the connect step never returned. Idempotence is the
     /// caller's ([`ConnectionScope::cleanup`]'s) job, not the handle's.
     fn close(&mut self);
@@ -147,30 +147,30 @@ pub struct ConnectionParams {
     /// The endpoint as the operator writes it (`amqp://host:5672`, an
     /// https URL). Never logged verbatim: URLs can carry credentials.
     pub endpoint: String,
-    /// The queue the consumer claims — the exclusive queue two
+    /// The queue the consumer claims - the exclusive queue two
     /// reconnection routines would otherwise compete for.
     pub queue: String,
     /// The model discovery provider this connection serves (issue
     /// #352): the cached listing of this name is invalidated the moment
     /// the connection comes up or goes down, so the dashboard never
     /// shows a stale provider state. Empty (the default) for connections
-    /// that serve no discovery provider — no invalidation fires.
+    /// that serve no discovery provider - no invalidation fires.
     pub provider: String,
 }
 
 /// The owned setup sequence (issue #135): one struct owns the
 /// connection handle from the instant connect returns, tracks how far
-/// the sequence ran, and releases the handle on every exit path —
+/// the sequence ran, and releases the handle on every exit path -
 /// explicit [`cleanup`](ConnectionScope::cleanup) on a failed step, and
 /// [`Drop`] when the caller forgets.
 ///
-/// Lifetime: `new` → `establish` (or leave `Idle` — a scope that never
+/// Lifetime: `new` → `establish` (or leave `Idle` - a scope that never
 /// established owns nothing and cleans up to a no-op) → `close`/drop.
 pub struct ConnectionScope<C: Connection> {
     /// The connection parameters the scope was built with (the retry's
     /// template; a reconnect makes a new scope with fresh parameters).
     params: ConnectionParams,
-    /// The handle, `Some` from the instant connect returns — stored
+    /// The handle, `Some` from the instant connect returns - stored
     /// **before** any fallible setup step runs, so a failure at any later
     /// step always finds it and the deferred cleanup is reachable.
     handle: Option<C>,
@@ -212,15 +212,15 @@ impl<C: Connection> ConnectionScope<C> {
     }
 
     /// Run the full setup sequence (issue #135): `connect` first, the
-    /// handle stored in `self` the instant it returns — before any other
-    /// fallible step — then `authenticate`, `declare` and `consume` in
+    /// handle stored in `self` the instant it returns - before any other
+    /// fallible step - then `authenticate`, `declare` and `consume` in
     /// order. On the first failure after connect, [`cleanup`](Self::cleanup)
     /// runs **before** the error propagates, so a failed sequence leaves
     /// no idle connection on the broker; [`Drop`] backstops a caller that
     /// would otherwise forget.
     ///
     /// A scope is established once: a second call on an established
-    /// scope is rejected without touching the owned handle — make a new
+    /// scope is rejected without touching the owned handle - make a new
     /// scope (or [`cleanup`](Self::cleanup) this one) and reconnect.
     pub fn establish<FC, FA, FD, FK>(
         &mut self,
@@ -241,19 +241,19 @@ impl<C: Connection> ConnectionScope<C> {
             // cleanup, the error speaks for itself.
             return Err(SetupError::at(
                 SetupStage::Connect,
-                "scope already established — clean up or make a new scope",
+                "scope already established - clean up or make a new scope",
             ));
         }
-        // Step 1 — connect. A failure here stored nothing and closes
+        // Step 1 - connect. A failure here stored nothing and closes
         // nothing: the count never moved.
         let opened = connect(&self.params)?;
-        // Step 2 — store THE INSTANT connect returns (the pitfall the
+        // Step 2 - store THE INSTANT connect returns (the pitfall the
         // issue calls out: a later failure must never make the deferred
         // cleanup unreachable). From here on, every exit path finds it.
         self.handle = Some(opened);
         self.state = ScopeState::Connected;
         OPEN_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
-        // Issue #352: the connection is up — the cached listing of the
+        // Issue #352: the connection is up - the cached listing of the
         // provider it serves is stale at once. Invalidate before any
         // later step can fail; an empty provider name (a connection
         // that serves no discovery provider) invalidates nothing.
@@ -261,7 +261,7 @@ impl<C: Connection> ConnectionScope<C> {
             crate::model_discovery_state::on_connection_established(&self.params.provider);
         }
 
-        // Steps 3–5 — authenticate, declare, consume. Each fallible step
+        // Steps 3–5 - authenticate, declare, consume. Each fallible step
         // resolves to a result first, then the failure path runs cleanup
         // and returns: no `?` between store and cleanup, ever.
         let result = match self.handle.as_mut() {
@@ -297,7 +297,7 @@ impl<C: Connection> ConnectionScope<C> {
     }
 
     /// Close the owned connection if the handle is `Some`, then set it
-    /// to `None` — every error path's last step before the error
+    /// to `None` - every error path's last step before the error
     /// propagates, and the explicit close a live caller uses. Idempotent
     /// and [`Drop`]-backstopped; reports whether it actually closed.
     pub fn cleanup(&mut self) -> bool {
@@ -306,7 +306,7 @@ impl<C: Connection> ConnectionScope<C> {
             Some(mut handle) => {
                 handle.close();
                 OPEN_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
-                // Issue #352: the connection is down — the cached
+                // Issue #352: the connection is down - the cached
                 // listing of the provider it served is stale at once
                 // (the event-driven invalidation, not a TTL wait).
                 if !self.params.provider.is_empty() {
@@ -328,7 +328,7 @@ impl<C: Connection> Drop for ConnectionScope<C> {
 }
 
 /// A held reconnection attempt (issue #135): the proof one routine owns
-/// the reconnection path. The lock releases when the guard drops — hold
+/// the reconnection path. The lock releases when the guard drops - hold
 /// it across the whole reconnect, never just the connect step.
 pub struct ReconnectGuard<'a> {
     /// The held lock's guard; `_` fields drop last and release.
@@ -337,14 +337,14 @@ pub struct ReconnectGuard<'a> {
 
 impl<'a> ReconnectGuard<'a> {
     /// The guard is always constructed through [`begin_reconnect`] or
-    /// [`try_begin_reconnect`] — no way to fake holding the lock.
+    /// [`try_begin_reconnect`] - no way to fake holding the lock.
     fn from_holder(holder: MutexGuard<'a, ()>) -> Self {
         ReconnectGuard { _holder: holder }
     }
 }
 
 /// Take the reconnection lock, **waiting** for the current holder's
-/// reconnect to finish — the queued flavor: the second routine's attempt
+/// reconnect to finish - the queued flavor: the second routine's attempt
 /// runs after the first's, never alongside it. The lock is process-wide,
 /// so the exclusive queue's re-consumption is serialized per process.
 ///
@@ -360,7 +360,7 @@ pub fn begin_reconnect() -> ReconnectGuard<'static> {
     )
 }
 
-/// Try the reconnection lock **without waiting** — the skip flavor:
+/// Try the reconnection lock **without waiting** - the skip flavor:
 /// `None` when another routine already holds it, and the caller skips
 /// its attempt (the broker connection it guards is being rebuilt by the
 /// winner already). `Some(guard)` means this routine owns the path.
@@ -480,7 +480,7 @@ mod tests {
         }
     }
 
-    /// The handoff's step 8: failure at the authenticate step — the
+    /// The handoff's step 8: failure at the authenticate step - the
     /// connection count is back to the baseline once the error
     /// propagates, and the opened handle was closed exactly once.
     #[test]
@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
-    /// The handoff's step 9: failure at the declare step — same
+    /// The handoff's step 9: failure at the declare step - same
     /// guarantee, one rung deeper into the sequence.
     #[test]
     fn declare_failure_closes_and_returns_count_to_baseline() {
@@ -558,7 +558,7 @@ mod tests {
         );
     }
 
-    /// The handoff's step 10: failure at the consume step — the last
+    /// The handoff's step 10: failure at the consume step - the last
     /// fallible step, same cleanup guarantee.
     #[test]
     fn consume_failure_closes_and_returns_count_to_baseline() {
@@ -634,7 +634,7 @@ mod tests {
 
     /// A full sequence succeeds, the scope is live with a usable handle,
     /// and both the explicit close and the [`Drop`] net release exactly
-    /// once — cleanup is idempotent by construction.
+    /// once - cleanup is idempotent by construction.
     #[test]
     fn establish_success_then_explicit_close_and_drop_close_exactly_once() {
         let _order = ORDER.lock().unwrap();
@@ -702,7 +702,7 @@ mod tests {
     }
 
     /// The handoff's step 5 verified directly: a scope dropped while
-    /// still open — no explicit cleanup call — releases the connection.
+    /// still open - no explicit cleanup call - releases the connection.
     #[test]
     fn drop_of_a_live_scope_closes_its_connection() {
         let _order = ORDER.lock().unwrap();
@@ -720,7 +720,7 @@ mod tests {
                 )
                 .expect("every step passes here");
             assert_eq!(connection_count(), baseline + 1);
-            // No cleanup here — the block ends and the scope drops open.
+            // No cleanup here - the block ends and the scope drops open.
         }
         assert_eq!(
             connection_count(),
@@ -732,7 +732,7 @@ mod tests {
 
     /// The handoff's step 11, the skip flavor: while one routine holds
     /// the reconnection guard, concurrent reconnection attempts never
-    /// take it — they skip instead of competing for the exclusive queue.
+    /// take it - they skip instead of competing for the exclusive queue.
     #[test]
     fn concurrent_reconnection_attempts_skip_while_the_guard_is_held() {
         let _order = ORDER.lock().unwrap();
@@ -777,7 +777,7 @@ mod tests {
 
     /// The handoff's step 11, the race itself: every routine starts on a
     /// barrier, the guard is free, and still exactly one attempt holds
-    /// the guard while the winner holds it — the rest skip.
+    /// the guard while the winner holds it - the rest skip.
     #[test]
     fn a_four_way_reconnection_race_acquires_exactly_once() {
         let _order = ORDER.lock().unwrap();
@@ -798,7 +798,7 @@ mod tests {
                     }
                     // Hold through the winners' barrier: by the time it
                     // releases, every sibling's attempt already counted
-                    // as the skip it must be — then the guard drops.
+                    // as the skip it must be - then the guard drops.
                     winner_still_holds.wait();
                     drop(attempt);
                 })
@@ -818,7 +818,7 @@ mod tests {
         );
     }
 
-    /// The handoff's step 12: repeated setup failures in a loop — every
+    /// The handoff's step 12: repeated setup failures in a loop - every
     /// failure closes its freshly opened handle, and the count reads the
     /// baseline after every attempt: no accumulation, no leak.
     #[test]
@@ -862,12 +862,12 @@ mod tests {
             // failure's connection is closed by the time the error
             // propagated, and the count never grew past one open
             // connection (a leaked scope would push the count above the
-            // baseline — 30 leaks would read baseline + 30).
+            // baseline - 30 leaks would read baseline + 30).
             assert_eq!(closes.load(Ordering::SeqCst), (attempt as usize) + 1);
             assert_eq!(
                 connection_count(),
                 baseline,
-                "attempt {attempt}: the count left the baseline — a leaked connection"
+                "attempt {attempt}: the count left the baseline - a leaked connection"
             );
             assert_eq!(scope.state(), ScopeState::Idle);
             drop(scope);

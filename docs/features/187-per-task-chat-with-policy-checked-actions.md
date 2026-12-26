@@ -7,8 +7,8 @@ date: 2026-12-16
 ---
 # Persistent per-task chat with policy-checked actions
 
-Every work item carries a persistent conversation thread — an
-append-only log plus a versioned state artifact, surviving restarts —
+Every work item carries a persistent conversation thread - an
+append-only log plus a versioned state artifact, surviving restarts -
 over `GET`/`POST /api/items/{item}/chat`: message, typed request,
 confirm, question, answer. Requests classify at intake (`observe` <
 `mutate` < `run_command`) and gate by policy: observations execute at
@@ -20,4 +20,4 @@ execution; a confirmed park appends the fold's `parked` span, a
 re-queue `retry_initiated` linked to its run. The conversation mirrors
 to the timeline under the fold's chat barrier and never moves the item;
 questions hold, answer, and expire with their fallback; every mutation
-is a versioned CAS — a stale writer a conflict, never a lost update.
+is a versioned CAS - a stale writer a conflict, never a lost update.

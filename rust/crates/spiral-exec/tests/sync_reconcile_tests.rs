@@ -3,7 +3,7 @@
 //! h), the deleted repository and removed PR surfacing as named sync
 //! errors, never closures (pitfall i), the rate-limit backoff, the
 //! coordination lock's serialization (pitfall j), and the convergence of
-//! a wedged row to the host's truth — the fold, the run scorecards and
+//! a wedged row to the host's truth - the fold, the run scorecards and
 //! the JSON API's counts reconciling from the same spans.
 
 use spiral_core::factory::Target;
@@ -53,7 +53,7 @@ fn target(repo: &str) -> Target {
 }
 
 /// A wedged item: seen, run started, PR opened (the fold's Verifying),
-/// and nothing after — the row the fold believes unresolved.
+/// and nothing after - the row the fold believes unresolved.
 fn wedged(store: &TraceStore, item: &ItemRef, pr: u64) {
     let push = |span: Span| {
         if let Err(e) = store.append(&span) {
@@ -96,7 +96,7 @@ fn wedged(store: &TraceStore, item: &ItemRef, pr: u64) {
         FACTORY_VERSION,
         attrs,
     ));
-    // The run finished successfully behind the PR — the wedge the fold
+    // The run finished successfully behind the PR - the wedge the fold
     // holds open (a success with a pull request never folds to
     // Answered; the row waits for the merge fact).
     let mut attrs = serde_json::Map::new();

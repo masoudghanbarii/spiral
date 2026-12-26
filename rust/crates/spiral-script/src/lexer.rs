@@ -1,4 +1,4 @@
-//! spiral_script::lexer — the script's token stream (issue #201).
+//! spiral_script::lexer - the script's token stream (issue #201).
 //!
 //! One pass over the source's bytes: decimal numbers, single and
 //! double quoted strings (with the JavaScript escape set, line
@@ -116,7 +116,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
         match byte {
             // Whitespace between tokens; the dialect's `newline`
             // inside a statement is plain separator (no automatic
-            // semicolon — the dialect speaks its semicolons).
+            // semicolon - the dialect speaks its semicolons).
             b' ' | b'\t' | b'\r' | b'\n' => {
                 i += 1;
             }

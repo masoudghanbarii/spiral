@@ -1,4 +1,4 @@
-//! spiral-app::components::keycap — the keyboard-key box (issue #48): the
+//! spiral-app::components::keycap - the keyboard-key box (issue #48): the
 //! key's text in the monospace face at 11px (the caption size) inside a
 //! surface3 box one body line tall, radius sm, with the 3px bottom skirt
 //! the key sits on. Not interactive: a keycap shows, it does not take
@@ -19,7 +19,7 @@ pub fn keycap(ui: &mut Ui, key: &str) -> egui::Response {
         .layout_no_wrap(key.to_owned(), font.clone(), t::TEXT_SOFT);
     let size = vec2(
         galley.size().x + 2.0 * t::SPACE_2,
-        // One body line tall — the box hugs the key.
+        // One body line tall - the box hugs the key.
         t::TYPE_BODY_LINE,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());

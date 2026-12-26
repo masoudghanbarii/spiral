@@ -1,11 +1,11 @@
-//! spiral_script::parser — the script's syntax tree (issue #201).
+//! spiral_script::parser - the script's syntax tree (issue #201).
 //!
 //! A recursive-descent parser for the dialect's grammar: variable
 //! statements, assignments, the classic `for` loop, `while`, `if`/
 //! `else`, `return` (top level or nothing), `break`/`continue`,
 //! blocks, and the expression grammar with the JavaScript precedence
 //! ladder and `spiral.*` member calls. Everything the dialect does
-//! not speak is a loud parse error at the offending token — never a
+//! not speak is a loud parse error at the offending token - never a
 //! silent reinterpretation.
 
 use crate::lexer::{Punct, Token};
@@ -17,7 +17,7 @@ pub enum Stmt {
     Var {
         /// The declaration's name.
         name: String,
-        /// The initializer (`var x;` stands — JavaScript's hoisted
+        /// The initializer (`var x;` stands - JavaScript's hoisted
         /// `undefined`).
         init: Option<Expr>,
     },
@@ -53,7 +53,7 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     /// `return expr?` (top level: the script's result, or inside
-    /// nothing else — the dialect has no user functions yet).
+    /// nothing else - the dialect has no user functions yet).
     Return(Option<Expr>),
     /// `break;` (a loop's exit).
     Break,
@@ -117,7 +117,7 @@ pub enum Unop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binop {
     /// `+` (numbers add, strings concatenate, `+` between a string
-    /// and anything else concatenates — JavaScript's rule).
+    /// and anything else concatenates - JavaScript's rule).
     Add,
     /// `-`
     Sub,
@@ -311,7 +311,7 @@ impl Parser<'_> {
                     "function declarations are not part of the script dialect; write \
                      top-level statements and loops",
                 )),
-                // A class, an import, a delete, a debugger — none of
+                // A class, an import, a delete, a debugger - none of
                 // these are statements this dialect accepts, and
                 // treating one as an identifier read would misread
                 // the script.
@@ -336,7 +336,7 @@ impl Parser<'_> {
         }
         self.bump();
         let init = if self.eat_punct(Punct::Assign) {
-            // `var x = …` — but never `var x = y = …`: the dialect's
+            // `var x = …` - but never `var x = y = …`: the dialect's
             // assignment moves through the expression grammar, so a
             // chained assignment parses and evaluates like
             // JavaScript's.
@@ -387,7 +387,7 @@ impl Parser<'_> {
         self.expect_punct(Punct::OpenParen, "for loop")?;
         // The init clause: `var x = 0` or an expression or nothing. A
         // declaration statement eats its own `;`, which in the loop
-        // head IS the clause separator — the caller skips a second
+        // head IS the clause separator - the caller skips a second
         // one exactly then.
         let init_consumed_separator = matches!(
             self.peek(),

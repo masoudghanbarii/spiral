@@ -1,9 +1,9 @@
 //! Acceptance tests for the lifecycle resilience layer (issue #256):
-//!   - the terminal-state gate of the fold — a bare `run_started`
+//!   - the terminal-state gate of the fold - a bare `run_started`
 //!     record can never drag a delivered item back to `Building`;
-//!   - the run record's model snapshot — the resolved model, immutable
+//!   - the run record's model snapshot - the resolved model, immutable
 //!     against later config changes;
-//!   - the failure attribution — provider quota vs platform billing vs
+//!   - the failure attribution - provider quota vs platform billing vs
 //!     provider application error, with the original provider error's
 //!     bounded detail preserved on non-HTML bodies.
 
@@ -89,7 +89,7 @@ fn the_other_terminal_phases_hold_their_ground_too() {
 
 /// The explicit phase signals keep working: an issue reopened past a
 /// close moves the item back to the queue side, and a run record after
-/// it sets the build phase — the gate never blocks a reopened round.
+/// it sets the build phase - the gate never blocks a reopened round.
 #[test]
 fn an_explicit_reopen_signal_lets_the_build_phase_start_again() {
     let view = fold(&[
@@ -139,7 +139,7 @@ fn an_intermediate_action_record_cannot_move_a_delivered_item() {
 // ------------------------------------------------- the model snapshot
 
 /// The run record snapshots the resolved model at start: the chain's
-/// first entry, with `model_source` naming where it came from — and the
+/// first entry, with `model_source` naming where it came from - and the
 /// chain itself still rides beside it.
 #[test]
 fn the_run_record_snapshots_the_resolved_model() {
@@ -167,7 +167,7 @@ fn the_run_record_snapshots_the_resolved_model() {
 /// The snapshot survives a mid-flight change of the workspace model
 /// default: the record was written once, at run start. The same
 /// construction under the changed configuration would resolve
-/// differently — the stored record must not: folding never rewrites it,
+/// differently - the stored record must not: folding never rewrites it,
 /// and a run's history reads the model it actually started with.
 #[test]
 fn the_snapshot_survives_a_later_model_default_change() {
@@ -186,7 +186,7 @@ fn the_snapshot_survives_a_later_model_default_change() {
 
     // The workspace default changes out from under the run: a fresh
     // record under the new chain would resolve to the substituted
-    // entry — the config genuinely moved.
+    // entry - the config genuinely moved.
     let changed = vec!["gamma".to_string()];
     let substitute = run_started_span(
         &item, 2, "issues", "opened", &changed, "run2.log", TS, VERSION, None, None, None, None,
@@ -198,8 +198,8 @@ fn the_snapshot_survives_a_later_model_default_change() {
         "the substitution is real, not imaginary"
     );
 
-    // The historical record is immutable: folding the item's trail —
-    // after the change — never rewrites the snapshot it began with.
+    // The historical record is immutable: folding the item's trail -
+    // after the change - never rewrites the snapshot it began with.
     let view = fold(&[span, sp("2026-12-14T12:30:00Z", "run_started", json!({}))]);
     assert_eq!(view.runs, vec![1], "the fold reads the same records");
     assert_eq!(state_of(&view), Some(ItemState::Building));
@@ -243,7 +243,7 @@ fn an_empty_chain_snapshots_the_default_model_entry() {
 // ------------------------------------------------- failure attribution
 
 /// A provider 429 (quota/credit refusal) attributes `provider_quota`
-/// and preserves the original body's opening in `provider_detail` —
+/// and preserves the original body's opening in `provider_detail` -
 /// never an empty summarisation in its place (issue #256).
 #[test]
 fn a_provider_429_is_provider_quota_with_the_original_detail() {
@@ -269,7 +269,7 @@ fn a_provider_429_is_provider_quota_with_the_original_detail() {
 }
 
 /// A payment-required answer that names billing but not quota is the
-/// platform's own billing plane (`platform_billing`) — the refusal the
+/// platform's own billing plane (`platform_billing`) - the refusal the
 /// platform, not the provider, handed out.
 #[test]
 fn a_billing_402_is_platform_billing() {
@@ -293,7 +293,7 @@ fn a_billing_402_is_platform_billing() {
 
 /// A quota-named refusal on any other status is a provider quota; a
 /// plain permission refusal is the provider application error (`402`
-/// without any quota marker is a provider quota too — the provider's
+/// without any quota marker is a provider quota too - the provider's
 /// credit plane).
 #[test]
 fn the_plain_statuses_attribute_to_the_provider() {
@@ -368,7 +368,7 @@ fn the_provider_detail_is_bounded_and_control_free() {
 
 /// The `http_error` span carries the attribution: the structured
 /// `error_source` rides with the class, and the provider detail with
-/// it — top-level fields of the failure record (issue #256).
+/// it - top-level fields of the failure record (issue #256).
 #[test]
 fn the_http_error_span_carries_the_attribution() {
     let c = classify(

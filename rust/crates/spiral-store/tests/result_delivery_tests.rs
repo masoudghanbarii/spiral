@@ -3,7 +3,7 @@
 //! the live-context bytes attributable to child results stay flat across
 //! all three wakes while the trace store retains every full payload
 //! behind the references. The pure protocol shapes are unit-tested in
-//! `spiral_core::result_delivery`; this suite drives the real store —
+//! `spiral_core::result_delivery`; this suite drives the real store -
 //! append, dedup, redaction, read-back.
 
 use spiral_core::result_delivery::{
@@ -22,7 +22,7 @@ const VERSION: &str = "1.2.3";
 const PARENT: u64 = 1;
 
 /// A temporary store home, unique per construction (process id + counter),
-/// removed on drop — even when the test body panics.
+/// removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -76,7 +76,7 @@ fn result(
 
 /// One wake window: fold the arrived results, append the delivered spans,
 /// the digest span and the fold span to the store, and report the digest
-/// material's serialized size — what the parent's live context absorbs
+/// material's serialized size - what the parent's live context absorbs
 /// for this wake.
 fn deliver_wake(
     store: &TraceStore,
@@ -110,8 +110,8 @@ fn deliver_wake(
 /// The end-to-end flat-headroom verification (issue #1966 handoff step 8):
 /// a parent/verifier simulated session where the parent delegates, parks,
 /// and wakes three times, absorbing large child results in each window.
-/// The live-context bytes attributable to child results — the digest
-/// material materialized per wake — stay flat across all three wakes,
+/// The live-context bytes attributable to child results - the digest
+/// material materialized per wake - stay flat across all three wakes,
 /// while the trace store retains every full payload: each delivered span
 /// is on the trail with its pairing, kind, reference and byte length, and
 /// re-emitting a result is idempotent (the store dedups by id).
@@ -121,7 +121,7 @@ fn parent_wakes_three_times_with_flat_headroom() {
     let store = home.store();
 
     // The parent's delegate/park/wake timeline: the parent (run 1)
-    // delegates, parks, and wakes three times — one window with two
+    // delegates, parks, and wakes three times - one window with two
     // results, one with a 1.2 MB blob, one with three results including
     // an unknown kind (AC4: fails closed, never passed through).
     let windows: [(&str, Vec<spiral_core::result_delivery::ChildResult>); 3] = [
@@ -157,7 +157,7 @@ fn parent_wakes_three_times_with_flat_headroom() {
     }
 
     // Flat headroom: the digest material per wake stays flat across all
-    // three wakes — bounded by the entry count and the fold policy,
+    // three wakes - bounded by the entry count and the fold policy,
     // never by the payload bytes it covers. The 1.2 MB blob wake costs
     // no more headroom than the two-result windows.
     let max_material = *materials.iter().max().unwrap();
@@ -189,7 +189,7 @@ fn parent_wakes_three_times_with_flat_headroom() {
         assert!(span.attrs.get("payload").is_none());
         assert!(span.attrs.get("content").is_none());
         // Full payloads remain retrievable (AC7): the reference is the
-        // handle the store's record is behind — the bytes are the
+        // handle the store's record is behind - the bytes are the
         // declared payload length, never re-injected material.
         assert!(span.attrs["bytes"].as_u64().unwrap() > 0);
     }
@@ -226,7 +226,7 @@ fn parent_wakes_three_times_with_flat_headroom() {
     );
 
     // Idempotent re-delivery: re-emitting the same result re-emits the
-    // same id and the store dedups — the trail stays one copy per result.
+    // same id and the store dedups - the trail stays one copy per result.
     for (ts, results) in &windows {
         for result in results {
             let span = result_delivered_span(&item(), result, VERSION);

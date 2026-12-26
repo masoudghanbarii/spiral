@@ -5,7 +5,7 @@
 //! it talks about; a typed request is classified at intake and
 //! content-addressed (a resend is idempotent, a same-id different
 //! payload 409s); a mutation or a run command answers `202
-//! needs_confirmation` and the confirm edge executes it once — a run
+//! needs_confirmation` and the confirm edge executes it once - a run
 //! command's binding validates at intake **and** revalidates at
 //! execution against the latest spans, and a confirmed park or re-queue
 //! appends the fold's real transition span without the chat barrier.
@@ -391,7 +391,7 @@ fn a_mutation_confirms_once_and_every_replay_replays_its_record() {
         record_of(&read, &other_id)["status"],
         serde_json::json!("denied")
     );
-    // The fold never moved — chat actions only move the item through
+    // The fold never moved - chat actions only move the item through
     // their recorded run-command spans, never the conversation.
     assert_eq!(
         fold(&spans_of(&home, &item_ref)).state,
@@ -403,7 +403,7 @@ fn a_mutation_confirms_once_and_every_replay_replays_its_record() {
 
 /// A confirmed run command is a state move: a park appends the fold's
 /// real `parked` span (no chat barrier, `via: chat`), a re-queue
-/// appends `retry_initiated` linked to its run — while the terminal
+/// appends `retry_initiated` linked to its run - while the terminal
 /// and in-flight bindings refuse at intake and a binding that invalid
 /// mid-flight refuses again at execution.
 #[test]
@@ -461,7 +461,7 @@ fn a_confirmed_run_command_moves_the_fold_and_revalidates_at_execution() {
     let park_id = body["request_id"].as_str().unwrap().to_string();
 
     // The confirm edge executes it: the fold's real `parked` span
-    // lands — a confirmed chat park **is** a state move — without the
+    // lands - a confirmed chat park **is** a state move - without the
     // chat barrier attr (the fold reads it) and with the request's
     // provenance.
     let (status, body) = post(
@@ -553,7 +553,7 @@ fn a_run_that_finishes_between_intake_and_confirm_refuses_at_execution() {
         serde_json::json!({"status": "success"}),
     );
 
-    // The confirm revalidates against the latest spans and refuses —
+    // The confirm revalidates against the latest spans and refuses -
     // the enqueue-time check never stands alone.
     let (status, body) = post(
         port,
@@ -699,7 +699,7 @@ fn questions_hold_release_on_answer_and_expire_with_their_fallback() {
     assert_eq!(answered["text"], serde_json::json!("stop it"));
 
     // A born-expired question (expiry already past at the ask) holds
-    // through its own POST — the sync ran before the hold — and
+    // through its own POST - the sync ran before the hold - and
     // releases on the very next edge with the fallback recorded.
     let (status, body) = post(
         port,
@@ -742,7 +742,7 @@ fn questions_hold_release_on_answer_and_expire_with_their_fallback() {
 // ------------------------------------------------------- body hygiene
 
 /// Malformed bodies answer 400 readable, an unknown request id is a
-/// 404, and an oversized body is a 413 — the store never reads past
+/// 404, and an oversized body is a 413 - the store never reads past
 /// its cap.
 #[test]
 fn the_chat_edge_shaped_errors_read_back() {
@@ -772,7 +772,7 @@ fn the_chat_edge_shaped_errors_read_back() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"], serde_json::json!("unknown_request"));
     // A malformed item reference is the classified not-found (issue
-    // #282, 404 `invalid_key`) — unread, never a bogus 500.
+    // #282, 404 `invalid_key`) - unread, never a bogus 500.
     let (status, body) = post(
         port,
         &chat_path("masoudghanbarii/spiral#-1"),
@@ -781,7 +781,7 @@ fn the_chat_edge_shaped_errors_read_back() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"], serde_json::json!("invalid_key"));
     // An oversized body is refused unread with 413 (the declared
-    // length is checked at the head, before any body byte is read —
+    // length is checked at the head, before any body byte is read -
     // the head-only socket the other endpoint tests use).
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream

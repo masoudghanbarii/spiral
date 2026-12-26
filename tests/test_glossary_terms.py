@@ -1,6 +1,6 @@
 """The terminology drift edge (issue #229): every canonical term the
-product surfaces — the trace state enum, the dashboard state-chip labels,
-the reporter comment phases, the factory mode keys — must appear in
+product surfaces - the trace state enum, the dashboard state-chip labels,
+the reporter comment phases, the factory mode keys - must appear in
 `docs/glossary.md`, the shared terminology glossary. A new state, phase
 or mode introduced without a glossary entry fails here, so the vocabulary
 the codebase has and the vocabulary the docs teach cannot drift apart.

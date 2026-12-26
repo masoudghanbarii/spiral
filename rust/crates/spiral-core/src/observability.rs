@@ -1,9 +1,9 @@
-//! spiral_core::observability — the pluggable observability integration
+//! spiral_core::observability - the pluggable observability integration
 //! catalog (issue #209): the pure half of the integration layer. A catalog
 //! names the observability destinations a deployment forwards its fleet's
-//! state-fold transitions to; every destination is one pluggable entry —
+//! state-fold transitions to; every destination is one pluggable entry -
 //! a name, a kind, an enabled flag, a configuration schema and the filter
-//! rules — and the fan-out edge (serve's sampler) pushes the events out.
+//! rules - and the fan-out edge (serve's sampler) pushes the events out.
 //! No vendor logic lives here: the two shipped kinds, `webhook` and
 //! `metrics`, are generic transports, and a third destination is a new
 //! configuration of the same shape, not new core code.
@@ -13,17 +13,17 @@
 //! [`Catalog::version`] is an FNV-1a 64-bit digest over the sorted
 //! destination entries, rendered as the first 12 lowercase hex
 //! characters. Every outbound event carries that digest as its
-//! `generation` — the integration-generation stamp — so a catalog change
+//! `generation` - the integration-generation stamp - so a catalog change
 //! re-arms emission while a re-ingested (retried) record with the same
 //! identity under the same generation can never double-emit.
 //!
 //! Credentials never appear here or in any event: a destination names an
 //! environment variable (`credential_env`), the fan-out edge reads the
-//! value at push time, and the value — name or contents — never lands
+//! value at push time, and the value - name or contents - never lands
 //! in a span, a log or a serialized config (the secrets discipline of
 //! issue #102's credential proxy and #34's health URLs).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::state::ItemState;
@@ -39,17 +39,17 @@ pub const CATALOG_SCHEMA: u64 = 1;
 pub const EVENT_SCHEMA: u64 = 1;
 
 /// The default per-destination rate ceiling: pushes per minute (the
-/// forwarding budget — observability forwarding can never consume the
+/// forwarding budget - observability forwarding can never consume the
 /// runs budget by construction).
 pub const DEFAULT_RATE_PER_MIN: u64 = 120;
 
 /// The default per-push timeout, in seconds: one bounded attempt, no
-/// retry storm — a slow destination costs exactly its timeout (the
+/// retry storm - a slow destination costs exactly its timeout (the
 /// prober's bounded-call rule, ADR-0001 D5).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
 /// The default sampler cadence, seconds: one fold-plus-diff pass per
-/// interval — fresh enough for on-call, one store pass per dashboard
+/// interval - fresh enough for on-call, one store pass per dashboard
 /// poll.
 pub const DEFAULT_INTERVAL_SECS: u64 = 2;
 
@@ -95,12 +95,12 @@ impl<'de> Deserialize<'de> for DestinationKind {
 }
 
 /// One entry of the catalog: an observability destination. The fields
-/// below are the whole configuration schema — an unknown field is a
+/// below are the whole configuration schema - an unknown field is a
 /// parse error, so a typo'd credential setting never silently forwards
 /// unauthenticated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Destination {
-    /// The destination's name — stable, unique in the catalog, the key
+    /// The destination's name - stable, unique in the catalog, the key
     /// every delivery health row reports.
     pub name: String,
     /// The transport kind.
@@ -111,7 +111,7 @@ pub struct Destination {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// `kind = "webhook"` only: the absolute http(s) URL to POST events
-    /// to. The metrics kind needs no endpoint — it delivers to the
+    /// to. The metrics kind needs no endpoint - it delivers to the
     /// process's own `/metrics` exposition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
@@ -121,7 +121,7 @@ pub struct Destination {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_env: Option<String>,
     /// The event names this destination accepts (the snake_case state
-    /// words — `failed`, `parked`, `rolled_back`, …). Empty or absent
+    /// words - `failed`, `parked`, `rolled_back`, …). Empty or absent
     /// means every transition.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
@@ -227,7 +227,7 @@ pub struct Catalog {
 }
 
 /// The schema-stamped, validated catalog one field at a time. A missing
-/// `schema` or a dropped name is an error — a half-configured catalog
+/// `schema` or a dropped name is an error - a half-configured catalog
 /// must never half-read.
 impl Catalog {
     /// The default catalog: schema-stamped, no destinations, the
@@ -251,7 +251,7 @@ impl Catalog {
         }
         let interval_secs = match raw.settings.as_ref().and_then(|s| s.interval_secs) {
             Some(secs) if secs < 1 => {
-                return Err("settings.interval_secs is below 1 — the sampler would spin".into())
+                return Err("settings.interval_secs is below 1 - the sampler would spin".into())
             }
             Some(secs) if secs > 3600 => return Err("settings.interval_secs is above 3600".into()),
             other => other,
@@ -316,7 +316,7 @@ impl Catalog {
             }
             if destination.rate_per_min == Some(0) {
                 return Err(format!(
-                    "destination {:?}: rate_per_min 0 drops every push — omit the field \
+                    "destination {:?}: rate_per_min 0 drops every push - omit the field \
                      instead",
                     destination.name
                 ));
@@ -344,7 +344,7 @@ impl Catalog {
 
     /// The catalog's integration generation (the stamp every outbound
     /// event carries): FNV-1a 64-bit over the destinations' canonical
-    /// texts sorted by name, first 12 lowercase hex characters — the
+    /// texts sorted by name, first 12 lowercase hex characters - the
     /// same digest shape the factory definition's version uses
     /// (ADR-0001 D9), so a catalog change is visible in every event.
     pub fn version(&self) -> String {
@@ -362,7 +362,7 @@ impl Catalog {
         self.interval_secs.unwrap_or(DEFAULT_INTERVAL_SECS)
     }
 
-    /// The enabled destinations, in file order — the fan-out's set.
+    /// The enabled destinations, in file order - the fan-out's set.
     pub fn enabled(&self) -> Vec<&Destination> {
         self.destinations.iter().filter(|d| d.enabled).collect()
     }
@@ -374,7 +374,7 @@ impl Catalog {
 }
 
 /// A destination's canonical text for [`Catalog::version`]: the stable
-/// field order and spellings — the same shape any writer produces, so
+/// field order and spellings - the same shape any writer produces, so
 /// equal configurations hash equal.
 fn canonical_destination(destination: &Destination) -> String {
     let mut text = String::new();
@@ -427,7 +427,7 @@ pub struct ObservedEvent {
     /// The causing span's timestamp (RFC 3339 UTC).
     pub ts: String,
     /// The item view's failure summary at the transition (`real_failure`,
-    /// `interrupted`, `split`, …) — the on-call signal beside the state.
+    /// `interrupted`, `split`, …) - the on-call signal beside the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<String>,
     /// The failed step of the run behind a real failure.
@@ -471,13 +471,13 @@ impl ObservedEvent {
         })
     }
 
-    /// The event's name — the snake_case word of its new state.
+    /// The event's name - the snake_case word of its new state.
     pub fn event_name(&self) -> &'static str {
         self.to.event_name()
     }
 
     /// The webhook payload: the event itself (it holds no credential
-    /// material — the struct carries the variable's name, never a
+    /// material - the struct carries the variable's name, never a
     /// value).
     pub fn payload(&self) -> Value {
         json!({
@@ -497,7 +497,7 @@ impl ObservedEvent {
 }
 
 /// A Prometheus text-exposition label value, escaped: backslash, quote
-/// and newline encoded, control characters hex-escaped — a destination
+/// and newline encoded, control characters hex-escaped - a destination
 /// or state name carrying a quote must not break the stream.
 pub fn prom_label(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -558,7 +558,7 @@ pub fn prom_exposition(series: &[PromSeries]) -> String {
     out
 }
 
-/// One delivery-health row (issue #209): how a destination is doing —
+/// One delivery-health row (issue #209): how a destination is doing -
 /// the counters the JSON API and dashboards read so a broken
 /// destination never silently drops events. Pure data; the fan-out
 /// edge updates it, the store persists it.
@@ -574,7 +574,7 @@ pub struct DestinationHealth {
     /// Successfully delivered events.
     pub sent: u64,
     /// Events the worker gave up on (a failed bounded attempt counts
-    /// here — the event itself is dropped, not queued).
+    /// here - the event itself is dropped, not queued).
     pub failed: u64,
     /// Events dropped because the destination's bounded queue was full
     /// (the backpressure valve: the fold never stalls, the drop is
@@ -588,8 +588,8 @@ pub struct DestinationHealth {
     /// The last successful delivery's timestamp, when any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success_ts: Option<String>,
-    /// The last error's message — transport words, never credential
-    /// material — truncated to a bounded length.
+    /// The last error's message - transport words, never credential
+    /// material - truncated to a bounded length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// The consecutive failures of the newest attempt streak.
@@ -602,7 +602,7 @@ pub struct DestinationHealth {
 pub const INTEGRATIONS_SCHEMA: u64 = 1;
 
 /// One row of the integrations view (issue #209): a destination's
-/// configuration (as the catalog carries it — the credential's
+/// configuration (as the catalog carries it - the credential's
 /// environment-variable NAME, never a value) merged with the fan-out's
 /// delivery health. A row the first pass has not touched yet carries
 /// the zeroed counters; a row the live catalog no longer carries (the
@@ -650,7 +650,7 @@ pub struct IntegrationsRow {
 /// `GET /api/integrations`' payload and the dashboard's integrations
 /// view (issue #209): the resolved catalog plus the fan-out's
 /// delivery health, merged per destination. `configured` distinguishes
-/// the no-catalog posture from the broken one — `error` carries the
+/// the no-catalog posture from the broken one - `error` carries the
 /// parse failure's words (never credential material) and both leave
 /// `catalog` null. The stale view (a health file without a resolvable
 /// catalog) rides the same shape with `stale` rows.

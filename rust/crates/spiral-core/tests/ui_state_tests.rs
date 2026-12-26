@@ -96,7 +96,7 @@ fn fold_over_worst_case_dataset() {
 
 // ---------------------------------------------------------------------------
 // Handoff step 3 / pitfall 3: orphaned per-item bindings. 500 handles, drop
-// 250 items, sweep — retained count returns to 250 and no snapshot payload
+// 250 items, sweep - retained count returns to 250 and no snapshot payload
 // is reachable from any kept handle (Drop-observing probe).
 // ---------------------------------------------------------------------------
 
@@ -139,7 +139,7 @@ fn dropped_items_release_ui_handles_after_sweep() {
 
 // ---------------------------------------------------------------------------
 // Handoff step 4 / pitfall 1: collapsed rows. Collapse all 500 rows, append
-// background spans — retained bytes do not grow, and no full snapshot is
+// background spans - retained bytes do not grow, and no full snapshot is
 // retained per item.
 // ---------------------------------------------------------------------------
 
@@ -178,7 +178,7 @@ fn collapsed_rows_do_not_pin_snapshots() {
         after.retained_bytes
     );
     // No full snapshot per item: even after the appends, the retained
-    // bytes are zero — the registry holds no trace data at all.
+    // bytes are zero - the registry holds no trace data at all.
     assert_eq!(after.retained_bytes, 0);
     assert_eq!(after.retained_handles, 500);
 }
@@ -231,7 +231,7 @@ fn frozen_view_is_compact_and_resumes_live() {
     assert_eq!(reg.handle(&item(8)).unwrap().mode, ViewMode::Live);
 
     // Unfreeze: item 7 reconnects to live state and the old selection is
-    // dropped — no stale snapshot is reconstructed.
+    // dropped - no stale snapshot is reconstructed.
     reg.unfreeze(&it7);
     assert_eq!(reg.handle(&it7).unwrap().mode, ViewMode::Live);
     let live7 = source.view(&it7).expect("item 7 resumed live");
@@ -303,7 +303,7 @@ fn scorecard_render_does_not_deep_clone_into_ui_state() {
     assert!(scorecard_bytes > 100);
 
     let before = reg.counters();
-    // Render the scorecard through the fold — the UI state records only
+    // Render the scorecard through the fold - the UI state records only
     // the compact rendered point, never the projection.
     reg.record_rendered(
         &it,
@@ -357,7 +357,7 @@ fn overlay_reads_registry_counters() {
 
 // ---------------------------------------------------------------------------
 // Handoff step 9: the soak bound, expressed as the invariant the soak
-// measures — retained handles stay at the registered count while the fleet
+// measures - retained handles stay at the registered count while the fleet
 // streams.
 // ---------------------------------------------------------------------------
 
@@ -392,7 +392,7 @@ fn soak_invariant_handles_stay_bounded() {
     }
     let c = reg.counters();
     // The declared bound: 500 handles, each with at most the ring of 32
-    // compact points — no growth across frames.
+    // compact points - no growth across frames.
     assert_eq!(c.retained_handles, 500);
     assert_eq!(reg.rendered_points(&item(0)).len(), 32);
     let bound = 500 * 32 * (std::mem::size_of::<RenderedPoint>() + 20);
@@ -405,7 +405,7 @@ fn soak_invariant_handles_stay_bounded() {
 }
 
 // ---------------------------------------------------------------------------
-// The handle type itself: id, view mode, expansion flags — no owned
+// The handle type itself: id, view mode, expansion flags - no owned
 // history (pitfall: a history field sneaking into the handle).
 // ---------------------------------------------------------------------------
 

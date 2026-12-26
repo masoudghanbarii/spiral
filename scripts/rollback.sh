@@ -53,7 +53,7 @@ if [ -L "$current" ]; then
   printf '%s\n' "$(readlink "$current")" > "$previous_file"
 fi
 
-# switch_symlink <target> <link> — point <link> at <target> with an atomic
+# switch_symlink <target> <link> - point <link> at <target> with an atomic
 # rename of a temporary symlink (same swap as scripts/install.sh: BSD mv
 # follows a destination that is a symlink to a directory, so rename(2)
 # comes from GNU mv first, then from python3, then a two-step fallback).

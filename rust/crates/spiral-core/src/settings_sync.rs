@@ -1,16 +1,16 @@
-//! spiral_core::settings_sync — the live-settings reconcile of issue
+//! spiral_core::settings_sync - the live-settings reconcile of issue
 //! #196.
 //!
 //! A reapplication of the factory definition must never silently reset
 //! what operators tuned at runtime. This module is the pure contract
 //! both edges share:
 //!
-//!   - [`LiveSettings`], the live workspace settings snapshot —
-//!     concurrency, review thresholds and fleet membership — read from
+//!   - [`LiveSettings`], the live workspace settings snapshot -
+//!     concurrency, review thresholds and fleet membership - read from
 //!     (and written back to) the settings store;
 //!   - [`sync`], the one decision: a setting the definition **declares**
 //!     is written, a setting it does not declare is **preserved**
-//!     byte-identically — the preserve-list is implicit and total, the
+//!     byte-identically - the preserve-list is implicit and total, the
 //!     only fields apply can ever touch are the ones the file names;
 //!   - [`seed_definition_from_live`], the first-load direction: a
 //!     definition lacking the new fields takes the live values, so the
@@ -19,7 +19,7 @@
 //!   - [`SyncReport`], what happened per field, the dry-run's own
 //!     words.
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use crate::factory::{Factory, ReviewThresholds};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ pub struct LiveSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_park_rejections: Option<u64>,
     /// The live fleet memberships (fleet name → principals). A fleet
-    /// the definition never names is preserved whole — the operators'
+    /// the definition never names is preserved whole - the operators'
     /// tuned memberships are not the definition's to clobber.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fleets: BTreeMap<String, Vec<String>>,
@@ -114,7 +114,7 @@ pub struct SyncResult {
 /// Reconcile the live settings against the definition (issue #196):
 /// every field the definition declares is written over the live value,
 /// every field it does not declare is preserved exactly. Declared here
-/// means "the definition carries the field" — an absent field is never
+/// means "the definition carries the field" - an absent field is never
 /// an implicit zero or an implicit takeover.
 pub fn sync(definition: &Factory, live: &LiveSettings) -> SyncResult {
     let mut next = live.clone();
@@ -178,8 +178,8 @@ pub fn sync(definition: &Factory, live: &LiveSettings) -> SyncResult {
 
     // The fleets: membership the definition declares (a named fleet
     // with a non-empty members list) is written; an empty-members
-    // declaration is the wildcard — it restricts nothing and rewrites
-    // nothing — and a fleet the definition never names is preserved
+    // declaration is the wildcard - it restricts nothing and rewrites
+    // nothing - and a fleet the definition never names is preserved
     // whole.
     let mut fleets_written = Vec::new();
     let mut fleets_preserved = Vec::new();
@@ -242,7 +242,7 @@ pub fn seed_definition_from_live(definition: &mut Factory, live: &LiveSettings) 
 }
 
 /// The settings store text for a [`LiveSettings`] snapshot: the
-/// deterministic TOML the CLI writes — the same text
+/// deterministic TOML the CLI writes - the same text
 /// `parse_settings_text` reads, so the round-trip is honest. Preserved
 /// fields keep their bytes because the caller re-renders the whole
 /// snapshot only from untouched-or-written values; the CLI's file edit
@@ -378,7 +378,7 @@ mod tests {
         factory
     }
 
-    /// A live snapshot with everything set — concurrency, both
+    /// A live snapshot with everything set - concurrency, both
     /// thresholds and a fleet the definition never names.
     fn live_snapshot() -> LiveSettings {
         LiveSettings {
@@ -393,7 +393,7 @@ mod tests {
     }
 
     /// Pitfall b (issue #196): apply WITHOUT declared thresholds leaves
-    /// the live review thresholds byte-identical — undeclared means
+    /// the live review thresholds byte-identical - undeclared means
     /// preserved, never an implicit takeover.
     #[test]
     fn apply_without_declared_thresholds_preserves_the_live_thresholds() {
@@ -407,7 +407,7 @@ mod tests {
 
         // The report names the preserve posture, and the canonical text
         // rendered from the unchanged settings keeps the threshold
-        // lines byte-for-byte — the write path's contract.
+        // lines byte-for-byte - the write path's contract.
         let live_text = settings_toml(&live);
         let next_text = settings_toml(&result.live);
         let contains = |text: &str| -> bool {
@@ -503,7 +503,7 @@ mod tests {
     }
 
     /// A no-op sync (everything already equal, nothing declared absent)
-    /// writes nothing — the CLI's `moved` predicate reads the same
+    /// writes nothing - the CLI's `moved` predicate reads the same
     /// report this pure contract produces.
     #[test]
     fn a_fully_equal_sync_writes_nothing() {

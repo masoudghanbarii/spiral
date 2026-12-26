@@ -4,11 +4,11 @@
 //! Time and frame sources are passed in. The client enforces three pitfalls
 //! from day one:
 //!
-//! 1. **Per-connection ephemeral sessions** — a fresh session is created for
+//! 1. **Per-connection ephemeral sessions** - a fresh session is created for
 //!    every connect attempt; it is never cached across reconnects.
-//! 2. **Receive loop gated on open** — frames are only processed after the
+//! 2. **Receive loop gated on open** - frames are only processed after the
 //!    connection has fully opened, never while a handshake is in flight.
-//! 3. **Per-connection liveness baselines** — last-frame timestamps and
+//! 3. **Per-connection liveness baselines** - last-frame timestamps and
 //!    counters reset on each new connection so healthy feeds are never
 //!    misattributed as dead.
 
@@ -292,7 +292,7 @@ impl StreamClient {
 
         self.state = ConnectionState::Closed;
         self.receive_loop_armed = false;
-        // Baseline is NOT reset here — it will be reset on the next connect.
+        // Baseline is NOT reset here - it will be reset on the next connect.
     }
 
     /// Start a reconnection. Tears down the current connection (if any) and
@@ -384,7 +384,7 @@ impl StreamClient {
     /// # Pitfall 3 prevention
     ///
     /// Uses per-connection baseline only. A fresh connection with no frames
-    /// yet is **not** considered dead — it is still connecting or just
+    /// yet is **not** considered dead - it is still connecting or just
     /// opened. Only connections that have been open for a while with no
     /// frames are flagged.
     pub fn is_liveness_ok(&self, now: f64, timeout_secs: f64) -> bool {
@@ -398,7 +398,7 @@ impl StreamClient {
             return (now - last_ts) < timeout_secs;
         }
 
-        // No frames yet on an open connection — give it the full timeout.
+        // No frames yet on an open connection - give it the full timeout.
         // This prevents marking a healthy feed as dead just because it
         // hasn't received frames in the first interval.
         true
@@ -564,7 +564,7 @@ mod tests {
         client.reconnect(103.0);
         client.on_open(104.0);
 
-        // Fresh connection with no frames — should NOT be flagged as dead.
+        // Fresh connection with no frames - should NOT be flagged as dead.
         assert!(client.is_liveness_ok(105.0, 30.0));
     }
 
@@ -576,10 +576,10 @@ mod tests {
         client.on_open(101.0);
         client.on_frame(102.0, serde_json::json!({"frame": 1}));
 
-        // 60 seconds later, with 30s timeout — should be flagged.
+        // 60 seconds later, with 30s timeout - should be flagged.
         assert!(!client.is_liveness_ok(162.0, 30.0));
 
-        // But 10 seconds later — should be OK.
+        // But 10 seconds later - should be OK.
         assert!(client.is_liveness_ok(112.0, 30.0));
     }
 

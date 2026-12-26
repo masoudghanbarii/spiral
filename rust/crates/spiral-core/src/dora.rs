@@ -1,23 +1,23 @@
-//! spiral_core::dora — the DORA delivery metrics per repository and ISO
+//! spiral_core::dora - the DORA delivery metrics per repository and ISO
 //! week (issue #239), folded straight off the trace store's spans.
 //!
 //! The four metrics, with the exact definitions this module folds:
 //!
-//!   - deployment frequency: the count of `release_published` spans —
+//!   - deployment frequency: the count of `release_published` spans -
 //!     the kind the state fold maps to [`crate::state::ItemState::Released`]
-//!     — attributed to a repository and a week. A deployment span
+//!     - attributed to a repository and a week. A deployment span
 //!     attributes to its own work item's `owner/repo`, or to
 //!     `attrs.repo` when it carries no item. Zero deployments in a week
 //!     are a zero, never an error.
 //!   - lead time: per deployment event, the elapsed seconds from the
 //!     item's first issue-ready span (`queued`, `force_started`,
-//!     `run_requeued` — the state fold's queue admissions) to the
+//!     `run_requeued` - the state fold's queue admissions) to the
 //!     release; the week's value is the median over its deployment
 //!     events. An item with no ready anchor before the release is
-//!     counted in `lead_time_incomplete` — never folded into a silent
+//!     counted in `lead_time_incomplete` - never folded into a silent
 //!     zero.
 //!   - change failure rate: the fraction of the week's deployments that
-//!     failed — a deployment followed (at or after its timestamp) by a
+//!     failed - a deployment followed (at or after its timestamp) by a
 //!     linked `rolled_back` span, or by a `ci_postmerge_failed` span
 //!     (the failed post-merge check of issue #118). Zero deployments
 //!     leave the rate `null`. A revert links back to its change either
@@ -37,7 +37,7 @@
 //! 2026-W01.
 //!
 //! Cross-repository work items attribute each span to the repository of
-//! that span's own item ref, independently per repository — a span
+//! that span's own item ref, independently per repository - a span
 //! never counts twice. Spans that name no item and no `attrs.repo`
 //! (fleet-level probes and watch records) carry no repository and count
 //! for no row.
@@ -49,7 +49,7 @@
 //! terminal: merged is not delivered, and merged-but-never-shipped is
 //! exactly the drift the `incomplete_items` bucket exists to surface.
 //!
-//! Pure: takes spans and returns rows — no I/O, no clock, no spawning
+//! Pure: takes spans and returns rows - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{ItemRef, Span};
@@ -66,12 +66,12 @@ pub const DEPLOYMENT_KIND: &str = "release_published";
 pub const REVERT_KIND: &str = "rolled_back";
 
 /// The span kind of a failed post-merge check (issue #118): the change
-/// that already shipped verifies `failed` after the fact — a second
+/// that already shipped verifies `failed` after the fact - a second
 /// change-failure signal beside the linked revert.
 pub const FAILED_POST_MERGE_KIND: &str = "ci_postmerge_failed";
 
 /// The terminal deliver events: a release, a healthy deploy, a rollback
-/// or a closure — the anchors an item needs for its lifecycle to count
+/// or a closure - the anchors an item needs for its lifecycle to count
 /// as complete.
 pub const TERMINAL_KINDS: [&str; 4] = [
     DEPLOYMENT_KIND,
@@ -86,7 +86,7 @@ pub const READY_KINDS: [&str; 3] = ["queued", "force_started", "run_requeued"];
 
 /// An ISO 8601 week: the ISO week-numbering year and the week number,
 /// computed in UTC. The week-numbering year is the calendar year of the
-/// week's Thursday — 2026-W01 runs Monday 2025-12-29 through Sunday
+/// week's Thursday - 2026-W01 runs Monday 2025-12-29 through Sunday
 /// 2026-01-04.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IsoWeekKey {
@@ -103,7 +103,7 @@ impl std::fmt::Display for IsoWeekKey {
     }
 }
 
-/// Days since 1970-01-01 for the civil date — Howard Hinnant's
+/// Days since 1970-01-01 for the civil date - Howard Hinnant's
 /// `days_from_civil`, the standard leap-era arithmetic. `None` when the
 /// fields are not a real calendar date.
 fn civil_days(year: u64, month: u64, day: u64) -> Option<i64> {
@@ -137,7 +137,7 @@ fn civil_days(year: u64, month: u64, day: u64) -> Option<i64> {
 }
 
 /// The inverse of [`civil_days`]: the civil (year, month, day) of a day
-/// count since 1970-01-01 — Hinnant's `civil_from_days`.
+/// count since 1970-01-01 - Hinnant's `civil_from_days`.
 fn civil_ymd(days: i64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -154,7 +154,7 @@ fn civil_ymd(days: i64) -> (u64, u64, u64) {
 
 /// The ISO 8601 week of a civil date, in UTC. The week-numbering year
 /// is the calendar year of the week's Thursday, and W01 is the week
-/// holding January 4 — these two rules together put 2025-12-28 (Sunday)
+/// holding January 4 - these two rules together put 2025-12-28 (Sunday)
 /// in 2025-W52 and 2025-12-29 (Monday) in 2026-W01, and give long years
 /// their 53rd week.
 pub fn iso_week(year: u64, month: u64, day: u64) -> Option<IsoWeekKey> {
@@ -164,7 +164,7 @@ pub fn iso_week(year: u64, month: u64, day: u64) -> Option<IsoWeekKey> {
     // The Thursday of the week `days` falls in.
     let thursday = days - weekday + 3;
     let (iso_year, _, _) = civil_ymd(thursday);
-    // W01 is the week containing Jan 4 — the Thursday in Jan 4's week
+    // W01 is the week containing Jan 4 - the Thursday in Jan 4's week
     // is the ISO year's first Thursday.
     let jan4 = civil_days(iso_year, 1, 4)?;
     let jan4_weekday = (jan4 + 3).rem_euclid(7);
@@ -176,7 +176,7 @@ pub fn iso_week(year: u64, month: u64, day: u64) -> Option<IsoWeekKey> {
     })
 }
 
-/// A strict `YYYY-MM-DD` civil date parse — the `from`/`to` bounds of
+/// A strict `YYYY-MM-DD` civil date parse - the `from`/`to` bounds of
 /// the API and the panel. `None` for anything else, including a
 /// well-formed but impossible date.
 pub fn parse_date(text: &str) -> Option<(u64, u64, u64)> {
@@ -198,14 +198,14 @@ pub fn parse_date(text: &str) -> Option<(u64, u64, u64)> {
     Some((year, month, day))
 }
 
-/// Whole seconds since the epoch for a parsed timestamp tuple — the
+/// Whole seconds since the epoch for a parsed timestamp tuple - the
 /// duration arithmetic the fold runs on. Fractional seconds truncate.
 fn unix_seconds(key: (u64, u64, u64, u64, u64, u64, u64)) -> i64 {
     let days = civil_days(key.0, key.1, key.2).unwrap_or(0);
     days * 86_400 + (key.3 as i64) * 3_600 + (key.4 as i64) * 60 + key.5 as i64
 }
 
-/// The (repository, ISO year, week) bucket of an epoch-seconds stamp —
+/// The (repository, ISO year, week) bucket of an epoch-seconds stamp -
 /// the same bucket the fold's `bucket_of` closure names, derived from
 /// the day count instead of a re-parse, so events the fold already
 /// carries as seconds never re-read a timestamp (and never panic).
@@ -217,7 +217,7 @@ fn bucket_of_epoch(repo: &str, epoch: i64) -> Option<(String, u32, u8)> {
     iso_week(year, month, day).map(|week| (repo.to_string(), week.iso_year, week.week))
 }
 
-/// The linkage a revert carries back to its originating change —
+/// The linkage a revert carries back to its originating change -
 /// `attrs.revert_of` naming the parent span's id, or the revert's own
 /// work item ref; the two forms the issue names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,7 +229,7 @@ pub enum RevertLink {
 }
 
 /// One revert, classified. `link: None` means the revert carries no
-/// resolvable linkage — the fold excludes it from every rate, counts it
+/// resolvable linkage - the fold excludes it from every rate, counts it
 /// in `unlinked_reverts` and warns.
 #[derive(Debug, Clone)]
 struct Revert {
@@ -239,7 +239,7 @@ struct Revert {
     span: Span,
     /// The linkage back to the originating change, when resolvable.
     link: Option<RevertLink>,
-    /// The work item the revert attributes to — its own ref, else the
+    /// The work item the revert attributes to - its own ref, else the
     /// resolved `revert_of` parent span's ref.
     attributed_item: Option<ItemRef>,
 }
@@ -248,7 +248,7 @@ struct Revert {
 /// `attrs.revert_of` (the parent span's id, resolved against the
 /// store's span-id index) or its own item ref; the item it attributes
 /// to is its own ref, else the resolved parent's ref. No item and no
-/// resolvable parent: the linkage is `None` — excluded and warned.
+/// resolvable parent: the linkage is `None` - excluded and warned.
 fn classify_revert(span: &Span, span_items: &BTreeMap<String, ItemRef>) -> Revert {
     let at = span.ts_key().map(unix_seconds).unwrap_or_default();
     let parent = span
@@ -300,7 +300,7 @@ pub struct DoraRow {
     /// The ISO week number, 1..=53.
     pub iso_week: u8,
     /// Deployment frequency: the count of deployment events in the
-    /// week (the count is the metric — issue #239). Zero is a zero,
+    /// week (the count is the metric - issue #239). Zero is a zero,
     /// not an error.
     pub deployment_frequency: usize,
     /// Deployments that failed: followed at or after their timestamp by
@@ -317,11 +317,11 @@ pub struct DoraRow {
     /// (no issue-ready anchor, or the anchor ordered after the release).
     pub lead_time_incomplete: usize,
     /// Items with activity in this week whose whole trace never reached
-    /// a terminal deliver event — the partial-data bucket.
+    /// a terminal deliver event - the partial-data bucket.
     pub incomplete_items: usize,
     /// Linked reverts attributed to this week (the revert's week).
     pub reverts: usize,
-    /// Reverts with no resolvable linkage to a change — excluded from
+    /// Reverts with no resolvable linkage to a change - excluded from
     /// every rate, warned in the report.
     pub unlinked_reverts: usize,
     /// Linked reverts of this week that a later deployment of the same
@@ -330,7 +330,7 @@ pub struct DoraRow {
     /// The median restore time (revert → restoring release), seconds,
     /// over this week's restored reverts; `null` when none.
     pub time_to_restore_median_s: Option<f64>,
-    /// This week's linked reverts with no restoring deployment — the
+    /// This week's linked reverts with no restoring deployment - the
     /// time-to-restore incompleteness bucket.
     pub time_to_restore_incomplete: usize,
 }
@@ -343,14 +343,14 @@ pub struct DoraReport {
     /// sorted by repository then week.
     pub rows: Vec<DoraRow>,
     /// Warnings raised while folding (currently: unlinked reverts),
-    /// sorted — the same store always yields the same report.
+    /// sorted - the same store always yields the same report.
     pub warnings: Vec<String>,
 }
 
 impl DoraReport {
     /// The rows that match the read's narrowing: an exact repository
     /// (`owner/repo`) and/or an inclusive `from`..=`to` date range,
-    /// applied at week granularity — a row shows when its ISO week
+    /// applied at week granularity - a row shows when its ISO week
     /// falls inside the range, the range's own boundary weeks included
     /// whole. Warnings pass through unfiltered: they describe the store
     /// the fold read, not the rows shown.
@@ -381,7 +381,7 @@ impl DoraReport {
     }
 }
 
-/// One deployment event: the release span with its epoch seconds — the
+/// One deployment event: the release span with its epoch seconds - the
 /// unit the frequency, lead-time and failure folds count.
 #[derive(Debug, Clone)]
 struct Deployment {
@@ -411,7 +411,7 @@ struct Bucket {
 /// spans count for no row. The fold never trusts the caller's order:
 /// every per-item timeline is re-sorted by (timestamp, id).
 pub fn dora_report(spans: &[Span]) -> DoraReport {
-    // The item of every span id the store knows — the revert_of
+    // The item of every span id the store knows - the revert_of
     // parent-span resolution reads this.
     let span_items: BTreeMap<String, ItemRef> = spans
         .iter()
@@ -456,7 +456,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         }
     }
 
-    // Every revert in the store, classified — item-ful or not.
+    // Every revert in the store, classified - item-ful or not.
     let reverts: Vec<Revert> = spans
         .iter()
         .filter(|span| span.kind == REVERT_KIND && span.ts_key().is_some())
@@ -465,7 +465,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
 
     // The repo of one span: its own item's `owner/repo`, else
     // `attrs.repo` when the span carries no item (the executor's fleet
-    // records) — nothing left means no repository, no row (fleet-level
+    // records) - nothing left means no repository, no row (fleet-level
     // probes and watch records).
     let repo_of = |span: &Span| -> Option<String> {
         if let Some(item) = span.item.as_ref() {
@@ -485,11 +485,11 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
                 .map(|week| (repo.to_string(), week.iso_year, week.week))
         };
 
-    // The warnings, deduplicated and sorted — the same store folds to
+    // The warnings, deduplicated and sorted - the same store folds to
     // the same report.
     let mut warnings: BTreeSet<String> = BTreeSet::new();
 
-    // Pass 1: the counts that belong to a span's own week and repo —
+    // Pass 1: the counts that belong to a span's own week and repo -
     // deployment frequency, linked and unlinked reverts (+warnings).
     for span in spans {
         let Some(at_key) = span.ts_key() else {
@@ -542,8 +542,8 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         }
     }
 
-    // The failed deployments: each failure signal — a linked revert and
-    // a failed post-merge check — points at the newest deployment of
+    // The failed deployments: each failure signal - a linked revert and
+    // a failed post-merge check - points at the newest deployment of
     // its item at or before the signal's own timestamp (the exact span
     // id wins when `revert_of` names one of the item's deployments).
     // Reverts walk the classified list, not the item timelines: an
@@ -611,7 +611,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         });
         let repo = repo_of(&revert.span)
             .unwrap_or_else(|| format!("{}/{}", attributed.owner, attributed.repo));
-        // The bucket is the revert's own week — the fold carries the
+        // The bucket is the revert's own week - the fold carries the
         // revert's epoch seconds, so the civil date falls out of the
         // day count; no re-parse, no panic path.
         let Some(bucket_key) = bucket_of_epoch(&repo, revert.at) else {
@@ -624,7 +624,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         }
     }
 
-    // Pass 2: lead time — one sample per deployment event of each item,
+    // Pass 2: lead time - one sample per deployment event of each item,
     // anchored at the item's first issue-ready span (when it precedes
     // the release; else the sample is incomplete, never zero).
     for (item, list) in &timelines {
@@ -652,7 +652,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         }
     }
 
-    // Pass 3: failed changes — every failed deployment span counts in
+    // Pass 3: failed changes - every failed deployment span counts in
     // its own deployment week.
     for list in deployments.values() {
         for deployment in list {
@@ -673,7 +673,7 @@ pub fn dora_report(spans: &[Span]) -> DoraReport {
         }
     }
 
-    // Pass 4: incomplete items — an item whose whole trace (including
+    // Pass 4: incomplete items - an item whose whole trace (including
     // spans without a usable timestamp) never reached a terminal event
     // counts once, in the week of its latest activity.
     for (item, list) in &timelines {
@@ -744,7 +744,7 @@ fn rate(numerator: usize, denominator: usize) -> Option<f64> {
 }
 
 /// The median of `values`: the middle value, or the mean of the two
-/// middle ones on an even count; `None` on no values — an empty
+/// middle ones on an even count; `None` on no values - an empty
 /// population is never a silent zero.
 fn median(values: &[f64]) -> Option<f64> {
     let mut values = values.to_vec();
@@ -771,7 +771,7 @@ mod tests {
         s_attrs(ts, item, kind, Vec::new())
     }
 
-    /// The same, with `attrs` — the `revert_of` and `repo` carriers.
+    /// The same, with `attrs` - the `revert_of` and `repo` carriers.
     fn s_attrs(ts: &str, item: Option<&str>, kind: &str, attrs: Vec<(&str, &str)>) -> Span {
         let mut map = serde_json::Map::new();
         let mut raw = format!("{kind} {ts}");
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn incomplete_lead_time_is_bucketed_never_a_silent_zero() {
         // An item released with no issue-ready anchor before it: the
-        // lead time is not a zero — the row reports the incompleteness.
+        // lead time is not a zero - the row reports the incompleteness.
         let spans = vec![
             s("2026-11-25T10:00:00Z", Some("octo/app#5"), "pr_merged"),
             s("2026-11-26T10:00:00Z", Some("octo/app#5"), DEPLOYMENT_KIND),
@@ -884,7 +884,7 @@ mod tests {
         let week = row(&report, "octo/app", "2026-W48");
         assert_eq!(week.unlinked_reverts, 1);
         assert_eq!(week.reverts, 0);
-        // Nothing rate-visible folded: no failed deployments — a week
+        // Nothing rate-visible folded: no failed deployments - a week
         // with a deployment and no failure rates a clean 0.0.
         assert_eq!(week.failed_changes, 0);
         assert_eq!(week.change_failure_rate, Some(0.0));
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn zero_deployments_give_zero_frequency_not_an_error() {
         // A store with queue activity only: every metric folds to a
-        // zero or a null — a zero never becomes a panic or an omission.
+        // zero or a null - a zero never becomes a panic or an omission.
         let spans = vec![s("2026-11-24T10:00:00Z", Some("octo/app#9"), "queued")];
         let report = dora_report(&spans);
         let week = row(&report, "octo/app", "2026-W48");
@@ -1063,14 +1063,14 @@ mod tests {
         ];
         let report = dora_report(&spans);
         // One row only: rows materialise for weeks with deployment or
-        // revert activity, while the incomplete item counts once — in
+        // revert activity, while the incomplete item counts once - in
         // the week of its LATEST span, not per activity week.
         assert_eq!(report.rows.len(), 1);
         assert_eq!(row(&report, "octo/app", "2026-W48").incomplete_items, 1);
         // Merged-but-never-shipped or closed counts as complete; merged
         // alone does not.
         // Closed counts as terminal: the item never enters the
-        // incomplete bucket — no row materialises at all (an
+        // incomplete bucket - no row materialises at all (an
         // in-flight item would have created its latest week's row).
         let closed = vec![
             s("2026-11-24T10:00:00Z", Some("octo/app#10"), "queued"),

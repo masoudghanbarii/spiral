@@ -1,4 +1,4 @@
-//! spiral_core::context_usage — context-fill metering (issue #295).
+//! spiral_core::context_usage - context-fill metering (issue #295).
 //!
 //! Every agent invocation sends a prompt whose size varies with the
 //! profile the run resolved to and the history it carries, and a run's
@@ -7,11 +7,11 @@
 //! silently tripled, and a compaction was indistinguishable from a
 //! context that had genuinely shrunk. This module meters the fill:
 //!
-//!   - a [`ContextUsageSnapshot`] is one observation — how many tokens
+//!   - a [`ContextUsageSnapshot`] is one observation - how many tokens
 //!     the bucket `bucket_key` held at `timestamp`, reported by the
 //!     `role` that observed it (the agent itself or its condenser),
 //!   - a [`ContextUsageLedger`] appends snapshots per run in arrival
-//!     order (insertion order, timestamps may repeat or regress — the
+//!     order (insertion order, timestamps may repeat or regress - the
 //!     log is the truth, not the clock),
 //!   - [`ContextUsageLedger::selected_snapshot`] picks the bucket a
 //!     later dispatch should read: condenser-role entries are filtered
@@ -37,12 +37,12 @@
 //!
 //! Compaction detection: within one bucket, a same-role drop of more
 //! than [`DEFAULT_COMPACTION_DROP`] (30%) of the prior same-role high-
-//! water emits a [`ContextCompacted`] event — the caller appends it to
+//! water emits a [`ContextCompacted`] event - the caller appends it to
 //! the trace store as a span. Per (bucket, role) baselines keep a
 //! condenser's small footprint from reading as the agent's compaction,
 //! and growth never counts.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). Time is passed in by the caller, and the ledger is
 //! append-only per run: nothing here rewrites or removes history.
 
@@ -83,7 +83,7 @@ impl ContextUsageRole {
         }
     }
 
-    /// The role a span attr names — the two spellings
+    /// The role a span attr names - the two spellings
     /// [`Self::as_str`] writes; anything else is not a role the
     /// fold accepts (an observation without a readable role touches
     /// nothing, never a silent agent default).
@@ -138,7 +138,7 @@ impl ContextUsageSnapshot {
 /// ordered by insertion, with the selection rule and the compaction
 /// detection on top.
 ///
-/// The ledger is the pure core. The caller — the run pipeline — appends
+/// The ledger is the pure core. The caller - the run pipeline - appends
 /// snapshots as spans land in the trace store and appends the emitted
 /// [`ContextCompacted`] events the same way. Nothing here touches the
 /// store.
@@ -198,7 +198,7 @@ impl ContextUsageLedger {
         &self.compactions
     }
 
-    /// The number of compactions detected so far — the scorecard's
+    /// The number of compactions detected so far - the scorecard's
     /// `compaction_count` is this count.
     pub fn compaction_count(&self) -> usize {
         self.compactions.len()
@@ -208,7 +208,7 @@ impl ContextUsageLedger {
     /// are filtered out and the latest agent-role entry wins (timestamp
     /// ties break by insertion). Only when *every* entry is
     /// condenser-role does the selection fall back to the max token
-    /// count across all roles — the pitfall the rule exists to avoid is
+    /// count across all roles - the pitfall the rule exists to avoid is
     /// the max over agent *and* condenser entries, which pins the meter
     /// at the pre-compaction high-water.
     ///
@@ -239,7 +239,7 @@ impl ContextUsageLedger {
         self.selected_snapshot().map(|s| s.token_count)
     }
 
-    /// The peak fill across every recorded snapshot — the high-water
+    /// The peak fill across every recorded snapshot - the high-water
     /// mark the run drove toward, compaction or not. The scorecard's
     /// `peak_context_fill`.
     pub fn peak_tokens(&self) -> Option<u64> {
@@ -254,7 +254,7 @@ impl ContextUsageLedger {
 
     /// The compaction detection for one candidate snapshot, computed
     /// against the per-(bucket, role) high-water of the snapshots
-    /// already recorded. Pure: no mutation, no event recorded —
+    /// already recorded. Pure: no mutation, no event recorded -
     /// [`Self::push`] is what records.
     fn detect_compaction(&self, candidate: &ContextUsageSnapshot) -> Option<ContextCompacted> {
         let baseline = self
@@ -286,10 +286,10 @@ impl ContextUsageLedger {
     }
 }
 
-/// The snapshot one `context_usage` span carries — the scorecard
+/// The snapshot one `context_usage` span carries - the scorecard
 /// fold's reader. `None` when the span is misnamed kind or its attrs
 /// name no readable observation (no bucket key, no token count, no
-/// role) — a writer that misstamps an observation never silently
+/// role) - a writer that misstamps an observation never silently
 /// becomes a context reading, the trace's "one malformed line touches
 /// nothing" posture.
 pub fn snapshot_of_span(span: &Span) -> Option<ContextUsageSnapshot> {
@@ -315,17 +315,17 @@ pub fn snapshot_of_span(span: &Span) -> Option<ContextUsageSnapshot> {
     ))
 }
 
-/// Record one context-usage observation as a `context_usage` span —
+/// Record one context-usage observation as a `context_usage` span -
 /// the trace-store row the scorecard fold reads back. Attributes:
 /// `bucket_key`, `token_count`, `timestamp`, `role`. The span id rides
 /// on `(item, run, bucket, role, ts, tokens)`, so the same observation
-/// replayed is the store's duplicate — the figure lands once, whatever
+/// replayed is the store's duplicate - the figure lands once, whatever
 /// the reporter does (the `session_usage` rule, issue #284).
 ///
 /// `run` is the dispatch's run number; `factory_version` is the factory
 /// version string the run pipeline stamps everywhere. `snapshot`'s own
 /// `timestamp` is the span's `ts`, so an observation without a usable
-/// UTC timestamp is an append the store refuses — the writer's duty, as
+/// UTC timestamp is an append the store refuses - the writer's duty, as
 /// for every span.
 pub fn context_usage_span(
     item: &ItemRef,
@@ -356,10 +356,10 @@ pub fn context_usage_span(
     )
 }
 
-/// Record a detected compaction as a `context_compacted` span — the
+/// Record a detected compaction as a `context_compacted` span - the
 /// event the issue's step (4) requires in the trace store. Attributes:
 /// `bucket_key`, `before_tokens`, `after_tokens`, `dropped_tokens`,
-/// `role`. `ts` is the triggering observation's time — the caller's
+/// `role`. `ts` is the triggering observation's time - the caller's
 /// clock again, since the event itself carries none. The id rides on
 /// `(item, run, bucket, role, ts, after)`, so a re-emitted event is the
 /// store's duplicate, never a second compaction on the trail.
@@ -394,7 +394,7 @@ pub fn context_compacted_span(
     )
 }
 
-/// The shared span shape — the runner's family (ADR-0001 D3): source
+/// The shared span shape - the runner's family (ADR-0001 D3): source
 /// [`RUNNER_SOURCE`], stage `Stage::Build`, a deterministic [`span_id`]
 /// from the key (append-only stores dedup by id, so a re-emitted
 /// observation is idempotent), and the item stamped as the span's
@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn selection_prefers_agent_role_over_newer_condenser_entry() {
         // The max-pinned pitfall, step (6): agent 10000, condenser
-        // 2000, post-compaction agent 3000 — the selection reports
+        // 2000, post-compaction agent 3000 - the selection reports
         // 3000, never 10000.
         let mut ledger = ContextUsageLedger::new();
         ledger.push(agent("default", 10000, T1));
@@ -646,7 +646,7 @@ mod tests {
         let b = context_usage_span(&item(), 7, &agent("default", 1, T1), VERSION);
         assert_eq!(a.id, b.id, "the same observation replayed dedupes");
         // A different run, bucket, time or count is a different
-        // observation — never the store's duplicate.
+        // observation - never the store's duplicate.
         let c = context_usage_span(&item(), 7, &agent("default", 1, T2), VERSION);
         assert_ne!(a.id, c.id);
         let d = context_usage_span(&item(), 7, &agent("profile-1", 1, T1), VERSION);

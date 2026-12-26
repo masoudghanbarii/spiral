@@ -1,4 +1,4 @@
-//! Issue #216 — the progress-query regression tests over the run state
+//! Issue #216 - the progress-query regression tests over the run state
 //! fold (`lifecycle::pair_runs` and the `parse_logs` pipeline that feeds
 //! it). One test per known pitfall:
 //!
@@ -6,13 +6,13 @@
 //!   2. sources ingested out of **stamp** order still fold by stamp
 //!      (the query pipeline sorts, the fold never follows arrival order);
 //!   3. a partially ingested trail reports the **honest partial** state
-//!      (in-flight, flagged) — never an invented finish;
+//!      (in-flight, flagged) - never an invented finish;
 //!   4. entries for a run this fold never opened **never attach** to an
 //!      open run of another id (the finish stays an orphan record);
 //!   5. byte-identical duplicate lines ingest **once** per source and the
-//!      fold is **deterministic** — two folds of the same window agree;
+//!      fold is **deterministic** - two folds of the same window agree;
 //!   6. the same lines arriving from **two sources** still fold into one
-//!      run record — the queued claim is never taken twice.
+//!      run record - the queued claim is never taken twice.
 
 use serde_json::{json, Value};
 use spiral_core::lifecycle::{pair_runs, parse_log_line, parse_logs};
@@ -43,7 +43,7 @@ fn entry(
     e
 }
 
-/// The full trail of one run, five lines in stamp order — the shape the
+/// The full trail of one run, five lines in stamp order - the shape the
 /// sorted window feeds the fold. The daemon logs the event seen before
 /// it enqueues, so the delivery-id pairing is chronological.
 fn full_trail() -> Vec<serde_json::Value> {
@@ -91,7 +91,7 @@ fn full_trail() -> Vec<serde_json::Value> {
 /// 1. The canonical chronological trail folds into ONE complete progress
 ///    snapshot: the seen→queued pairing (by delivery id), the queue
 ///    position, the exit headline and the finish all on a single closed
-///    record — and a clean finish is never flagged nor ticked.
+///    record - and a clean finish is never flagged nor ticked.
 #[test]
 fn a_full_in_order_trail_folds_into_one_progress_snapshot() {
     let runs = pair_runs(&full_trail(), &[], None);
@@ -114,7 +114,7 @@ fn a_full_in_order_trail_folds_into_one_progress_snapshot() {
 
 /// 2. Out-of-order sources (issue #216's pitfall 2): the same trail
 ///    ingested from two sources whose lines arrive reverse-shuffled still
-///    folds by stamp — the fold snapshots are identical to the in-order
+///    folds by stamp - the fold snapshots are identical to the in-order
 ///    fold, byte for byte.
 #[test]
 fn out_of_order_sources_still_fold_by_stamp_not_by_arrival() {
@@ -277,7 +277,7 @@ fn entries_for_an_unknown_run_never_attach_to_the_open_run() {
 }
 
 /// 5. Byte-identical duplicate lines (a retried window re-reads the same
-///    log) ingest ONCE per source, and the fold is deterministic —
+///    log) ingest ONCE per source, and the fold is deterministic -
 ///    folding the deduped entries gives the same snapshot both times.
 #[test]
 fn duplicate_lines_ingest_once_and_the_fold_is_deterministic() {
@@ -307,12 +307,12 @@ fn duplicate_lines_ingest_once_and_the_fold_is_deterministic() {
 
 /// 6. The same lines arriving from two sources (issue #216's pitfall 3):
 ///    a duplicated seen/queued prefix is claimed once, so the fold still
-///    yields exactly ONE run record with the pairing intact — never two.
+///    yields exactly ONE run record with the pairing intact - never two.
 #[test]
 fn cross_source_repeated_lines_still_fold_into_one_run_record() {
     let trail = full_trail();
     // Source A carries the full trail; source B re-delivers its seen and
-    // queued lines (the pairing prefix it also ingested) — the shape a
+    // queued lines (the pairing prefix it also ingested) - the shape a
     // retried window or an overlapping re-read produces. The start line
     // is deliberately not re-delivered: the fold's own identity rule is
     // one record per opened run, and the pitfall here is the queue/seen
@@ -342,7 +342,7 @@ fn cross_source_repeated_lines_still_fold_into_one_run_record() {
 
 /// 7. The invocation tuning (issue #213): an `agent_exit` line whose log
 ///    record carries the step's resolved effort and advisor folds that
-///    pair into the run's exits record — and an untuned exit folds the
+///    pair into the run's exits record - and an untuned exit folds the
 ///    same record with neither value (nulls, the dashboard's omission
 ///    convention for per-attempt records).
 #[test]
@@ -383,7 +383,7 @@ fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
     );
 
     // An invocation with neither (the harness default) folds the record
-    // with the nulls — present keys, absent values.
+    // with the nulls - present keys, absent values.
     let plain = pair_runs(
         &[
             entry(
@@ -410,7 +410,7 @@ fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
 }
 
 /// 8. The run finish (issue #213) backfills the headline with the
-///    producing step's resolved pair — the model and session's shape:
+///    producing step's resolved pair - the model and session's shape:
 ///    the keys exist when the finish names the pair, and are absent
 ///    (never invented) when it does not.
 #[test]

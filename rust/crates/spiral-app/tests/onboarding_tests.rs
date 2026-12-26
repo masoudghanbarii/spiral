@@ -1,7 +1,7 @@
 //! Headless UI tests for the first-run onboarding flow (design system D6,
 //! issue #50): an `egui_kittest` harness paints `spiral_app::ui::paint`
-//! — which routes every pixel to `spiral_app::onboarding::paint` while
-//! `AppState::onboarding` holds — against a literal state seeded through
+//! - which routes every pixel to `spiral_app::onboarding::paint` while
+//! `AppState::onboarding` holds - against a literal state seeded through
 //! the pure `spiral_core::app::update`, exactly like the window. Every
 //! click, keystroke and row pick asserts the fold's view of the flow; no
 //! GPU, no window, no reader thread, and nothing at all is written to
@@ -20,7 +20,7 @@ use spiral_core::app::{update, AppState, CursorStyle, Effect, Msg, Settings, She
 const SIZE: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
 
 /// The shells the fixture reader offers, its detected one and the
-/// repos the fixture scan names — what the reader thread answers in the
+/// repos the fixture scan names - what the reader thread answers in the
 /// real window, fixed here so no test reads the real disk.
 const SHELLS: &[&str] = &["/bin/zsh", "/bin/bash", "/bin/fish"];
 const DETECTED: &str = "/bin/zsh";
@@ -32,7 +32,7 @@ const PROJECTS: &[&str] = &[
 
 /// A first-launch state walked straight through the fold: the settings
 /// default (`onboarding_done` false) opens the flow, and the two
-/// background answers arrive before the first paint — the way the real
+/// background answers arrive before the first paint - the way the real
 /// reader thread answers within a frame.
 fn onboarding_state() -> AppState {
     let mut state = AppState::default();
@@ -79,7 +79,7 @@ fn harness(state: AppState) -> Harness<'static, AppState> {
                     }
                 }
                 // The effects the paint asked for are answered the way
-                // the real reader thread answers them — from the fixed
+                // the real reader thread answers them - from the fixed
                 // fixtures, never the disk. Everything else (the
                 // settings write among them) drops, as before.
                 for effect in answers {
@@ -96,7 +96,7 @@ fn harness(state: AppState) -> Harness<'static, AppState> {
 
 /// Walk the flow from Welcome to `step` by the buttons' own labels: the
 /// first step is the Welcome screen's "Get started", the rest are the
-/// bottom row's "Continue" — which never skips, by the fold's own rule.
+/// bottom row's "Continue" - which never skips, by the fold's own rule.
 fn walk_to(harness: &mut Harness<AppState>, step: Step) {
     loop {
         // Settle first: a click's state change is folded during the
@@ -125,7 +125,7 @@ fn the_flow_walks_all_six_screens_by_label() {
     let mut harness = harness(onboarding_state());
 
     // The window names the screen it is on, every step of the way.
-    harness.get_by_label("Step 1 of 6 — Welcome");
+    harness.get_by_label("Step 1 of 6 - Welcome");
     harness.get_by_label("Get started");
 
     for (n, title) in [
@@ -137,9 +137,9 @@ fn the_flow_walks_all_six_screens_by_label() {
     ] {
         walk_to(&mut harness, Step::ALL[n - 1]);
         // The window names its screen and where it stands: the strip's
-        // one labeled element ("Step N of 6 — <title>") is the testable
+        // one labeled element ("Step N of 6 - <title>") is the testable
         // string, for the tests and screen readers alike.
-        let strip = format!("Step {n} of 6 — {title}");
+        let strip = format!("Step {n} of 6 - {title}");
         harness.get_by_label(strip.as_str());
     }
 
@@ -242,7 +242,7 @@ fn a_focused_control_takes_enter_once_and_the_flow_never_double_steps() {
     let state = harness.into_state();
     // Whichever control took the Enter, its single effect is one step:
     // either the focused control ("Skip" or "Get started" on Welcome)
-    // acted once, or nothing did — the flow walked on at most once and
+    // acted once, or nothing did - the flow walked on at most once and
     // never twice.
     match state.onboarding {
         // Enter landed on "Skip": one action, the flow closed.
@@ -333,7 +333,7 @@ fn the_segmented_control_shapes_the_cursor_and_the_preview_says_so() {
     walk_to(&mut harness, Step::Look);
 
     // The three options, and the card reading the held shape.
-    harness.get_by_label("Preview — cursor Block");
+    harness.get_by_label("Preview - cursor Block");
 
     harness.get_by_label("Bar").click();
     harness.run();
@@ -345,11 +345,11 @@ fn the_segmented_control_shapes_the_cursor_and_the_preview_says_so() {
     );
 
     // And the card answers: the preview's own label follows the shape.
-    harness.get_by_label("Preview — cursor Bar");
+    harness.get_by_label("Preview - cursor Bar");
 
     harness.get_by_label("Underline").click();
     harness.run();
-    harness.get_by_label("Preview — cursor Underline");
+    harness.get_by_label("Preview - cursor Underline");
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn the_keys_screen_holds_its_toggle_and_only_ever_previews_shell_writes() {
         "the toggle records the preference"
     );
 
-    // On, the preview says the change waits for a later confirm — the
+    // On, the preview says the change waits for a later confirm - the
     // flow itself never writes a shell file.
     harness.get_by_label_contains("Nothing is written here");
 }
@@ -419,7 +419,7 @@ fn skip_lands_on_the_fleet_with_the_defaults_recorded() {
     harness.get_by_label("Skip").click();
     harness.run();
 
-    // The window is the fleet now: the empty store's honest words — the
+    // The window is the fleet now: the empty store's honest words - the
     // flow is over and the app's own face is back.
     harness.get_by_label("No traces yet. Run `spiral ingest`.");
 

@@ -1,4 +1,4 @@
-//! Issue #140 — the canonical run-duration fields (`total_run_s`, `queue_s`,
+//! Issue #140 - the canonical run-duration fields (`total_run_s`, `queue_s`,
 //! `execution_s`, `wait_s`) settle on every run record in the trace-store
 //! fold, so the live view and the historical view display the same value
 //! for the same run. One test per acceptance row: the three-phase sum, the
@@ -25,7 +25,7 @@ fn ledger_row(run_id: u64) -> serde_json::Value {
 }
 
 /// The canonical ship: queue 10:00→10:05 (300s), execution 10:05→11:00
-/// (3300s), wait 11:00→11:05 (300s, the exit→finished gap) — total 3900s.
+/// (3300s), wait 11:00→11:05 (300s, the exit→finished gap) - total 3900s.
 #[test]
 fn the_three_phase_sum_equals_the_total() {
     let entries = vec![
@@ -55,7 +55,7 @@ fn the_three_phase_sum_equals_the_total() {
 
 /// The acceptance row that started the issue: the live fold (a `now`
 /// refresh) and the historical fold return the SAME total for a finished
-/// run — the number never changes with the viewing time.
+/// run - the number never changes with the viewing time.
 #[test]
 fn a_finished_run_reads_the_same_total_in_both_views() {
     let entries = vec![
@@ -74,7 +74,7 @@ fn a_finished_run_reads_the_same_total_in_both_views() {
             json!({ "status": "success" }),
         ),
     ];
-    // 1797160000 ≈ 2026-12-13T13:46:40Z — far past the run's finish.
+    // 1797160000 ≈ 2026-12-13T13:46:40Z - far past the run's finish.
     let live = pair_runs(&entries, &[ledger_row(1)], Some(1797160000.0));
     let historical = pair_runs(&entries, &[ledger_row(1)], None);
     let live_total = live[0].get("total_run_s").cloned().unwrap();
@@ -84,7 +84,7 @@ fn a_finished_run_reads_the_same_total_in_both_views() {
 }
 
 /// An in-flight run's total ticks server-side from the same stamps:
-/// queue 10:00→10:05 (300s), execution 10:05→10:20 (900s), total 1200s —
+/// queue 10:00→10:05 (300s), execution 10:05→10:20 (900s), total 1200s -
 /// the deterministic partition the live view displays.
 #[test]
 fn an_in_flight_run_ticks_the_same_partition() {
@@ -103,7 +103,7 @@ fn an_in_flight_run_ticks_the_same_partition() {
     assert_eq!(r.get("wait_s").and_then(|v| v.as_f64()), Some(0.0));
 }
 
-/// Deterministic overlap (the issue's pitfall 2): every timestamp equal —
+/// Deterministic overlap (the issue's pitfall 2): every timestamp equal -
 /// zero-length segments, zero-length phases, never negative, never a
 /// different number between two folds of the same spans.
 #[test]
@@ -138,7 +138,7 @@ fn overlapping_stamps_yield_a_deterministic_zero_duration() {
 }
 
 /// A ledger-only run (no queued stamp in the visible window) reports no
-/// `total_run_s` (the view falls back to the ledger's own duration) — the
+/// `total_run_s` (the view falls back to the ledger's own duration) - the
 /// honest null beats an invented number.
 #[test]
 fn a_ledger_only_run_keeps_the_honest_null() {

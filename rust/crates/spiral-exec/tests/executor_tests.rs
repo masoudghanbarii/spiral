@@ -1,9 +1,9 @@
 //! Tests for `spiral_exec::executor` (ADR-0001 D5, issues #26 and #29):
 //! the capability modes, the span each attempt writes, idempotency per
-//! action key, the three-failure abandonment, and the verifier's run —
+//! action key, the three-failure abandonment, and the verifier's run -
 //! its verdict span, its comment and its park. Everything runs against a
 //! temp trace store, the in-memory [`FakeGitHub`] and the in-memory
-//! [`FakeAgentRunner`] — no test spawns a process or touches the network
+//! [`FakeAgentRunner`] - no test spawns a process or touches the network
 //! (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
@@ -88,7 +88,7 @@ impl Harness {
         }
     }
 
-    /// Execute one action in mode `On` — the harness rides the guarded
+    /// Execute one action in mode `On` - the harness rides the guarded
     /// routine with no run scope and a closed merge gate (issue #207):
     /// the catalog authorizes, and `None` proves the missing logger
     /// dispatches with a no-op recorder.
@@ -98,7 +98,7 @@ impl Harness {
 
     /// Execute one action in mode `On` with the merge gate attested
     /// (issue #207): the guarded routine's context behind a ship
-    /// decision — the only way a merge-class action performs.
+    /// decision - the only way a merge-class action performs.
     fn exec_gate(&self, action: &Action, mode: Mode) -> Outcome {
         self.exec_ctx(action, &RunContext::new(mode).with_gate_open())
     }
@@ -285,7 +285,7 @@ fn factory() -> Factory {
     }
 }
 
-/// The store's whole history (the reader's order) and its settled keys —
+/// The store's whole history (the reader's order) and its settled keys -
 /// the `run` reactor's step 4, shrunk for the tests.
 fn history(store: &TraceStore) -> (std::collections::HashSet<String>, Vec<Span>) {
     let mut spans = Vec::new();
@@ -628,7 +628,7 @@ fn three_failures_append_action_abandoned_and_stop_the_key() {
 
 /// A status write GitHub refuses (HTTP 403) is the permissions failure
 /// (issue #237): the pass records one `action_failed`, then parks the
-/// item with the gate's note — no futile retries, the item folds
+/// item with the gate's note - no futile retries, the item folds
 /// `Parked`, and `decide` stops proposing the same write. A generic
 /// (non-permissions) failure stays on the ordinary retry road.
 #[test]
@@ -686,7 +686,7 @@ fn a_permissions_refused_set_status_parks_the_item() {
     // The pass-level guard is the fold: `decide` proposes nothing for a
     // `Parked` item (issue #29's tests), so the executor is never asked
     // for the same write again. A repeat `execute` here would retry the
-    // key — the key guard's own business, not the park's.
+    // key - the key guard's own business, not the park's.
 }
 
 /// A generic (non-permissions) `set_status` failure keeps the ordinary
@@ -915,7 +915,7 @@ fn an_unusable_final_verdict_lands_and_fails_the_action() {
 
     let outcome = h.exec(&action, Mode::On);
     assert_eq!(outcome, Outcome::Failed);
-    // The error verdict itself lands as evidence — rule 6 counts them.
+    // The error verdict itself lands as evidence - rule 6 counts them.
     let spans = verdict_spans(&h.store);
     assert_eq!(spans.len(), 1);
     assert_eq!(
@@ -968,8 +968,8 @@ fn run_verifier_action() -> Action {
     }
 }
 
-// Issue #248: the evidence gates — visual proof and failure-mode test
-// coverage — beside the criteria and CI checks.
+// Issue #248: the evidence gates - visual proof and failure-mode test
+// coverage - beside the criteria and CI checks.
 
 /// Configure the fake's verifier material: issue, diff, changed paths
 /// and the PR the `pr` read answers with.
@@ -1059,7 +1059,7 @@ fn a_visual_pr_with_a_screenshot_passes_the_gate() {
 fn a_headless_visual_pr_is_flagged_for_human_review() {
     let mut h = Harness::new("verifier-visual-headless");
     h.gh = gate_gh(
-        "visual-evidence: headless — this run has no display, the rendering \
+        "visual-evidence: headless - this run has no display, the rendering \
          could not be captured",
         vec!["rust/crates/spiral-app/src/ui.rs".into()],
         "diff --git a/ui b/ui\n+ui.label(\"hello\");\n",
@@ -1070,7 +1070,7 @@ fn a_headless_visual_pr_is_flagged_for_human_review() {
     assert_eq!(outcome, Outcome::Done);
     let spans = verdict_spans(&h.store);
     assert_eq!(spans.len(), 1);
-    // Held — never a merge verdict — but flagged as review-required.
+    // Held - never a merge verdict - but flagged as review-required.
     assert_eq!(
         spans[0].attrs.get("overall").and_then(Value::as_str),
         Some("fail")
@@ -1252,7 +1252,7 @@ fn a_park_appends_the_parked_span() {
 // ---------------------------------------------------- the reactor, end to end
 
 /// Seed the store with the item's two GitHub facts: a PR and green CI on
-/// its head SHA — enough for the verifier cycle to start.
+/// its head SHA - enough for the verifier cycle to start.
 fn seeded(label: &str) -> Harness {
     let h = Harness::new(label);
     h.store
@@ -1288,7 +1288,7 @@ fn green_ci_leads_to_the_verifier_run_and_a_success_status() {
     assert_eq!(success.sha, SHA);
     assert_eq!(success.description, "verification passed");
 
-    // Pass 3: nothing new — an unchanged SHA never runs the verifier
+    // Pass 3: nothing new - an unchanged SHA never runs the verifier
     // again after a verdict.
     let outcomes = run_pass(&h);
     assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -1318,7 +1318,7 @@ fn a_failed_verdict_sends_exactly_one_feedback_comment() {
         "the evidence is quoted"
     );
 
-    // Pass 3: the same verdict decides nothing new — the comment does
+    // Pass 3: the same verdict decides nothing new - the comment does
     // not repeat while the SHA and verdict stand.
     let outcomes = run_pass(&h);
     assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -1352,7 +1352,7 @@ fn three_error_verdicts_park_the_item_with_the_unavailable_note() {
     let outcomes = run_pass(&h);
     assert_eq!(outcomes.len(), 2, "{outcomes:?}");
     assert_eq!(verdict_spans(&h.store).len(), 2);
-    // Pass 3: the third error verdict, the third failure — abandoned.
+    // Pass 3: the third error verdict, the third failure - abandoned.
     // Only the verifier run remains to decide: the error status key
     // settled in pass 2.
     let outcomes = run_pass(&h);
@@ -1360,7 +1360,7 @@ fn three_error_verdicts_park_the_item_with_the_unavailable_note() {
     assert_eq!(verdict_spans(&h.store).len(), 3);
     // Pass 4: the budget is reached; the item parks.
     let outcomes = run_pass(&h);
-    assert_eq!(outcomes.len(), 2, "{outcomes:?} — comment and park");
+    assert_eq!(outcomes.len(), 2, "{outcomes:?} - comment and park");
     let comments = h.gh.comments();
     assert_eq!(comments.len(), 1);
     assert!(comments[0].body.contains("verifier unavailable"));
@@ -1510,7 +1510,7 @@ fn a_release_in_shadow_mode_records_the_rehearsal_not_the_tag() {
         "the rehearsed tag is in the attrs"
     );
 
-    // No effect was performed: no release, no comment, no status — and
+    // No effect was performed: no release, no comment, no status - and
     // the second shipped item's trace stayed empty.
     assert!(h.gh.releases_created().is_empty(), "no tag in shadow");
     assert!(h.gh.comments().is_empty());
@@ -1610,7 +1610,7 @@ fn a_release_in_on_mode_creates_the_tag_once_and_releases_the_items() {
     let view = spiral_core::state::fold(&h.store.read_item(&second).spans);
     assert_eq!(view.state, Some(ItemState::Released));
 
-    // Once per tag: a second On attempt is the settled key — skipped,
+    // Once per tag: a second On attempt is the settled key - skipped,
     // and no second effect, no second span.
     let again = h.exec(&action, Mode::On);
     assert_eq!(again, Outcome::Skipped);
@@ -1636,7 +1636,7 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
     assert_eq!(outcome, Outcome::Failed);
 
     // The failing repo recorded nothing: no tag, and the anchor holds
-    // only the `action_failed` span — no `release_published` followed.
+    // only the `action_failed` span - no `release_published` followed.
     assert!(h.gh.releases_created().is_empty());
     let anchor = action.item().expect("release actions anchor on an item");
     let spans = h.store.read_item(anchor).spans;
@@ -1650,7 +1650,7 @@ fn a_failing_release_appends_action_failed_and_no_publish_span() {
 
 // ---------------------------------------------------- the release watch
 
-/// A `release_published` span for one item, the executor's shape — the
+/// A `release_published` span for one item, the executor's shape - the
 /// seed a rollback reads its contradiction evidence from.
 fn published(item: &ItemRef, tag: &str, ts: &str) -> Span {
     let mut attrs = Map::new();
@@ -1670,7 +1670,7 @@ fn published(item: &ItemRef, tag: &str, ts: &str) -> Span {
     )
 }
 
-/// Every fleet span — the item-less spans the watch actions write (issue
+/// Every fleet span - the item-less spans the watch actions write (issue
 /// #34) and read their key history from.
 fn fleet(h: &Harness) -> Vec<Span> {
     h.store.fleet_spans()
@@ -1728,7 +1728,7 @@ fn a_probe_appends_one_probe_span_and_records_no_url() {
 
     let outcome = h.exec(&probe_action(), Mode::On);
     assert_eq!(outcome, Outcome::Done);
-    // The probe span: item-less, deploy stage, the result in attrs —
+    // The probe span: item-less, deploy stage, the result in attrs -
     // repo, tag, slot, result, status and latency, never the URL.
     let spans = fleet(&h);
     let probes: Vec<&Span> = spans.iter().filter(|s| s.kind == "probe").collect();
@@ -1844,8 +1844,8 @@ fn a_rollback_reruns_the_workflow_and_records_its_items() {
 
 #[test]
 fn a_rollback_notes_the_contradiction_only_for_the_release_it_shipped() {
-    // Items whose `release_published` spans are missing — a rollback of
-    // a tag the release capability never shipped — record the undo but
+    // Items whose `release_published` spans are missing - a rollback of
+    // a tag the release capability never shipped - record the undo but
     // not the demotion.
     let h = Harness::new("rollback-unpublished");
     let outcome = h.exec(&rollback_action(), Mode::On);
@@ -1953,7 +1953,7 @@ fn a_confirm_healthy_raises_the_items_live() {
     };
     let outcome = h.exec(&action, Mode::On);
     assert_eq!(outcome, Outcome::Done);
-    // Each shipped item got its `deploy_healthy` span — and folds to
+    // Each shipped item got its `deploy_healthy` span - and folds to
     // `Live`.
     for item in items() {
         let spans = h.store.read_item(&item).spans;
@@ -1976,7 +1976,7 @@ fn a_confirm_healthy_raises_the_items_live() {
 
 // ------------------------------------------------------------------- catalog
 
-/// A distinct `set_status` on `repo` — a second key for the multi-step
+/// A distinct `set_status` on `repo` - a second key for the multi-step
 /// criterion tests.
 fn status_on(repo: &str, sha: &str) -> Action {
     Action::SetStatus {
@@ -2045,7 +2045,7 @@ fn a_denial_records_an_action_denied_span_and_the_done_span_stamps_the_catalog()
 #[test]
 fn a_cancelled_run_denies_every_further_dispatch() {
     let h = Harness::new("cancel");
-    // The first dispatch runs; the run is then cancelled — the next
+    // The first dispatch runs; the run is then cancelled - the next
     // decision on the same run is refused with a record, never an
     // effect (issue #207's cancellation criterion).
     let first = action();
@@ -2189,7 +2189,7 @@ fn merge_action() -> Action {
 /// Execute one action against a configured fake, the way the plain
 /// tests do (the fake is built before it is referenced: `with_pr` is a
 /// consuming builder). The dispatch rides the catalog's run context
-/// (issue #207): the mode's policy, unscoped — these actions target
+/// (issue #207): the mode's policy, unscoped - these actions target
 /// `REPO`, which the unscoped context does not restrict.
 fn exec_merge(store: &TraceStore, gh: &FakeGitHub, action: &Action, mode: Mode) -> Outcome {
     execute(
@@ -2261,7 +2261,7 @@ fn the_standing_merge_merges_the_pinned_head_once() {
 #[test]
 fn the_standing_merge_refuses_a_head_that_moved_after_the_review() {
     // The concrete regression (issue #146, standing via #229): the live
-    // head differs from the pinned commit — the adapter refuses, the
+    // head differs from the pinned commit - the adapter refuses, the
     // attempt records `action_failed` and the merge never happens.
     let gh = FakeGitHub::new().with_pr(
         REPO,
@@ -2364,7 +2364,7 @@ use spiral_core::review::{span_review_decision, Decision};
 use spiral_core::review_history::{fold_from_span, ReviewSubmission};
 use spiral_exec::review_refresh::refresh_task_reviewer_state;
 
-/// The item of the verifier tests (parse once, panic on the shape —
+/// The item of the verifier tests (parse once, panic on the shape -
 /// the tests never unwrap, the budget counts those).
 fn item29() -> ItemRef {
     match "masoudghanbarii/spiral#29".parse() {
@@ -2428,7 +2428,7 @@ fn snapshot_spans(store: &TraceStore) -> Vec<Span> {
 }
 
 /// The verify stage reads the pull request's review history and appends
-/// the folded decision as a `review_snapshot` span (issue #204) — before
+/// the folded decision as a `review_snapshot` span (issue #204) - before
 /// the verdict, whatever it says, and the round trips into the fold.
 #[test]
 fn a_verifier_run_records_the_review_snapshot_span() {
@@ -2459,7 +2459,7 @@ fn a_verifier_run_records_the_review_snapshot_span() {
     assert_eq!(folded.latest[0].reviewer, "maya");
     assert_eq!(folded.latest[0].submission, 7);
     assert_eq!(folded.dropped_hints, 0, "nothing recorded, nothing dropped");
-    // The verdict still landed — the snapshot never replaced it.
+    // The verdict still landed - the snapshot never replaced it.
     assert_eq!(verdict_spans(&h.store).len(), 1);
     // And the fold: the task's reviewer decision rides the view.
     assert_eq!(reviewer_decision_of(&h.store).as_deref(), Some("approved"));
@@ -2467,7 +2467,7 @@ fn a_verifier_run_records_the_review_snapshot_span() {
 
 /// The webhook-recorded review facts are hints (issue #204): a recorded
 /// rejection the fetched submission-ordered history contradicts is
-/// dropped — never a veto of the approval the history supports.
+/// dropped - never a veto of the approval the history supports.
 #[test]
 fn a_recorded_veto_absent_from_the_history_never_blocks_the_verdict() {
     let mut h = Harness::new("verifier-stale-veto");
@@ -2535,7 +2535,7 @@ fn a_failed_review_lookup_records_unknown_and_changes_nothing() {
 
 /// Webhook arrival order invariance (issue #204, regression 2) at the
 /// collector: the fake answers the reviews in reverse arrival order and
-/// the decision still reads the submission order's answer — the fold
+/// the decision still reads the submission order's answer - the fold
 /// re-asserts the ascending submission order.
 #[test]
 fn the_collector_folds_submission_order_not_arrival_order() {
@@ -2570,7 +2570,7 @@ fn the_collector_folds_submission_order_not_arrival_order() {
 }
 
 /// The background refresh after a run completes (issue #204, regression
-/// 4): the task-level reviewer state updates from the review history —
+/// 4): the task-level reviewer state updates from the review history -
 /// the state fold carries it, not one run's output.
 #[test]
 fn the_background_refresh_moves_the_task_level_reviewer_state() {
@@ -2610,7 +2610,7 @@ fn the_background_refresh_moves_the_task_level_reviewer_state() {
 }
 
 /// An item without a pull request has nothing for the background
-/// refresh to read — no span, no error.
+/// refresh to read - no span, no error.
 #[test]
 fn the_background_refresh_skips_an_item_without_a_pr() {
     let store = store("review-refresh-no-pr");

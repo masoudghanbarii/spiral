@@ -1,4 +1,4 @@
-//! spiral_cli::error_slots — per-agent-role error slot isolation (issue #334).
+//! spiral_cli::error_slots - per-agent-role error slot isolation (issue #334).
 //!
 //! When multiple agents encounter errors, each agent's error is stored in
 //! its own slot keyed by agent role (planner, main, verifier, etc.). This

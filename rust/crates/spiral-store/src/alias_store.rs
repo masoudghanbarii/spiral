@@ -1,4 +1,4 @@
-//! spiral_store::alias_store — the durable display-alias table (issue
+//! spiral_store::alias_store - the durable display-alias table (issue
 //! #1673). One JSON document mapping a work-item identity
 //! (`owner/repo#issue`) to the user-chosen alias the fleet shows instead
 //! of the raw number.
@@ -6,7 +6,7 @@
 //! The table is *user input, never derived* (issue #1673's contract):
 //! no run, clone or state fold writes here; only an explicit user edit
 //! (the app's palette rename or the JSON API) does. An alias is a
-//! presentation-layer convenience — the trace stays keyed by the raw
+//! presentation-layer convenience - the trace stays keyed by the raw
 //! identity and every reader still sees the raw issue id.
 //!
 //! File layout under the store home (`$SPIRAL_HOME`; on macOS the
@@ -21,8 +21,8 @@
 //! Writes serialize against a *freshly re-read* map under a single
 //! blocking flock (the assignment store's skip-lock is wrong here:
 //! issue #1673 requires that concurrent sets on different keys both
-//! persist, never drop one), and each write is atomic — a temp sibling
-//! renamed over the document — so a crash leaves the previous table,
+//! persist, never drop one), and each write is atomic - a temp sibling
+//! renamed over the document - so a crash leaves the previous table,
 //! never a torn one. Permissions follow ADR-0001 D12: directories
 //! `0700`, files `0600`.
 
@@ -63,7 +63,7 @@ pub enum AliasSetOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AliasStoreError {
     /// The document carries a schema this build does not read:
-    /// fail-closed — the file is never reinterpreted, never reset.
+    /// fail-closed - the file is never reinterpreted, never reset.
     Schema(u32),
     /// The filesystem failed under the operation.
     Io(String),
@@ -84,7 +84,7 @@ impl fmt::Display for AliasStoreError {
 impl std::error::Error for AliasStoreError {}
 
 /// The whole-table writer lock (issue #1673): one flock over the whole
-/// table — not per item — so concurrent sets serialize and both persist.
+/// table - not per item - so concurrent sets serialize and both persist.
 /// Blocking, unlike the assignment store's skip-lock: two users renaming
 /// two different items must never lose either write.
 struct TableLock {
@@ -111,7 +111,7 @@ impl AliasStore {
         Self::open(&spiral_home())
     }
 
-    /// The store under `home` — `home/aliases/`, directories made
+    /// The store under `home` - `home/aliases/`, directories made
     /// owner-only (ADR-0001 D12).
     pub fn open(home: &Path) -> io::Result<Self> {
         Self::open_dir(&home.join(DIR))
@@ -134,7 +134,7 @@ impl AliasStore {
     }
 
     /// Every alias in the table, ordered by item identity. A missing
-    /// document is an empty table — first run, not an error.
+    /// document is an empty table - first run, not an error.
     pub fn list(&self) -> Result<BTreeMap<String, String>, AliasStoreError> {
         self.read_table().map(|document| document.aliases)
     }
@@ -171,7 +171,7 @@ impl AliasStore {
     }
 
     /// Remove the alias for one item, returning the value that was
-    /// removed (the caller stamps the edit into the trace either way —
+    /// removed (the caller stamps the edit into the trace either way -
     /// an empty alias is the "show the raw id" state and is stored by
     /// removing the key, never by writing an empty string).
     pub fn clear(&self, item: &ItemRef) -> Result<Option<String>, AliasStoreError> {
@@ -225,7 +225,7 @@ impl AliasStore {
     }
 
     /// Acquire the whole-table lock, blocking until it is free. The
-    /// kernel owns the lock's lifetime — a crashed writer's fd is closed
+    /// kernel owns the lock's lifetime - a crashed writer's fd is closed
     /// and its flock released, so there is no lease to reclaim.
     fn acquire_lock(&self) -> Result<TableLock, AliasStoreError> {
         let file = fs::OpenOptions::new()

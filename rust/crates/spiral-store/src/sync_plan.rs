@@ -1,46 +1,46 @@
-//! spiral_store::sync_plan — the lock-free planning half of work-item
+//! spiral_store::sync_plan - the lock-free planning half of work-item
 //! state reconciliation (issue #198). The factory reconciles its items
 //! all the time: the ingest pass reads the daemon's records and plans the
 //! spans those records become; the JSON API's per-request read folds the
 //! whole store; the scheduling questions of the pipeline board (is this
 //! item in a state a run can be scheduled from, and whose item is it?)
-//! are answered from folded spans. None of that is a mutation — and this
+//! are answered from folded spans. None of that is a mutation - and this
 //! module is the *evidence*: every planning function here takes the
 //! store's read-only handle ([`TraceStoreReader`], a type with no write
 //! capability at all) and returns data or an attempt-tagged
-//! [`SyncPlanError`]. The mutating half — the span appends, the cursor
-//! writes, the run-log mirror — lives in `spiral_store::ingest`
+//! [`SyncPlanError`]. The mutating half - the span appends, the cursor
+//! writes, the run-log mirror - lives in `spiral_store::ingest`
 //! (`apply_daemon_sync`), imports this module, and is imported by nothing
 //! in it: the dependency arrows all point plan-wards.
 //!
 //! Three pieces live here:
 //!
-//!   - [`SyncAttemptId`] generation — [`new_sync_attempt_id`] stamps one
+//!   - [`SyncAttemptId`] generation - [`new_sync_attempt_id`] stamps one
 //!     pass: the caller's clock (a 48-bit millisecond timestamp) over
 //!     80 bits of entropy mixed from the process id, a monotonically
 //!     advancing counter and the sub-millisecond nanos, so two passes in
-//!     the same millisecond — this process or another — never share an
+//!     the same millisecond - this process or another - never share an
 //!     id. The codec itself is pure vocabulary beside
 //!     `spiral_core::sync_plan`.
-//!   - [`DaemonSyncPlan`] + [`plan_daemon_sync`] — one ingest pass
+//!   - [`DaemonSyncPlan`] + [`plan_daemon_sync`] - one ingest pass
 //!     *planned*: cursors read through the reader, the daemon's rotated
 //!     and live logs and the ledger walked, every record converted by the
-//!     pure `spiral_core::ingest_daemon` folds, and the result — the
-//!     spans to append and the cursor offsets to write — handed back as
+//!     pure `spiral_core::ingest_daemon` folds, and the result - the
+//!     spans to append and the cursor offsets to write - handed back as
 //!     data. No trace file is read for dedup here (the store drops
 //!     duplicates at append time, ADR-0001 D4), no lock is taken, and a
 //!     writer appending to the store concurrently is simply invisible.
 //!     Failures surface as [`SyncPlanError`]s; every variant carries the
 //!     pass's attempt id, and an unexpected storage failure's cause is a
 //!     log detail (`SyncPlanError::detail`), never user-facing text.
-//!   - [`plan_eligibility`] — the fleet's owner-eligibility answer,
+//!   - [`plan_eligibility`] - the fleet's owner-eligibility answer,
 //!     lock-free: one bulk read of the trace store through the reader,
 //!     the item spans folded by `spiral_core::sync_plan::eligibility`.
 //!     The rotation's row lock (`assignment/lock`, the mutation path's
 //!     flock) is not touched and need not be held; a dispatcher holding
 //!     it changes nothing a planner reads.
 //!
-//! Pure in the planning sense — file reads only, no locks, no writes, no
+//! Pure in the planning sense - file reads only, no locks, no writes, no
 //! spawning; the clock appears once, in [`new_sync_attempt_id`], the
 //! generation edge itself.
 
@@ -65,7 +65,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const CURSOR_FILE: &str = "daemon.json";
 
 /// Cursor schema (issue #90). v2 maps `notify_only … closed` log lines to
-/// `issue_closed` spans — spans the v1 pass could not produce. On a
+/// `issue_closed` spans - spans the v1 pass could not produce. On a
 /// schema mismatch the offsets reset to 0 and the logs are re-read once:
 /// re-reading is duplicate-safe (span ids derive from the record bytes,
 /// and the v2 id for a closed line differs from the v1 id), so the bump
@@ -89,7 +89,7 @@ const LEDGER: &str = "state/ledger.json";
 
 /// The next pass's attempt id: the millisecond clock over 80 bits of
 /// entropy mixed from the process id, a process-lifetime counter (two
-/// calls never collide) and the sub-millisecond nanos, hashed — two
+/// calls never collide) and the sub-millisecond nanos, hashed - two
 /// passes in the same millisecond on this process *or another* never
 /// share an id. The one clock edge this module has (issue #198: the pass
 /// must be stampable, ADR-0001 D2 keeps the folds themselves clock-free).
@@ -146,7 +146,7 @@ fn internal_io_step(attempt: &SyncAttemptId, step: &str, e: &io::Error) -> SyncP
 }
 
 /// A planned pass that could not plan (issue #198): the attempt-tagged
-/// [`SyncPlanError`] — what the taxonomy surfaces read — plus the io
+/// [`SyncPlanError`] - what the taxonomy surfaces read - plus the io
 /// surface kind the fused pass edges preserve. `From` for `io::Error`
 /// spells the error's detail (complete with the attempt id, so the
 /// daemon's log line carries it) under the preserved kind.
@@ -179,8 +179,8 @@ impl From<SyncPlanFailure> for io::Error {
 
 /// One ingest pass, planned (issue #198): what the apply half will
 /// append, what the cursors will become, and the counters the report
-/// carries. Constructed by [`plan_daemon_sync`] — reads only — and
-/// consumed by `spiral_store::ingest::apply_daemon_sync` — writes only.
+/// carries. Constructed by [`plan_daemon_sync`] - reads only - and
+/// consumed by `spiral_store::ingest::apply_daemon_sync` - writes only.
 /// An unapplied plan costs nothing: no trace file was touched, the
 /// cursors are unread, nothing was written.
 #[derive(Debug, Clone, PartialEq)]
@@ -192,7 +192,7 @@ pub struct DaemonSyncPlan {
     /// Records read: log lines that were records (blank lines are not
     /// records) plus ledger rows.
     pub read: usize,
-    /// Records that could not become spans (bad JSON, no kind, no ts) —
+    /// Records that could not become spans (bad JSON, no kind, no ts) -
     /// plus one per unread whole log file (the fused pass's verdict).
     pub parse_errors: usize,
     /// Corrupted items recorded in the registry (issue #334).
@@ -208,17 +208,17 @@ pub struct DaemonSyncPlan {
 
 /// Plan one ingest pass (issue #198): the cursors through the reader,
 /// the daemon's two JSONL logs and the ledger walked, every record
-/// converted by the pure folds — returned as the [`DaemonSyncPlan`] the
+/// converted by the pure folds - returned as the [`DaemonSyncPlan`] the
 /// apply half performs. Reads only: the trace store is touched through
 /// [`TraceStoreReader`] (no `append`, no cursor writes, no lock), nothing
 /// is created, and a concurrent writer appending to the store is not
-/// observable from here — planning must neither fail nor stall on one.
+/// observable from here - planning must neither fail nor stall on one.
 ///
 /// The pass's failure taxonomy (issue #198): a cursor artifact that
 /// cannot be read at all is [`SyncPlanError::Internal`]; the log-side
 /// verdicts of unread or malformed records keep the fused pass's
 /// counting semantics (unready counts one `parse_errors` line, the pass
-/// keeps making progress) and are not errors of the pass at all — the
+/// keeps making progress) and are not errors of the pass at all - the
 /// next pass retries them by design.
 pub fn plan_daemon_sync(
     reader: &TraceStoreReader,
@@ -281,7 +281,7 @@ pub fn plan_daemon_sync(
                 continue;
             }
             // Unreadable (mid-rotation, permissions): count one error and
-            // keep the old cursor — the next pass retries from where the
+            // keep the old cursor - the next pass retries from where the
             // previous one stopped.
             Err(_) => {
                 plan.parse_errors += 1;
@@ -320,7 +320,7 @@ pub fn plan_daemon_sync(
             None if eof => {
                 // The window ends with one open, partial line: it is
                 // left for a later pass once the writer closes it with
-                // its newline — the same boundary the reads always
+                // its newline - the same boundary the reads always
                 // respected.
                 parse_prefix = false;
                 0
@@ -328,7 +328,7 @@ pub fn plan_daemon_sync(
             None => {
                 // The cap cut inside one line (issue #220): the
                 // oversized segment counts as one lost record and is
-                // skipped wholesale — bounded memory, and the cursor
+                // skipped wholesale - bounded memory, and the cursor
                 // still moves, so the pass cannot stall on a
                 // pathological log. Any remainder of that line parses as
                 // one further error next pass and the following lines
@@ -459,7 +459,7 @@ fn ledger_rows(doc: &Value) -> Vec<&Value> {
 
 /// Read at most `cap` bytes of one log file from byte `start` (a seek to
 /// `start` first, so a resumed pass never re-allocates the consumed
-/// prefix — issue #220's bounded-read pitfall). Returns the bytes read
+/// prefix - issue #220's bounded-read pitfall). Returns the bytes read
 /// and whether the end of the file was reached inside the window; a seek
 /// or read I/O failure is the caller's count-one-error case.
 fn read_log_window(file: &mut std::fs::File, start: u64, cap: u64) -> io::Result<(Vec<u8>, bool)> {
@@ -494,11 +494,11 @@ fn read_log_window(file: &mut std::fs::File, start: u64, cap: u64) -> io::Result
 // ------------------------------------------------ the eligibility plan
 
 /// The fleet's owner-eligibility answer (issue #198), planned the
-/// lock-free way: one bulk read of the trace store through the reader —
-/// no append, no cursor access, no row lock — folded item by item by the
+/// lock-free way: one bulk read of the trace store through the reader -
+/// no append, no cursor access, no row lock - folded item by item by the
 /// pure `spiral_core::sync_plan::eligibility`. The rotation's row lock
 /// (`assignment/lock`, the mutation path's flock) is not read, taken or
-/// waited on here; a dispatcher holding it — even one parked forever —
+/// waited on here; a dispatcher holding it - even one parked forever -
 /// changes nothing this answer depends on. An I/O failure of the read is
 /// the pass's [`SyncPlanError::Internal`], its cause a log detail.
 pub fn plan_eligibility(

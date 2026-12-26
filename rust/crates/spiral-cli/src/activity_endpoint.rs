@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-/// GET /api/runs/{item}/activity — the live activity model for one run.
+/// GET /api/runs/{item}/activity - the live activity model for one run.
 /// Returns the current items (text, thinking, tool calls) with their
 /// streaming content and finalization state.
 pub fn api_run_activity(item_text: &str, _query: &str) -> Vec<u8> {

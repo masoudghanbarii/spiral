@@ -1,4 +1,4 @@
-//! spiral_cli::client_bundle — the hash-verified bundled web client
+//! spiral_cli::client_bundle - the hash-verified bundled web client
 //! (issue #1644, SPR-1410).
 //!
 //! The dashboard client is a first-class artifact of the server build:
@@ -9,16 +9,16 @@
 //! surfacing as a blank dashboard at runtime.
 //!
 //! Three states, always visible:
-//!   - `verified` — an embedded manifest (or a launcher-supplied one)
+//!   - `verified` - an embedded manifest (or a launcher-supplied one)
 //!     matched every byte;
-//!   - `unavailable` — no embedded client and no launcher flag; the API
+//!   - `unavailable` - no embedded client and no launcher flag; the API
 //!     and the page say so, never a silent empty serve;
-//!   - `unverified` — a legacy install predating manifests (no embedded
+//!   - `unverified` - a legacy install predating manifests (no embedded
 //!     manifest, but an embedded client): served best-effort with the
 //!     `unverified` marker so old slots are never bricked.
 //!
 //! Hashing is reproducible: sha256 over file bytes, the manifest sorted
-//! by path — two builds of identical inputs produce identical hashes.
+//! by path - two builds of identical inputs produce identical hashes.
 
 use serde_json::{json, Value};
 
@@ -111,11 +111,11 @@ impl ClientState {
 /// Resolution order:
 ///   1. an embedded manifest + files (the full build): verify every
 ///      entry against the embedded bytes;
-///   2. no embedded manifest but an embedded client: the legacy path —
+///   2. no embedded manifest but an embedded client: the legacy path -
 ///      serve best-effort, marked `unverified`;
 ///   3. nothing embedded: the launcher-supplied client directory (flag
 ///      or env), verified with the same rules;
-///   4. nothing at all: `unavailable` — loud, never silent.
+///   4. nothing at all: `unavailable` - loud, never silent.
 pub fn resolve_state(
     embedded_manifest: Option<&[u8]>,
     embedded_files: &[(&str, &[u8])],
@@ -197,14 +197,14 @@ pub fn pack(dist_dir: &str) -> Result<Vec<ClientFile>, String> {
     }
     let mut entries: Vec<ClientFile> = Vec::new();
     collect_dir(root, root, &mut entries)?;
-    // Deterministic order: sorted by path — the manifest, and every
+    // Deterministic order: sorted by path - the manifest, and every
     // build of it, is byte-stable for identical inputs.
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }
 
 /// Build a deterministic manifest over an in-memory (path, bytes) table
-/// — the embedded-client packager step: one entry per file, sorted by
+/// - the embedded-client packager step: one entry per file, sorted by
 /// path, rejecting duplicate paths and unsafe paths. The same rules as
 /// [`pack`], so an embedded table and a dist directory hash identically.
 pub fn manifest_from_table(files: &[(&str, &[u8])]) -> Result<Vec<ClientFile>, String> {
@@ -423,7 +423,7 @@ pub fn verify_entries(
     Ok(verified)
 }
 
-/// The client version stamp: `client/<sha12-of-manifest>` — the stamp
+/// The client version stamp: `client/<sha12-of-manifest>` - the stamp
 /// changes with the hashed file set, so a client version is a content
 /// address (issue #1644 acceptance: the stamp "includes the hashed
 /// file set").
@@ -445,7 +445,7 @@ pub fn version_stamp(entries: &[ClientFile]) -> String {
 }
 
 /// Build a verified state from manifest bytes and the embedded file
-/// table (path, bytes) — the embedded-artifact path.
+/// table (path, bytes) - the embedded-artifact path.
 pub fn build_from_bytes(
     manifest_bytes: &[u8],
     embedded: &[(&str, &[u8])],

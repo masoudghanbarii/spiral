@@ -1,6 +1,6 @@
-//! spiral_core::factory_automation — the declarative factory automation
+//! spiral_core::factory_automation - the declarative factory automation
 //! stages (issue #282), the pure schema and state fold. The factory's
-//! pipeline (issue through builder, PR, CI, verify, merge, release —
+//! pipeline (issue through builder, PR, CI, verify, merge, release -
 //! ADR-0001) runs on automation, but until now that automation was
 //! only ever wired at intake time: no stage manifest existed as a
 //! version-controlled document, imported tasks carried no provenance,
@@ -10,25 +10,25 @@
 //! The pieces and their jobs (all four pitfalls of issue #282 are
 //! contracts here):
 //!
-//!   - [`FactoryAutomation`] — the version-controlled YAML document:
+//!   - [`FactoryAutomation`] - the version-controlled YAML document:
 //!     the automation's name, its [`StageSpec`] stage manifest, the
 //!     [`ImportRule`] import rules, and the `rollout` ordering
 //!     constraint (the release the automation must wait for);
-//!   - [`read_automation`] / [`validate_automation`] — parse and
+//!   - [`read_automation`] / [`validate_automation`] - parse and
 //!     validate, refusing *incomplete* automations at validation time
 //!     (an empty stage list, an import that names a stage the manifest
 //!     does not declare, a duplicate stage) instead of silently
 //!     omitting them;
-//!   - [`import_items`] / [`ImportRecord`] — the automation import:
+//!   - [`import_items`] / [`ImportRecord`] - the automation import:
 //!     every imported item is tagged with the automation's name and
 //!     document version (the provenance the revert needs), and a
 //!     per-item approval gate holds it out of the pipeline stage until
 //!     [`approve_item`] clears it individually;
-//!   - [`revert_automation`] — the archive-on-revert: when the
+//!   - [`revert_automation`] - the archive-on-revert: when the
 //!     automation config is reverted, every item imported by it is
 //!     archived from its provenance, so no orphaned record survives a
 //!     config revert;
-//!   - [`enable_automation`] / [`EnableError`] — rollout ordering:
+//!   - [`enable_automation`] / [`EnableError`] - rollout ordering:
 //!     enabling an automation whose `rollout.requires_release` is not
 //!     among the deployed releases is refused with the missing
 //!     release named, so automation enablement can never race ahead of
@@ -52,7 +52,7 @@
 //!   requires_release: v1.4.2
 //! ```
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::automation_yaml::Yaml;
@@ -96,7 +96,7 @@ pub struct RolloutConstraint {
 }
 
 /// The document: one factory automation's stage manifest, import
-/// rules and rollout constraint — the version-controlled desired
+/// rules and rollout constraint - the version-controlled desired
 /// state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactoryAutomation {
@@ -438,7 +438,7 @@ pub fn approve_item(
 }
 
 /// Archive-on-revert (issue #282): the automation config was reverted,
-/// so every item it imported — recognized by the provenance stamp —
+/// so every item it imported - recognized by the provenance stamp -
 /// is archived from its stage instead of surviving as an orphaned
 /// record. Returns the archived items.
 pub fn revert_automation(state: &mut FactoryAutomationState, automation: &str) -> Vec<String> {
@@ -460,7 +460,7 @@ pub enum EnableError {
     /// The automation's `requires_release` is not among the deployed
     /// releases (rollout ordering, issue #282).
     ReleaseMissing(String),
-    /// The stages to apply are not the applied ones — apply the
+    /// The stages to apply are not the applied ones - apply the
     /// document first.
     NotApplied(String),
     /// The document failed validation.
@@ -470,7 +470,7 @@ pub enum EnableError {
 /// Enable the automation (issue #282's rollout ordering): the enable
 /// installs the document's stage manifest and version, and is refused
 /// while the document's `requires_release` is not among the deployed
-/// releases — automation enablement can never precede the API or
+/// releases - automation enablement can never precede the API or
 /// worker release it depends on. An automation without a rollout
 /// constraint has none and is enabled plainly.
 pub fn enable_automation(

@@ -1,4 +1,4 @@
-//! spiral_core::permissions — scoped agent permissions for elevated
+//! spiral_core::permissions - scoped agent permissions for elevated
 //! capabilities (issue #157).
 //!
 //! Spiral's runs are intentionally scope-bound: a work item that needs
@@ -14,17 +14,17 @@
 //!
 //! The three contracts the issue names live here by construction:
 //!
-//! - **explicit operator opt-in** — the manifest entry's `opt_in`
+//! - **explicit operator opt-in** - the manifest entry's `opt_in`
 //!   flag is only ever read as the operator wrote it; the parse
 //!   rejects an entry with no `opt_in` key, so no capability can ever
 //!   become authorized by accident or by a code-path default (the
 //!   in-memory default, used by callers that parse no TOML, is
 //!   precisely `false`);
-//! - **fail fast, say what to do** — a denied run stops before the
+//! - **fail fast, say what to do** - a denied run stops before the
 //!   worktree or the agent exists, and the diagnostic names the
 //!   capability, the missing scope and the configuration path that
 //!   authorizes it;
-//! - **no automatic expansion** — nothing in this module (or anywhere
+//! - **no automatic expansion** - nothing in this module (or anywhere
 //!   it is wired) broadens a token on its own: an authorized
 //!   capability a run does not require is provisioned nowhere, and a
 //!   denied run escalates nothing. Only the operator's configuration
@@ -42,11 +42,11 @@
 //!
 //! A capability named in no manifest entry is still detected from a
 //! work item's declared scope (the label or the diff hint is the
-//! item's ask) but denies with its canonical scope named — the layer
+//! item's ask) but denies with its canonical scope named - the layer
 //! is armed from the table, and an ask without a declaration is a
 //! denial with the missing declaration in the diagnostic.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The span builders share the runner's span shape
 //! (source, stage, routed item and run); the runner/dispatch edge owns
 //! every append.
@@ -60,7 +60,7 @@ use crate::span::{ItemRef, Span};
 // ------------------------------------------------------------- ids
 
 /// `workflow-edit` (issue #157): the capability a work item needs to
-/// modify CI workflow files — pipeline definitions, build triggers,
+/// modify CI workflow files - pipeline definitions, build triggers,
 /// deployment gates.
 pub const WORKFLOW_EDIT: &str = "workflow-edit";
 
@@ -117,7 +117,7 @@ impl Capability {
     /// The path globs whose change scope demands this capability, the
     /// same `glob_match` semantics the CI classifier's lists use (the
     /// diff's CI-workflow file is exactly what `workflow-edit` exists
-    /// to answer for — pitfall 1).
+    /// to answer for - pitfall 1).
     pub fn detect_paths(self) -> &'static [&'static str] {
         match self {
             Capability::WorkflowEdit => &[".github/workflows/**"],
@@ -134,14 +134,14 @@ impl Capability {
 ///
 /// `opt_in` is a required key by parse: an entry without it is a
 /// refused manifest, so the flag can only ever hold what the operator
-/// explicitly wrote for that entry — an implicit or defaulted
+/// explicitly wrote for that entry - an implicit or defaulted
 /// authorization does not exist. Deliberate refusals spell it too
 /// (`opt_in = false`), which is what the shipped default carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionCapability {
     /// The elevated scopes the capability demands, provisioned to the
-    /// run's token exactly as a set — the union over the run's
+    /// run's token exactly as a set - the union over the run's
     /// required-and-authorized capabilities, no more, no less.
     pub scopes: Vec<String>,
     /// The operator's explicit opt-in. `false` (or the key's absence,
@@ -152,7 +152,7 @@ pub struct PermissionCapability {
 }
 
 /// The `[permissions]` table of `factory.toml` (issue #157): the
-/// capability-keyed manifest. Absent is the default — the whole
+/// capability-keyed manifest. Absent is the default - the whole
 /// permission layer is inert, and every run behaves exactly as
 /// before (an unrecognized capability label is an ordinary label).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,7 +184,7 @@ pub struct Permissions {
 
 impl Permissions {
     /// Whether the manifest is absent: an entirely empty table arms
-    /// nothing, detects nothing and provisions nothing — the run-time
+    /// nothing, detects nothing and provisions nothing - the run-time
     /// behavior of every pre-#157 factory (the layer's inertness
     /// contract).
     pub fn is_absent(&self) -> bool {
@@ -208,7 +208,7 @@ pub fn table_key(capability: Capability) -> String {
     format!("permissions.{}", capability.as_str())
 }
 
-/// The configuration path a run's denial names — the exact setting
+/// The configuration path a run's denial names - the exact setting
 /// whose explicit change enables the capability (the operator
 /// diagnostic's third field).
 pub fn config_path(capability: Capability) -> String {
@@ -230,12 +230,12 @@ pub fn canonical_scope(capability: Capability) -> &'static str {
 
 /// The permission resolution of one work item (issue #157): either the
 /// run is provisioned with exactly the authorized elevated scopes, or
-/// the run is denied before anything exists — agent, worktree, push.
+/// the run is denied before anything exists - agent, worktree, push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Every capability the work item requires is operator-authorized.
     /// `scopes` is the union of the required-and-authorized entries'
-    /// scopes, deduplicated in capability order — exactly what the
+    /// scopes, deduplicated in capability order - exactly what the
     /// run's token carries, no more, no less (an authorized capability
     /// the run does not require provisions nothing).
     Granted {
@@ -246,7 +246,7 @@ pub enum Decision {
     },
     /// The work item requires a capability the manifest does not
     /// authorize. The run is stopped here: no chain attempt, no
-    /// worktree, no push — the silent token failure is impossible
+    /// worktree, no push - the silent token failure is impossible
     /// because the failure happens before anything runs.
     Denied {
         /// The first unauthorized capability, in decision order.
@@ -263,7 +263,7 @@ pub enum Decision {
 
 impl Decision {
     /// Whether the resolution provisions nothing at all: the inert
-    /// decision — no capability was required, so no span is emitted
+    /// decision - no capability was required, so no span is emitted
     /// and the run behaves exactly as before.
     pub fn is_inert(&self) -> bool {
         match self {
@@ -296,7 +296,7 @@ impl Decision {
         };
         Some(format!(
             "Permission denied: this work item needs `{}` (elevated scope `{}`), which the \
-             operator manifest does not authorize. {enable} The run stopped here — nothing \
+             operator manifest does not authorize. {enable} The run stopped here - nothing \
              was attempted, nothing was pushed.",
             capability.as_str(),
             scope,
@@ -305,8 +305,8 @@ impl Decision {
 }
 
 /// The capabilities a work item requires: every recognized capability
-/// the item asks for — a label carrying the capability id, or a
-/// declared change path matching the capability's detection globs —
+/// the item asks for - a label carrying the capability id, or a
+/// declared change path matching the capability's detection globs -
 /// in [`ALL`] order. Only recognized ids are read: `workflowedit`,
 /// `write:workflows` and friends are ordinary labels, never a
 /// capability.
@@ -330,7 +330,7 @@ pub fn required(labels: &[String], changed_paths: &[String]) -> Vec<Capability> 
 /// capability against its authorization and either grant exactly the
 /// union of the authorized scopes or deny on the first gap.
 ///
-/// An absent manifest resolves inert — no requirement, no grant, no
+/// An absent manifest resolves inert - no requirement, no grant, no
 /// denial: the permission layer only exists where the operator put a
 /// `[permissions]` table, and that table's presence is the layer's
 /// arming switch.
@@ -389,7 +389,7 @@ fn first_declared_scope(capability: Capability, manifest: &Permissions) -> Strin
 }
 
 /// The declared change scope of a queued work item (issue #157): the
-/// payload's `changed_paths` — a JSON array of non-empty strings, the
+/// payload's `changed_paths` - a JSON array of non-empty strings, the
 /// same key the CI classifier's recorded decisions carry
 /// (`crate::ci`). Duplicates are dropped in first-appearance order; a
 /// payload that is not an object, or a `changed_paths` that is not a
@@ -421,7 +421,7 @@ pub fn declared_paths(payload: Option<&Value>) -> Vec<String> {
 /// before the worktree or the agent existed. Routed like
 /// `run_started`: `repo`/`issue` → the item, `run` → the run. `attrs`
 /// keep `capability`, `scope`, `config_path` and `reason`
-/// (`permission-denied`) — the structured diagnostic the fold, the
+/// (`permission-denied`) - the structured diagnostic the fold, the
 /// scorecards and the dashboard surface as the distinct class.
 pub fn permission_denied_span(
     item: &ItemRef,
@@ -449,7 +449,7 @@ pub fn permission_denied_span(
 
 /// `permission_granted` (issue #157): the run required elevated
 /// capabilities, every one of them operator-authorized, and the run's
-/// token is provisioned with exactly `scopes` — recorded as active
+/// token is provisioned with exactly `scopes` - recorded as active
 /// from run start, so the permission surface is auditable over time.
 /// Only runs that actually required a capability carry one (an
 /// inert run emits nothing, exactly as before). Routed like
@@ -482,7 +482,7 @@ pub fn permission_granted_span(
 
 /// The failure-class reason a permission-denied run records (issue
 /// #157): the signature the fold, the scorecards and the analysis
-/// engine all spell — a failure class of its own, never a generic
+/// engine all spell - a failure class of its own, never a generic
 /// build failure.
 pub const DENIED_REASON: &str = "permission-denied";
 
@@ -490,7 +490,7 @@ pub const DENIED_REASON: &str = "permission-denied";
 
 /// The manifest's validation errors (wired from
 /// `crate::factory::validate`): every present entry needs a non-empty
-/// scopes list of well-formed `action:resource` scope tokens — a
+/// scopes list of well-formed `action:resource` scope tokens - a
 /// capability that authorizes nothing, or authorizes an unreadable
 /// scope, is a configuration error the loader refuses, not a silent
 /// gap. The absent table has nothing to check. Pure.
@@ -510,7 +510,7 @@ fn entry_errors(capability: Capability, entry: &PermissionCapability) -> Vec<Str
     let mut errors = Vec::new();
     if entry.scopes.is_empty() {
         errors.push(format!(
-            "factory.toml: {name}.scopes is empty — name at least one elevated scope"
+            "factory.toml: {name}.scopes is empty - name at least one elevated scope"
         ));
     }
     for scope in &entry.scopes {

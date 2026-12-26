@@ -1,10 +1,10 @@
-//! spiral_store::workspace_files — the working tree reader (issue #231):
+//! spiral_store::workspace_files - the working tree reader (issue #231):
 //! the whole workspace a run works in, one file at a time, git's index
 //! deliberately unconsulted.
 //!
 //! The delivery playbook's format-check step walks this module's list,
 //! and the walk is the point: a filesystem walk sees what is on disk,
-//! and an untracked file **is** on disk. Git's index has no vote —
+//! and an untracked file **is** on disk. Git's index has no vote -
 //! issue #231's pitfall where an unformed, untracked file hides beside
 //! the tracked tree cannot happen here. Deterministic: sorted path
 //! order, so the same directory walks to the same list, and a gate and
@@ -17,8 +17,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The directory names the walk never descends into: git's own store,
-/// build output and vendored dependency trees. Everything else —
-/// hidden directories included — is walked.
+/// build output and vendored dependency trees. Everything else -
+/// hidden directories included - is walked.
 pub const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv"];
 
 /// The maximum depth the walk descends to, measured from `root`. A
@@ -26,7 +26,7 @@ pub const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv"];
 pub const MAX_DEPTH: usize = 24;
 
 /// Walk `root` recursively and return every regular file, as a path
-/// relative to `root`, in sorted order — untracked files included,
+/// relative to `root`, in sorted order - untracked files included,
 /// [`SKIPPED_DIRS`] never descended and symlinks never followed (a
 /// symlink's target may be anywhere; the walk stays inside the root).
 ///
@@ -85,7 +85,7 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, files: &mut Vec<PathBuf>) -> 
     Ok(())
 }
 
-/// The walk's `.rs` files only — the format check's input (issue
+/// The walk's `.rs` files only - the format check's input (issue
 /// #231): everything else keeps its own format opinions.
 pub fn rs_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(walk(root)?

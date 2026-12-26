@@ -11,8 +11,8 @@ A long task no longer fails at publication because its startup credential
 died mid-run. The fleet's credential pair is rotated on elapsed time or
 proximity to expiry (the old token revoked only after the new credential is
 installed), every refresh failure is classified before any stored token
-changes — transient failures keep the tokens and resync with backoff,
-permanent rejections require re-authorization, contention waits — the logs
+changes - transient failures keep the tokens and resync with backoff,
+permanent rejections require re-authorization, contention waits - the logs
 are scrubbed of token material, a read-only repository never accepts a
 write scope, recovery waits on an in-flight tool call instead of
 duplicating it, and a publication gate refreshes proactively so the pull

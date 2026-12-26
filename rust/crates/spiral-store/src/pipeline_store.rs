@@ -1,4 +1,4 @@
-//! spiral_store::pipeline — the durable half of the iterative pipeline
+//! spiral_store::pipeline - the durable half of the iterative pipeline
 //! definitions (issue #206): one JSON document per definition under the
 //! store home's `pipelines/` artifact.
 //!
@@ -57,7 +57,7 @@ fn io_error(e: impl std::fmt::Display, what: &str) -> PipelineStoreError {
     PipelineStoreError::Io(format!("{what}: {e}"))
 }
 
-/// Whether the `pipelines/` artifact exists under `home` — the opt-in
+/// Whether the `pipelines/` artifact exists under `home` - the opt-in
 /// check the control plane and CLI make before serving the feature,
 /// mirroring the trigger store's.
 pub fn present(home: &Path) -> bool {
@@ -130,7 +130,7 @@ pub fn list(home: &Path) -> Vec<PipelineDefinition> {
 
 /// Store a definition, validated first: an invalid definition is
 /// [`PipelineStoreError::Invalid`] with the whole
-/// [`pipeline_errors`] report — the store never holds an invalid
+/// [`pipeline_errors`] report - the store never holds an invalid
 /// document (the control plane surfaces the same report as its 400).
 /// The write is atomic (temp + rename) and owner-only (0600; the
 /// artifact names run actions and models, ADR-0001 D12).
@@ -142,7 +142,7 @@ pub fn upsert(home: &Path, def: &PipelineDefinition) -> Result<(), PipelineStore
     upsert_unchecked(home, def)
 }
 
-/// [`PipelineStore::upsert`] without the validation — the caller has
+/// [`PipelineStore::upsert`] without the validation - the caller has
 /// validated. Kept for the tests that want byte-exact round trips.
 pub fn upsert_unchecked(home: &Path, def: &PipelineDefinition) -> Result<(), PipelineStoreError> {
     let path = definition_path(home, &def.name)?;

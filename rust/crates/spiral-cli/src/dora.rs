@@ -1,9 +1,9 @@
-//! spiral_cli::dora — the DORA delivery metrics read (issue #239): the
+//! spiral_cli::dora - the DORA delivery metrics read (issue #239): the
 //! whole store in two bounded passes, one fold, one JSON shape for the
 //! `GET /api/dora` route and the desktop panel alike.
 //!
 //! The store read gathers every span the fold attributes on: the
-//! per-item traces (`read_all_items`, one batch query — the batch
+//! per-item traces (`read_all_items`, one batch query - the batch
 //! layer of issue #179) and the fleet file's item-less spans
 //! (`fleet_spans`), which can still carry deployment and revert
 //! records (`attrs.repo`-attributed executor records). The fold itself
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 /// Run one `spiral dora` pass; returns the process exit code. A
 /// read-only command: the whole store, narrowed by `--repo <owner/repo>`
 /// and `--from <YYYY-MM-DD>` / `--to <YYYY-MM-DD>` (both inclusive,
-/// week-granular), one JSON object on stdout — the same numbers
+/// week-granular), one JSON object on stdout - the same numbers
 /// `GET /api/dora` serves.
 pub fn run(flags: &[String]) -> i32 {
     let mut repo = None;
@@ -85,7 +85,7 @@ pub fn run(flags: &[String]) -> i32 {
 
 /// The DORA payload of a store, narrowed by an exact repository and/or
 /// an inclusive `from`..=`to` date range (week-granular, the bounds'
-/// boundary weeks included whole). An unreadable bound is no bound —
+/// boundary weeks included whole). An unreadable bound is no bound -
 /// the fail-soft house rule `?last=` and `?fresh_s=` follow: a typo
 /// never hides the report behind an error.
 pub fn dora_payload(
@@ -103,8 +103,8 @@ pub fn dora_payload(
     .unwrap_or_else(|error| fall_back(&error.to_string())))
 }
 
-/// The whole-store read and fold: every span the store holds — item
-/// traces first, then the fleet file's — through the pure DORA fold.
+/// The whole-store read and fold: every span the store holds - item
+/// traces first, then the fleet file's - through the pure DORA fold.
 fn dora_report_all(home: &str) -> Result<DoraReport, String> {
     let home = if home.is_empty() {
         spiral_home()
@@ -122,7 +122,7 @@ fn dora_report_all(home: &str) -> Result<DoraReport, String> {
 }
 
 /// The shape a failed read answers with: rows and warnings empty, the
-/// reason bounded — never a panic past the HTTP surface.
+/// reason bounded - never a panic past the HTTP surface.
 fn fall_back(message: &str) -> Value {
     serde_json::json!({
         "rows": [],

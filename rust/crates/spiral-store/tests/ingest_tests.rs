@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store home, unique per construction, removed on drop —
+/// A temporary store home, unique per construction, removed on drop -
 /// even when the test body panics.
 struct TempHome {
     path: PathBuf,
@@ -242,7 +242,7 @@ fn every_file_missing_counts_zero_but_the_pass_still_succeeds() {
         TempDaemonDir::new("empty-files"),
     );
     // The logs/ and state/ dirs exist but hold no files. An empty ledger
-    // document would parse to an object without `runs` — zero rows.
+    // document would parse to an object without `runs` - zero rows.
     let store = home.store();
     let report = pass(&store, &daemon.path);
     assert_eq!(
@@ -399,7 +399,7 @@ fn a_newer_run_log_is_re_mirrored_by_the_next_pass() {
 fn the_mirror_pass_stamps_how_far_each_run_log_landed() {
     // The snapshot stamp (issue #117): every pass writes, beside the
     // traces, how many bytes of each mirrored run log have landed
-    // against the source's — the consumption truth the dashboard and
+    // against the source's - the consumption truth the dashboard and
     // the app read for the finished-run gate.
     let (home, daemon) = setup("", "", "");
     let source = daemon
@@ -434,7 +434,7 @@ fn the_mirror_pass_stamps_how_far_each_run_log_landed() {
 fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
     // End to end (issue #117): after a pass that landed the whole log,
     // the run's archived snapshot reads complete; before any pass, the
-    // same question reads unavailable — no mirror, nothing consumed.
+    // same question reads unavailable - no mirror, nothing consumed.
     let (home, daemon) = setup("", "", "");
     daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "whole\n");
     let store = home.store();
@@ -481,7 +481,7 @@ fn a_daemon_without_run_logs_mirrors_nothing() {
 
 /// One distinct, fixed-width record per `i`: equal-length lines make the
 /// byte-cap arithmetic exact (the counter rides the URL string, never a
-/// bare JSON number — `000051` is not a legal JSON integer).
+/// bare JSON number - `000051` is not a legal JSON integer).
 fn bounded_record(i: usize) -> String {
     format!(
         r#"{{"ts":"2026-12-08T22:{:02}:{:02}+00:00","kind":"smee_stream_open","url":"https://smee.io/x{:03}","pid":7671}}"#,
@@ -542,7 +542,7 @@ fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
     // A pathological log whose single line is far bigger than the cap:
     // two capped passes skip the oversized head (one counted error per
     // bounded window), then the remainder parses and the cursor lands at
-    // the end of the file — progress never stalls, memory stays bounded.
+    // the end of the file - progress never stalls, memory stays bounded.
     let (home, daemon) = setup("", "", "");
     let store = home.store();
     let giant = format!("{}x\n", "x".repeat(600));
@@ -582,7 +582,7 @@ fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
 
 /// Issue #220's crash-during-write regression: a pass that cannot write
 /// its cursors (a read-only cursors directory stands in for the crash)
-/// must surface the error and leave the previous cursors whole — no
+/// must surface the error and leave the previous cursors whole - no
 /// truncated document, no stray temporary file.
 #[test]
 fn a_failed_cursor_write_leaves_the_previous_cursors_whole() {

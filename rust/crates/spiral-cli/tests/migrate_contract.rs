@@ -177,7 +177,7 @@ fn migrate_rejects_bad_argument_sets() {
 
 // ---------------------------------------- the schema initialization (#3913)
 
-/// A hand-written v1 span line: no attribution fields — the pre-#106
+/// A hand-written v1 span line: no attribution fields - the pre-#106
 /// shape, byte-true for a legacy store fixture.
 fn legacy_line(ts: &str, kind: &str) -> String {
     let id = span_id("daemon", ts);
@@ -186,8 +186,8 @@ fn legacy_line(ts: &str, kind: &str) -> String {
     )
 }
 
-/// (handoff 6 + 9, pitfalls one and four) A populated legacy store —
-/// spans, no marker — upgrades on the first initialization without
+/// (handoff 6 + 9, pitfalls one and four) A populated legacy store -
+/// spans, no marker - upgrades on the first initialization without
 /// losing a record, records the current version, and every repeated
 /// initialization after the first is a byte-level no-op.
 #[test]
@@ -251,7 +251,7 @@ fn initialization_upgrades_a_populated_legacy_store_and_is_idempotent() {
 }
 
 /// (handoff 7, pitfall two) Init on a store that is already current
-/// makes no changes and reports no errors — the recorded version, never
+/// makes no changes and reports no errors - the recorded version, never
 /// the store's emptiness, decides. A populated v2 store is proof: the
 /// empty-store check would "skip" it just the same, while the version
 /// check skips it because there is nothing left to move.
@@ -260,7 +260,7 @@ fn initialization_on_an_already_current_store_makes_no_changes() {
     let home = temp_dir("init-current");
     {
         // One span through the current code: the line omits
-        // `source_identity` (its `None` skips serialisation) — a
+        // `source_identity` (its `None` skips serialisation) - a
         // current-shape store whose marker says v2, so nothing may
         // rewrite it.
         let store = TraceStore::open(&home).unwrap();
@@ -318,7 +318,7 @@ fn a_legacy_record_reads_through_the_current_field_set() {
 }
 
 /// An empty store's initialization records the current version with
-/// nothing applied — the create-if-absent step lays the marker and
+/// nothing applied - the create-if-absent step lays the marker and
 /// touches no spans that do not exist.
 #[test]
 fn initialization_of_a_fresh_store_records_the_version_without_applying() {

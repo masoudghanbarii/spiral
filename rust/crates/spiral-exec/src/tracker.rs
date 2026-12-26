@@ -1,15 +1,15 @@
-//! spiral-exec::tracker — the external work tracker's recording half
+//! spiral-exec::tracker - the external work tracker's recording half
 //! (issue #284). The pure half ([`spiral_core::tracker`]) says what a
 //! `tracker_event` span is and how an external state maps onto the
 //! internal vocabulary; this module is the one call the API layer (and
 //! any intake path the factory wires) takes: map the fact, build the
-//! span, append it — and let the store's append-once rule make a
+//! span, append it - and let the store's append-once rule make a
 //! redelivered webhook a no-op.
 //!
 //! The append's answer is returned verbatim ([`AppendStatus`]):
 //! `Appended` is a fresh fact (the caller may, where a fold rides the
 //! event, hand the span to the state fold), `Duplicate` is the same
-//! external fact already recorded — the idempotent word, nothing lands
+//! external fact already recorded - the idempotent word, nothing lands
 //! twice. An unmapped external state is not an error: the span lands
 //! without `internal_state`, honestly inert.
 
@@ -23,12 +23,12 @@ use spiral_store::trace::{AppendStatus, TraceStore};
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackerEventOutcome {
     /// The append's word: fresh (`Appended`) or already recorded
-    /// (`Duplicate`) — the duplicate trap's idempotent answer.
+    /// (`Duplicate`) - the duplicate trap's idempotent answer.
     pub status: AppendStatus,
     /// The internal state the fact mapped to, when it maps at all; the
     /// span carries it as `internal_state` either way it is `None`.
     pub internal_state: Option<ItemState>,
-    /// The span that landed (or that is already there — same id).
+    /// The span that landed (or that is already there - same id).
     pub span: Span,
 }
 
@@ -53,7 +53,7 @@ impl std::error::Error for TrackerError {}
 /// through the factory's `[tracker].states` override first, then the
 /// system's built-in map ([`map_external_state`]), build the
 /// `tracker_event` span whose id rides on
-/// `(system, external_id, external_state)`, and append it — a redelivery
+/// `(system, external_id, external_state)`, and append it - a redelivery
 /// answers [`AppendStatus::Duplicate`] and writes nothing. The mapping
 /// is reported back even on a duplicate, so a caller that wants the
 /// state word again gets the same honest answer without another append.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# offline_smoke.sh — the baked runner image's offline smoke check
+# offline_smoke.sh - the baked runner image's offline smoke check
 # (issue #197). The check runs against the baked SDK inside the built
 # image, with networking disabled by the build's `run --network none`
 # (the in-image run; the qualification contract requires it on every
@@ -7,8 +7,8 @@
 #
 #   1. verify the image's own SDK stamp equals the exact pin,
 #   2. load the SDK (the loader never resolves anything: every fetch
-#      attempt the loader makes is appended to the fetch log instead —
-#      the SPIRAL_SDK_OFFLINE contract — and, in-image, the network is
+#      attempt the loader makes is appended to the fetch log instead -
+#      the SPIRAL_SDK_OFFLINE contract - and, in-image, the network is
 #      none either way, so a cheating loader fails outright),
 #   3. run one trivial task,
 #   4. emit the machine report line (the qualification gate's input):
@@ -41,7 +41,7 @@ done
 [ -n "$BASE_DIGEST" ] || die "--base-digest is required"
 DEPS_ROOT="${DEPS_ROOT:-$SDK_ROOT/deps}"
 
-report() { # report <outcome> <fetches> — the gate's input line
+report() { # report <outcome> <fetches> - the gate's input line
   printf 'arch=%s sdk=%s base=%s fetches=%s checked_in_image=%s outcome=%s\n' \
     "$ARCH" "$SDK_VERSION" "$BASE_DIGEST" "$2" "$IN_IMAGE" "$1"
 }
@@ -50,7 +50,7 @@ manifest_version() { # the SDK's own stamped version
   sed -n 's/^version=//p' "$SDK_ROOT/manifest.txt" 2>/dev/null | head -n1
 }
 
-finish() { # finish <outcome> <fetches> <load_rc> — report, then exit
+finish() { # finish <outcome> <fetches> <load_rc> - report, then exit
   local outcome="$1" fetches="$2" rc="$3"
   report "$outcome" "$fetches"
   if [ "$rc" -ne 0 ]; then exit 1; fi

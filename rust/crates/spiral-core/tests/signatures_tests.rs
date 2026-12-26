@@ -174,7 +174,7 @@ fn every_failure_kind_carries_its_signature() {
         Some("run/escaped_defect/revert landed")
     );
     // The empty-run gate's verdict (issue #177): a build-stage fact
-    // whose `note` is the detail — the worktree's no-commits read is
+    // whose `note` is the detail - the worktree's no-commits read is
     // the same failure whatever the item or run number.
     assert_eq!(
         signature(&span(
@@ -201,7 +201,7 @@ fn every_failure_kind_carries_its_signature() {
         "a bare gate marker signs with its reason alone"
     );
     // The anti-churn gate's verdict (issue #180): a build-stage fact
-    // whose detail is the class's reason — the rejection reads the
+    // whose detail is the class's reason - the rejection reads the
     // same whatever the item or run number.
     assert_eq!(
         signature(&span(
@@ -659,7 +659,7 @@ fn analysis_runs_are_throttled_by_every_hours() {
     assert!(!analysis_due(&history, "2026-12-10T09:00:00Z", 24));
     // Exactly 24 hours later: due again.
     assert!(analysis_due(&history, "2026-12-10T11:00:00Z", 24));
-    // The newest of several runs reads — an earlier run does not.
+    // The newest of several runs reads - an earlier run does not.
     let two_runs: Vec<Span> = vec![
         analysis_run_span(&Default::default(), "2026-12-05T00:00:00Z", "fac0"),
         analysis_run_span(&Default::default(), "2026-12-10T01:00:00Z", "fac0"),

@@ -1,16 +1,16 @@
-//! `spiral factory check` — validate the factory definition of a checkout
+//! `spiral factory check` - validate the factory definition of a checkout
 //! (ADR-0001 D9/D14, issue #15, F5): loads `factory/` under `--root`
-//! (default: the current directory), and prints one JSON line —
+//! (default: the current directory), and prints one JSON line -
 //! `{"ok": true, "version": "…"}` with exit 0, or `{"ok": false,
 //! "errors": [...]}` with every problem and exit 2. `scripts/ci.sh full`
 //! runs this against the committed factory files. When the definition
 //! carries a `[quality_budget]` (spiral #116), the check also enforces
 //! it against the codebase: every metric above its limit joins the
 //! errors and fails the step, so a PR that regresses a metric cannot
-//! pass CI — the verification-pipeline gate.
+//! pass CI - the verification-pipeline gate.
 //!
 //! `spiral factory export` (issue #126) serialises the loaded definition
-//! back to factory.toml text on stdout — the email-only round-trip an
+//! back to factory.toml text on stdout - the email-only round-trip an
 //! export's consumers rely on (`parse(export(parse(text)))` equals the
 //! first parse): a target's `owner` serialises as the email the factory
 //! speaks, never an opaque account id, and an owner-less target carries
@@ -20,8 +20,8 @@
 //! #163) compare the release's default configuration (the checkout's
 //! `factory/factory.toml`) against the user's local configuration
 //! (`$SPIRAL_HOME/local.toml`): `config-diff` classifies every dotted
-//! key as added, removed or changed — the silent-misconfiguration
-//! visibility an upgrade needs — and `config-merge` writes the local
+//! key as added, removed or changed - the silent-misconfiguration
+//! visibility an upgrade needs - and `config-merge` writes the local
 //! values on top of the defaults, preserving every intentional
 //! customization. The pure logic lives in [`crate::config_diff`].
 
@@ -80,7 +80,7 @@ fn check(flags: &[String]) -> i32 {
     };
 
     // The file-shape gate (issue #3914): the raw factory and invariants
-    // documents check against the shared declarations — the shape rules
+    // documents check against the shared declarations - the shape rules
     // (one declaration per schema) sit in spiral_core::schema, the same
     // declarations the derived JSON Schema documents come from. The gate
     // runs on the raw documents BEFORE the load, so its field-named
@@ -119,15 +119,15 @@ fn check(flags: &[String]) -> i32 {
             // The skill and principle registries (issue #153): validated
             // with the definition they ship beside. Both directories are
             // optional; any parse, schema or registry problem fails the
-            // check — one bad file loads nothing.
+            // check - one bad file loads nothing.
             if let Err(e) = load_skillset(Path::new(&root)) {
                 errors.extend(e.errors);
             }
             // The directory-dependent half of the owner validation
             // (issue #126): the load's `validate` has already checked
             // email shape; here each declared owner must also resolve
-            // against the account directory — active membership, a
-            // human account, a connected subscription — every failure
+            // against the account directory - active membership, a
+            // human account, a connected subscription - every failure
             // collected, never first-fail. A factory without owners
             // never touches the directory, so this check stays
             // CI-safe on checkouts whose home carries no accounts
@@ -143,7 +143,7 @@ fn check(flags: &[String]) -> i32 {
                 0
             } else if errors.is_empty() {
                 // The migration hints (issue #185): one key, only when
-                // the definition still carries something to migrate —
+                // the definition still carries something to migrate -
                 // the committed definition's JSON keys stay
                 // {ok, version} exactly as before.
                 println!(
@@ -213,7 +213,7 @@ fn export(flags: &[String]) -> i32 {
 /// `spiral factory config-diff` (issue #163): the release's default
 /// configuration (`factory/factory.toml` under `--root`) against the
 /// user's local configuration (`$SPIRAL_HOME/local.toml`) as one JSON
-/// line — every dotted key classified added (the local file carries it,
+/// line - every dotted key classified added (the local file carries it,
 /// the defaults do not), removed (the defaults carry it, the local file
 /// does not) or changed (both carry it, different values). Exit 0 when
 /// the two agree, 2 on disagreement or a load error: the
@@ -251,7 +251,7 @@ fn config_diff_verb(flags: &[String]) -> i32 {
 }
 
 /// `spiral factory config-merge` (issue #163): the release defaults
-/// with the local configuration's values on top — one JSON verdict
+/// with the local configuration's values on top - one JSON verdict
 /// line, then the merged TOML document on stdout: every local value
 /// preserved, every default the local file does not carry filled in,
 /// nothing clobbered. Exit 0 when the merge completed, 2 on a load or
@@ -317,23 +317,23 @@ fn config_error(message: &str) -> i32 {
 
 /// The `--root` extraction of the config verbs: the shared flag parser
 /// allowed only `--root` through (issue #163's verbs take no other
-/// flag — a `--force` on a config-diff is no less a usage error than a
+/// flag - a `--force` on a config-diff is no less a usage error than a
 /// `--port`).
 fn config_root(flags: &[String]) -> Result<String, i32> {
     verb_flags(flags, "config", &["root"]).map(|(root, ..)| root)
 }
 
 /// The parsed flags of one factory verb: `(--root, --against, --out,
-/// --force, --strict)` — the value flags optional, the two switches
+/// --force, --strict)` - the value flags optional, the two switches
 /// boolean.
 pub(crate) type VerbFlags = (String, Option<String>, Option<String>, bool, bool);
 
 /// The `--root` extraction shared by `check` and `export`: the one
-/// shared flag parser allowed only `--root` through — a `--strict` or
+/// shared flag parser allowed only `--root` through - a `--strict` or
 /// `--force` on a check is no less a usage error than a `--port`.
 /// The file-shape gate's verdict (issue #3914): the raw `factory.toml`
 /// and `invariants.toml` documents go through the shared declarations in
-/// [`spiral_core::schema`] — one declaration per schema, the same that
+/// [`spiral_core::schema`] - one declaration per schema, the same that
 /// derives their JSON Schema documents. Every broken declared shape
 /// reports with the field named (the check's own error idiom); a file
 /// that cannot be read or parsed into JSON is the loader's business and
@@ -465,7 +465,7 @@ fn verb_flags(flags: &[String], verb: &str, allowed: &[&str]) -> Result<VerbFlag
 
 /// The owner resolution errors of the factory's declared owners
 /// (issue #126), from the spiral home's account directory: one message
-/// per unresolved target — `owner directory: target "repo" …` — every
+/// per unresolved target - `owner directory: target "repo" …` - every
 /// target walked, none short-circuiting. A home whose directory cannot
 /// read at all joins as one error too: fail-closed, the shape of
 /// never silently accepting an owner the directory says nothing about.
@@ -511,12 +511,12 @@ fn render_resolution_error(target: &str, error: &OwnerError) -> String {
 // pipeline definition's validate / diff / merge verbs
 
 /// `spiral factory validate [--root <dir>] [--strict]` (issue #215): the
-/// schema-first definition check — the same load, budget enforcement and
+/// schema-first definition check - the same load, budget enforcement and
 /// owner resolution `check` runs, plus the cross-field warnings of the
 /// parked sections (a section configured while its capability stands
 /// off). Every error names its full field path and a concrete example of
 /// a valid value; the JSON line carries both `errors` and `warnings`, so
-/// a definition with only parked sections stays `ok: true` (exit 0) —
+/// a definition with only parked sections stays `ok: true` (exit 0) -
 /// `--strict` turns the warnings into failures (exit 2) for the CI or
 /// pre-restart gate that wants the parked half-configuration refused
 /// too.
@@ -563,7 +563,7 @@ fn validate(flags: &[String]) -> i32 {
 /// definition under `--root` (`factory/factory.toml`) and the reference
 /// one at the `--against` path (a `factory.toml` file, a `factory/`
 /// directory, or a checkout root holding `factory/`). Errors name the
-/// path and the fact — the reader never guesses what was missing.
+/// path and the fact - the reader never guesses what was missing.
 fn side_texts(root: &str, against: &str) -> Result<(String, String), String> {
     let local = PathBuf::from(root).join("factory").join("factory.toml");
     let local = std::fs::read_to_string(&local).map_err(|e| {
@@ -623,7 +623,7 @@ fn diff_merge_texts(flags: &[String], verb: &str) -> Result<(VerbFlags, (String,
 
 /// `spiral factory diff --against <path> [--root <dir>]` (issue #215):
 /// the leaf-path differences between the local pipeline definition and
-/// the reference one — added, removed and changed, every entry with both
+/// the reference one - added, removed and changed, every entry with both
 /// values named. The exit reflects diff(1)'s contract: 0 when the
 /// definitions place no leaf differently, 1 when they do (the machine
 /// gateable signal), 2 when either side cannot be read.
@@ -678,7 +678,7 @@ fn added_removed_json(
 }
 
 /// The `preserved` entries as JSON: the path with both values (local and
-/// reference) — the manual-review list the merge reports.
+/// reference) - the manual-review list the merge reports.
 fn preserved_json(
     entries: &[(String, spiral_core::factory_diff::ValueChange)],
 ) -> Vec<serde_json::Value> {
@@ -702,7 +702,7 @@ fn preserved_json(
 /// The merged definition goes to stdout as TOML text (`--out` writes it
 /// to a file; an existing file needs `--force`, nothing is overwritten
 /// silently). Exit 2 when either side cannot be read or the merge
-/// cannot be serialised — never a partial document.
+/// cannot be serialised - never a partial document.
 fn merge(flags: &[String]) -> i32 {
     let ((_, _, out, force, _), (local, reference)) = match diff_merge_texts(flags, "merge") {
         Ok(parsed) => parsed,
@@ -728,7 +728,7 @@ fn merge(flags: &[String]) -> i32 {
             println!(
                 "{}",
                 json!({ "ok": false, "errors": vec![format!(
-                    "the merge target {out} exists — pass --force to overwrite it deliberately"
+                    "the merge target {out} exists - pass --force to overwrite it deliberately"
                 )] })
             );
             return 2;
@@ -771,15 +771,15 @@ fn merge(flags: &[String]) -> i32 {
 /// `spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]
 /// [--out <file>]` (issue #196): the definition's reapplication against
 /// the live workspace settings. The dry-run (default) prints the report
-/// — what apply WOULD write and what it WOULD preserve, one entry per
-/// setting — and writes nothing. `--write` (which needs `--live`, the
+/// - what apply WOULD write and what it WOULD preserve, one entry per
+/// setting - and writes nothing. `--write` (which needs `--live`, the
 /// file to apply onto) rewrites the live file in the canonical settings
 /// text, and ONLY when the report moves something: a no-op plan writes
 /// nothing, so a settings file without declared-threshold changes stays
 /// byte-identical on disk. `--seed` is the first-load direction: the
 /// live values materialize into fields the definition lacks, and the
 /// seeded definition prints as factory.toml text on stdout (`--out`
-/// writes it to a file an existing one needs `--force` to overwrite) —
+/// writes it to a file an existing one needs `--force` to overwrite) -
 /// nothing overwrites the configuration silently. Exits 0 on success,
 /// 2 on usage, a definition that loads not, or an unreadable live file.
 fn sync(flags: &[String]) -> i32 {
@@ -878,7 +878,7 @@ fn sync(flags: &[String]) -> i32 {
         };
         if let Some(path) = &out {
             if Path::new(path).exists() && !force {
-                eprintln!("spiral factory sync: {path} exists — pass --force to overwrite");
+                eprintln!("spiral factory sync: {path} exists - pass --force to overwrite");
                 return 2;
             }
             if let Err(e) = std::fs::write(path, &text) {
@@ -904,7 +904,7 @@ fn sync(flags: &[String]) -> i32 {
     let live_toml = spiral_core::settings_sync::settings_toml(&result.live);
 
     // The write half: only a report that moves something touches the
-    // file — nothing written, nothing bumped, bytes preserved (the
+    // file - nothing written, nothing bumped, bytes preserved (the
     // no-op discipline the apply path holds).
     let moved = result.report.actions.iter().any(|action| {
         matches!(
@@ -1045,7 +1045,7 @@ mod sync_tests {
 
     /// A temporary repo root carrying a validating definition (the
     /// budgets under the invariants' ceilings, one target) that
-    /// declares exactly the concurrency — no thresholds, no fleets.
+    /// declares exactly the concurrency - no thresholds, no fleets.
     fn root(declared_max: u64) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "spiral-cli-sync-{}-{}",
@@ -1082,7 +1082,7 @@ mod sync_tests {
     }
 
     /// The live settings the tests apply onto: the canonical text with
-    /// everything set — a concurrency, both thresholds and a fleet.
+    /// everything set - a concurrency, both thresholds and a fleet.
     fn live_text() -> String {
         use spiral_core::settings_sync::LiveSettings;
         spiral_core::settings_sync::settings_toml(&LiveSettings {
@@ -1119,12 +1119,12 @@ mod sync_tests {
         assert_eq!(
             fs::read_to_string(&live).expect("the live file"),
             text,
-            "the no-op write rewrites nothing — byte-identical"
+            "the no-op write rewrites nothing - byte-identical"
         );
     }
 
     /// A moved sync writes exactly the declared values over the live
-    /// file and PRESERVES what the definition does not declare — the
+    /// file and PRESERVES what the definition does not declare - the
     /// thresholds and the fleet stay untouched.
     #[test]
     fn a_moved_write_applies_the_declared_and_preserves_the_rest() {

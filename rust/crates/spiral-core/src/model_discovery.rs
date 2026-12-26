@@ -1,4 +1,4 @@
-//! `spiral_core::model_discovery` — the pure half of the provider model
+//! `spiral_core::model_discovery` - the pure half of the provider model
 //! discovery subsystem (issue #352): the provider endpoint config the
 //! factory declares, the discovery cache with its TTL and its
 //! event-driven invalidation, the opaque model identifier parser, and the
@@ -6,14 +6,14 @@
 //!
 //! The probes that talk to providers live in `spiral-exec` (a curl
 //! subprocess per call, ADR-0001 D5/D13); this module holds the shapes
-//! and rules they fill — no I/O, no clocks: every time is passed in as a
+//! and rules they fill - no I/O, no clocks: every time is passed in as a
 //! parameter, so the cache stays deterministic under test and under the
 //! purity gate (ADR-0001 D2).
 //!
 //! The identifier rule is the pitfall the issue names directly: model
 //! identifiers carry slashes, colons and other provider-specific
 //! characters (`ollama-cloud/glm-5.3-flash:cloud`, `qwen4:32b`,
-//! `vendor/namespace/model@2025`) and are treated as **opaque** here —
+//! `vendor/namespace/model@2025`) and are treated as **opaque** here -
 //! never truncated, never split on a separator that a legitimate id may
 //! contain. The one exception is a chain-entry ref, which by the
 //! factory's own convention carries exactly one leading `provider/`
@@ -43,7 +43,7 @@ pub enum ProviderKind {
 }
 
 /// How a provider's listing call authenticates (issue #352). The token
-/// itself never lives in `factory.toml` — the probe resolves it from
+/// itself never lives in `factory.toml` - the probe resolves it from
 /// the environment at call time, the house credential rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "type")]
@@ -58,7 +58,7 @@ pub enum ProviderAuth {
         env: String,
     },
     /// An `<header>: <token>` header, the token read from the named
-    /// environment variable — the `api-key`-style providers.
+    /// environment variable - the `api-key`-style providers.
     ApiKey {
         /// The header the key is sent under (e.g. `x-api-key`).
         header: String,
@@ -69,12 +69,12 @@ pub enum ProviderAuth {
 
 /// One model provider the fleet can discover models from (issue #352):
 /// the `[[providers]]` entry of `factory.toml`. The endpoint config is
-/// the whole point — a name, a base URL, the listing dialect, the
+/// the whole point - a name, a base URL, the listing dialect, the
 /// credential presentation, and the probe interval the cache refreshes
 /// at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
-    /// The provider's id — the chain-entry owner part (`provider/`
+    /// The provider's id - the chain-entry owner part (`provider/`
     /// prefix of the refs it serves). Unique across the table.
     pub name: String,
     /// The provider's base URL, e.g. `http://127.0.0.1:11434` or
@@ -83,7 +83,7 @@ pub struct Provider {
     /// The listing dialect (local tags-style / remote models-style).
     #[serde(default = "default_kind")]
     pub kind: ProviderKind,
-    /// The credential presentation (default: none — a local server).
+    /// The credential presentation (default: none - a local server).
     #[serde(default)]
     pub auth: ProviderAuth,
     /// How often (seconds) the discovery cache re-probes this provider
@@ -109,7 +109,7 @@ impl Provider {
         format!("{}/", self.name)
     }
 
-    /// Whether this provider serves the chain-entry ref `text` — a
+    /// Whether this provider serves the chain-entry ref `text` - a
     /// `provider/model` ref whose owner part equals this provider's
     /// name. Opaque beyond that one leading segment: the model part may
     /// itself carry slashes, colons, `@`, anything (issue #352).
@@ -126,9 +126,9 @@ impl Provider {
 
 /// A chain-entry ref split into its `(provider, model)` parts.
 ///
-/// The one separator this module ever honors is the **first** `/` — the
+/// The one separator this module ever honors is the **first** `/` - the
 /// factory's own convention that a ref carries exactly one leading
-/// owner segment — and the split is on that first `/` only:
+/// owner segment - and the split is on that first `/` only:
 /// `vendor/namespace/model@2025` splits into provider `vendor` and
 /// model `namespace/model@2025`, never truncated at the second `/` or
 /// at the `:`. A text with no `/` carries no owner part and is
@@ -149,7 +149,7 @@ pub fn split_ref(text: &str) -> Option<(String, String)> {
 }
 
 /// The model part of a chain-entry ref: everything after the first `/`,
-/// verbatim — colons, slashes, `@` and every other provider-specific
+/// verbatim - colons, slashes, `@` and every other provider-specific
 /// character included (issue #352's no-truncation rule).
 #[must_use]
 pub fn model_part(text: &str) -> &str {
@@ -164,7 +164,7 @@ pub fn model_part(text: &str) -> &str {
 /// One model a provider's listing endpoint reported (issue #352): the
 /// opaque identifier, exactly as the endpoint spelled it, plus whatever
 /// metadata the endpoint carried. Context length and capabilities are
-/// `Presence` — omitted, null and reported-empty stay three answers,
+/// `Presence` - omitted, null and reported-empty stay three answers,
 /// the capabilities module's own rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredModel {
@@ -173,19 +173,19 @@ pub struct DiscoveredModel {
     /// The model identifier, verbatim and untruncated (may carry
     /// slashes, colons, `@`).
     pub id: String,
-    /// The context window the endpoint reported, in tokens — when it
+    /// The context window the endpoint reported, in tokens - when it
     /// reports one.
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub context_length: Presence<u64>,
     /// The capability tags the endpoint reported (e.g. `tools`,
-    /// `vision`) — when it reports any.
+    /// `vision`) - when it reports any.
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub capabilities: Presence<Vec<String>>,
 }
 
 /// A provider's answered listing (issue #352): the models it serves
 /// right now, and when the probe saw them (the daemon's clock, passed
-/// in — the module itself never reads one).
+/// in - the module itself never reads one).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderListing {
     /// The provider's id.
@@ -196,7 +196,7 @@ pub struct ProviderListing {
     pub models: Vec<DiscoveredModel>,
     /// The probe's wall-clock second the listing was taken at.
     pub probed_at: u64,
-    /// Why the probe failed, when it failed — the transport's error
+    /// Why the probe failed, when it failed - the transport's error
     /// text, verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -249,7 +249,7 @@ impl ProviderListing {
 /// One cached provider listing plus its freshness bookkeeping (issue
 /// #352): the answer, the generation it was stored under, and the
 /// config hash that produced it. A generation bump or a config-hash
-/// change invalidates the entry **immediately** — the event-driven half
+/// change invalidates the entry **immediately** - the event-driven half
 /// of the issue's "TTL plus immediate invalidation on connection state
 /// change"; the TTL only bounds how stale an answer may sit when no
 /// event fired.
@@ -272,15 +272,15 @@ struct CacheEntry {
 /// freshness question, so a test (or a replay) controls time fully.
 /// Invalidation is event-driven in two ways:
 ///
-///   - [`ModelDiscoveryCache::invalidate`] — a connection/config event
+///   - [`ModelDiscoveryCache::invalidate`] - a connection/config event
 ///     (the daemon calls this from its connection lifecycle, the CLI
 ///     after a `factory.toml` edit) drops or re-keys entries at once.
-///   - [`ModelDiscoveryCache::set`] with a changed config hash — the
+///   - [`ModelDiscoveryCache::set`] with a changed config hash - the
 ///     entry's stored fingerprint no longer matches the provider's
 ///     current config, so the stale answer is refused on read.
 ///
 /// The TTL only bounds staleness: an entry older than `ttl_secs` is
-/// reported stale so the caller knows to re-probe — but an entry whose
+/// reported stale so the caller knows to re-probe - but an entry whose
 /// generation moved on is *invalid*, not stale, and is dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelDiscoveryCache {
@@ -288,7 +288,7 @@ pub struct ModelDiscoveryCache {
     generation: u64,
 }
 
-/// FNV-1a over the provider's config fields — the endpoint fingerprint.
+/// FNV-1a over the provider's config fields - the endpoint fingerprint.
 /// A pure hash (no std hash-seed randomness): the same config text
 /// always hashes the same, so the CLI and the daemon agree.
 fn config_hash(provider: &Provider) -> u64 {
@@ -331,7 +331,7 @@ impl ModelDiscoveryCache {
         ModelDiscoveryCache::default()
     }
 
-    /// The current generation — every invalidation bumps it, and an
+    /// The current generation - every invalidation bumps it, and an
     /// entry stored under an older generation is invalid on read.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -340,7 +340,7 @@ impl ModelDiscoveryCache {
 
     /// Store `listing` as the provider's latest answer, stamped with
     /// `provider`'s config hash. An entry whose stored config hash no
-    /// longer matches is replaced wholesale — the endpoint moved.
+    /// longer matches is replaced wholesale - the endpoint moved.
     pub fn set(&mut self, provider: &Provider, listing: ProviderListing) {
         let hash = config_hash(provider);
         self.entries.insert(
@@ -371,7 +371,7 @@ impl ModelDiscoveryCache {
     }
 
     /// The cached listings that are still valid, keyed by provider
-    /// name — the read the dashboard and the fallback filter consume.
+    /// name - the read the dashboard and the fallback filter consume.
     #[must_use]
     pub fn valid_listings(&self, providers: &[Provider]) -> BTreeMap<String, ProviderListing> {
         let mut out = BTreeMap::new();
@@ -384,7 +384,7 @@ impl ModelDiscoveryCache {
     }
 
     /// Whether `provider`'s cached entry is still within `ttl_secs` of
-    /// `now_secs` — a false answer means the caller should re-probe. A
+    /// `now_secs` - a false answer means the caller should re-probe. A
     /// missing/invalid entry is stale by definition.
     #[must_use]
     pub fn is_fresh(&self, provider: &Provider, now_secs: u64, ttl_secs: u64) -> bool {
@@ -397,7 +397,7 @@ impl ModelDiscoveryCache {
     /// Invalidate every cached entry (a connection state change, a
     /// factory config edit, a manual `--reprobe`): the generation moves
     /// on and every entry stored before this moment is invalid. The
-    /// entries themselves are dropped — an invalidation is not a
+    /// entries themselves are dropped - an invalidation is not a
     /// tombstone.
     pub fn invalidate_all(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -407,7 +407,7 @@ impl ModelDiscoveryCache {
     /// Invalidate `provider`'s cached entry alone (one connection's
     /// state changed, one endpoint was edited): the generation moves on
     /// and only this provider's entry is dropped. Other providers'
-    /// entries survive — the generation check keeps them valid because
+    /// entries survive - the generation check keeps them valid because
     /// they were stored under the *old* generation… which this bump
     /// invalidates too, so survivors are re-stamped here.
     ///
@@ -419,13 +419,13 @@ impl ModelDiscoveryCache {
         self.generation = self.generation.wrapping_add(1);
         self.entries.remove(provider_name);
         // Re-stamp the survivors under the new generation: they were
-        // not invalidated by this event — only the named provider was.
+        // not invalidated by this event - only the named provider was.
         for entry in self.entries.values_mut() {
             entry.generation = self.generation;
         }
     }
 
-    /// How many providers hold a cached entry (valid or not — the
+    /// How many providers hold a cached entry (valid or not - the
     /// dashboard's "providers seen" count).
     #[must_use]
     pub fn len(&self) -> usize {
@@ -453,14 +453,14 @@ pub enum Liveness {
     Unknown,
 }
 
-/// The liveness of a plan entry against `listings` — the valid,
+/// The liveness of a plan entry against `listings` - the valid,
 /// reachable provider listings discovery holds (issue #352).
 ///
 /// The entry's provider is found by the ref's leading `provider/`
 /// segment ([`split_ref`]); a bare model name (no owner part) is
-/// [`Liveness::Unknown`] — discovery never claims it. An entry whose
+/// [`Liveness::Unknown`] - discovery never claims it. An entry whose
 /// provider holds a reachable listing is [`Liveness::Live`] exactly when
-/// that listing carries the model's identifier — compared verbatim, no
+/// that listing carries the model's identifier - compared verbatim, no
 /// normalization, no truncation.
 #[must_use]
 pub fn liveness_of(entry: &PlanEntry, listings: &BTreeMap<String, ProviderListing>) -> Liveness {
@@ -482,7 +482,7 @@ pub fn liveness_of(entry: &PlanEntry, listings: &BTreeMap<String, ProviderListin
 /// A dispatch plan reordered against the live discovery listings (issue
 /// #352): the entries a live listing serves first, in their original
 /// priority order, then the entries discovery does not vouch for, also
-/// in their original order. **Nothing is dropped** — the fallback chain
+/// in their original order. **Nothing is dropped** - the fallback chain
 /// must survive a discovery outage: an unreachable or unknown provider
 /// deprioritizes, never removes. The explicit selection (a single
 /// `Origin::Explicit` plan) is returned unchanged, discovery or not: an
@@ -505,7 +505,7 @@ pub fn order_plan_by_liveness(
     live.into_iter().chain(unknown).cloned().collect()
 }
 
-/// The plan's model texts after [`order_plan_by_liveness`] — the chain
+/// The plan's model texts after [`order_plan_by_liveness`] - the chain
 /// the runner walks with discovery folded in.
 #[must_use]
 pub fn ordered_models(
@@ -702,7 +702,7 @@ mod tests {
             liveness_of(&entry("p/ns/model:tag"), &listings),
             Liveness::Live
         );
-        // A truncated comparison would call this live too — it must not.
+        // A truncated comparison would call this live too - it must not.
         assert_eq!(
             liveness_of(&entry("p/ns/model"), &listings),
             Liveness::Unknown
@@ -737,7 +737,7 @@ url = "http://127.0.0.1:8080"
         assert_eq!(p.auth, ProviderAuth::None);
         assert_eq!(p.probe_interval_secs, 300);
 
-        // The explicit shape round-trips through the enums — the
+        // The explicit shape round-trips through the enums - the
         // `[[providers]]` table-of-tables form the factory uses.
         let table: ProvenTable = toml::from_str(
             r#"

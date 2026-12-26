@@ -1,4 +1,4 @@
-//! spiral_store::stage_actions — the stage-action executor (issue #188).
+//! spiral_store::stage_actions - the stage-action executor (issue #188).
 //!
 //! The write path of the stage-action catalog: pure [`spiral_core::
 //! stage_action::plan`] decides, this module performs. One work item's
@@ -6,23 +6,23 @@
 //!
 //!   1. resolve the item's trace and fold, and with them its **active
 //!      run** (the newest run number; never the run history),
-//!   2. acquire the **per-item, per-active-run state lock** — one
+//!   2. acquire the **per-item, per-active-run state lock** - one
 //!      advisory `flock` per
 //!      `traces-state/<item>+<run>.lock` file, one non-blocking
 //!      [`std::fs::File::try_lock`], exactly the assignment store's
-//!      NOWAIT row-lock discipline — a held lock is a typed conflict
+//!      NOWAIT row-lock discipline - a held lock is a typed conflict
 //!      (the HTTP layer answers 409), never a wait, and the lock is
 //!      keyed by the item's active run only: no move ever contends on
 //!      the full history of associated runs, which is the lock-growth
 //!      degradation the issue names,
 //!   3. re-read under the lock (the resolution race a queued move
 //!      could win twice), re-resolve the active run and refuse a
-//!      `superseded` conflict when it moved — the stale caller's
+//!      `superseded` conflict when it moved - the stale caller's
 //!      double-advance dies here,
 //!   4. apply [`stage_action::plan`], the pure verdict (authority,
 //!      capability mode, optimistic from-stage, the guarded merge gate,
 //!      admission),
-//!   5. append the move span under the lock — one span, one
+//!   5. append the move span under the lock - one span, one
 //!      `write_all`, no partial sequence a fold could misread; every
 //!      admission failure before it leaves item and spans exactly as
 //!      they were (the clean rollback is trivial by construction: the
@@ -30,12 +30,12 @@
 //!   6. release the lock (its fd drops) and report.
 //!
 //! The caller's cancellation is a parameter, a closure checked at
-//! every step boundary — the request's deadline and cancel survive
+//! every step boundary - the request's deadline and cancel survive
 //! through to the underlying work rather than a detached background
 //! continuation. The log sink is an `Option`: the paths that run
 //! without instrumentation complete, never panic on a nil logger.
 //!
-//! The raw merge — appending a `pr_merged` fact — deliberately stays
+//! The raw merge - appending a `pr_merged` fact - deliberately stays
 //! out of this module's API: internal-only, not in the catalog, not
 //! callable by the MCP surface or the CLI. The guarded merge goes
 //! through [`plan`]'s `merged` target and its gate.
@@ -95,7 +95,7 @@ pub enum StageActionError {
     Superseded,
     /// The pure plan refused, with its own typed reason.
     Plan(sa::Refusal),
-    /// The append failed; the move cleanly rolled back — the store is
+    /// The append failed; the move cleanly rolled back - the store is
     /// untouched, the original execution intact.
     Io(String),
     /// The caller cancelled the request: no append happened.
@@ -116,7 +116,7 @@ impl StageActionError {
 
 /// The actor's configuration, as the edge caller resolves it (an
 /// absent factory definition in the caller's world is the edge's
-/// business — the default mode here is off, the safe one).
+/// business - the default mode here is off, the safe one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StagePolicy {
     pub capability: Mode,
@@ -161,7 +161,7 @@ fn lock_name(item: &ItemRef, run: u64) -> String {
 }
 
 /// The per-item, per-active-run lock: one advisory flock on one open
-/// fd. Released on drop (or on the writer's crash — the kernel owns
+/// fd. Released on drop (or on the writer's crash - the kernel owns
 /// the lifetime, exactly the assignment store's contract).
 struct ItemRunLock {
     file: File,
@@ -204,7 +204,7 @@ impl ItemRunLock {
 pub struct StageActor {
     home: PathBuf,
     /// The optional log sink (`None` in every path that runs without
-    /// instrumentation — never a nil dereference, issue #188's
+    /// instrumentation - never a nil dereference, issue #188's
     /// instrument-optional pitfall).
     pub log: OwnedLogSink,
 }
@@ -253,7 +253,7 @@ impl StageActor {
             return Err(StageActionError::Cancelled);
         }
 
-        // Resolve: the item's trace and fold — the active run is the
+        // Resolve: the item's trace and fold - the active run is the
         // newest run number, never the run history.
         let trace = store.read_item(item);
         let lock_run = sa::active_run(&fold(&trace.spans));
@@ -275,7 +275,7 @@ impl StageActor {
         announce(&format!("stage: lock on {item} run {lock_run} acquired"));
 
         // Re-read under the lock: the resolution race a queued move
-        // could win twice dies here — the folded active run must still
+        // could win twice dies here - the folded active run must still
         // be the locked one, else the item moved underneath.
         let under_lock = store.read_item(item);
         let view: ItemView = fold(&under_lock.spans);
@@ -321,7 +321,7 @@ impl StageActor {
         )))
     }
 
-    /// The append under the held lock: the pure plan, then one span —
+    /// The append under the held lock: the pure plan, then one span -
     /// and then the declared automations fire (the trigger pass
     /// evaluates every enabled rule keyed on the move; the artifact's
     /// absence is a no-op, `PassOutcome::Absent`).
@@ -384,12 +384,12 @@ impl StageActor {
                 };
                 // The declared automations of the move (issue #188,
                 // handoff step 1): the move span is the trigger event,
-                // and the enabled rules keyed on it fire now — the
+                // and the enabled rules keyed on it fire now - the
                 // store pass evaluates them; a store without the
                 // triggers artifact is a no-op.
                 if let Err(e) = crate::trigger_state::evaluate_pass(store) {
                     // The move itself landed and stays; a pass failure
-                    // never rolls the move back — announce, don't lie.
+                    // never rolls the move back - announce, don't lie.
                     if let Some(log) = self.log.as_ref() {
                         log(&format!("stage: trigger pass after the move failed: {e}"));
                     }
@@ -416,7 +416,7 @@ fn spans_view_state(spans: &[Span]) -> Option<spiral_core::state::ItemState> {
     fold(spans).state
 }
 
-/// Store home mode: owner-only (ADR-0001 D12) — the lock artifact is
+/// Store home mode: owner-only (ADR-0001 D12) - the lock artifact is
 /// names, but the discipline is the store's.
 fn set_dir_mode_0700(dir: &Path) {
     if let Ok(meta) = fs::metadata(dir) {

@@ -3,7 +3,7 @@
 //! issue names (an unrelated issue, a reference to an item that never
 //! merged), `issue_refs`, the `escaped_defect_span` shape and the
 //! `escaped` flag of the shipping run's scorecard. Every test is pure:
-//! data in, links out — no I/O, no clock, no spawning (ADR-0001 D2).
+//! data in, links out - no I/O, no clock, no spawning (ADR-0001 D2).
 
 use spiral_core::defects::{
     escaped_defect_span, issue_body, issue_refs, link_defects, merged_sha, LinkKind,
@@ -58,7 +58,7 @@ fn views(spans_by_item: &BTreeMap<ItemRef, Vec<Span>>) -> Vec<(ItemRef, ItemView
         .collect()
 }
 
-/// A link's `reopened` link when ... — shorthand helpers of the tests.
+/// A link's `reopened` link when ... - shorthand helpers of the tests.
 fn links_of(spans_by_item: &BTreeMap<ItemRef, Vec<Span>>, fleet: &[Span]) -> Vec<LinkKind> {
     // `link_defects` needs the store's view order: every item, folded.
     let views = views(spans_by_item);
@@ -78,7 +78,7 @@ fn issue_refs_keeps_the_first_appearance_without_duplicates() {
 
 /// Not a reference: `##` headings, words before the `#`, `#` with no
 /// number behind it. A `#` inside a word (`fixes#21`) is no reference
-/// either — no word ends at the hash.
+/// either - no word ends at the hash.
 #[test]
 fn issue_refs_ignores_headings_words_and_bare_hashes() {
     assert!(issue_refs("## Heading").is_empty());
@@ -181,7 +181,7 @@ fn follow_up_issue_referencing_shipped_item_names_regression() {
     assert_eq!(links[0].evidence, 90, "the follower's issue");
 }
 
-/// An unrelated new issue — no reference, no regression word — creates
+/// An unrelated new issue - no reference, no regression word - creates
 /// no link (issue #35 acceptance).
 #[test]
 fn an_unrelated_issue_creates_no_link() {
@@ -213,7 +213,7 @@ fn an_unrelated_issue_creates_no_link() {
 }
 
 /// A reference to an item that never shipped (`pr_merged`) creates no
-/// link — regression words and all (issue #35 acceptance).
+/// link - regression words and all (issue #35 acceptance).
 #[test]
 fn a_reference_to_an_item_that_never_merged_creates_no_link() {
     let unmerged = item(16);
@@ -450,7 +450,7 @@ fn the_issue_body_and_merged_sha_read_the_item_spans() {
 /// `escaped` is true only on the run that carries the item's
 /// `pr_merged` span, when the item has an `escaped_defect` span
 /// (issue #35). A `reopened`-kind escape after the ship marks that ship
-/// — the scorecard of the shipping run says escaped.
+/// - the scorecard of the shipping run says escaped.
 #[test]
 fn the_shipping_runs_scorecard_reads_escaped() {
     let cause = item(16);

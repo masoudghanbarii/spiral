@@ -13,7 +13,7 @@ utility failures from `(utility, exit_status, stderr)` into a stable
 `PermissionDenied`, `Timeout`, `Unknown`). One shared registry
 (`Rule { utilities, exits, shape, category }`, first match wins) makes
 GNU and BSD wording of the same failure classify identically, and a new
-utility is one entry — no core-logic change. Classification is pure: no
+utility is one entry - no core-logic change. Classification is pure: no
 I/O, no clock, no process; exit status is the primary signal, message
 shape the secondary one, with safe `Unknown` fallbacks for empty
 stderr, unknown utilities, and unexpected exits. Tool-failure spans are

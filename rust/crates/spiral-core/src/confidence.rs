@@ -1,14 +1,14 @@
-//! spiral_core::confidence — the merge-confidence assessment (issue #211).
+//! spiral_core::confidence - the merge-confidence assessment (issue #211).
 //!
-//! A work item's merge confidence is computed from its spans — the CI
-//! rollup, the verifier verdict, the failure history — by a pure function
+//! A work item's merge confidence is computed from its spans - the CI
+//! rollup, the verifier verdict, the failure history - by a pure function
 //! over the same trace the state fold reads. The verdict is published as
 //! span kind [`MERGE_CONFIDENCE`] (source `spiral`, stage Merge), so it
 //! persists beside the merge and release bookkeeping and folds into the
 //! item view. The check-run publishing lives in `spiral-exec`; this
 //! module owns the computation and the span codec.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -28,13 +28,13 @@ pub const MERGE_REFUSED: &str = "merge_refused";
 /// failure is visible in the fold, never a silent no-op (issue #211).
 pub const CHECK_WRITE_FAILED: &str = "check_write_failed";
 
-/// The span source every confidence-record span carries — the same
+/// The span source every confidence-record span carries - the same
 /// `spiral` source the review gate uses; the fold ignores the kinds from
 /// any other source, so an agent-injected span can never pose as a verdict.
 pub const SOURCE: &str = crate::review::SOURCE;
 
 /// The verdict level of one assessment, serialised in snake_case (`high`,
-/// `medium`, `low` — the vocabulary the check run's output and the fold
+/// `medium`, `low` - the vocabulary the check run's output and the fold
 /// carry). The thresholds live in [`assess`]: a score of 70 or more is
 /// high, 40 or more is medium, anything less is low.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ impl Level {
 
 /// One named component signal of an assessment (issue #211): whether the
 /// component (`ci`, `verifier`, `history`) supports the merge, and the
-/// score points it contributed. The list is the check run's summary — a
+/// score points it contributed. The list is the check run's summary - a
 /// reviewer reads which signal failed, not just a score.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signal {
@@ -81,7 +81,7 @@ pub struct Assessment {
     /// The verdict level the score folds into.
     pub level: Level,
     /// The 0..=100 risk score: retry and action-failure penalties plus a
-    /// share for missing readings — beyond a policy risk ceiling the gate
+    /// share for missing readings - beyond a policy risk ceiling the gate
     /// refuses regardless of the confidence score.
     pub risk: u8,
     /// The newest CI rollup conclusion on the trace (`success`, `failure`,
@@ -127,13 +127,13 @@ pub struct ConfidenceVerdict {
 
 // ------------------------------------------------------------ the weights
 
-/// Weight of the CI rollup signal: the strongest single input — a red CI
+/// Weight of the CI rollup signal: the strongest single input - a red CI
 /// must never fold into a confident verdict.
 pub const CI_WEIGHT: u8 = 45;
 /// Weight of the verifier verdict signal (issue #211: the independent
 /// verifier's accepted verdict is the second verifiable signal).
 pub const VERIFIER_WEIGHT: u8 = 30;
-/// Partial credit when the verifier skipped (a skip is a verdict — a
+/// Partial credit when the verifier skipped (a skip is a verdict - a
 /// missing reading is not).
 pub const VERIFIER_SKIP: u8 = 15;
 /// Weight of the failure-history signal: clean retries and clean actions
@@ -158,7 +158,7 @@ const MEDIUM_THRESHOLD: u8 = 40;
 /// readable `verdict` span's overall, and the failure history the retry
 /// and action-failure counts over every span in trace order.
 ///
-/// This is the item-wide assessment — every head's readings compete.
+/// This is the item-wide assessment - every head's readings compete.
 /// The check run and the gate read [`assess_for_head`], which scopes the
 /// signal readings to one commit.
 pub fn assess(spans: &[Span]) -> Assessment {
@@ -168,7 +168,7 @@ pub fn assess(spans: &[Span]) -> Assessment {
 /// Assess the merge confidence of one commit's readings (issue #211):
 /// the same fold as [`assess`], with the CI rollup and the verifier
 /// verdict read only from spans that carry no `attrs.sha` or carry
-/// exactly `head` — a force-push moved the readings' commits, and a
+/// exactly `head` - a force-push moved the readings' commits, and a
 /// green rollup from an abandoned commit must never vouch for the new
 /// head. The failure history (the retry and action-failure counts)
 /// stays item-wide: the journey to this head is the history, whatever
@@ -280,7 +280,7 @@ pub fn assess_for_head(spans: &[Span], head: Option<&str>) -> Assessment {
 
 /// The confidence verdict a [`MERGE_CONFIDENCE`] span carries, read back
 /// off its attrs (`None` when the span is not one, or its payload is not
-/// a readable verdict — one broken line is skipped, never an error).
+/// a readable verdict - one broken line is skipped, never an error).
 pub fn verdict_of_span(span: &Span) -> Option<ConfidenceVerdict> {
     if span.source != SOURCE || span.kind != MERGE_CONFIDENCE {
         return None;
@@ -332,7 +332,7 @@ pub fn refusal_of_span(span: &Span) -> Option<Vec<String>> {
 }
 
 /// The failure reason a [`CHECK_WRITE_FAILED`] span carries (`None` when
-/// the span is not one, or the reason is empty — no reason is no record).
+/// the span is not one, or the reason is empty - no reason is no record).
 pub fn write_failure_of_span(span: &Span) -> Option<String> {
     if span.source != SOURCE || span.kind != CHECK_WRITE_FAILED {
         return None;
@@ -382,7 +382,7 @@ fn record_span(
 /// The [`MERGE_CONFIDENCE`] span the ingest appends before the check-run
 /// writes (issue #211: the intent is on the trace first, so a crashed
 /// write has its handle). The id carries the head SHA, the score and the
-/// risk — one verdict record per (assessed commit, computed verdict): a
+/// risk - one verdict record per (assessed commit, computed verdict): a
 /// reading that changes (CI completes) lands as its own record, the
 /// fold reads the newest, and a repeat pass lands as a duplicate.
 pub fn span_merge_confidence(
@@ -419,7 +419,7 @@ pub fn span_merge_confidence(
 /// The [`MERGE_REFUSED`] span the ingest appends when the merge gate
 /// refuses a merged-pr fact (issue #211): the merge is real on GitHub;
 /// the reasons say why the item does not ride it. The id carries the
-/// reasons in the gate's own order — one refusal record per
+/// reasons in the gate's own order - one refusal record per
 /// (item, pr, reason set).
 pub fn span_merge_refused(
     ts: &str,
@@ -740,7 +740,7 @@ mod tests {
             ],
         );
         assert_eq!(refusal_of_span(&span).expect("the reasons read").len(), 2);
-        // The same refusal dedupes to the same id on a later pass — the id
+        // The same refusal dedupes to the same id on a later pass - the id
         // carries item, pr and the reason set, never the timestamp.
         let again = span_merge_refused(
             "2026-12-15T11:00:00Z",

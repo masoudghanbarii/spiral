@@ -1,4 +1,4 @@
-//! spiral_core::scorecard — the deterministic summary of one run (ADR-0001
+//! spiral_core::scorecard - the deterministic summary of one run (ADR-0001
 //! D8/F7, issue #17). A scorecard is the unit the fleet metrics, the engine
 //! analysis and the experiments are built from, so it is computed by a pure
 //! function from one item's spans and never stored as a source of truth.
@@ -13,14 +13,14 @@
 //! Timestamps go through [`rfc3339_utc_to_epoch`], the small pure helper
 //! that converts an RFC 3339 UTC string to seconds since the epoch.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{ts_key, ItemRef, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// Chronological sort key of a span timestamp - the tuple [`ts_key`]
 /// returns (an alias for the bookkeeping here).
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
@@ -29,24 +29,24 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// finish: `Shipped` on a merged pull request, `Parked` on a park span,
 /// `Answered` for a successful run that needed no implementation (no
 /// pull request), `PermissionDenied` for a run the permission gate
-/// stopped before anything ran (issue #157 — the distinct class, never
+/// stopped before anything ran (issue #157 - the distinct class, never
 /// a generic build failure), `Failed` everything else.
 ///
 /// The lifecycle-resilience classes (issue #257) sit beside these:
 /// `Interrupted` is a run whose agent has left (`agent_exit`) but whose
-/// finish was never recorded — the stop the trace can prove without any
+/// finish was never recorded - the stop the trace can prove without any
 /// daemon-generation context, never counted a failure; it is also
 /// exactly the population the run-record view flags
 /// `stale_restart`/`exited_not_recorded` in. `NoChangeNeeded` is a run
 /// whose only measured stop reason is the empty-run gate (issue #177)
-/// — the gate's own item-side flip is unchanged; the run outcome just
+/// - the gate's own item-side flip is unchanged; the run outcome just
 /// stops reading the measured no-op as a generic build failure. Both
 /// are non-failure stops: [`classify_outcome`] answers `is_failure`
 /// `false`, and the fleet metrics never count them as failures.
 ///
 /// Issue #217 completes the classification layer: `Split` is a run the
-/// agent explicitly marked as partial — the work divided across
-/// multiple runs, this run published only its portion — never a
+/// agent explicitly marked as partial - the work divided across
+/// multiple runs, this run published only its portion - never a
 /// failure. The runner spells the agent's own stop in the
 /// `run_finished` status (`interrupted` for a timeout or signal kill,
 /// `split`, `no_change_needed`); the fold reads them here alongside
@@ -64,13 +64,13 @@ pub enum Outcome {
     Split,
     NoChangeNeeded,
     /// The agent's mid-step human input checkpoint (issue #160): the
-    /// run paused to ask a question — a non-failure stop, the pause
+    /// run paused to ask a question - a non-failure stop, the pause
     /// resumes in a later run.
     Checkpoint,
     Failed,
 }
 
-/// What kind of stop one outcome is (issue #217) — the four buckets the
+/// What kind of stop one outcome is (issue #217) - the four buckets the
 /// issue's classifier contract names: a real failure, a stop that is
 /// not a failure, work still moving, and a successful conclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,14 +83,14 @@ pub enum OutcomeCategory {
 }
 
 /// The structured classification of one outcome (issue #217 handoff 2):
-/// `is_failure` — the question the metrics, retry and alerting paths
-/// must never answer by string-matching; `is_terminal` — whether the
-/// run concluded (an in-flight run has not); `category` — the
+/// `is_failure` - the question the metrics, retry and alerting paths
+/// must never answer by string-matching; `is_terminal` - whether the
+/// run concluded (an in-flight run has not); `category` - the
 /// [`OutcomeCategory`] bucket. Built only by
 /// [`classify_outcome`], the single source of truth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutcomeClassification {
-    /// The outcome is a real failure — exactly [`Outcome::Failed`].
+    /// The outcome is a real failure - exactly [`Outcome::Failed`].
     pub is_failure: bool,
     /// The run concluded (a terminal stop or success); `false` only for
     /// [`Outcome::InFlight`].
@@ -101,7 +101,7 @@ pub struct OutcomeClassification {
 
 impl Default for OutcomeClassification {
     /// The neutral default (serde's, for an old recorded scorecard the
-    /// new field is absent on — issue #217): the in-flight answer —
+    /// new field is absent on - issue #217): the in-flight answer -
     /// never a failure, never terminal. The fold always writes the real
     /// one; the default only exists so an old card parses instead of
     /// refusing its own recorded shape.
@@ -111,7 +111,7 @@ impl Default for OutcomeClassification {
 }
 
 impl OutcomeClassification {
-    /// The classification of one outcome — the fold's construction path;
+    /// The classification of one outcome - the fold's construction path;
     /// [`classify_outcome`] is the public spelling.
     fn from_outcome(outcome: Outcome) -> Self {
         let (is_failure, is_terminal, category) = match outcome {
@@ -134,7 +134,7 @@ impl OutcomeClassification {
 }
 
 /// The outcome classifier (issue #217): the single source of truth for
-/// "is this outcome a real failure?" — the structured result every
+/// "is this outcome a real failure?" - the structured result every
 /// production consumer (the fleet metrics, the retry plan, the API
 /// serialisation) calls instead of string-matching outcomes. Only
 /// [`Outcome::Failed`] is a failure; `shipped`/`answered` are
@@ -147,7 +147,7 @@ pub fn classify_outcome(outcome: Outcome) -> OutcomeClassification {
 
 impl Outcome {
     /// Whether one outcome is a real failure (issue #257): the failure
-    /// classifier the fleet metrics and downstream consumers read —
+    /// classifier the fleet metrics and downstream consumers read -
     /// delegated to [`classify_outcome`] (issue #217), the single place
     /// that decides what a "failure" is, so interrupted, split,
     /// no-change-needed and the other non-failure stops never inflate
@@ -158,30 +158,30 @@ impl Outcome {
 }
 
 /// The deterministic summary of one run (ADR-0001 D8/F7, issue #17). Field
-/// order here is the serialisation order — one JSON object per scorecard,
+/// order here is the serialisation order - one JSON object per scorecard,
 /// on the CLI and on `/api/scorecards` alike.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scorecard {
     /// The work item; `None` when no span of the run carries an item ref
     /// (the caller that knows the item fills it in).
     pub item: Option<ItemRef>,
-    /// The run number — the other half of the identity.
+    /// The run number - the other half of the identity.
     pub run: u64,
     /// The `factory` value of the run's `run_started` span (ADR-0001 D9).
     pub factory: String,
     /// `attrs.model` of the last `run_started` or `model_retry` span of
-    /// the run — the model the run ended up on.
+    /// the run - the model the run ended up on.
     pub model: Option<String>,
     /// `attrs.agent` of the run's `run_started` span (issue #210): the
     /// rotation member whose credentials funded the run, with the turn
     /// number the pin rode on `attrs.turn`. Traceability, not inference
-    /// — "whose credentials ran this job" is answered by the run's own
+    /// - "whose credentials ran this job" is answered by the run's own
     /// record. `None` on an unpinned run (the pre-#210 posture and the
     /// unconfigured rotation serialise exactly as before).
     #[serde(default)]
     pub agent: Option<String>,
     /// `attrs.turn` of the run's `run_started` span (issue #210): the
-    /// rotation turn the pinned run rode — the sequence position the
+    /// rotation turn the pinned run rode - the sequence position the
     /// alternation reads. `None` on an unpinned run.
     #[serde(default)]
     pub turn: Option<u64>,
@@ -197,14 +197,14 @@ pub struct Scorecard {
     /// Number of `verdict` spans with `overall == "fail"`.
     pub verdicts_failed: usize,
     /// Number of `action_failed` spans with `attrs.status == "failed"`
-    /// the run carries (issue #151): discrete agent actions — file
-    /// edits, commands, tool calls — that failed inside this run, each
+    /// the run carries (issue #151): discrete agent actions - file
+    /// edits, commands, tool calls - that failed inside this run, each
     /// recorded with its explicit authoritative status.
     #[serde(default)]
     pub action_failures: usize,
     /// Number of `action_failed` spans with `attrs.status ==
     /// "ambiguous"` the run carries (issue #151): actions whose outcome
-    /// could not be classified — surfaced for review, never silently a
+    /// could not be classified - surfaced for review, never silently a
     /// success.
     #[serde(default)]
     pub action_ambiguous: usize,
@@ -214,9 +214,9 @@ pub struct Scorecard {
     /// Seconds from the `run_started` to the first successful
     /// `ci_completed`; `null` when the run never went green.
     pub time_to_green_s: Option<f64>,
-    /// The run's outcome — see [`Outcome`].
+    /// The run's outcome - see [`Outcome`].
     pub outcome: Outcome,
-    /// The outcome's structured classification (issue #217) —
+    /// The outcome's structured classification (issue #217) -
     /// [`classify_outcome`] of [`Scorecard::outcome`], computed in the
     /// same fold so the API serialisation can never spell a
     /// classification one outcome disagrees with. Deserialises as the
@@ -232,21 +232,21 @@ pub struct Scorecard {
     #[serde(default)]
     pub escaped: bool,
     /// The intake source the run's item came from (issue #106): the
-    /// stable identity the item's trace first carried — `unknown` is a
+    /// stable identity the item's trace first carried - `unknown` is a
     /// backfilled/migration spelling, never a real automation. `None`
     /// when the item's spans carry no attribution; the `by_source`
     /// aggregation reads those as `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_identity: Option<String>,
     /// The external issue URL the run started from (`attrs.issue_url`
-    /// of the run's `run_started` span, issue #121) — the originating
+    /// of the run's `run_started` span, issue #121) - the originating
     /// GitHub issue, kept apart from the scorecard's own identity
     /// (`item`, `run`, internal). `None` when the trail carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
     /// The granular failure reason (issue #212): the run's own stop in
     /// the four-word vocabulary `real_failure` / `interrupted` /
-    /// `split` / `no_change_needed` — the same spelling the trace's
+    /// `split` / `no_change_needed` - the same spelling the trace's
     /// `run_finished` status and the state fold carry, read off the
     /// decided outcome (never re-derived, so a card can never spell a
     /// reason its outcome disagrees with). `None` while the run has no
@@ -263,26 +263,26 @@ pub struct Scorecard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<String>,
     /// The runner fleet the run dispatched onto (`attrs.runner` of the
-    /// run's `run_started` span, issue #208) — the job's own
+    /// run's `run_started` span, issue #208) - the job's own
     /// workspace's resolution, decided at enqueue and stamped on both
     /// the queued and the run spans. `None` for runs before the
     /// resolution wired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
     /// The runs' accountable owner (`attrs.owner` of the run's
-    /// `run_started` span, issue #126's spelling) — the resolved email
+    /// `run_started` span, issue #126's spelling) - the resolved email
     /// the job queued under, surfaced for the fleet-access questions
     /// (issue #208). `None` for an owner-less target's runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The plan-validation fallback's flag (issue #196): `Some(reason)`
     /// when the run's `plan_validated` span carries `via ==
-    /// "local_fallback"` — the hosted authority answered an
+    /// "local_fallback"` - the hosted authority answered an
     /// authorization-style rejection without judging the plan's content
     /// and the locally passing checks carried the verification through.
-    /// The reason text is the remote rejection — the discrepancy surfaced
+    /// The reason text is the remote rejection - the discrepancy surfaced
     /// in the card, never folded into the failure counts (a completed
-    /// verification is a completion — its completion path flagged, not a
+    /// verification is a completion - its completion path flagged, not a
     /// verdict). `None` on a remotely verified plan and on runs that
     /// validated nothing: older cards deserialize exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,7 +295,7 @@ pub struct Scorecard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<crate::commit_attribution::Facts>,
     /// The requested model (issue #190): `attrs.model` of the run's
-    /// first `run_started` span — the chain entry the run's dispatch
+    /// first `run_started` span - the chain entry the run's dispatch
     /// resolved, declared once and never recomputed (a later change of
     /// the workspace default or of the chain rewrites nothing). The
     /// queue-time resolution rides the queued span one boundary
@@ -305,7 +305,7 @@ pub struct Scorecard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_requested: Option<String>,
     /// The executed model (issue #190): `attrs.model` of the run's
-    /// last `run_finished` span — the model that actually produced the
+    /// last `run_finished` span - the model that actually produced the
     /// work, kept apart from [`Scorecard::model_requested`] so a
     /// fallback promotion (executed differing from requested) is
     /// visible, never silently read as either. `None` when no finish
@@ -314,7 +314,7 @@ pub struct Scorecard {
     pub model_executed: Option<String>,
     /// Whether the run's own trace proves the SDK was reached (issue
     /// #190): an `agent_exit` span (the builder ran and left) or a
-    /// `run_finished` recording a producing model are the evidence —
+    /// `run_finished` recording a producing model are the evidence -
     /// the explicit absence marker the executed field needs, so a run
     /// halted before SDK execution (`false`, no executed model) is
     /// filterable from a completed run without conflating the two.
@@ -323,14 +323,14 @@ pub struct Scorecard {
     pub reached_sdk: bool,
     /// The highest context fill any snapshot of the run reported, in
     /// tokens (issue #295): the high-water across the run's
-    /// `context_usage` spans — compaction or not (the peak is the
+    /// `context_usage` spans - compaction or not (the peak is the
     /// budget-tuning figure, the pre-compaction size it drove toward).
-    /// `None` on a run the meter never recorded a reading for — the
+    /// `None` on a run the meter never recorded a reading for - the
     /// field's absence is the pre-#295 shape, never a zero fill.
     #[serde(default)]
     pub peak_context_fill: Option<u64>,
     /// The context fill the meter reads at the run's end (issue #295):
-    /// the selected bucket's tokens — condenser-role entries filtered
+    /// the selected bucket's tokens - condenser-role entries filtered
     /// out, the most recently active agent-role entry's reading; the
     /// max-across-all fallback only when the run had no agent-role
     /// entry at all. `None` with no reading, as above.
@@ -338,13 +338,13 @@ pub struct Scorecard {
     pub final_context_fill: Option<u64>,
     /// How many compactions the run performed (issue #295): its
     /// `context_compacted` spans. Older cards without the field
-    /// deserialize as 0 — the pre-#295 shape, never a count.
+    /// deserialize as 0 - the pre-#295 shape, never a count.
     #[serde(default)]
     pub compaction_count: usize,
     /// The sandbox allocation the run's sandbox rode in (issue #328):
     /// `warm` when the run's sandbox came from the pool's inventory,
     /// `cold` when it was provisioned fresh, `unknown` when a lifecycle
-    /// span recorded the allocation as `unknown` — the pool's own event,
+    /// span recorded the allocation as `unknown` - the pool's own event,
     /// read off the newest sandbox lifecycle span carrying
     /// `attrs.sandbox_allocation` (the newest event wins, a later run's
     /// allocation replacing the earlier one). `None` while no span
@@ -355,19 +355,19 @@ pub struct Scorecard {
     pub sandbox_allocation: Option<crate::factory::SandboxAllocation>,
     /// The delivered payload bytes the run's wake folds stood in for
     /// (issue #1966): the sum of the `covered_bytes` the run's
-    /// `parent_wake_folded` spans record — what the parent did not have
+    /// `parent_wake_folded` spans record - what the parent did not have
     /// to carry verbatim through its folds. Older cards without the
     /// field deserialize as 0: the pre-#1966 shape, never a count.
     #[serde(default)]
     pub delivered_payload_bytes: u64,
     /// How many parent-wake folds the run performed (issue #1966): its
     /// `parent_wake_folded` spans. Older cards without the field
-    /// deserialize as 0 — the pre-#1966 shape, never a count.
+    /// deserialize as 0 - the pre-#1966 shape, never a count.
     #[serde(default)]
     pub wake_fold_count: usize,
     /// How many batched wake digests the run delivered (issue #1966):
     /// its `result_digest_delivered` spans. Older cards without the
-    /// field deserialize as 0 — the pre-#1966 shape, never a count.
+    /// field deserialize as 0 - the pre-#1966 shape, never a count.
     #[serde(default)]
     pub digest_count: usize,
     /// The acting principal (user identity) of the run (issue #1818):
@@ -381,7 +381,7 @@ pub struct Scorecard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     /// The isolated desktop the run provisioned (issue #1561): the
-    /// run's own `desktop_provisioned` span's `attrs.desktop_id` — the
+    /// run's own `desktop_provisioned` span's `attrs.desktop_id` - the
     /// handle of the VM the run rode, recorded for cost tracking.
     /// `None` for a run that never asked for a desktop and for cards
     /// predating the field: a run's desktop is proven by its own span,
@@ -390,14 +390,14 @@ pub struct Scorecard {
     pub desktop_id: Option<String>,
     /// The disk bytes the run's desktops consumed (issue #1561): the
     /// sum of the `attrs.disk_bytes` the run's `desktop_provisioned`
-    /// spans record — the run's own recorded figure, never re-derived
+    /// spans record - the run's own recorded figure, never re-derived
     /// from the store. `0` for a run that never had a desktop: the
     /// pre-#1561 shape, never an invented allocation.
     #[serde(default)]
     pub desktop_disk_bytes: u64,
     /// The wall clock the run's desktop boots took (issue #1561): the
     /// sum of the `attrs.duration_s` the run's `desktop_ready` spans
-    /// record — the provision-to-ready time the scorecards and cost
+    /// record - the provision-to-ready time the scorecards and cost
     /// tracking carry. `0` for a run that never had a desktop.
     #[serde(default)]
     pub desktop_boot_seconds: f64,
@@ -409,7 +409,7 @@ pub struct Scorecard {
 /// spellings are accepted alongside `Z`. `None` for anything else
 /// (including timestamps that do not parse to a sort key).
 ///
-/// A leap second (`…:60Z`) adds a sixtieth second — it maps past the
+/// A leap second (`…:60Z`) adds a sixtieth second - it maps past the
 /// minute boundary rather than being rejected, matching the schema's
 /// tolerance for `second 60` (ADR-0001 D4).
 pub fn rfc3339_utc_to_epoch(ts: &str) -> Option<f64> {
@@ -429,7 +429,7 @@ pub fn rfc3339_utc_to_epoch(ts: &str) -> Option<f64> {
 }
 
 /// `days_from_civil` (proleptic Gregorian): a civil date to days since
-/// 1970-01-01 — the inverse of `lifecycle::civil_from_days`.
+/// 1970-01-01 - the inverse of `lifecycle::civil_from_days`.
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -441,7 +441,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// One [`Scorecard`] per run number that has a `run_started` span, in
 /// `run_started` order. Spans are taken in any order; each run's spans are
-/// folded chronologically (by `ts`, then `id` — the store's order).
+/// folded chronologically (by `ts`, then `id` - the store's order).
 pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
     // The runs to score: the run numbers with a `run_started` span, each
     // starting at its earliest `run_started`, ordered by that start.
@@ -566,8 +566,8 @@ fn score_run(
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
                                                           // The finish's own `attrs.status` spelling (issue #217): the
-                                                          // runner's stop reason — `interrupted` (a timeout or signal kill),
-                                                          // `split`, `no_change_needed` — the non-failure stops the fold maps
+                                                          // runner's stop reason - `interrupted` (a timeout or signal kill),
+                                                          // `split`, `no_change_needed` - the non-failure stops the fold maps
                                                           // beside the trace-proven ones.
     let mut finished_status: Option<String> = None;
     let mut first_conclusion_success: Option<bool> = None;
@@ -577,11 +577,11 @@ fn score_run(
     let mut pr_opened = false;
     // The permission gate's verdict (issue #157): one `permission_denied`
     // span in the run scores the run as its own outcome class, whatever
-    // its finish said — the run never attempted anything.
+    // its finish said - the run never attempted anything.
     let mut permission_denied = false;
     // The lifecycle-resilience observations (issue #257): `agent_exit`
     // without a following `run_finished` proves the run was interrupted
-    // (the agent left; the finish was never recorded — the run cannot be
+    // (the agent left; the finish was never recorded - the run cannot be
     // a live in-flight one), and an `empty_run` span is the measured
     // no-op the outcome classifier may read as no-change-needed.
     let mut agent_exit_seen = false;
@@ -589,11 +589,11 @@ fn score_run(
     // The in-run action mask (issue #151), the scorecard's mirror of the
     // item fold's: a discrete agent action that failed or ended
     // ambiguously inside this run keeps a successful finish from being
-    // reported as `Answered` — the run is not fully successful.
+    // reported as `Answered` - the run is not fully successful.
     let mut in_run_action_failed = false;
     let mut in_run_action_ambiguous = false;
     // The run's context-usage meter (issue #295): one ledger, built the
-    // way a live caller builds theirs — one snapshot pushed per
+    // way a live caller builds theirs - one snapshot pushed per
     // `context_usage` span, in the fold's chronological order, then the
     // selection and peak read off it. Compaction events are not re-
     // derived here: the run's own `context_compacted` spans are the
@@ -615,23 +615,23 @@ fn score_run(
                 card.model = attr_str(&span.attrs, "model");
                 // The requested model (issue #190): the dispatch-time
                 // resolution, pinned at the run's first `run_started`
-                // — declared once, never recomputed by a later span or
+                // - declared once, never recomputed by a later span or
                 // a config change.
                 if card.model_requested.is_none() {
                     card.model_requested = attr_str(&span.attrs, "model");
                 }
                 // The pinned rotation member and its turn (issue #210):
-                // read straight off the run's own `run_started` span —
+                // read straight off the run's own `run_started` span -
                 // `None` on an unpinned run, both fields independently.
                 card.agent = attr_str(&span.attrs, "agent");
                 card.turn = span.attrs.get("turn").and_then(Value::as_u64);
                 // The run's external origin (issue #121), read straight
-                // off the run's own `run_started` span — never derived
+                // off the run's own `run_started` span - never derived
                 // from the run number or the item ref. A blank one is
                 // as good as none.
                 card.issue_url = attr_url(&span.attrs);
                 // The run's fleet and owner (issue #208, issue #126),
-                // straight off the same span — the dispatch-time
+                // straight off the same span - the dispatch-time
                 // spellings, never re-derived. A blank is as good as
                 // none.
                 card.runner = attr_str(&span.attrs, "runner");
@@ -646,7 +646,7 @@ fn score_run(
                 card.model = attr_str(&span.attrs, "model");
             }
             // The run's commit authorship (issue #203): the attribution
-            // record's facts, newest wins — a retried run's later
+            // record's facts, newest wins - a retried run's later
             // record outranks its earliest.
             "commit_attribution" => {
                 card.attribution = crate::commit_attribution::Facts::of_span(&span.attrs);
@@ -672,7 +672,7 @@ fn score_run(
                 }
             }
             // The in-run action record (issue #151): `attrs.status` is
-            // authoritative always — never inferred from an exit code. A
+            // authoritative always - never inferred from an exit code. A
             // failed action counts on the card and masks the success; an
             // ambiguous one (an empty change list, say) counts and masks
             // the success too; a succeeded one is the fold's default
@@ -694,7 +694,7 @@ fn score_run(
             // `plan_validated` span with `via == "local_fallback"`
             // surfaces the run's completed-via-local verification and
             // the remote rejection's reason (the discrepancy, exactly
-            // as the span stamped it) — a completed verification is not
+            // as the span stamped it) - a completed verification is not
             // a failure, so the flag touches nothing else.
             "plan_validated" => {
                 if attr_str(&span.attrs, "via").as_deref() == Some("local_fallback") {
@@ -706,18 +706,18 @@ fn score_run(
             "permission_denied" => permission_denied = true,
             // The lifecycle facts (issue #257): the agent's exit and the
             // measured empty worktree. Neither carries a verdict of its
-            // own — the outcome chain reads them together with the
+            // own - the outcome chain reads them together with the
             // finish.
             "agent_exit" => {
                 agent_exit_seen = true;
                 // The SDK-reached evidence (issue #190): the builder ran
-                // and left — the run executed under the SDK, whatever
+                // and left - the run executed under the SDK, whatever
                 // its finish (or its absence) said after.
                 card.reached_sdk = true;
             }
             "empty_run" => empty_run_seen = true,
             // The context-usage meter (issue #295): the observation is
-            // pushed onto the ledger in fold order — the selection and
+            // pushed onto the ledger in fold order - the selection and
             // peak read off it after the walk. A span whose attrs name
             // no readable observation touches nothing.
             "context_usage" => {
@@ -726,12 +726,12 @@ fn score_run(
                 }
             }
             // The recorded compaction event (issue #295): the count is
-            // the run's emitted events — never re-derived from the
+            // the run's emitted events - never re-derived from the
             // readings here.
             "context_compacted" => card.compaction_count += 1,
             // The result-delivery fold (issue #1966): the fold count is
             // the run's emitted folds, and the delivered payload bytes
-            // the run's wake folds stood in for — the spans' own
+            // the run's wake folds stood in for - the spans' own
             // recorded figures, never re-derived from the payloads
             // (which live behind their references in the store).
             "parent_wake_folded" => {
@@ -743,7 +743,7 @@ fn score_run(
             "result_digest_delivered" => card.digest_count += 1,
             // The run's desktop (issue #1561): the provisioned span
             // records the handle and the disk it was created with, the
-            // ready span the boot's wall clock — the run's own recorded
+            // ready span the boot's wall clock - the run's own recorded
             // figures, never re-derived. The newest provisioned handle
             // wins, matching the sandbox allocation's newest-event rule.
             "desktop_provisioned" => {
@@ -766,11 +766,11 @@ fn score_run(
                 }
                 finished_status = attr_str(&span.attrs, "status");
                 // The executed model (issue #190): the finish's own
-                // producing model — a recorded model overwrites (the
+                // producing model - a recorded model overwrites (the
                 // latest producer wins, exactly like the status), a
                 // null one never erases an earlier recording (a
                 // non-producing finish is not evidence nothing
-                // produced — `reached_sdk` carries that verdict). A
+                // produced - `reached_sdk` carries that verdict). A
                 // recorded model is also the SDK-reached evidence.
                 if let Some(executed) = attr_str(&span.attrs, "model") {
                     card.model_executed = Some(executed);
@@ -778,11 +778,11 @@ fn score_run(
                 }
             }
             // The run's sandbox allocation (issue #328): the pool's own
-            // event — `attrs.sandbox_allocation` (`warm`, `cold` or
+            // event - `attrs.sandbox_allocation` (`warm`, `cold` or
             // `unknown`) of the run's sandbox lifecycle span, the newest
             // event winning. An unparseable value keeps the last-carried
             // one; a missing one is simply no event (the run never had a
-            // sandbox or predates the field — never a silent default).
+            // sandbox or predates the field - never a silent default).
             "sandbox_created" | "sandbox_extended" | "sandbox_capped" | "sandbox_destroyed"
             | "sandbox_error" => {
                 if let Some(raw) = attr_str(&span.attrs, crate::factory::ATTR_SANDBOX_ALLOCATION) {
@@ -799,9 +799,9 @@ fn score_run(
     card.first_pass_ci = first_conclusion_success;
     card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
     // The context-usage readings (issue #295): the peak across every
-    // recorded snapshot, the final fill the selection rule reports —
+    // recorded snapshot, the final fill the selection rule reports -
     // the most recently active non-condenser bucket's tokens, max-fallback
-    // only with no agent-role entry — and a run the meter never
+    // only with no agent-role entry - and a run the meter never
     // recorded for reads both `null`.
     card.peak_context_fill = usage_ledger.peak_tokens();
     card.final_context_fill = usage_ledger.final_tokens();
@@ -821,7 +821,7 @@ fn score_run(
         if agent_exit_seen {
             // The interrupted stop (issue #257): the agent has left
             // (`agent_exit` spans exist) and no `run_finished` was ever
-            // recorded — the run's process died with the daemon (the
+            // recorded - the run's process died with the daemon (the
             // stale-restart / exited-not-recorded population) and can
             // never be a live in-flight one again. A stop the trace
             // proves on its own, never a failure.
@@ -835,17 +835,17 @@ fn score_run(
         Outcome::Parked
     } else if permission_denied {
         // The distinct class (issue #157): a denied run is never a
-        // generic build failure — the gate stopped it before anything
+        // generic build failure - the gate stopped it before anything
         // ran, and the scorecard says so.
         Outcome::PermissionDenied
     } else {
         // The runner-spelled stops (issue #217): the `run_finished`
-        // status carries the stop reason the runner itself judged —
+        // status carries the stop reason the runner itself judged -
         // `interrupted` for a timeout or signal kill (the legacy
         // `timeout` spelling reads the same), `split` for the agent's
         // explicit partial mark, `no_change_needed` for the agent's
         // explicit no-code-change determination. The kill needs no
-        // further proof — the harness ended the run — but the two
+        // further proof - the harness ended the run - but the two
         // agent-determined stops keep the negative mask: a run whose
         // window carries red CI, a failed verdict or a failed or
         // ambiguous action is a real failure whatever its agent wrote.
@@ -870,7 +870,7 @@ fn score_run(
                 match &finished {
                     // The last successful gate (issue #151): a green finish whose
                     // in-run actions failed or ended ambiguously is not a fully
-                    // successful run — it scores `Failed`.
+                    // successful run - it scores `Failed`.
                     Some((_, _, true))
                         if !pr_opened && !in_run_action_failed && !in_run_action_ambiguous =>
                     {
@@ -878,7 +878,7 @@ fn score_run(
                     }
                     // The measured no-op (issue #257): the empty-run gate's own
                     // span (issue #177) was the only negative fact of the whole
-                    // run — no red CI, no failed verdict, no failed or ambiguous
+                    // run - no red CI, no failed verdict, no failed or ambiguous
                     // action, no pull request. The run stopped because there was
                     // nothing to publish, which is exactly what issue #257
                     // separates from a real failure: the item-side flip the gate
@@ -904,7 +904,7 @@ fn score_run(
     // classification its outcome disagrees with.
     card.classification = classify_outcome(card.outcome);
     // The granular reason (issue #212): read off the decided outcome,
-    // never re-derived — the same fold that decided the outcome spells
+    // never re-derived - the same fold that decided the outcome spells
     // its vocabulary name, and a real failure names its step from the
     // run's own spans. The non-failure outcomes that describe a
     // carried work shape (shipped, parked, answered, permission-gated,
@@ -924,7 +924,7 @@ fn score_run(
 }
 
 /// The failure reasons stopped runs carry (issue #212), counted: the
-/// aggregate the metrics expose — stopped runs grouped by why they
+/// aggregate the metrics expose - stopped runs grouped by why they
 /// stopped (`real_failure` / `interrupted` / `split` /
 /// `no_change_needed`), cards without a reason skipped. A BTreeMap of
 /// reason spelling to card count, in the vocabulary's order.
@@ -949,21 +949,21 @@ pub(crate) fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
 }
 
 /// An attribute as a `u64` (issue #1966): a whole number reads, anything
-/// else (missing, wrong-typed, fractional) reads as none — a scorecard
+/// else (missing, wrong-typed, fractional) reads as none - a scorecard
 /// reader never invents a figure from a malformed attr.
 fn attr_u64(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
     attrs.get(key).and_then(Value::as_u64)
 }
 
 /// An attribute as an `f64` (issue #1561): a duration reads, anything
-/// else (missing, wrong-typed) reads as none — a scorecard reader never
+/// else (missing, wrong-typed) reads as none - a scorecard reader never
 /// invents a duration from a malformed attr.
 fn attr_f64(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
     attrs.get(key).and_then(Value::as_f64)
 }
 
 /// The run's external `issue_url` attribute (issue #121): a trimmed,
-/// non-empty string — blanks read as none, never as a placeholder.
+/// non-empty string - blanks read as none, never as a placeholder.
 fn attr_url(attrs: &serde_json::Map<String, Value>) -> Option<String> {
     attr_str(attrs, "issue_url").and_then(|url| {
         let trimmed = url.trim();
@@ -972,7 +972,7 @@ fn attr_url(attrs: &serde_json::Map<String, Value>) -> Option<String> {
 }
 
 /// An attribute as a comma-joined list of its string entries (issue
-/// #157): empty or wrong-typed arrays read as none — the span's
+/// #157): empty or wrong-typed arrays read as none - the span's
 /// readers never see a placeholder. Shared with `crate::app`.
 pub(crate) fn attr_arr(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
     attrs

@@ -1,12 +1,12 @@
-//! spiral_core::payload — the shared immutable-payload handle (issue #1809).
+//! spiral_core::payload - the shared immutable-payload handle (issue #1809).
 //!
 //! A run log line, a folded span list, or an API payload is *encoded* once
 //! and then read again and again: every 1s tick of the Run tab, every
 //! `/api/workitems` poll. When a tick's input is unchanged from the last
 //! one, re-running that encode is wasted work that grows with the payload.
-//! This module gives the two encoders — the transcript fold
+//! This module gives the two encoders - the transcript fold
 //! ([`crate::transcript::blocks`]) and the work-item fold
-//! ([`crate::state::fold`]) — one cached representation they share:
+//! ([`crate::state::fold`]) - one cached representation they share:
 //!
 //!   - [`PayloadRef`] is an Arc-wrapped, immutable payload plus a handle
 //!     over whatever each encoder derived from it. It is only ever built
@@ -16,21 +16,21 @@
 //!   - [`same_payload`] is the fast path: [`Arc::ptr_eq`] first (O(1),
 //!     no content walk), content comparison only when the handles differ.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use std::sync::Arc;
 
-/// One immutable payload (issue #1809): the raw source a viewer encodes —
+/// One immutable payload (issue #1809): the raw source a viewer encodes -
 /// for the Run tab, the tail lines as one string; for the JSON API, the
-/// item's spans — paired with the cached `encoded` representation of that
+/// item's spans - paired with the cached `encoded` representation of that
 /// source (the transcript blocks / the work-item view).
 ///
 /// Two properties make the fast path safe:
 ///
 ///   - **Immutable.** The payload is built once from owned data and never
 ///     written afterwards. A "changed" payload is a *new* [`PayloadRef`]
-///     with new data — copy-on-write at the mutation boundary — so a
+///     with new data - copy-on-write at the mutation boundary - so a
 ///     mutated buffer can never masquerade as the old one.
 ///   - **Handle-equal ⇒ content-equal.** Clones share the same
 ///     allocation, and [`same_payload`] recognises them with
@@ -56,7 +56,7 @@ use std::sync::Arc;
 pub struct PayloadRef<T: Clone + std::fmt::Debug> {
     /// The shared, immutable payload bytes.
     data: Arc<str>,
-    /// The payload's kind/tag — e.g. the run number the tail belongs to —
+    /// The payload's kind/tag - e.g. the run number the tail belongs to -
     /// compared before any payload walk.
     tag: u64,
     /// The cached encoding of `data` (transcript blocks, work-item view…).
@@ -99,7 +99,7 @@ impl<T: Clone + std::fmt::Debug> PayloadRef<T> {
 }
 
 impl<T: Clone + std::fmt::Debug> PartialEq for PayloadRef<T> {
-    /// Tag and content equality — never pointer equality, so two
+    /// Tag and content equality - never pointer equality, so two
     /// independently built payloads with the same content compare equal.
     fn eq(&self, other: &Self) -> bool {
         self.tag == other.tag && self.data == other.data
@@ -112,7 +112,7 @@ impl<T: Clone + std::fmt::Debug> Eq for PayloadRef<T> {}
 /// already saw?
 ///
 /// [`Arc::ptr_eq`] answers in constant time when both handles name the
-/// same allocation — the case every incremental tick lands in, because
+/// same allocation - the case every incremental tick lands in, because
 /// the unchanged tail re-delivers the same bytes and the caller keeps the
 /// previous handle. Only when the pointers differ does this fall back to
 /// a content comparison, so correctness never rides on the fast path.
@@ -156,7 +156,7 @@ mod tests {
         // A big payload cloned and re-delivered: the pointer fast path
         // must carry this in O(1). The content is 64 KiB so a content
         // walk would be visible in the cost, but correctness does not
-        // depend on that — only speed does.
+        // depend on that - only speed does.
         let big = "x".repeat(64 * 1024);
         let first = payload(&big, 7, 1);
         let redelivered = first.clone();
@@ -193,7 +193,7 @@ mod tests {
         // fast path cannot produce a false identity hit.
         let mut owned = "first version".to_string();
         let before = PayloadRef::new(&owned, 1, 1);
-        owned.push_str(" — appended");
+        owned.push_str(" - appended");
         let after = PayloadRef::new(owned, 1, 2);
         assert!(!same_payload(Some(&before), &after));
         // The old handle still sees its own bytes: nothing wrote through.

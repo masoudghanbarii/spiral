@@ -1,22 +1,22 @@
-//! spiral_core::schema — one declaration per schema, derived twice (issue
+//! spiral_core::schema - one declaration per schema, derived twice (issue
 //! #3914). The factory definition and the ingest'd span shapes were each
 //! checked by hand-written validators with no shared declaration; any
 //! second consumer of the same shape had to restate the rules. This
 //! module is the single authority:
 //!
-//!   * [`Schema`] declares an object's properties — a primitive
+//!   * [`Schema`] declares an object's properties - a primitive
 //!     [`Kind`], a required set, and shape [`Rule`]s per property;
 //!   * [`Schema::derive`] walks the declaration and emits the JSON
 //!     Schema document (draft 2020-12); a rule with no JSON Schema
 //!     equivalent refuses the derivation and the error names the field
-//!     path — a derivation never quietly drops a rule and never emits a
+//!     path - a derivation never quietly drops a rule and never emits a
 //!     partial document (the false-confidence trap);
 //!   * [`Schema::validate`] checks a [`Value`] against the same
 //!     declaration directly, and the mismatch names the field;
 //!   * [`Schema::normalize_undefined`] drops JSON-null-valued
 //!     non-required properties first: the JSON spell of an "explicit
-//!     undefined" — a serializer's `undefined` key rides as `null` the
-//!     same way — validates as if the key were absent, before both the
+//!     undefined" - a serializer's `undefined` key rides as `null` the
+//!     same way - validates as if the key were absent, before both the
 //!     derived document and the direct check are applied (the direct
 //!     check always normalizes; a consumer of the derived document calls
 //!     this first itself).
@@ -24,17 +24,17 @@
 //! Two production schemas ride this module (both fully representable, so
 //! both derive):
 //!
-//!   * [`factory_file_shape`] / [`invariants_file_shape`] — the file
+//!   * [`factory_file_shape`] / [`invariants_file_shape`] - the file
 //!     shapes `spiral factory check` gates its raw documents against,
 //!     beside the loader's semantic validation;
-//!   * [`span_shape`] — the trace span's shape; the span validation
+//!   * [`span_shape`] - the trace span's shape; the span validation
 //!     (ADR-0001 D4) consumes this declaration, so the check and the
 //!     derived document agree by construction.
 //!
 //! Pattern rules carry a matcher vocabulary instead of a regex
 //! dependency (ADR-0001 D13 keeps the core's dependency list closed):
 //! each [`Pattern`] owns its exact regex text (what the derived document
-//! publishes) and a matcher that predicates exactly that regex — the
+//! publishes) and a matcher that predicates exactly that regex - the
 //! span's matchers delegate to the original hand-written validators, so
 //! the original error reasons survive verbatim.
 
@@ -104,10 +104,10 @@ impl Kind {
 /// validators).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pattern {
-    /// 16 lowercase hex characters — the trace span's id
+    /// 16 lowercase hex characters - the trace span's id
     /// ([`crate::span::is_hex_id`]).
     HexId16,
-    /// RFC 3339 UTC — the trace span's `ts` shape, exactly what
+    /// RFC 3339 UTC - the trace span's `ts` shape, exactly what
     /// [`crate::span::validate_ts`] accepts (separators, digit runs,
     /// month/day bounds, hour/minute/second bounds with the leap second,
     /// the fraction's 1..=9 digits, the `Z`/`±00:00` suffix).
@@ -154,16 +154,16 @@ impl Pattern {
 /// One shape rule a property carries beyond its [`Kind`].
 #[derive(Clone)]
 pub enum Rule {
-    /// A string shape ([`Pattern`]): representable — the derivation emits
+    /// A string shape ([`Pattern`]): representable - the derivation emits
     /// its regex as the property's `pattern`.
     Pattern(Pattern),
-    /// An inclusive integer minimum (representable — `minimum`).
+    /// An inclusive integer minimum (representable - `minimum`).
     Min(i64),
-    /// An inclusive integer maximum (representable — `maximum`).
+    /// An inclusive integer maximum (representable - `maximum`).
     Max(i64),
     /// A named predicate with no JSON Schema equivalent (an arbitrary
     /// function over the value). The derivation must refuse and name the
-    /// field — it never appears in a derived document, never silently.
+    /// field - it never appears in a derived document, never silently.
     Named {
         /// The rule's name, in the refusal's message.
         rule: &'static str,
@@ -302,7 +302,7 @@ impl std::fmt::Display for SchemaError {
                 write!(
                     f,
                     "schema {schema:?}: the rule {rule:?} on {field:?} has no JSON \
-                     Schema equivalent — the derivation refuses"
+                     Schema equivalent - the derivation refuses"
                 )
             }
             Self::Mismatch {
@@ -321,7 +321,7 @@ impl Schema {
     /// declaration. The document is complete or not emitted at all: a
     /// rule with no JSON Schema equivalent ([`Rule::Named`]) returns
     /// [`SchemaError::Unrepresentable`], naming the first offending
-    /// field — a derivation never silently drops a rule.
+    /// field - a derivation never silently drops a rule.
     pub fn derive(&self) -> Result<Value, SchemaError> {
         let mut properties = Map::new();
         let mut required: Vec<Value> = Vec::new();
@@ -431,7 +431,7 @@ impl Rule {
 // ------------------------------------------------- the production schemas
 
 /// The trace span's shape (ADR-0001 D4, issue #3914): every field the
-/// span carries, the span validation consumes this declaration — the
+/// span carries, the span validation consumes this declaration - the
 /// direct check and the derived document are the same rules. The `ts`
 /// pattern's matcher IS [`crate::span::validate_ts`], the `id` pattern's
 /// matcher [`crate::span::is_hex_id`], and `v` is pinned to the reader's
@@ -448,7 +448,7 @@ pub fn span_shape() -> Schema {
                 vec![Rule::Pattern(Pattern::TimestampUtc)],
             ),
             // The work item, string form or `null` for fleet-level spans
-            // — the null spell normalizes to absent (issue #3914).
+            // - the null spell normalizes to absent (issue #3914).
             Prop::optional("item", Kind::String, Vec::new()),
             Prop::optional("run", Kind::Integer, Vec::new()),
             Prop::required("stage", Kind::String, Vec::new()),
@@ -463,7 +463,7 @@ pub fn span_shape() -> Schema {
 /// The factory definition file's shape (issue #3914): the tables and
 /// scalar keys `spiral factory check` gates its raw document against,
 /// beside the loader's semantic validation. Kinds and the required core
-/// only — the semantic range and cross-field rules stay
+/// only - the semantic range and cross-field rules stay
 /// [`crate::factory::validate`]'s.
 pub fn factory_file_shape() -> Schema {
     Schema {

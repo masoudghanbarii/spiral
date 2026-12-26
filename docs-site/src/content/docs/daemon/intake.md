@@ -1,9 +1,9 @@
 ---
 title: The daemon intake
-description: The nine gates a webhook passes before it becomes an agent run — now ported to Rust.
+description: The nine gates a webhook passes before it becomes an agent run - now ported to Rust.
 ---
 
-The Python `issue-agent` daemon gates every webhook through nine rules. The Rust `spiral intake` reproduces them 1:1 — the [daemon reference snapshot](https://github.com/masoudghanbarii/spiral/blob/master/docs/adr/0001/assets/daemon-snapshot/intake-rules.md) is the contract.
+The Python `issue-agent` daemon gates every webhook through nine rules. The Rust `spiral intake` reproduces them 1:1 - the [daemon reference snapshot](https://github.com/masoudghanbarii/spiral/blob/master/docs/adr/0001/assets/daemon-snapshot/intake-rules.md) is the contract.
 
 | Gate | Rule | Skip reason |
 | --- | --- | --- |

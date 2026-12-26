@@ -10,10 +10,10 @@ date: 2026-12-16
 The #107 rotation's pitfall list, finished.
 
 - A **configured** rotation (the `rotation.json` document exists) that cannot
-  dispatch — an empty or fully-ineligible pool above all — parks the dequeued
+  dispatch - an empty or fully-ineligible pool above all - parks the dequeued
   run loudly: a `parked` span (id `parked:assignment:<item>:<run>`, note
   `assignment: <reason>`), the job requeued front keeping its run id, one
-  stderr line per (item, run, reason) — **never** a silent unpinned fallback.
+  stderr line per (item, run, reason) - **never** a silent unpinned fallback.
   The engine refuses whole, so the job assigns normally once a member is back.
 - The unconfigured rotation dispatches unpinned as #107 shipped; a redelivered
   delivery is unpinned too. `RotationState.turn` counts each real task's turn

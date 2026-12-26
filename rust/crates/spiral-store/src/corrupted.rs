@@ -1,4 +1,4 @@
-//! spiral_store::corrupted — registry of malformed trace records (issue #334).
+//! spiral_store::corrupted - registry of malformed trace records (issue #334).
 //!
 //! When the trace store encounters a JSONL line or record that fails to
 //! parse or validate, this module records a diagnostic entry with the span

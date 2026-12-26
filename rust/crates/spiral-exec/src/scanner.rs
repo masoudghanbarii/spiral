@@ -1,9 +1,9 @@
-//! spiral_exec::scanner — the dependency-vulnerability scanner's edge
+//! spiral_exec::scanner - the dependency-vulnerability scanner's edge
 //! (issue #287, ADR-0001 D2). The pure half lives in
 //! `spiral_core::scanner` (parsing, correlation, escalation planning);
 //! everything that touches the world sits here: the OSV advisory
 //! queries over the shared [`HttpTransport`] edge (the same
-//! one-bounded-`curl` shape the fleet sandbox ships — no new HTTP
+//! one-bounded-`curl` shape the fleet sandbox ships - no new HTTP
 //! client, ADR-0001 D13), the lockfile discovery over the checked-out
 //! tree, the escalated-tree writing, and the `security_finding` spans
 //! the run's trail records.
@@ -33,8 +33,8 @@ pub const OSV_QUERY_URL: &str = "https://api.osv.dev/v1/query";
 
 /// The advisory database behind the scan: every query posts to OSV over
 /// the injected transport (the shipped [`CurlTransport`], the tests'
-/// `FakeHttpTransport` — no test touches a network, ADR-0001 D2).
-/// Anything but a 200 is an error — the scan never reads a 5xx as
+/// `FakeHttpTransport` - no test touches a network, ADR-0001 D2).
+/// Anything but a 200 is an error - the scan never reads a 5xx as
 /// "clean".
 pub struct OsvSource<'a> {
     transport: &'a dyn HttpTransport,
@@ -95,7 +95,7 @@ fn skippable(name: &str) -> bool {
 
 /// Every recognised lockfile under `root`, as `(name, relative path,
 /// absolute path)`, walked breadth-deep to [`SCAN_MAX_DEPTH`] levels,
-/// entries in sorted order — the same tree always lists the same.
+/// entries in sorted order - the same tree always lists the same.
 fn discover_lockfiles(root: &Path) -> Result<Vec<(String, PathBuf, PathBuf)>, String> {
     let mut found = Vec::new();
     walk(root, root, 0, &mut found)?;
@@ -143,7 +143,7 @@ fn walk(
 }
 
 /// How deep the tree walk reaches (issue #287: a checkout's own
-/// lockfiles — not vendored forests).
+/// lockfiles - not vendored forests).
 const SCAN_MAX_DEPTH: usize = 4;
 
 // ----------------------------------------------------------------- scan
@@ -151,7 +151,7 @@ const SCAN_MAX_DEPTH: usize = 4;
 /// Scan one checked-out tree (issue #287, step 1): discover the
 /// lockfiles, resolve the pins, query the advisory database for every
 /// resolved version and verify each advisory's fix. `ok` is true only
-/// when nothing matched — and only after every query the scan needed
+/// when nothing matched - and only after every query the scan needed
 /// actually returned; a database failure is the scan's failure, never a
 /// green tree.
 pub fn scan_checkout(root: &Path, source: &impl AdvisorySource) -> Result<ScanReport, String> {
@@ -205,7 +205,7 @@ pub fn scan_checkout(root: &Path, source: &impl AdvisorySource) -> Result<ScanRe
 /// Write the bump plan into a copy of the tree at `escalated_dir`
 /// (issue #287, step 4): every file is copied, the lockfiles the plan
 /// names are rewritten (stale hashes of bumped pins dropped), and the
-/// copy is re-scanned — `escalated.ok` is true only when the escalated
+/// copy is re-scanned - `escalated.ok` is true only when the escalated
 /// tree asks the advisory database and hears nothing back.
 pub fn escalate_pins(
     report: &ScanReport,
@@ -231,7 +231,7 @@ pub fn escalate_pins(
 /// The copy behind [`escalate_pins`]: every file under `source_dir`
 /// lands at the same relative path under `escalated_dir`, the lockfiles
 /// named in `bumps_by_file` rewritten on the way. An `escalated_dir`
-/// inside the source tree is skipped — a copy never grows a copy.
+/// inside the source tree is skipped - a copy never grows a copy.
 fn copy_tree_rewriting(
     source_dir: &Path,
     escalated_dir: &Path,
@@ -284,7 +284,7 @@ fn copy_walk(
         } else {
             let target = escalated_dir.join(path.strip_prefix(root).unwrap_or(&path));
             // The bumps are keyed by the lockfile's kind (`go.mod`,
-            // `go.sum`, `requirements.txt` — every `requirements-…`
+            // `go.sum`, `requirements.txt` - every `requirements-…`
             // variant rides under the same kind), the file name alone
             // can differ.
             match bumps_by_file
@@ -305,7 +305,7 @@ fn copy_walk(
 }
 
 /// One lockfile rewritten into its copy (issue #287, step 4): the same
-/// parser's inverse — the pin lines the bumps name change, everything
+/// parser's inverse - the pin lines the bumps name change, everything
 /// else byte-identical.
 fn rewrite_lockfile(
     source: &Path,
@@ -339,12 +339,12 @@ pub enum ScanOutcome {
 /// The runner's scan hook (issue #287): once per successful run whose
 /// factory arms the scanner, the run's worktree is scanned and one
 /// `security_finding` span per advisory lands on the work item's
-/// trail — no human review in the loop, the run's own record. A
+/// trail - no human review in the loop, the run's own record. A
 /// re-scan of the same tree appends nothing new: the spans' ids derive
 /// from the findings, the store dedupes.
 ///
 /// Fail-soft like every trail step: a scan that cannot answer records
-/// the failure on stderr and returns [`ScanOutcome::Failed`] — the run
+/// the failure on stderr and returns [`ScanOutcome::Failed`] - the run
 /// proceeds, the gap is visible in the attempt's comment channel.
 pub fn scan_checkout_for_run(
     store: &TraceStore,
@@ -354,7 +354,7 @@ pub fn scan_checkout_for_run(
     checkout_dir: &Path,
     ts: &str,
 ) -> ScanOutcome {
-    // The real edge: OSV over the shared curl transport (issue #287 —
+    // The real edge: OSV over the shared curl transport (issue #287 -
     // no new HTTP client, ADR-0001 D13).
     let transport = CurlTransport::new();
     scan_checkout_for_run_with_source(
@@ -399,7 +399,7 @@ pub fn scan_checkout_for_run_with_source(
 
 /// Append one `security_finding` span per finding (issue #287, step 5),
 /// idempotent by the span id. Append failures are logged, never
-/// swallowed silently — a trail the store refused is one the operator
+/// swallowed silently - a trail the store refused is one the operator
 /// can see.
 pub fn record_findings(
     store: &TraceStore,
@@ -521,7 +521,7 @@ mod tests {
     fn escalation_rewrites_and_reverifies() {
         let dir = checkout(&[("requirements.txt", "# c\npyyaml==5.3.1\n")]);
         let escalated_dir = dir.path().join("escalated");
-        // The base scan: vulnerable with a verified fix at 5.4 — the
+        // The base scan: vulnerable with a verified fix at 5.4 - the
         // re-query at 5.4 (the second request) answers clean.
         let fake = FakeHttpTransport::new().with_script(vec![
             Ok(HttpResponse::new(200, vulns(&[("GHSA-y", "5.4")]))),
@@ -549,7 +549,7 @@ mod tests {
     fn stubborn_advisory_escalates_the_target() {
         let dir = checkout(&[("requirements.txt", "x==0.1.0\n")]);
         let escalated_dir = dir.path().join("escalated");
-        // The advisory's fix: 0.2.0, but 0.2.0 still matches later — the
+        // The advisory's fix: 0.2.0, but 0.2.0 still matches later - the
         // record's answer at every version is the same vulnerability.
         let fake = FakeHttpTransport::new()
             .with_fallback(HttpResponse::new(200, vulns(&[("GHSA-s", "0.2.0")])));
@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(finding_span_kind(), "security_finding");
     }
 
-    /// The run hook records one span per finding on the item's trail —
+    /// The run hook records one span per finding on the item's trail -
     /// idempotent across a re-scan of the same tree.
     #[test]
     fn run_hook_records_idempotent_spans() {

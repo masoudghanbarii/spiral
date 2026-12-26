@@ -1,8 +1,8 @@
-//! spiral-app::components::status_chip — the state pill (issue #48): one
+//! spiral-app::components::status_chip - the state pill (issue #48): one
 //! [`ItemState`], the state's color at 14% alpha as the fill, the same
 //! color as the text, the state's house glyph and word, 12px (the label
 //! style), 28px (control.heightSm) tall, rounded to a pill (half its
-//! height — no token for a pill). Not interactive: a chip reports, it
+//! height - no token for a pill). Not interactive: a chip reports, it
 //! does not take input. Announced with the alert role so screen readers
 //! treat a state change as news.
 

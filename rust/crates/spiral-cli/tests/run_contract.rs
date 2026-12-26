@@ -179,7 +179,7 @@ fn release_check_prints_one_hold_line_and_reads_nothing_from_github() {
     );
     // Exactly one JSON line on stdout: the Hold. With the store empty
     // there is no candidate, so the answer is the no-candidate reason
-    // alone — a second reason would mean GitHub was read (unreadable
+    // alone - a second reason would mean GitHub was read (unreadable
     // in tests): the decision is gh-free.
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
@@ -333,7 +333,7 @@ fn run_once_at(workdir: &Path, home: &Path) -> Output {
 /// A work item that shipped and then reopened, seeded into the store (the
 /// reactor's own span store as in production): `issue_seen` with
 /// acceptance-criteria body (`github` source), `pr_merged`, and a
-/// `release_published` — the release keeps the item out of the ingest's
+/// `release_published` - the release keeps the item out of the ingest's
 /// considered states, so no pass touches `gh`; and `issue_reopened` as
 /// the escape. No `[[target]]` in the factory, so no repo is read.
 fn seed_shipped_and_reopened(home: &Path) {
@@ -455,7 +455,7 @@ fn run_twice_appends_one_escaped_defect_span_and_one_ledger_line() {
     );
 
     // Second pass: the span's id is settled, the ledger records the
-    // `(cause, kind, evidence)` — nothing appends again.
+    // `(cause, kind, evidence)` - nothing appends again.
     let second = run_once_at(&workdir, &home);
     assert_eq!(
         second.status.code(),
@@ -481,8 +481,8 @@ fn run_twice_appends_one_escaped_defect_span_and_one_ledger_line() {
 /// The lifecycle seam of the batch runner: the per-item action loop
 /// reads the item's trail before each dispatch (run.rs), so a
 /// `run_cancelled` span denies the next action through the catalog's
-/// cancellation flag — the refusal is a record on the trail, never an
-/// effect — and a `run_paused` span holds the item at the boundary:
+/// cancellation flag - the refusal is a record on the trail, never an
+/// effect - and a `run_paused` span holds the item at the boundary:
 /// its actions are not dispatched this pass.
 ///
 /// The factory runs every mode off (NO_TARGET_TOML), so the only
@@ -534,7 +534,7 @@ fn a_cancelled_item_refuses_the_next_action_and_records_the_denial() {
     let it: spiral_core::span::ItemRef = "masoudghanbarii/spiral#71".parse().expect("an item ref");
     let cancel = spiral_core::run_control::control_span(
         // A run number is only read off `run_started` spans; this seed
-        // carries none, so the span names no run — the cancel steers
+        // carries none, so the span names no run - the cancel steers
         // the item's trail, not a numbered run.
         //
         // The ts must sort AFTER the seed spans (2026-12-02T09:00:00Z):
@@ -568,7 +568,7 @@ fn a_cancelled_item_refuses_the_next_action_and_records_the_denial() {
     assert_eq!(report["done"], 0, "the cancel refused the dispatch");
 
     // The trail's record: one `action_denied` span on the item, the
-    // cancellation reason named — the runner read the cancel's span
+    // cancellation reason named - the runner read the cancel's span
     // before dispatching.
     let spans = TraceStore::open(&home)
         .expect("the store opens")
@@ -616,7 +616,7 @@ fn a_paused_item_holds_its_actions_at_the_boundary() {
     assert_eq!(report["shadow"], 0);
     assert_eq!(report["failed"], 0);
 
-    // The trail: the seed spans and nothing else — the pause skipped
+    // The trail: the seed spans and nothing else - the pause skipped
     // the dispatch entirely, no span, no denial. The `run_paused`
     // span is the record.
     let spans = TraceStore::open(&home)

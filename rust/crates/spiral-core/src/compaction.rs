@@ -1,26 +1,26 @@
-//! spiral_core::compaction — the fleet-wide idle-compaction policy
+//! spiral_core::compaction - the fleet-wide idle-compaction policy
 //! (issue #3911). Warm agent cost rides per **thread**: discarding a
 //! thread's cached context makes the thread's next run pay the full
 //! rebuild in time and tokens. A policy that reads only the triggering
 //! task's own next run will compact a thread another enabled task is
-//! about to reuse — the fleet pays the rebuild for nothing.
+//! about to reuse - the fleet pays the rebuild for nothing.
 //!
 //! This module is the policy the idle path consults, in one place:
 //!
 //!   * [`fleet_view`] groups the fleet's task rows by thread and reduces
 //!     each thread to its **earliest next run across the enabled tasks
-//!     that continue it** — disabled tasks and tasks of other threads
+//!     that continue it** - disabled tasks and tasks of other threads
 //!     never vote;
 //!   * [`gate`] is the pure decision: compaction may proceed only when
 //!     no enabled task on the thread is due inside the cache window, and
 //!     it carries a human-readable reason;
 //!   * [`compaction_decided_span`] records every decision as a trace
-//!     span — the thread, the window, the earliest next run and the
+//!     span - the thread, the window, the earliest next run and the
 //!     reason ride the attrs, so the store, the state fold's readers and
 //!     the dashboard show why a thread was or was not compacted.
 //!
 //! Pure: takes rows and a clock reading, returns decisions and span
-//! builders — no I/O, no clock of its own, no spawning (ADR-0001 D2).
+//! builders - no I/O, no clock of its own, no spawning (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
 use serde_json::Value;
@@ -35,7 +35,7 @@ pub struct ThreadTask {
     /// Whether the task will fire at all: a disabled task schedules
     /// nothing.
     pub enabled: bool,
-    /// The task's next scheduled run, epoch seconds — `None` when the
+    /// The task's next scheduled run, epoch seconds - `None` when the
     /// task schedules nothing further.
     pub next_run_epoch: Option<i64>,
 }
@@ -69,7 +69,7 @@ impl CompactionDecision {
 /// The thread-wide scheduling view (issue #3911): for each thread, the
 /// earliest next run across its **enabled** tasks only. A thread whose
 /// enabled tasks schedule nothing (or that has none) reduces to `None`
-/// — no scheduled reuse anywhere, so the gate may compact on its own
+/// - no scheduled reuse anywhere, so the gate may compact on its own
 /// logic. Disabled tasks and tasks of other threads never vote.
 pub fn fleet_view(tasks: &[ThreadTask]) -> Vec<(String, Option<i64>)> {
     let mut by_thread: Vec<(String, Option<i64>)> = Vec::new();
@@ -97,16 +97,16 @@ pub fn fleet_view(tasks: &[ThreadTask]) -> Vec<(String, Option<i64>)> {
 /// The compaction gate (issue #3911): `now` the caller's clock reading,
 /// `cache_window` the seconds a cache stays warm past the decision,
 /// `earliest_next` the thread-wide earliest next run from
-/// [`fleet_view`] — `None` when the thread has no scheduled reuse at
+/// [`fleet_view`] - `None` when the thread has no scheduled reuse at
 /// all.
 ///
 /// The rule: compaction may proceed only when the earliest enabled
-/// next run is **outside** the window — `earliest_next - now >=
-/// window` — or when no enabled task schedules the thread at all. A
+/// next run is **outside** the window - `earliest_next - now >=
+/// window` - or when no enabled task schedules the thread at all. A
 /// task due inside the window keeps the cache (the reuse is real: the
 /// reason names its due distance), a disabled task's schedule is
 /// invisible here, and a task on another thread never reaches this
-/// thread's argument — the fleet's earliest next run is computed per
+/// thread's argument - the fleet's earliest next run is computed per
 /// thread by [`fleet_view`], never per trigger.
 ///
 /// A non-positive `cache_window` compacts freely: nothing stays warm.
@@ -130,7 +130,7 @@ pub fn gate(now: i64, cache_window: i64, earliest_next: Option<i64>) -> Compacti
 
 /// The one decision, thread-wide: gate applied to the fleet view the
 /// caller computed for this thread. `None` earliest (no enabled reuse)
-/// reads as a free gate; a negative `due_in` (an overdue task — the
+/// reads as a free gate; a negative `due_in` (an overdue task - the
 /// schedule already wanted the thread) keeps the cache too, the same
 /// as a due-in-zero reuse.
 pub fn thread_decision(
@@ -146,7 +146,7 @@ pub const COMPACTION_DECIDED_KIND: &str = "compaction_decided";
 
 /// Record one thread's compaction decision as a trace span (issue
 /// #3911): the attrs carry the thread, the window, the earliest next
-/// run (or its absence), the outcome and the human-readable reason —
+/// run (or its absence), the outcome and the human-readable reason -
 /// the store, the fold's readers and the dashboard show why a thread
 /// was or was not compacted.
 #[allow(clippy::too_many_arguments)]

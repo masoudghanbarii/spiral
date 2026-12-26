@@ -1,4 +1,4 @@
-//! spiral_core::model_fallback — the dispatch-time resolution of the
+//! spiral_core::model_fallback - the dispatch-time resolution of the
 //! factory's model chain (issue #254). The chain `factory.toml` declares
 //! (`factory.models.chain`) is the *declaration*; what a run actually
 //! walks is its resolved dispatch plan, and until now nothing resolved
@@ -9,15 +9,15 @@
 //!
 //! The planner is pure (ADR-0001 D2): take the declared chain, the
 //! providers' funding-route table and the legacy alias table, return the
-//! entries of the dispatch plan — each entry the canonical model text,
+//! entries of the dispatch plan - each entry the canonical model text,
 //! the funding route the attempt dispatches through
 //! ([`Route`]) and how it entered the plan ([`Origin`]):
 //!
 //!   - priority order is the chain's order, with every resolved entry
-//!     appearing once — a model reached twice by two spellings
+//!     appearing once - a model reached twice by two spellings
 //!     dispatches once, at its first (highest-priority) position;
 //!   - an explicit selection ([`plan`]'s `explicit`) is the whole plan:
-//!     one [`Origin::Explicit`] entry, the chain not walked at all — an
+//!     one [`Origin::Explicit`] entry, the chain not walked at all - an
 //!     operator's pinned model is never silently rerouted down the
 //!     chain, and an explicit selection that resolves to nothing is one
 //!     error, never a silent fallback;
@@ -29,7 +29,7 @@
 //!   - a legacy bare name (no `/`) resolves through the aliases table
 //!     (`factory.models.aliases`), one hop at a time, cycles and dead
 //!     ends named errors; a bare chain entry with no alias dispatches
-//!     as written (hosted) — history is tolerated, an explicit
+//!     as written (hosted) - history is tolerated, an explicit
 //!     selection is not.
 //!
 //! Every problem is an error the whole plan refuses: [`plan`] never
@@ -54,7 +54,7 @@ pub enum Route {
     /// (`spiral credproxy serve`).
     Subscription,
     /// The provider's hosted API, the ambient credential the runner
-    /// carries — the default when the routes table does not name the
+    /// carries - the default when the routes table does not name the
     /// provider.
     Hosted,
     /// Bring-your-own-key or local compute: the provider runs under a
@@ -79,7 +79,7 @@ impl Route {
     }
 
     /// One `models.routes` value, case-insensitively; `None` names no
-    /// route — a value the config validator refuses.
+    /// route - a value the config validator refuses.
     #[must_use]
     pub fn parse(text: &str) -> Option<Route> {
         match text.to_ascii_lowercase().as_str() {
@@ -94,7 +94,7 @@ impl Route {
 /// How one entry entered the dispatch plan (issue #254).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// The chain's first entry — the primary attempt.
+    /// The chain's first entry - the primary attempt.
     Primary,
     /// A later chain entry, walked when an earlier one failed.
     Fallback,
@@ -121,7 +121,7 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanEntry {
     /// The model text the attempt dispatches (a `provider/model` ref,
-    /// a tolerated legacy name as written, or `""` — the default).
+    /// a tolerated legacy name as written, or `""` - the default).
     pub model: String,
     /// The funding route the attempt rides.
     pub route: Route,
@@ -132,7 +132,7 @@ pub struct PlanEntry {
 // -------------------------------------------------------------- errors
 
 /// Why a model chain cannot resolve into a dispatch plan. Every variant
-/// names the offending text — the whole plan refuses, nothing is partly
+/// names the offending text - the whole plan refuses, nothing is partly
 /// resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
@@ -144,13 +144,13 @@ pub enum PlanError {
     UnknownRoute { provider: String, text: String },
     /// A chain entry that is neither the empty default, a
     /// `provider/model` ref with both parts, nor a resolvable legacy
-    /// name — e.g. `"/x"` or `"a/"`.
+    /// name - e.g. `"/x"` or `"a/"`.
     BadRef { text: String },
     /// A legacy name whose alias chain never terminates.
     AliasCycle { name: String },
     /// A `models.aliases` value that is empty.
     EmptyAlias { name: String },
-    /// An explicit selection naming a bare legacy model with no alias —
+    /// An explicit selection naming a bare legacy model with no alias -
     /// refused, never silently rerouted to the chain.
     ExplicitUnresolved { text: String },
 }
@@ -159,11 +159,11 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PlanError::EmptyChain => {
-                write!(f, "models.chain dispatches no model — the chain is empty")
+                write!(f, "models.chain dispatches no model - the chain is empty")
             }
             PlanError::UnknownRoute { provider, text } => write!(
                 f,
-                "models.routes for {provider:?} is {text:?} — one of subscription/hosted/byok"
+                "models.routes for {provider:?} is {text:?} - one of subscription/hosted/byok"
             ),
             PlanError::BadRef { text } => write!(
                 f,
@@ -178,7 +178,7 @@ impl std::fmt::Display for PlanError {
             }
             PlanError::ExplicitUnresolved { text } => write!(
                 f,
-                "explicit model selection {text:?} is a legacy name with no alias — \
+                "explicit model selection {text:?} is a legacy name with no alias - \
                  name it as provider/model or give models.aliases an entry"
             ),
         }
@@ -188,8 +188,8 @@ impl std::fmt::Display for PlanError {
 // --------------------------------------------------------------- plan
 
 /// The dispatch plan of a factory's model configuration (issue #254):
-/// the declared chain resolved — normalized, deduplicated in priority
-/// order, every entry stamped with its funding route — or the explicit
+/// the declared chain resolved - normalized, deduplicated in priority
+/// order, every entry stamped with its funding route - or the explicit
 /// selection standing alone. An empty chain is an error without an
 /// explicit selection and irrelevant with one; a failed resolution
 /// never returns a partial plan.
@@ -224,7 +224,7 @@ pub fn plan(
             Origin::Fallback
         };
         // Priority order with one entry per resolved model: a model two
-        // spellings reach dispatches once, at its first position — a
+        // spellings reach dispatches once, at its first position - a
         // failed model is never retried under a second spelling.
         if plan.iter().any(|seen| seen.model == entry.model) {
             continue;
@@ -241,7 +241,7 @@ pub fn dispatch(models: &Models) -> Result<Vec<PlanEntry>, PlanError> {
     plan(&models.chain, None, &models.routes, &models.aliases)
 }
 
-/// The model texts of a plan, in priority order — the chain the runner
+/// The model texts of a plan, in priority order - the chain the runner
 /// walks ([`spiral_core::runner::next_model`] semantics, attempt N on
 /// entry N).
 #[must_use]
@@ -252,7 +252,7 @@ pub fn models_of_plan(plan: &[PlanEntry]) -> Vec<String> {
 /// One chain entry resolved: the canonical text and its funding route.
 /// `explicit` is the posture: an unresolved legacy name is an error for
 /// an explicit selection and tolerated for a declared chain entry (the
-/// entry dispatches as written, hosted) — history is tolerated, an
+/// entry dispatches as written, hosted) - history is tolerated, an
 /// operator's pick is not.
 fn resolve_entry(
     text: &str,

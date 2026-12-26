@@ -1,4 +1,4 @@
-//! spiral_store::device_pairing — the device pairing record for mobile
+//! spiral_store::device_pairing - the device pairing record for mobile
 //! companion sync (issue #1582). A device pairing record tracks a mobile
 //! companion device that has paired with the desktop, its last sync position,
 //! and its generation (incremented on re-pair to deduplicate and avoid
@@ -8,7 +8,7 @@
 //! not create a duplicate record; re-pairing increments the generation and
 //! updates the device's sync position.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning.
+//! Pure: takes data and returns data - no I/O, no clock, no spawning.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

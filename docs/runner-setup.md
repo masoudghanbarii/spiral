@@ -18,7 +18,7 @@ scripts/ci.sh fix
 
 `full` is what a pull request runs. `fast` is what a push to `master` runs. `fix` applies `rustfmt`.
 
-Pull-request shards (docs/adr/0003, 2026-12-25) run `lint`, `cargo` and `tests` — the same
+Pull-request shards (docs/adr/0003, 2026-12-25) run `lint`, `cargo` and `tests` - the same
 entry point, just scoped; their union is `full`:
 
 ```bash
@@ -49,7 +49,7 @@ echo 'export CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target-2' >> ~/actions-runn
 ```
 
 Status 2026-12-25: the registration token endpoint returned 404 for BOTH repos
-(after one success); recheck the `gh api … registration-token` call above — it
+(after one success); recheck the `gh api … registration-token` call above - it
 may need a PAT with fine-grained `administration:write` for Actions (the
 keyring token's scope list no longer includes runner administration).
 
@@ -149,15 +149,15 @@ base64 -i certificate.p12 | gh secret set MACOS_CERT_P12
 
 Claude Code's harness appends `Co-authored-by: Claude Code <noreply@anthropic.com>` to the commits its builder makes. The noreply email maps to the "claude" GitHub account, which adds a *claude* entry to the repository's Contributors list beside the humans of record.
 
-**Per-commit scrub (recommended).** `.githooks/commit-msg` strips that trailer from every new commit inside this repository, wherever the checkout lives. Wire it once per builder machine so every clone — the shared checkout, every `wt/<name>` worktree, and any ship worktree — inherits it (worktrees share the parent's `core.hooksPath`):
+**Per-commit scrub (recommended).** `.githooks/commit-msg` strips that trailer from every new commit inside this repository, wherever the checkout lives. Wire it once per builder machine so every clone - the shared checkout, every `wt/<name>` worktree, and any ship worktree - inherits it (worktrees share the parent's `core.hooksPath`):
 
 ```bash
 git config --global core.hooksPath /absolute/path/to/this/repo/.githooks
 ```
 
-The hook guards itself: outside masoudghanbarii/spiral checkouts it exits without touching the message, so a global wiring is safe on a machine that also ships other repositories. It fails open — hook tooling must never block a commit.
+The hook guards itself: outside masoudghanbarii/spiral checkouts it exits without touching the message, so a global wiring is safe on a machine that also ships other repositories. It fails open - hook tooling must never block a commit.
 
-**One-time history cleanup (owner only, deliberate).** Removing the *claude* entry from the Contributors list requires rewriting the nine trailers already in history and force-pushing `master` — there is no PR-shaped way to erase history, so this runs from the owner's own credentials:
+**One-time history cleanup (owner only, deliberate).** Removing the *claude* entry from the Contributors list requires rewriting the nine trailers already in history and force-pushing `master` - there is no PR-shaped way to erase history, so this runs from the owner's own credentials:
 
 ```bash
 # 1. pause the factory watchers (board bridge + issue-agent) so nothing
@@ -173,4 +173,4 @@ git push origin master --force --force-with-lease
 # 5. resume the factory watchers
 ```
 
-Expectations: every commit after the first rewritten trailer gets a new SHA (issue references, run ledgers and PR association go stale — keep the shipping evidence before rewriting), and the Contributors graph drops *claude* on its next recalculation.
+Expectations: every commit after the first rewritten trailer gets a new SHA (issue references, run ledgers and PR association go stale - keep the shipping evidence before rewriting), and the Contributors graph drops *claude* on its next recalculation.

@@ -1,11 +1,11 @@
-//! `spiral intake` — the relay intake of the factory (ADR-0001 D1, issue
+//! `spiral intake` - the relay intake of the factory (ADR-0001 D1, issue
 //! #40, ADR-0001 Phase 5). Subscribes to the smee.io relay of the GitHub
 //! webhook, verifies every event's `X-Hub-Signature-256` against the
 //! hook secret, and runs the eleven-gate pipeline of the Python daemon
 //! (see [`spiral_core::intake`]): a signed event is deduplicated, kept
 //! from the loop guard's identities and run-count ceiling (issue #139),
 //! allowed through the author and anti-loop gates, rate-checked against
-//! the cooldown and the hourly cap, and queued as a run — every
+//! the cooldown and the hourly cap, and queued as a run - every
 //! judgement it makes is appended as a span (`event_seen`, `queued`,
 //! `skipped`, `notify_only`, `queue_full_drop`, `loop_guard_rejection`,
 //! `unmatched_webhook`; the connection lifecycle as fleet-level
@@ -16,12 +16,12 @@
 //! exits 2 before the relay is touched (issue #40). The relay URL and
 //! the hook secret come from `$SPIRAL_HOME`/`local.toml` (`[intake]
 //! relay_url`, `hook_secret`) and live at the edge: neither is ever
-//! printed or put in a span — an event's failure is a named reason, a
+//! printed or put in a span - an event's failure is a named reason, a
 //! stream's break is an exit-code class, nothing more.
 //!
 //! The loop runs until it is interrupted. Queued jobs are handed to the
-//! runner (issue #41): `run_with` builds the shared [`RunnerWiring`] —
-//! the queue, the queued-ack comment's facts and the runner thread —
+//! runner (issue #41): `run_with` builds the shared [`RunnerWiring`] -
+//! the queue, the queued-ack comment's facts and the runner thread -
 //! when the runner home and the builder prompt both read; a process
 //! without them still judges and queues (the spans), it just runs
 //! nothing, and says so on stderr once. The tests drive `stream_loop`
@@ -33,9 +33,9 @@
 //! restarts to pick up a `factory/` change. A [`FactoryWatch`] polls
 //! the definition per judged frame (and per reconnect), a cleanly
 //! loading change becomes a candidate, and the cycle of
-//! [`reload_cycle`] drains the runner — the in-flight run finishes,
+//! [`reload_cycle`] drains the runner - the in-flight run finishes,
 //! the waiting jobs are re-queued onto the fresh queue with fresh run
-//! ids — before the new definition, its owner resolutions and its
+//! ids - before the new definition, its owner resolutions and its
 //! runner wiring go live. A change that does not load is a
 //! `factory_reload_rejected` diagnostic named in full, and the daemon
 //! keeps working on its current wiring.
@@ -90,7 +90,7 @@ use crate::serve;
 /// Factory and invariants are read under the current directory, the
 /// trace store under `$SPIRAL_HOME` (`~/.spiral` by default): the same
 /// resolution `spiral run`, `spiral ingest` and `spiral score` walk. An
-/// unloadable factory is an unrunnable intake — exit 2, like the run.
+/// unloadable factory is an unrunnable intake - exit 2, like the run.
 pub fn run(flags: &[String]) -> i32 {
     run_with(&spiral_home(), Path::new("."), flags)
 }
@@ -131,7 +131,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     }
     // The load-time intake routing validation (issue #127): this
     // checkout's definition against every other definition's the local
-    // home knows, every overlap a warning — the registry keeps each
+    // home knows, every overlap a warning - the registry keeps each
     // event single-claimed either way, but drift never passes silently.
     for warning in cross_definition_warnings(home, repo_root, &factory) {
         eprintln!("spiral intake: {warning}");
@@ -150,7 +150,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     };
 
     // The owner identity resolution (issue #126): every target `owner`
-    // must resolve at load time against the account directory — active
+    // must resolve at load time against the account directory - active
     // membership, a human account, a connected subscription, each
     // failure named on stderr. One target's failure never blocks its
     // neighbours: the intake runs, and rejects the unresolved targets'
@@ -164,11 +164,11 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     // The plugin references (issue #293): the load-time external
     // validation. A factory without references opens nothing (the
     // pre-#293 posture, byte for byte); one with references reads the
-    // spiral home's plugin catalog — a store that reads not is
+    // spiral home's plugin catalog - a store that reads not is
     // fail-closed, the intake refuses to run (exit 2). References
     // that resolve not are not a load refusal: the queue-time gate
     // denies their events with the full spans, the same posture the
-    // owner resolution's per-target failures keep — but they are
+    // owner resolution's per-target failures keep - but they are
     // named here once, and the `plugin_check` span records the
     // verdict the daemon started under.
     let plugin_load = match plugin_load_verdict(home, &factory) {
@@ -190,7 +190,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     // The load's plugin verdict (issue #293), recorded only for a
     // definition that carries references: the checked count and every
     // error whole on the attrs (the same whole-detail posture every
-    // plugin span keeps), plus the list on stderr — the operator sees
+    // plugin span keeps), plus the list on stderr - the operator sees
     // the daemon's starting posture in the trail it can already read.
     if let Some(errors) = &plugin_load {
         let epoch = serve::system_now_f64();
@@ -214,8 +214,8 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
 
     // The cross-definition intake claim registry (issue #127): the
     // append-only file side, under the same home. Unopenable, the
-    // intake cannot claim — and queuing without a claimable registry
-    // would bypass the single source of truth — so exit 1 like the
+    // intake cannot claim - and queuing without a claimable registry
+    // would bypass the single source of truth - so exit 1 like the
     // trace store above.
     let claims = match IntakeClaimStore::open(home) {
         Ok(claims) => claims,
@@ -226,8 +226,8 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     };
 
     // The event-admission ledger (issue #249): the append-only file
-    // side, under the same home. Unopenable, the intake cannot admit —
-    // queuing without the ledger would bypass the durable dedupe — so
+    // side, under the same home. Unopenable, the intake cannot admit -
+    // queuing without the ledger would bypass the durable dedupe - so
     // exit 1 like the trace store and the claim registry above.
     let admissions = match IntakeAdmissionStore::open(home) {
         Ok(admissions) => admissions,
@@ -238,9 +238,9 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     };
 
     // The ledger's startup (issue #249, pitfalls 3 and 4): compact
-    // inside the retention window — at least fourteen days and twice
+    // inside the retention window - at least fourteen days and twice
     // the configured cooldown, so every record outlives the 7-day
-    // delivery prune and every cooldown window — then reconcile: the
+    // delivery prune and every cooldown window - then reconcile: the
     // run-less admitted entries older than an hour are WARNED, never
     // acted on. Consumed either way: the ledger refuses their event
     // forever, so no re-admission can resurrect the work.
@@ -268,7 +268,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     }
 
     // The sync store (issue #182): the `sync/` artifact's presence turns
-    // the durable enqueue on. Absent — the artifact was never stood up —
+    // the durable enqueue on. Absent - the artifact was never stood up -
     // the intake behaves exactly as before (the observe-first plane;
     // `spiral sync up` is its activation, the reload cycle re-reads it).
     let sync_store = SyncStore::open(home);
@@ -276,7 +276,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
 
     // The shipped connection: one `curl` per (re)connect, until the
     // interrupt. Neither the URL nor the secret is named past this
-    // point — the loop's spans and messages carry classes only. The
+    // point - the loop's spans and messages carry classes only. The
     // relay stays the one the daemon started with: the reload cycle
     // adopts definition files, not the local.toml plumbing.
     let opener = CurlEventSourceFactory::new(&relay_url);
@@ -285,7 +285,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     let mut stop_fn = || false;
     // The definition watcher (issue #155): every judged frame and every
     // (re)connect asks the watcher whether the checkout's definition has
-    // changed — a clean change ends the stream for a reload cycle, a
+    // changed - a clean change ends the stream for a reload cycle, a
     // dirty one never leaves the current wiring.
     let mut watch = FactoryWatch::new(
         home,
@@ -304,20 +304,20 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
     let mut waiting: Vec<(IntakeJob, u64)> = Vec::new();
     loop {
         // The runner side per cycle (issue #41, re-homed by #155): the
-        // wiring of the definition the daemon currently runs — built
+        // wiring of the definition the daemon currently runs - built
         // when the runner home and the builder prompt both read;
         // otherwise the intake still judges and queues (the spans), it
         // just runs nothing, and the reason names itself on stderr once.
         let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
         // The last cycle's drained jobs (issue #155): re-queued here,
-        // onto this cycle's fresh queue — a fresh run id per job,
+        // onto this cycle's fresh queue - a fresh run id per job,
         // recorded as `run_requeued` spans. First cycle: nothing waits.
         if let Some(wire) = &wiring {
             requeue_pending(wire, &waiting, &version, &store, &admissions);
             waiting.clear();
         } else if !waiting.is_empty() {
             eprintln!(
-                "spiral intake: the runner is unwired after the reload — \
+                "spiral intake: the runner is unwired after the reload - \
                  {} waiting job(s) held until a wiring reads",
                 waiting.len()
             );
@@ -326,7 +326,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         // per cycle against the current definition: a definition that
         // carries no references never touches the home's layout (the
         // pre-#293 posture); one that does fail-closes per cycle on a
-        // store that cannot open — the queue-time gate then denies by
+        // store that cannot open - the queue-time gate then denies by
         // reference, with the full spans, never queues past the gate.
         let plugin_catalog = match plugin_load_verdict(home, &factory) {
             Ok(None) => None,
@@ -353,7 +353,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         // The hooks are rebuilt per cycle: the watcher is borrowed by
         // the hook only while the stream runs, so the cycle's adoption
         // below can update its baseline between cycles. The block ends
-        // the borrow — the same release `drop` would give, without the
+        // the borrow - the same release `drop` would give, without the
         // lint the borrow-ending drop draws (issue #155).
         let _state = {
             let mut hooks = LoopHooks {
@@ -383,7 +383,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         append(&store, &drain_cleanup_span(pruned, &stamp(epoch), &version));
         if new_factory.modes.intake != Mode::On {
             // The reload turns the intake off (issue #155): the stream
-            // is over, and the daemon stops — after the drained jobs
+            // is over, and the daemon stops - after the drained jobs
             // run on the final wiring (they were admitted while the
             // capability was on), so nothing acknowledged is dropped.
             if !drained.is_empty() {
@@ -410,7 +410,7 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
                     }
                 }
             }
-            eprintln!("spiral intake: modes.intake is off after the reload — the daemon stops");
+            eprintln!("spiral intake: modes.intake is off after the reload - the daemon stops");
             return 0;
         }
         // The load-time drift warnings (issue #127) run per reload
@@ -428,12 +428,12 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             Err(exit) => return exit,
         };
         // The adoption: everything the next cycle reads is the new
-        // definition's, and the watcher's baseline moves with it — one
+        // definition's, and the watcher's baseline moves with it - one
         // `factory_reloaded` span names the change.
         watch.adopt(&new_version);
         factory = new_factory;
         version = new_version;
-        // The drained jobs join the hand-off — pushed onto the next
+        // The drained jobs join the hand-off - pushed onto the next
         // cycle's fresh queue at its top.
         waiting.extend(drained);
         let epoch = serve::system_now_f64();
@@ -449,8 +449,8 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
 /// home, the pure resolution over it. A factory without owners never
 /// touches the directory (the empty resolutions are final). A factory
 /// with owners but an unreadable or foreign-schema directory, or a
-/// duplicate-carrying one, fails closed: the intake refuses to run —
-/// exit 2 — because accepting events for targets it cannot identify an
+/// duplicate-carrying one, fails closed: the intake refuses to run -
+/// exit 2 - because accepting events for targets it cannot identify an
 /// accountable human for is exactly the silent substitution the feature
 /// exists to prevent.
 fn load_owner_resolutions(home: &Path, factory: &Factory) -> Result<TargetOwners, i32> {
@@ -492,12 +492,12 @@ fn load_owner_resolutions(home: &Path, factory: &Factory) -> Result<TargetOwners
 /// parse itself ([`spiral_core::plugins::definition_errors`] runs
 /// inside `Factory::validate`); this is the external half.
 ///
-/// - `Ok(None)`: the definition carries no references — the store is
+/// - `Ok(None)`: the definition carries no references - the store is
 ///   never opened, the home's layout untouched, exactly the pre-#293
 ///   posture.
 /// - `Ok(Some(errors))`: the load's verdict, empty when every
 ///   reference resolved.
-/// - `Err(message)`: the store itself reads not — fail-closed.
+/// - `Err(message)`: the store itself reads not - fail-closed.
 fn plugin_load_verdict(home: &Path, factory: &Factory) -> Result<Option<Vec<String>>, String> {
     if !factory
         .target
@@ -519,7 +519,7 @@ fn plugin_load_verdict(home: &Path, factory: &Factory) -> Result<Option<Vec<Stri
 /// Assemble the runner side (issue #41): the runner home out of `$SPIRAL_HOME`'s
 /// `local.toml` (`[repos]` and friends), the builder prompt out of the
 /// checkout's factory, and the thread that eats the queue. `None` (with
-/// a stderr note) when a piece does not read — the wiring is all or
+/// a stderr note) when a piece does not read - the wiring is all or
 /// nothing, because an ack comment that promises a run with nobody to
 /// run it would lie.
 fn build_runner_wiring<'a>(
@@ -532,14 +532,14 @@ fn build_runner_wiring<'a>(
 ) -> Option<RunnerWiring<'a>> {
     // The identity gate (issue #291, step 5): the daemon validates its
     // git commit identity before anything queues. The settings store's
-    // entry is read off the one settings file — the same
+    // entry is read off the one settings file - the same
     // `spiral_core::app::Settings` deserialization the desktop wrote,
     // the same `GitIdentity` struct this wiring rides. A line whose
-    // resolution refuses — `fallback = "error"` over an identity the
-    // configuration cannot produce — unwires the runner fail-closed:
+    // resolution refuses - `fallback = "error"` over an identity the
+    // configuration cannot produce - unwires the runner fail-closed:
     // the runs queue nowhere, because the demand was never met. The
     // per-block defects without the demand are named on stderr and
-    // queueing rides on — the run-time resolver degrades them per
+    // queueing rides on - the run-time resolver degrades them per
     // each block's own fallback.
     let settings_identity = std::fs::read_to_string(home.join(SETTINGS_JSON))
         .ok()
@@ -613,7 +613,7 @@ fn build_runner_wiring<'a>(
     // The skill and principle registries (issue #153), loaded at startup:
     // both optional (the directories absent is an empty registry, runs
     // proceed unskilled), but a registry file that does not validate
-    // unwires the runner — the same fail-closed shape as the builder
+    // unwires the runner - the same fail-closed shape as the builder
     // prompt, and `spiral factory check` catches the file in CI.
     let skillset = match load_skillset(repo_root) {
         Ok(skillset) => skillset,
@@ -626,8 +626,8 @@ fn build_runner_wiring<'a>(
         }
     };
     // The dispatch resolution (issue #254): the runner walks the chain
-    // resolved at dispatch time — priorities deduplicated, legacy aliases
-    // resolved, every entry route-stamped — never the raw declaration. A
+    // resolved at dispatch time - priorities deduplicated, legacy aliases
+    // resolved, every entry route-stamped - never the raw declaration. A
     // chain that resolves to nothing unwires the runner like any other
     // unread piece: an ack comment promising runs that dispatch nowhere
     // would lie. (`factory check` already validates the same resolution,
@@ -646,7 +646,7 @@ fn build_runner_wiring<'a>(
     // built on process-shared handles (the gate and the ledger live the
     // wiring's whole life, every run and every serve loop iteration
     // dispatch through the same budget). The table absent is the plain
-    // single backend — `None` here, no gate, no spans; a misconfigured
+    // single backend - `None` here, no gate, no spans; a misconfigured
     // name (validate already refused it, this is the belt) unwires
     // fail-soft with a stderr note to the same shape.
     let backend = spiral_exec::backend::BackendOptions::from_factory(&factory.backend);
@@ -658,30 +658,30 @@ fn build_runner_wiring<'a>(
         // budget, the runner clamps it to the attempt ceiling in use.
         command_deadline_seconds: factory.budgets.command_deadline_seconds,
         // The quota pause's retry budget (issue #158): the factory's
-        // `[budgets] retries_per_item` — the same line the delivery
-        // retry budget reads — the hard maximum of quota waits one
+        // `[budgets] retries_per_item` - the same line the delivery
+        // retry budget reads - the hard maximum of quota waits one
         // work item's lineage may take.
         quota_retries: factory.budgets.retries_per_item,
         template,
         factory_version: version.to_string(),
         proxy: None,
         // The fleet scheduler's configuration (issue #242): the
-        // factory's `[scheduling]` table as the operator wrote it —
+        // factory's `[scheduling]` table as the operator wrote it -
         // absent is the default, the queue plans in arrival order and
         // nothing is deferred, capped or parked.
         scheduling: factory.scheduling.clone(),
         // The permission manifest (issue #157): the factory's
-        // `[permissions]` table as the operator wrote it — absent is
+        // `[permissions]` table as the operator wrote it - absent is
         // the default, the gate resolves inert, the runs are exactly
         // as before.
         permissions: factory.permissions.clone(),
         // The merge manifest (issue #246): the factory's `[merge]`
-        // table as the operator wrote it — absent is the default, the
+        // table as the operator wrote it - absent is the default, the
         // merge-scope gate runs nowhere, the runs are exactly as
         // before.
         merge_manifest: factory.merge.clone(),
         // The capability catalog (issue #105): the file-backed cache
-        // under the Spiral home; an unreadable store is a cold cache —
+        // under the Spiral home; an unreadable store is a cold cache -
         // the runs validate against what the catalog can prove, and a
         // configured level the empty catalog cannot prove downgrades
         // to level-free, never a broken intake.
@@ -702,8 +702,8 @@ fn build_runner_wiring<'a>(
             .collect(),
         // The pipeline-level tuning (issue #213): the default effort
         // parsed to the level vocabulary (the same belt and braces as
-        // `efforts` — validation already rejected unparseable names)
-        // and the advisor ladder as written — the pipeline default and
+        // `efforts` - validation already rejected unparseable names)
+        // and the advisor ladder as written - the pipeline default and
         // the per-step overrides keyed by the chain-entry text.
         effort: factory
             .models
@@ -715,19 +715,19 @@ fn build_runner_wiring<'a>(
         // The agent-assignment rotation (issue #107): the runner pins
         // every dequeued run to the rotation's next eligible agent and
         // leases that agent's credential. An unconfigured (member-less)
-        // rotation dispatches exactly as before — unpinned — so the
+        // rotation dispatches exactly as before - unpinned - so the
         // wiring is always-on and operators opt in per member with
         // `spiral assignment add`.
         assignment: Some(builder_runner::AssignmentConfig {
             home: home.join("assignment"),
         }),
         // The scoped token rotation (issue #114): off until a token
-        // authority and its delivery directory are configured — a run
+        // authority and its delivery directory are configured - a run
         // without one is issued no token and works exactly as before.
         rotation: None,
         // The context propagation (issue #136): the factory's frozen
         // paths and capability modes ride every attempt's envelope,
-        // and the `[builder]` override — when the factory names one —
+        // and the `[builder]` override - when the factory names one -
         // augments (the default spelling) or replaces it. A factory
         // without `[builder]` dispatches the full default envelope,
         // zero configuration.
@@ -756,7 +756,7 @@ fn build_runner_wiring<'a>(
         },
         // The image variant (issue #341): the factory's declared
         // variant name (when present) rides every run's span. The
-        // compressed size is unknown at intake — it is measured by
+        // compressed size is unknown at intake - it is measured by
         // the build pipeline, not the factory definition.
         image_variant_name: factory.image_variants.first().map(|v| v.name.clone()),
         image_compressed_size_bytes: None,
@@ -765,12 +765,12 @@ fn build_runner_wiring<'a>(
         skills: skillset,
         // The diff-size guardrail (issue #243): the factory's
         // `[diff_guard]` table plus every target's `max_diff_lines`
-        // override, as the operator wrote it — absent is the default
+        // override, as the operator wrote it - absent is the default
         // (2000 lines, the module's lock/snapshot exclusions), the
         // runs guarded exactly the default posture.
         diff_guard: spiral_core::diff_guard::GuardConfig::from_factory(factory),
         // The delivery playbook (issue #231): the build-time steps a
-        // successful run executes and records — a factory without
+        // successful run executes and records - a factory without
         // `[runbook.delivery]` builds exactly as before.
         runbook: factory
             .runbook
@@ -778,30 +778,30 @@ fn build_runner_wiring<'a>(
             .and_then(|runbook| runbook.delivery.clone()),
         // The dequeue-time owner re-validation (issue #208): the
         // spiral home's account directory, the same store the intake's
-        // owner resolutions read — a revoked account denies at the
+        // owner resolutions read - a revoked account denies at the
         // dequeue itself, before any credential is leased.
         owner_directory: Some(home.join("owner_directory")),
         // The factory half of the runner resolution (issue #208): the
         // targets' explicit selections, their owners and the declared
-        // fleets — the manual-run reconcile resolves through it, with
+        // fleets - the manual-run reconcile resolves through it, with
         // the workspace half on `self.home`.
         runner_selection: Some(selection.clone()),
         // The commit authorship policy (issue #203): the factory's
-        // `[commit_attribution]` table as the operator wrote it —
+        // `[commit_attribution]` table as the operator wrote it -
         // absent is the feature off, the runs authored exactly as
         // before (the machine git config, no verification).
         commit_attribution: factory.commit_attribution.clone(),
         // The worker delivery's bounds (issue #175): the factory's
-        // `[delivery_limits]` table resolved — the ceiling the
+        // `[delivery_limits]` table resolved - the ceiling the
         // admission gate judged the payload against, re-read here for
         // the runner's context delivery and the refusal threshold.
         delivery: spiral_core::delivery_limits::DeliveryLimits::from_factory(factory),
         // The agent backend (issue #284): the factory's `[backend]`
-        // selection on the shared handles built above — the table
+        // selection on the shared handles built above - the table
         // absent is `None`, the plain single backend.
         backend,
         // The dependency-vulnerability scanner (issue #287): the
-        // factory's `[modes] scan` — off by default, an old definition
+        // factory's `[modes] scan` - off by default, an old definition
         // never queries the advisory database.
         scan_mode: factory.modes.scan,
         // The run's git identity (issue #291): the factory's
@@ -810,7 +810,7 @@ fn build_runner_wiring<'a>(
         // operator wrote them, and the settings store's entry read off
         // the one settings file (the gate above read it). The
         // resolution and the worktree write happen per run in
-        // `run_one` — this wiring carries the raw halves.
+        // `run_one` - this wiring carries the raw halves.
         identity_factory: factory.identity.clone(),
         identity_targets: factory
             .target
@@ -827,7 +827,7 @@ fn build_runner_wiring<'a>(
         // #293): the spiral home's plugin catalog, plus each target's
         // references keyed by `owner/repo` the same map
         // `identity_targets` keys by. A factory without references
-        // carries empty maps — the runners gate nothing (exactly the
+        // carries empty maps - the runners gate nothing (exactly the
         // pre-#293 dispatches); one with references re-resolves at the
         // dequeue itself.
         plugin_catalog: Some(home.join("plugins")),
@@ -838,10 +838,10 @@ fn build_runner_wiring<'a>(
             .map(|target| (target.repo.clone(), target.plugins.clone()))
             .collect(),
         // The credential bindings (issue #357): each target's resolved
-        // agent settings' `credential_binding` — the identifier the
+        // agent settings' `credential_binding` - the identifier the
         // run's definition pins by name, keyed by `owner/repo` the same
         // map `identity_targets` keys by. A factory whose targets name
-        // no binding carries an empty map — the run's resolution then
+        // no binding carries an empty map - the run's resolution then
         // walks the remaining sources (the saved secret, the connected
         // account, the environment default), exactly the pre-#357
         // dispatches.
@@ -859,7 +859,7 @@ fn build_runner_wiring<'a>(
         // The credit ledger's home (issue #1866): the spiral home's
         // `credits/` directory, where usage-credit records live. The
         // runner gates dequeued jobs on window-valid credits before
-        // they start — an unwired ledger (None) dispatches every run
+        // they start - an unwired ledger (None) dispatches every run
         // exactly as before.
         credit_ledger_home: Some(home.join("credits")),
         // The factory's declared usage windows (issue #1866): the
@@ -873,14 +873,14 @@ fn build_runner_wiring<'a>(
     let loop_agent = OpenCodeRunner::from_home(home);
     let loop_config = config.clone();
     // The fleet sandbox runtime (issue #122): built off the `[fleet]`
-    // table when one is configured — and only then. A configured fleet
+    // table when one is configured - and only then. A configured fleet
     // whose credential environment variable reads not is a stderr note
     // and a pool-less runner: the runs never depend on the pool.
     let fleet_configured = spiral_core::runner::fleet_config(&home_text);
     // The host log export's offer (issue #194): the `[log_export]`
     // table of the runner host's local.toml, validated once at the
     // wiring. A valid offer names the log scope every lease stamps;
-    // an invalid one is a stderr refusal and no scope — the fleet
+    // an invalid one is a stderr refusal and no scope - the fleet
     // runs on either way (the export is strictly best-effort, pitfall
     // 1: the wiring never blocks or slows on it).
     let log_offer = spiral_core::runner_log::prepared_log_export(&home_text, |env| {
@@ -890,7 +890,7 @@ fn build_runner_wiring<'a>(
     });
     let log_scope = match log_offer {
         Ok(Some(export)) => {
-            eprintln!("spiral intake: host log export on — scope {}", export.scope);
+            eprintln!("spiral intake: host log export on - scope {}", export.scope);
             Some(export.scope)
         }
         Ok(None) => None,
@@ -910,8 +910,8 @@ fn build_runner_wiring<'a>(
             Some(manager) => {
                 // The pull coordinator rides the manager (issue #205):
                 // the resilient layer between the serve loop and the
-                // fleet — the rate-limited window, its escalating
-                // backoff, the burst budget — so one burst of N runs
+                // fleet - the rate-limited window, its escalating
+                // backoff, the burst budget - so one burst of N runs
                 // pulls like one well-mannered fleet client. The
                 // manager below it answers exactly as shipped.
                 let policy = spiral_exec::sandbox_manager::PullPolicy::from_fleet(fleet);
@@ -920,7 +920,7 @@ fn build_runner_wiring<'a>(
             }
             None => {
                 eprintln!(
-                    "spiral intake: fleet sandbox configured but ${} reads not — \
+                    "spiral intake: fleet sandbox configured but ${} reads not - \
                      running without the pool",
                     fleet.token_env
                 );
@@ -929,7 +929,7 @@ fn build_runner_wiring<'a>(
         }
     });
     // The runner thread's handle (issue #155): kept on the wiring so
-    // the reload cycle can join it after the drain — the join is the
+    // the reload cycle can join it after the drain - the join is the
     // proof the in-flight run recorded before the wiring is dropped.
     let spinned = std::thread::Builder::new()
         .name("spiral-runner".into())
@@ -954,11 +954,11 @@ fn build_runner_wiring<'a>(
         return None;
     };
     // The base-branch watch (issue #224): a quiet thread beside the
-    // runner — each tick reads the current branch of every checkout a
+    // runner - each tick reads the current branch of every checkout a
     // queued or in-flight run works from, and a branch that moved while
     // the daemon stayed up lands as a `base_branch_changed` span on the
     // affected item's trail. Fail-soft on both ends: a checkout that
-    // reads not and a store that writes not leave the watch silent —
+    // reads not and a store that writes not leave the watch silent -
     // reported context, never a run blocker. The first sight of a repo
     // is its baseline, not a change.
     {
@@ -996,7 +996,7 @@ fn build_runner_wiring<'a>(
 const BASE_BRANCH_WATCH_INTERVAL_S: u64 = 30;
 
 /// The base-branch watch loop (issue #224): [`base_branch_tick`] every
-/// [`BASE_BRANCH_WATCH_INTERVAL_S`] seconds, for the daemon's life — the
+/// [`BASE_BRANCH_WATCH_INTERVAL_S`] seconds, for the daemon's life - the
 /// runner's thread keeps the same posture (it does not outlive the
 /// process; nothing signals it either).
 fn base_branch_watch(
@@ -1015,7 +1015,7 @@ fn base_branch_watch(
 /// One tick of the base-branch watch (issue #224): every repo a queued
 /// or in-flight run works from gets its checkout's current branch read
 /// (`git -C ... rev-parse --abbrev-ref HEAD`, the run-start path's own
-/// read) and compared against the last-known one —
+/// read) and compared against the last-known one -
 ///
 ///   - first sight is the baseline: remembered, never spanned,
 ///   - unchanged is silence,
@@ -1096,17 +1096,17 @@ pub fn base_branch_tick(
 /// checkout, compares [`spiral_core::factory::factory_version`] hashes
 /// and reports whether the daemon should leave the stream for a reload
 /// cycle. The shipped detection is a hash poll per judged frame and per
-/// (re)connect — a cheap FNV-1a walk of a handful of files (ADR-0001
+/// (re)connect - a cheap FNV-1a walk of a handful of files (ADR-0001
 /// D13: no `notify`, no dependency; the same mechanism `spiral run`'s
 /// per-pass reload already uses), not a push.
 ///
 /// A poll answers `true` (the stream should end; [`FactoryWatch::take_candidate`]
 /// hands back the loaded definition) only when a changed definition
-/// **loads cleanly** — and its targets' owners resolve. Anything else
+/// **loads cleanly** - and its targets' owners resolve. Anything else
 /// keeps the daemon on its current wiring, said once per distinct
 /// failing state: a rejection (a `factory_reload_rejected` span in the
 /// trail, the full message list on stderr, paths first, a concrete
-/// example next) or — silently, because nothing changed in the hash —
+/// example next) or - silently, because nothing changed in the hash -
 /// the unchanged definition at rest. A mid-edit broken state is
 /// therefore never a false positive, and a stuck one never spams.
 pub struct FactoryWatch {
@@ -1119,11 +1119,11 @@ pub struct FactoryWatch {
     current: String,
     /// The loaded clean candidate, if the last poll saw a change.
     candidate: Option<(Factory, String)>,
-    /// The text of the last rejected load — the once-per-distinct-state
+    /// The text of the last rejected load - the once-per-distinct-state
     /// guard: an unchanged failing state is never re-announced, and a
     /// recovered (`current` again) or a changed-again state re-arms it.
     last_rejected: Option<String>,
-    /// The version whose cross-field warnings were last announced —
+    /// The version whose cross-field warnings were last announced -
     /// the same once-per-version guard for the dead-section diagnostics.
     told_warnings: Option<String>,
     /// The store the `factory_reload_rejected` spans land in.
@@ -1134,7 +1134,7 @@ pub struct FactoryWatch {
 
 impl FactoryWatch {
     /// A watcher over `root`, seeded with the version the daemon just
-    /// loaded — nothing is announced for the definition already running.
+    /// loaded - nothing is announced for the definition already running.
     pub fn new(
         home: &Path,
         root: &Path,
@@ -1155,7 +1155,7 @@ impl FactoryWatch {
     }
 
     /// Poll once. `false` means "carry on": the definition is unchanged,
-    /// or it changed but does not load — the daemon keeps its current
+    /// or it changed but does not load - the daemon keeps its current
     /// wiring either way. `true` means a clean changed definition is
     /// waiting in [`FactoryWatch::take_candidate`].
     pub fn poll(&mut self) -> bool {
@@ -1190,7 +1190,7 @@ impl FactoryWatch {
                 // The owner resolutions (issue #126) are load-time rules
                 // on the new definition: a directory that fails closed
                 // (unreadable, foreign schema, duplicates) is a rejected
-                // reload — the daemon never adopts a definition it
+                // reload - the daemon never adopts a definition it
                 // cannot hold accountable. A resolution the directory
                 // merely lacks is not this: the events of that target
                 // are rejected with the named reason, exactly as the
@@ -1202,7 +1202,7 @@ impl FactoryWatch {
                         &self.store,
                         &factory_reload_rejected_span(
                             &[
-                                "the account directory reads not or carries a foreign schema — \
+                                "the account directory reads not or carries a foreign schema - \
                               the reload fails closed (see the daemon's stderr)"
                                     .to_owned(),
                             ],
@@ -1214,13 +1214,13 @@ impl FactoryWatch {
                 }
                 // The plugin references (issue #293): the external half
                 // of the load-time validation on the candidate
-                // definition — every declared source must resolve
+                // definition - every declared source must resolve
                 // against the plugin catalog before the daemon adopts
                 // it. A catalog that reads not, or a reference that
                 // resolves not, rejects the reload: the full list on
                 // the `factory_reload_rejected` span, the daemon never
                 // off its wiring. A definition without references
-                // validates nothing — exactly the pre-#293 posture.
+                // validates nothing - exactly the pre-#293 posture.
                 match plugin_load_verdict(&self.home, &factory) {
                     Ok(None) => {}
                     Ok(Some(errors)) if errors.is_empty() => {}
@@ -1230,7 +1230,7 @@ impl FactoryWatch {
                         let errors = match verdict {
                             Err(message) => {
                                 vec![format!(
-                                    "plugin catalog: the store reads not — the reload fails \
+                                    "plugin catalog: the store reads not - the reload fails \
                                      closed: {message}"
                                 )]
                             }
@@ -1264,7 +1264,7 @@ impl FactoryWatch {
 
     /// The cross-field warnings (issue #155) of a candidate definition,
     /// announced once per version on stderr: a sub-table set while the
-    /// mode that reads it sits off is a diagnostic, never a rejection —
+    /// mode that reads it sits off is a diagnostic, never a rejection -
     /// an operator whose factory works today keeps it working.
     fn announce(&mut self, factory: &Factory, version: &str) {
         if self.told_warnings.as_deref() == Some(version) {
@@ -1296,7 +1296,7 @@ impl FactoryWatch {
 /// between runs and hand back its waiting jobs. The span says what was
 /// there when the drain began (the waiting count, the in-flight run);
 /// the join is the proof the in-flight run finished recording before
-/// anything moves — a healthy run is never marked failed by a drain.
+/// anything moves - a healthy run is never marked failed by a drain.
 fn drain_wiring(
     wire: RunnerWiring<'_>,
     version: &str,
@@ -1310,7 +1310,7 @@ fn drain_wiring(
         &drain_started_span(pending, in_flight, &stamp(epoch), version),
     );
     wire.queue.begin_drain();
-    // The join blocks until `serve` returns — after the in-flight run
+    // The join blocks until `serve` returns - after the in-flight run
     // (bounded by the run's own budget), never in the middle of one.
     if let Some(runner) = wire.runner {
         if let Err(e) = runner.join() {
@@ -1328,12 +1328,12 @@ fn drain_wiring(
 }
 
 /// The re-queue half of the cycle (issue #155): every drained job is
-/// pushed onto the fresh wiring's queue — a fresh run id per job, from
-/// the queue's own counter — and one `run_requeued` span records the
+/// pushed onto the fresh wiring's queue - a fresh run id per job, from
+/// the queue's own counter - and one `run_requeued` span records the
 /// hand-over (`from_run` old, `run` new). The requeue is a hand-off, not
 /// a new admission: it never re-enters the gates, and the queued-ack
 /// comment of the first admission stands. The admission ledger (issue
-/// #249) learns the fresh run id the enqueue answers — the requeued
+/// #249) learns the fresh run id the enqueue answers - the requeued
 /// job's entry is the requeue's, so a startup reconcile never mistakes
 /// a drained job for a run-less one.
 fn requeue_pending(
@@ -1371,10 +1371,10 @@ fn requeue_pending(
 }
 
 /// The cycle's cleanup sweep (issue #155): best-effort `git worktree
-/// prune` under the checkout — the drained cycle's chance to drop the
+/// prune` under the checkout - the drained cycle's chance to drop the
 /// worktree stubs of any run that ended without its own cleanup. The
 /// count is what `prune -v` reports; a missing git or a read-only
-/// checkout prunes nothing and says nothing — fail-open, never a
+/// checkout prunes nothing and says nothing - fail-open, never a
 /// reload blocker.
 fn prune_worktrees(repo_root: &Path) -> usize {
     let Ok(output) = std::process::Command::new("git")
@@ -1400,7 +1400,7 @@ const LOCAL_TOML: &str = "local.toml";
 /// deserialization the desktop persists.
 const SETTINGS_JSON: &str = "settings.json";
 
-/// Read `[intake] relay_url` and `hook_secret` out of a `local.toml` —
+/// Read `[intake] relay_url` and `hook_secret` out of a `local.toml` -
 /// the pure read [`intake_config`] makes. `None` is no relay configured
 /// and the caller refuses to run (issue #40).
 fn intake_from_local_toml(path: &Path) -> Option<(String, String)> {
@@ -1412,7 +1412,7 @@ fn intake_from_local_toml(path: &Path) -> Option<(String, String)> {
 /// The claiming definition's identifier (issue #127): the canonical
 /// checkout root when the file system canonicalizes it, the path as
 /// named otherwise. Stable across a daemon's restarts, and a checkout
-/// moved elsewhere is a new definition — honest for claiming.
+/// moved elsewhere is a new definition - honest for claiming.
 pub fn definition_id(repo_root: &Path) -> String {
     match std::fs::canonicalize(repo_root) {
         Ok(path) => path.to_string_lossy().into_owned(),
@@ -1436,7 +1436,7 @@ fn expand_home(path: &Path) -> PathBuf {
 
 /// The load-time intake routing validation (issue #127): this checkout's
 /// definition, first, then every other definition's factory the local
-/// home's `[repos]` table names — a sibling checkout with a
+/// home's `[repos]` table names - a sibling checkout with a
 /// `factory/factory.toml` that parses. One warning per overlapping
 /// (pair, repository); a sibling whose factory is present but does not
 /// parse warns about itself. A sibling without a factory directory is
@@ -1552,14 +1552,14 @@ pub struct LoopHooks<'a> {
     /// The epoch seconds of the moment (the core takes the clock as a
     /// parameter; ADR-0001 D2).
     pub now: &'a mut dyn FnMut() -> f64,
-    /// Sleep at least `seconds` — the reconnect backoff's number.
+    /// Sleep at least `seconds` - the reconnect backoff's number.
     pub sleep: &'a mut dyn FnMut(u64),
     /// Whether the loop should return (the tests' end; the shipped
     /// command never stops on its own).
     pub stop: &'a mut dyn FnMut() -> bool,
     /// The definition watcher (issue #155): polled after every judged
     /// frame and again before each (re)connect. A `true` ends the loop
-    /// cleanly (no `stream_error` — the connection was healthy) so the
+    /// cleanly (no `stream_error` - the connection was healthy) so the
     /// daemon's cycle can drain the runner and adopt the change. The
     /// shipped poll is a [`FactoryWatch`]: only a poll that loads,
     /// validates and resolves cleanly can say true, so a mid-edit
@@ -1578,13 +1578,13 @@ fn factory_changed(hooks: &mut LoopHooks<'_>) -> bool {
 
 /// The runner wiring (issue #41): what a queued job hands over. Built
 /// per cycle by [`run_with`] when the runner's pieces all read; a
-/// process without one judges and queues as before — spans only,
+/// process without one judges and queues as before - spans only,
 /// nothing runs.
 pub struct RunnerWiring<'a> {
     /// The shared queue: a push assigns the run id (the daemon's id
     /// fix) and the runner thread eats the job.
     pub queue: builder_runner::JobQueue,
-    /// The factory's model chain — the queued-ack comment's model field
+    /// The factory's model chain - the queued-ack comment's model field
     /// shows its first entry.
     pub chain: Vec<String>,
     /// The reporter marker (the runner home's).
@@ -1593,20 +1593,20 @@ pub struct RunnerWiring<'a> {
     /// written the moment a creation stamp lands on a span, and a
     /// lookup that misses reads the store (the spans stay the truth).
     pub provenance: ProvenanceIndex,
-    /// The comment edge of the queued-ack comment — warn-only, like
+    /// The comment edge of the queued-ack comment - warn-only, like
     /// every GitHub touch in the runner: a failed ack never unqueues a
     /// job. The tests' fakes and `gh` both speak [`GitHub`].
     pub github: Option<&'a dyn GitHub>,
-    /// The runner resolution (issue #208): the factory half — the
+    /// The runner resolution (issue #208): the factory half - the
     /// targets' explicit `[target].runner` selections, their owners,
-    /// the declared `[[runner_fleets]]` — every event's job resolves
+    /// the declared `[[runner_fleets]]` - every event's job resolves
     /// and is authorized through these (with the workspace half below)
     /// at the admit edge, and an event the fleet refuses queues not.
     pub selection: RunnerSelection,
-    /// The workspace's per-repo runner overrides — the `local.toml`
+    /// The workspace's per-repo runner overrides - the `local.toml`
     /// `[workspace_runners]` map, the resolution's step 2.
     pub workspace_runners: BTreeMap<String, String>,
-    /// The workspace-wide default runner — the `local.toml`
+    /// The workspace-wide default runner - the `local.toml`
     /// `runner_default`, the resolution's step 2 flat spelling.
     pub runner_default: String,
     /// The memoizing fleet selector (issue #208): built once for the
@@ -1614,7 +1614,7 @@ pub struct RunnerWiring<'a> {
     /// underlying read per process, not one per event.
     pub selector: RefCell<RunnerSelector<FleetLookup>>,
     /// The runner thread's handle (issue #155): the reload cycle joins
-    /// it after `begin_drain` — join can only return once `serve` has
+    /// it after `begin_drain` - join can only return once `serve` has
     /// returned, which is only between synchronous runs, so a joined
     /// runner's in-flight run is verifiably complete. `None` when the
     /// wiring is hand-built (the tests' fakes), the thread was never
@@ -1627,7 +1627,7 @@ pub struct RunnerWiring<'a> {
 type FleetLookup = Box<dyn Fn(&str) -> Option<spiral_core::factory::RunnerFleet>>;
 
 /// The judged frame's context (issues #40 and #127): everything a
-/// frame's events are judged against — the trace store the spans land
+/// frame's events are judged against - the trace store the spans land
 /// in, the cross-definition claim registry the queueing claims against,
 /// and the pipeline definition (the parsed factory, the version string
 /// the factory carries, and the claiming definition's id, the canonical
@@ -1656,11 +1656,11 @@ pub struct LoopFrame<'a> {
     /// intake exactly as before (the observe-first activation).
     pub sync: Option<&'a SyncStore>,
     /// The plugin catalog the queue-time validation resolves against
-    /// (issue #293), when the definition carries references — `None`
+    /// (issue #293), when the definition carries references - `None`
     /// never opens, exactly the pre-#293 posture: a definition with no
     /// plugin entries queues exactly as before. A definition with
     /// references and a `None` catalog (the tests' simplest shape)
-    /// fail-closes per reference at the same gate — the span names the
+    /// fail-closes per reference at the same gate - the span names the
     /// unwired store.
     pub plugins: Option<&'a spiral_store::plugin_catalog::PluginCatalog>,
 }
@@ -1671,7 +1671,7 @@ pub struct LoopFrame<'a> {
 /// and judge each through the gates, then the cross-definition claim
 /// (issue #127) before anything is queued. A break or a failed open is
 /// a `stream_error` span with a safe class; the next attempt waits
-/// [`reconnect_backoff_s`] seconds — 1 after the first break, doubling
+/// [`reconnect_backoff_s`] seconds - 1 after the first break, doubling
 /// to 60. The loop returns the intake state it ended with (the tests'
 /// evidence; the shipped command lets it go with the process).
 pub fn stream_loop<O: SseOpener>(
@@ -1686,7 +1686,7 @@ pub fn stream_loop<O: SseOpener>(
     let LoopFrame { store, version, .. } = frame;
     let mut state = IntakeState::default();
     // Issue #249: the durable admission ledger's folded view, seeded
-    // once from the file — the file is the authority; the pure gates
+    // once from the file - the file is the authority; the pure gates
     // read this cache, and every consult re-folds the file's truth
     // over it. A ledger that reads not keeps the cache empty and names
     // the failure: the per-admission consult still sees the file.
@@ -1704,7 +1704,7 @@ pub fn stream_loop<O: SseOpener>(
     let mut pending: Vec<String> = Vec::new();
 
     // The durable inbox's recovery (issue #182): the pending rows of an
-    // interrupted attempt replay exactly once at the start — the durable
+    // interrupted attempt replay exactly once at the start - the durable
     // seen-ledger preloaded first, so an already-judged delivery meets
     // the duplicate gate and never re-queues its run.
     if let Some(sync) = frame.sync {
@@ -1714,7 +1714,7 @@ pub fn stream_loop<O: SseOpener>(
 
     loop {
         // The hot-reload check (issue #155): the outer loop top, before
-        // each (re)connect — detection latency here is the reconnect
+        // each (re)connect - detection latency here is the reconnect
         // cadence (the shipped stream only reconnects after a break);
         // a change seen now ends the cycle without a `stream_error`
         // span, this is a deliberate drain, not a transport break.
@@ -1744,7 +1744,7 @@ pub fn stream_loop<O: SseOpener>(
                         Some(line) => {
                             let line = line.trim_end_matches('\r').to_string();
                             if line.is_empty() {
-                                // A blank line closes a frame — an SSE
+                                // A blank line closes a frame - an SSE
                                 // frame with nothing in it is no event.
                                 if !pending.is_empty() {
                                     let frame_lines = std::mem::take(&mut pending);
@@ -1760,7 +1760,7 @@ pub fn stream_loop<O: SseOpener>(
                                     // boundary (issue #155): the frame
                                     // is judged, nothing of the stream
                                     // is half-read; the cycle returns
-                                    // and drains — no `stream_error`
+                                    // and drains - no `stream_error`
                                     // span, the connection was healthy.
                                     if factory_changed(hooks) {
                                         return state;
@@ -1785,7 +1785,7 @@ pub fn stream_loop<O: SseOpener>(
                                 );
                                 // The same frame-boundary check (issue
                                 // #155): judged first, then the cycle's
-                                // clean end — the break of the socket
+                                // clean end - the break of the socket
                                 // itself is never recorded as an error
                                 // when a definition change ends the
                                 // stream.
@@ -1801,7 +1801,7 @@ pub fn stream_loop<O: SseOpener>(
                             // The break, classified (issue #123): the
                             // transport class stays in `error`; the
                             // structured class/status/message name why
-                            // it broke — never the relay URL, never a
+                            // it broke - never the relay URL, never a
                             // body.
                             let classified = classify_transport(&class, None);
                             append(
@@ -1820,7 +1820,7 @@ pub fn stream_loop<O: SseOpener>(
             }
             None => {
                 // The open failed before any stream existed; the first
-                // failures carry `stream_error` too — classified as
+                // failures carry `stream_error` too - classified as
                 // well (issue #123).
                 if !ever_opened {
                     let epoch = (hooks.now)();
@@ -1849,14 +1849,14 @@ pub fn stream_loop<O: SseOpener>(
 /// delivery's being-seen bookkeeping, the commit-hash normalisation
 /// against the store's known commits (issue #139), then the eleven-gate
 /// [`admit`], then the cross-definition claim (issue #127) before
-/// anything is queued — every verdict with its own span. One event's
+/// anything is queued - every verdict with its own span. One event's
 /// problems are never the loop's: an append that fails is a stderr line,
 /// and the stream goes on.
 ///
 /// The durable enqueue (issue #182) rides the frame's head: the **signed
-/// events of a bound repository go into the durable inbox first — one
+/// events of a bound repository go into the durable inbox first - one
 /// batched flush per binding** (the burst window's one write commitment,
-/// never a per-event write) — then the attempt anchors, then the push
+/// never a per-event write) - then the attempt anchors, then the push
 /// coalescing, then this judging, then the boundary's completion (the
 /// consumed seqs leave the record in one commit). A kill mid-frame
 /// leaves the rows in the record: the next start replays them (the
@@ -1933,7 +1933,7 @@ fn judge_frame(
         for (repo, rows) in by_repo {
             // The enqueue: one committed write for the whole batch; a
             // failed commit leaves the record exactly as before (the
-            // rollback) and this frame degrades to judging as before —
+            // rollback) and this frame degrades to judging as before -
             // the stderr note names the gap.
             let enqueued = match sync.enqueue_batch(&repo, &rows, epoch_frame, None) {
                 Ok(enqueued) => enqueued,
@@ -1960,7 +1960,7 @@ fn judge_frame(
             // The coalescing at the processing boundary, before the
             // anchor claim: the unanchored superseded pushes collapse to
             // the latest head, the rows of a live attempt stand. The
-            // coalesced deliveries' events leave the frame's judging —
+            // coalesced deliveries' events leave the frame's judging -
             // the record's rows are the truth they were superseded by.
             let seqs_before: std::collections::HashSet<u64> =
                 enqueued.iter().map(|row| row.seq).collect();
@@ -1975,7 +1975,7 @@ fn judge_frame(
                     }
                 }
             }
-            // The attempt: the frame's claim under its own generation —
+            // The attempt: the frame's claim under its own generation -
             // the anchor the coalescing preserved the positions under,
             // the fence the boundary completion revalidates.
             let seqs: Vec<u64> = {
@@ -2017,8 +2017,8 @@ fn judge_frame(
 
     // -- the boundary completion (issue #182) ------------------------------
     // One commit per binding: the consumed rows leave the record, the
-    // cursor advances, the claim drops. A stale fence refuses — the
-    // winner consumed them — and nothing is written.
+    // cursor advances, the claim drops. A stale fence refuses - the
+    // winner consumed them - and nothing is written.
     for (repo, fence, seqs) in consumed {
         let Some(sync) = sync else {
             continue;
@@ -2029,7 +2029,7 @@ fn judge_frame(
     }
 }
 
-/// One signed event's judging — the pre-existing per-event body the
+/// One signed event's judging - the pre-existing per-event body the
 /// frame loop ran for every verified delivery (`event_seen` through the
 /// [`admit`] match, the owner gate and the cross-definition claim
 /// included), unchanged in every verdict.
@@ -2052,16 +2052,16 @@ fn judge_signed(
         plugins,
     } = frame;
     {
-        // A signed delivery is seen, whatever the gates then say — the
+        // A signed delivery is seen, whatever the gates then say - the
         // event's arrival span, before the read-only [`admit`].
         let epoch = (hooks.now)();
         // Task-to-run provenance (issue #113): a self-identified
-        // creation — an `issues.opened` body carrying the runner's
-        // marker, judged while a run is in flight — is stamped with the
+        // creation - an `issues.opened` body carrying the runner's
+        // marker, judged while a run is in flight - is stamped with the
         // creating run before any other processing of the new task, so
         // the very first span carries the link and it cannot be lost
-        // retroactively. Everything else — no runner, nothing in
-        // flight, no marker — stamps nothing.
+        // retroactively. Everything else - no runner, nothing in
+        // flight, no marker - stamps nothing.
         let provenance = match runner {
             Some(wiring) => wiring.queue.current().and_then(|current| {
                 creating_run(
@@ -2086,7 +2086,7 @@ fn judge_signed(
             wiring.provenance.observe(&seen);
         }
         // The delivery touches the source repository's managed hook
-        // (issue #108): the readiness freshness input. Best-effort — a
+        // (issue #108): the readiness freshness input. Best-effort - a
         // repository the hook ledger does not manage, or a ledger write
         // that fails, changes nothing here: the stream's gates go on.
         if let Some(source) = webhook.repo() {
@@ -2095,7 +2095,7 @@ fn judge_signed(
 
         // The loop guard's commit hashing (issue #139): a payload that
         // names a commit is normalised against the store's known
-        // commits *before any gate* — a short form that exactly one
+        // commits *before any gate* - a short form that exactly one
         // known commit explains is its full form, and one nothing
         // explains is an `unmatched_webhook` span (a warning on stderr
         // besides), so correlation never happens silently and the
@@ -2122,7 +2122,7 @@ fn judge_signed(
         match admit(webhook, state, factory, epoch) {
             Admit::Queue(mut job) => {
                 // The owner gate (issue #126): a target that names an
-                // owner queues only a resolved one — the resolved email
+                // owner queues only a resolved one - the resolved email
                 // rides the job and its queued span; an unresolved owner
                 // rejects this target's event with the named reason (its
                 // own `skipped` span, detail in `owner_reason`) and no
@@ -2154,10 +2154,10 @@ fn judge_signed(
                         }
                     }
                 }
-                // The cross-definition claim (issue #127): the gates —
-                // The cross-definition claim (issue #127): the gates —
-                // `admit` and the owner gate — passed, so the registry
-                // decides before anything is queued — the single source
+                // The cross-definition claim (issue #127): the gates -
+                // The cross-definition claim (issue #127): the gates -
+                // `admit` and the owner gate - passed, so the registry
+                // decides before anything is queued - the single source
                 // of truth across every definition of the local home. An
                 // event the payload does not fix an identity for cannot
                 // be claimed, so it cannot be queued either; a held key
@@ -2213,7 +2213,7 @@ fn judge_signed(
                 // The contention guard (issue #224): a rerun or reply
                 // event for an item whose run is already queued or
                 // in flight is a contention, resolved by the factory's
-                // `[contention]` `policy` — `reject`, `defer` or
+                // `[contention]` `policy` - `reject`, `defer` or
                 // `replace`. Nothing guards where no runner exists
                 // (with nothing to run the queue, nothing can contend),
                 // and the verdict lands as its own `contention` span
@@ -2248,8 +2248,8 @@ fn judge_signed(
                     // waiting run retires (the promise its queue-ack
                     // made dies, named in the span's `retired_run`) and
                     // the new job takes the queue's head. An in-flight
-                    // run is never torn down mid-flight — the queue is
-                    // the runner's waiting line, not a preemption — so
+                    // run is never torn down mid-flight - the queue is
+                    // the runner's waiting line, not a preemption - so
                     // there replace means the new job is elevated to
                     // start the moment the active one exits.
                     let retired = match policy {
@@ -2292,16 +2292,16 @@ fn judge_signed(
                 }
                 // The event-admission ledger (issue #249): the claim is
                 // this definition's and it is WON, so the event is about
-                // to run — the ledger decides before anything is queued.
+                // to run - the ledger decides before anything is queued.
                 // The consult sits after the claim's Won so a
                 // claim-HELD event (another definition's run to make)
-                // never touches the ledger — an event queued nowhere
+                // never touches the ledger - an event queued nowhere
                 // must burn no admission. The event's admission key is
                 // its delivery-independent identity with the body's own
                 // occurrence fixed onto it, and the ledger's
                 // consult-append-re-read answers for exactly one racing
-                // writer. An entry under the key — every disposition
-                // counts, and whatever happened to the job it queued —
+                // writer. An entry under the key - every disposition
+                // counts, and whatever happened to the job it queued -
                 // refuses the event (pitfalls 1 and 2); a ledger that
                 // reads or writes not is a bypass waiting, so the event
                 // drops, fail-closed like the claim registry's refusal
@@ -2350,7 +2350,7 @@ fn judge_signed(
                         return;
                     }
                     Ok(AdmissionOutcome::Held { entry }) => {
-                        // Already admitted — every disposition counts
+                        // Already admitted - every disposition counts
                         // (pitfall 2). The skip names the consumed
                         // truth: the entry's run and disposition.
                         state.record_durable_entry(entry.clone());
@@ -2377,15 +2377,15 @@ fn judge_signed(
                     }
                 }
                 // The runner resolution (issue #208): the job's own
-                // workspace decides its fleet at the enqueue edge —
+                // workspace decides its fleet at the enqueue edge -
                 // the target's explicit selection, then the workspace's
                 // own configuration (the `local.toml` maps), then the
-                // labeled fallback — with the fleet's access check
+                // labeled fallback - with the fleet's access check
                 // against the run's owner (the resolved email, issue
                 // #126). A refused resolution rejects this event
-                // deterministically — one `skipped` span carrying the
+                // deterministically - one `skipped` span carrying the
                 // fleet and the stable reason, never a sibling member,
-                // never another fleet — and no other target ever feels
+                // never another fleet - and no other target ever feels
                 // it.
                 let mut runner_via: Option<&'static str> = None;
                 if let Some(wiring) = runner {
@@ -2403,8 +2403,8 @@ fn judge_signed(
                             // (issue #162): when the resolved fleet
                             // dispatches through the owner's
                             // subscription, the enqueue path refuses
-                            // the event here — before the job is ever
-                            // queued — with the one named `flag_off`
+                            // the event here - before the job is ever
+                            // queued - with the one named `flag_off`
                             // denial every layer returns. A non-
                             // subscription fleet (the pre-#162
                             // posture, `subscription: false`) walks
@@ -2450,7 +2450,7 @@ fn judge_signed(
                             append(store, &span);
                             // Master's split (the per-webhook
                             // `judge_signed`, issue #249): no loop
-                            // remains to `continue` — the function
+                            // remains to `continue` - the function
                             // owns exactly one webhook, and a refused
                             // resolution ends it here.
                             return;
@@ -2458,11 +2458,11 @@ fn judge_signed(
                     }
                 }
                 // The task-intent fast path (issue #169): an admitted
-                // item that asks for no code work — a health-check
-                // ping, an informational question — resolves here and
+                // item that asks for no code work - a health-check
+                // ping, an informational question - resolves here and
                 // now. One response span, one marked comment and the
                 // ledger's disposition: the item closes Answered
-                // without ever seeing the queue — no build job, no run
+                // without ever seeing the queue - no build job, no run
                 // id, no fleet lease, no fake in-flight work. The
                 // classifier reads exactly the queued material; a
                 // CodeChange (and an unreadable payload, which
@@ -2475,7 +2475,7 @@ fn judge_signed(
                 if fast_intent.is_fast_path() {
                     // The same bookkeeping the queue feeds (the seen
                     // record, the cooldown anchor, the hourly cap, the
-                    // per-item count) — a resolved ping costs the
+                    // per-item count) - a resolved ping costs the
                     // ledger exactly what a queued run would, minus
                     // the queue itself.
                     state.record_fast_path(&job.delivery, &job.item, epoch);
@@ -2488,7 +2488,7 @@ fn judge_signed(
                         if let Some(github) = wiring.github {
                             let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
                             // Issue #249 (pitfall 2): the disposition
-                            // is noted whatever came of the comment —
+                            // is noted whatever came of the comment -
                             // the event is consumed either way.
                             let acked = github
                                 .comment(
@@ -2529,7 +2529,7 @@ fn judge_signed(
                 // The queue-time plugin validation (issue #293), the last
                 // gate before anything is inserted: the job's target's
                 // references must resolve against the current plugin
-                // catalog — a source gone, a revision off the resolved
+                // catalog - a source gone, a revision off the resolved
                 // state, an unreachable transport, a failed
                 // authentication or an unexpanded secret denies the
                 // insertion. The event is seen and its spans are on the
@@ -2538,7 +2538,7 @@ fn judge_signed(
                 // reference's every field and the whole detail on the
                 // attrs. No lazy fetch: the snapshot is the server's
                 // resolution, and a snapshot that reads not resolves
-                // nothing — fail-closed. A target with no references
+                // nothing - fail-closed. A target with no references
                 // reads nothing: exactly the pre-#293 queue.
                 if let Some(refs) = factory
                     .target(&repo_full)
@@ -2554,7 +2554,7 @@ fn judge_signed(
                             ),
                             _ => spiral_core::plugins::CatalogSnapshot::unresolved(
                                 refs,
-                                "the plugin catalog reads not — no store wired or the store                                  cannot open",
+                                "the plugin catalog reads not - no store wired or the store                                  cannot open",
                             ),
                         }),
                     };
@@ -2584,7 +2584,7 @@ fn judge_signed(
                     found.apply_to(&mut queued);
                 }
                 // The resolution's step (issue #208): the queued span
-                // names where the job's fleet came from — a changed
+                // names where the job's fleet came from - a changed
                 // workspace default (and especially a changed fallback)
                 // is a visible event, never a silent reassignment.
                 if let Some(via) = runner_via {
@@ -2595,7 +2595,7 @@ fn judge_signed(
                     wiring.provenance.observe(&queued);
                 }
                 // The runner side (issue #41): the job takes its run id
-                // now — assigned at enqueue time, the daemon's id fix —
+                // now - assigned at enqueue time, the daemon's id fix -
                 // and the ack comment names its position and the
                 // current run. Warn-only: a failed comment never
                 // unqueues a job. The contention guard's `replace`
@@ -2609,7 +2609,7 @@ fn judge_signed(
                     };
                     // Issue #249: the admission learns its job's run id,
                     // recorded the moment the enqueue answered it. The
-                    // note is warn-only — the run ran either way, and
+                    // note is warn-only - the run ran either way, and
                     // the pure side's view folds it regardless.
                     state.record_durable_run(&akey, run, epoch);
                     let run_note = AdmissionRecord {
@@ -2635,7 +2635,7 @@ fn judge_signed(
                         );
                         let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
                         // Issue #249 (pitfall 2): the queued-ack comment's
-                        // outcome is noted on the ledger — acknowledged,
+                        // outcome is noted on the ledger - acknowledged,
                         // or failed-acknowledgement with the entry kept:
                         // the event is consumed whatever came of the
                         // comment, and nothing re-admits it. Warn-only
@@ -2720,7 +2720,7 @@ fn judge_signed(
                     }
                 }
                 // The delivery bound's refusal (issue #175): the size
-                // it measured and the bound it crossed — the skipped
+                // it measured and the bound it crossed - the skipped
                 // span carries both, so an over-bound payload is
                 // attributable at the intake, in bytes.
                 if reason == SkipReason::PayloadTooLarge {
@@ -2745,7 +2745,7 @@ fn judge_signed(
 }
 
 /// The crash recovery's replay (issue #182): every binding's pending
-/// rows re-judge exactly once, under a fresh attempt — the coalescing
+/// rows re-judge exactly once, under a fresh attempt - the coalescing
 /// at the boundary first (superseded pushes collapse), then the rows in
 /// seq order through the usual judging, then one consumption commit.
 /// A row whose delivery the durable seen-ledger holds (already judged
@@ -2771,7 +2771,7 @@ fn replay_inbox(
         for row in &record.rows {
             // The row is the transport's durably received event: the
             // synthetic webhook carries its event type, delivery and
-            // body — the signature gate is NOT re-run (the row exists
+            // body - the signature gate is NOT re-run (the row exists
             // because the gate passed at receipt), the gates judge.
             let webhook = WebhookEvent {
                 event: row.event_name().to_string(),
@@ -2788,7 +2788,7 @@ fn replay_inbox(
 
 /// One webhook event's durable row shape (the burst window's input):
 /// the delivery id, the event type and action, the row kind, the push
-/// head and the raw body — never a secret, never a signature header.
+/// head and the raw body - never a secret, never a signature header.
 fn durable_row(webhook: &WebhookEvent) -> SourceRowInput {
     let event = webhook.event.clone();
     let kind = event_kind_of(&event);
@@ -2806,8 +2806,8 @@ fn durable_row(webhook: &WebhookEvent) -> SourceRowInput {
 }
 
 /// The durable seen-ledger's preload (issue #182): the `event_seen`
-/// spans' delivery ids — the batch fetch's one pass and the fleet file's
-/// — so a replayed row meets its already-judged delivery in this state
+/// spans' delivery ids - the batch fetch's one pass and the fleet file's
+/// - so a replayed row meets its already-judged delivery in this state
 /// and the duplicate gate skips it. `record_seen`'s 7-day retention
 /// keeps the map bounded.
 fn preload_durable_seen(store: &TraceStore, state: &mut IntakeState) {
@@ -2835,7 +2835,7 @@ fn preload_durable_seen(store: &TraceStore, state: &mut IntakeState) {
 
 /// The loop guard's verdict span (issue #139): the identity rejections
 /// name nothing beyond their reason and the author's stable identity;
-/// the count ceiling adds the counts it judged — the item's enqueues
+/// the count ceiling adds the counts it judged - the item's enqueues
 /// inside the window, the ceiling, and the window itself.
 fn loop_guard_span(
     event: &WebhookEvent,
@@ -2865,14 +2865,14 @@ fn loop_guard_span(
 }
 
 /// The trace store's known commit hashes (issue #139): every 40-hex
-/// `sha` attribute across the items' and the fleet's spans — the exact
+/// `sha` attribute across the items' and the fleet's spans - the exact
 /// match currency the store already keeps. A store that reads not knows
 /// nothing: the guard's `unmatched_webhook` then names every sha it
 /// meets, which is the honest reading of an unreadable record.
 fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
     let mut spans = store.fleet_spans();
     // The batch fetch's one pass (issue #179); a store that cannot be
-    // listed knows nothing about the items — the per-item scan degraded
+    // listed knows nothing about the items - the per-item scan degraded
     // the same way.
     if let Ok(batch) = store.read_all_items() {
         spans.extend(batch.into_spans().0.into_values().flatten());
@@ -2881,7 +2881,7 @@ fn known_commits(store: &TraceStore) -> std::collections::BTreeSet<String> {
 }
 
 /// One span into the store; an append problem is a stderr line and
-/// nothing more — a store hiccup may not stop the stream.
+/// nothing more - a store hiccup may not stop the stream.
 fn append(store: &TraceStore, span: &Span) {
     if let Err(e) = store.append(span) {
         eprintln!(
@@ -2892,15 +2892,15 @@ fn append(store: &TraceStore, span: &Span) {
 }
 
 /// The span timestamp of an epoch (RFC 3339 UTC); an unreadable clock
-/// leaves it empty — the store's validation logs that span, and the
+/// leaves it empty - the store's validation logs that span, and the
 /// stream goes on.
 fn stamp(epoch: f64) -> String {
     iso(Some(epoch)).unwrap_or_default()
 }
 
 /// The lead admission record's per-attempt tag (issue #249, pitfall 5):
-/// unique to one writer's attempt — the delivery, the event's epoch,
-/// the process, and the attempt's sequence — so of any number of
+/// unique to one writer's attempt - the delivery, the event's epoch,
+/// the process, and the attempt's sequence - so of any number of
 /// racing writers of one event (fresh relays, a redelivery burst)
 /// exactly one finds its own tag leading the key's records and answers
 /// admitted, and the rest read the winner's entry.

@@ -1,4 +1,4 @@
-//! spiral-exec — everything that spawns a process (ADR-0001 D2): `gh`
+//! spiral-exec - everything that spawns a process (ADR-0001 D2): `gh`
 //! reads and writes, the verifier's `opencode` runs, and the health
 //! probes of the later phases. External effects sit behind traits here
 //! (`GitHub`, `AgentRunner`); tests use in-memory fakes, so no test

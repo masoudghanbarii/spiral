@@ -3,14 +3,14 @@
 //! `Factory::parse` + `validate`) and the event-ingestion side (a
 //! webhook payload's `repository.full_name` through
 //! `intake::admit`). One slug set walks both paths; the acceptance and
-//! rejection verdicts must match for every slug — a partial fix that
+//! rejection verdicts must match for every slug - a partial fix that
 //! lets one side accept what the other refuses is the failure mode the
 //! issue names.
 
 use spiral_core::factory::{validate, Factory, Invariants};
 use spiral_core::intake::{admit, Admit, IntakeState, SkipReason, WebhookEvent};
 
-/// A valid factory body with `targets` appended, as TOML text —
+/// A valid factory body with `targets` appended, as TOML text -
 /// the shape `factory_tests.rs` builds, kept in step with it.
 fn factory_text(targets: &str) -> String {
     format!(

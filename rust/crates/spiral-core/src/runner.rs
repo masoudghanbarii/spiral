@@ -1,4 +1,4 @@
-//! spiral_core::runner — the builder runner's pure half (ADR-0001 Phase 5,
+//! spiral_core::runner - the builder runner's pure half (ADR-0001 Phase 5,
 //! issue #41). The runner runs the work items the intake queues: it renders
 //! the builder prompt (`factory/prompts/builder.md`), names the isolated
 //! worktree and the run log, picks the next model of the chain, formats the
@@ -21,9 +21,9 @@
 //!     `local.toml` configuration the runner reads (`[repos]` checkout
 //!     paths, `agent_login`, `agent_run_label`, `marker`,
 //!     `opencode_path`);
-//!   - the five span constructors — [`run_started_span`],
+//!   - the five span constructors - [`run_started_span`],
 //!     [`model_retry_span`], [`agent_exit_span`], [`run_finished_span`],
-//!     [`run_elapsed_warning_span`] — routed exactly like
+//!     [`run_elapsed_warning_span`] - routed exactly like
 //!     [`crate::ingest_daemon`] routes the daemon's records of the same
 //!     kinds, so both sources fold to the same states and scorecards
 //!     (the parity fixture in `tests/runner_tests.rs`).
@@ -33,7 +33,7 @@
 //! the daemon's, so a run's trail reads the same whichever runner
 //! produced it.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! Pure: takes data and returns data - no I/O, no clock, no spawning;
 //! time is passed in (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -41,7 +41,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 /// The source label of every span the Rust runner builds (ADR-0001 D3,
-/// issue #41) — the daemon's are `daemon`.
+/// issue #41) - the daemon's are `daemon`.
 pub const RUNNER_SOURCE: &str = "spiral";
 
 /// The anti-loop marker every reporter comment ends with
@@ -68,7 +68,7 @@ pub const RUNNER_PROMPT_MAX_CHARS: usize = 60_000;
 
 /// One work item's builder-prompt material (issue #41): what the
 /// daemon's prompt builder interpolated, named the same way. Text
-/// pieces keep the daemon's clipping — the parse clips what it got.
+/// pieces keep the daemon's clipping - the parse clips what it got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuilderJob {
     /// The repo full name (`owner/repo`) the issue lives in.
@@ -76,7 +76,7 @@ pub struct BuilderJob {
     /// The issue number.
     pub number: u64,
     /// The issue's browser URL, as the event payload named it
-    /// (`issue.html_url`, issue #121) — the external origin the run is
+    /// (`issue.html_url`, issue #121) - the external origin the run is
     /// about, kept strictly apart from the run's own identifiers. `None`
     /// when the payload carried none: the field stays absent, never an
     /// empty string or a placeholder.
@@ -97,11 +97,11 @@ pub struct BuilderJob {
     pub event: String,
     /// The subscribed action (`opened`, `created`, …).
     pub action: String,
-    /// The triggering comment as `(login, body)` — `None` when the
+    /// The triggering comment as `(login, body)` - `None` when the
     /// event carries no comment block; the render omits it then.
     pub comment: Option<(String, String)>,
     /// The operator's follow-up steering on a rerun (issue #174):
-    /// `None` on every run whose payload names no `follow_up` — the
+    /// `None` on every run whose payload names no `follow_up` - the
     /// webhook path never carries one. The render gives it its own
     /// block beside the comment block, and the original issue material
     /// above is never touched by it.
@@ -110,7 +110,7 @@ pub struct BuilderJob {
 
 impl BuilderJob {
     /// The prompt material behind one GitHub webhook payload: exactly
-    /// what the daemon's `build_prompt` read off `payload` — the issue's
+    /// what the daemon's `build_prompt` read off `payload` - the issue's
     /// number/title/state/labels/assignees/body, the sender's login, the
     /// action and, when present, the triggering comment. Fields the
     /// payload does not name fall back the way the daemon's did
@@ -223,27 +223,27 @@ fn clip(text: &str, limit: usize) -> String {
 /// placeholder the template names is filled:
 ///
 ///   - `{{repo}}`, `{{event}}`, `{{action}}`, `{{number}}`, `{{title}}`,
-///     `{{state}}`, `{{author}}`, `{{body}}` — the job's material;
-///   - `{{labels}}` / `{{assignees}}` — the names joined with `, `,
+///     `{{state}}`, `{{author}}`, `{{body}}` - the job's material;
+///   - `{{labels}}` / `{{assignees}}` - the names joined with `, `,
 ///     `none` when the list is empty (the daemon's rendering);
-///   - `{{comment_block}}` — `--- TRIGGERING COMMENT BY <login> ---`
+///   - `{{comment_block}}` - `--- TRIGGERING COMMENT BY <login> ---`
 ///     with the comment, or nothing at all when the event has no
 ///     comment;
-///   - `{{follow_up_block}}` — `--- FOLLOW-UP STEERING ON THIS RERUN ---`
+///   - `{{follow_up_block}}` - `--- FOLLOW-UP STEERING ON THIS RERUN ---`
 ///     with the operator's message (issue #174), or nothing at all when
-///     the job carries none — the same block shape the comment block
+///     the job carries none - the same block shape the comment block
 ///     renders, so the shipped template can hold the two placeholders
 ///     adjacent on one line and a run without steering is
 ///     byte-for-byte the prompt the factory shipped before; the
 ///     steering text sits in its own block beside the original issue
 ///     material, never in place of it;
-///   - `{{reporter_command}}` — `spiral report <number>`, this issue's
+///   - `{{reporter_command}}` - `spiral report <number>`, this issue's
 ///     reporter invocation, where the daemon had `agent-report.sh`
 ///     (step 3 names it twice).
 ///
 /// When the rendered prompt exceeds `max_chars`, it is cut so the total
 /// (including the closing `...(prompt truncated)` note) stays within
-/// `max_chars` — the daemon's cut could overshoot by the note's own
+/// `max_chars` - the daemon's cut could overshoot by the note's own
 /// length; this one counts it.
 pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize) -> String {
     let list = |values: &[String]| {
@@ -309,14 +309,14 @@ pub fn fit(text: String, max_chars: usize) -> String {
 /// The isolated worktree of one run on one issue (issue #41): the
 /// daemon's `issue-<num>-<yymmddHHMMSS>`, the digits read off the RFC
 /// 3339 UTC `now`. A `now` without a readable key falls back to the
-/// digits `now` carries (the last twelve, zero-padded) — a name is
+/// digits `now` carries (the last twelve, zero-padded) - a name is
 /// always produced.
 pub fn worktree_name(item: &ItemRef, now: &str) -> String {
     format!("issue-{}-{}", item.issue, worktree_digits(now))
 }
 
 /// The run log's file name (issue #41): the daemon's
-/// `<ts>-run<id>-<slug>-i<num>.log` with the compact UTC `ts` — e.g.
+/// `<ts>-run<id>-<slug>-i<num>.log` with the compact UTC `ts` - e.g.
 /// `20261210T205655Z-run11-spiral-i7.log`; matches
 /// [`crate::transcript::run_log_name_matches`]. The slug is the repo
 /// name part of the item's full name. A `now` without a readable key
@@ -331,7 +331,7 @@ pub fn run_log_name(item: &ItemRef, run: u64, now: &str) -> String {
 }
 
 /// The six calendar digits off an RFC 3339 UTC timestamp, as
-/// `(year, month, day, hour, minute, second)` — what
+/// `(year, month, day, hour, minute, second)` - what
 /// [`crate::span::ts_key`] makes of it, nanoseconds dropped. `None`
 /// when `now` does not read as one.
 fn now_time(now: &str) -> Option<(u64, u64, u64, u64, u64, u64)> {
@@ -370,9 +370,9 @@ fn worktree_digits(now: &str) -> String {
 
 // ----------------------------------------------------------------- chain
 
-/// The model to try next (issue #41): the chain entry at `attempts` —
+/// The model to try next (issue #41): the chain entry at `attempts` -
 /// how many attempts have already been made. `None` is the chain
-/// exhausted. An entry may be `""` — the builder's default model.
+/// exhausted. An entry may be `""` - the builder's default model.
 pub fn next_model(chain: &[String], attempts: usize) -> Option<&str> {
     chain.get(attempts).map(String::as_str)
 }
@@ -401,14 +401,14 @@ pub enum Phase {
     Progress,
     /// A fallback warning, a delayed run, a cleanup miss.
     Warn,
-    /// The run's final summary — what shipped or why nothing.
+    /// The run's final summary - what shipped or why nothing.
     Summary,
     /// The run finished (success shape).
     Done,
     /// The run failed (failure shape).
     Fail,
     /// The run paused for human input at its checkpoint (issue #160)
-    /// — the question the resume answers.
+    /// - the question the resume answers.
     Checkpoint,
 }
 
@@ -429,7 +429,7 @@ impl Phase {
 
     /// The phase a reporter command was invoked with: `spiral report
     /// <issue> <phase>` spells it as `as_str` does. `None` is not a
-    /// phase — the reporter rejects the invocation.
+    /// phase - the reporter rejects the invocation.
     pub fn from_name(name: &str) -> Option<Phase> {
         Some(match name {
             "queued" => Phase::Queued,
@@ -460,7 +460,7 @@ impl Phase {
 }
 
 /// One reporter comment's body (issue #41): the shape
-/// `agent-report.sh` posts —
+/// `agent-report.sh` posts -
 ///
 /// ```text
 /// {icon} **Issue agent · run {run} · {phase}** · `{model}`
@@ -470,7 +470,7 @@ impl Phase {
 /// {marker}
 /// ```
 ///
-/// The message block drops out when empty; the marker never does — every
+/// The message block drops out when empty; the marker never does - every
 /// comment ends with it (the anti-loop marker the gates look for). An
 /// empty `model` reads as `auto` (the reporter's default).
 pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker: &str) -> String {
@@ -488,15 +488,15 @@ pub fn report_comment(phase: Phase, run: u64, model: &str, message: &str, marker
 }
 
 /// The dequeue-time denial (issue #208): a dispatched run was refused
-/// before anything ran — the mid-queue owner re-validation
+/// before anything ran - the mid-queue owner re-validation
 /// (`owner_unresolved`: the authority the intake queued under no longer
-/// resolves against the account directory — unknown, inactive, not
+/// resolves against the account directory - unknown, inactive, not
 /// human, disconnected, unreadable) and the fleet re-check
-/// (`no_principal`, `not_a_member` — `crate::runner_resolve`'s stable
+/// (`no_principal`, `not_a_member` - `crate::runner_resolve`'s stable
 /// codes). The run never leased a credential, never labelled anything,
 /// never spoke: the trail carries this one span. Its signature signs on
 /// `reason` alone (the stable code, never the prose), so the same
-/// refusal — and every refusal of the same shape — carries the same
+/// refusal - and every refusal of the same shape - carries the same
 /// signature every time.
 pub fn run_denied_span(
     item: &ItemRef,
@@ -528,7 +528,7 @@ pub fn run_denied_span(
 }
 
 /// The plugin gate's denial reason (issue #293): the stable code the
-/// `run_denied` span's `reason` carries — the classification and the
+/// `run_denied` span's `reason` carries - the classification and the
 /// failing reference (plugin, source, revision, cached identifier,
 /// secret) ride the attrs, the prose never the reason, so every
 /// refusal of the same shape carries the same signature.
@@ -536,13 +536,13 @@ pub const PLUGIN_UNRESOLVED_REASON: &str = "plugin_unresolved";
 
 /// The dequeue-time plugin denial (issue #293): a dispatched run's
 /// target carries plugin and extension references and one of them no
-/// longer resolves at the dispatch itself — the revision moved off the
+/// longer resolves at the dispatch itself - the revision moved off the
 /// resolved state, the cache's checkout is gone, the secret does not
 /// expand, the source is gone or its transport is down. The run is
 /// denied before anything runs: one `run_denied` span, the same id
 /// scheme and kind [`run_denied_span`] uses (a run's one denial), the
 /// failing reference's every field plus the classified `error_class`
-/// and the whole detail on the attrs — no fallback to a default
+/// and the whole detail on the attrs - no fallback to a default
 /// revision, no re-queue, no fetch at execution.
 pub fn plugin_run_denied_span(
     item: &ItemRef,
@@ -596,20 +596,20 @@ pub struct RunnerHome {
     /// `agent_login`: the login runs are assigned to; empty assigns
     /// nobody (the label still goes on).
     pub login: String,
-    /// `agent_run_label`: the in-flight label — [`DEFAULT_LABEL`]
+    /// `agent_run_label`: the in-flight label - [`DEFAULT_LABEL`]
     /// (`agent-run`) when unnamed.
     pub label: String,
-    /// `marker`: the reporter's marker — [`DEFAULT_MARKER`] when unnamed.
+    /// `marker`: the reporter's marker - [`DEFAULT_MARKER`] when unnamed.
     pub marker: String,
-    /// `opencode_path`: the builder's binary — a full path or a `PATH`
+    /// `opencode_path`: the builder's binary - a full path or a `PATH`
     /// name; empty is `opencode` on `PATH`.
     pub opencode_path: String,
     /// `[workspace_runners]` (issue #208): full name `owner/repo` → the
-    /// workspace's own runner — the resolution's step 2, the
+    /// workspace's own runner - the resolution's step 2, the
     /// per-workspace override. An entry with an empty value (or an
     /// empty key) counts as none for that workspace, never as a name.
     pub workspace_runners: BTreeMap<String, String>,
-    /// `runner_default` (issue #208): the workspace-wide default — the
+    /// `runner_default` (issue #208): the workspace-wide default - the
     /// resolution's step 2 when the repo names no override. Empty means
     /// the workspace names none, so the resolution falls through to the
     /// labeled fallback.
@@ -618,7 +618,7 @@ pub struct RunnerHome {
 
 /// The runner configuration out of a `local.toml` text (issue #41).
 /// `None` when the file does not parse; pieces not named keep the
-/// daemon's defaults (an absent `[repos]` included — nothing to run
+/// daemon's defaults (an absent `[repos]` included - nothing to run
 /// then).
 pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
     #[derive(Debug, Default, ::serde::Deserialize)]
@@ -671,11 +671,11 @@ pub fn runner_home_config(text: &str) -> Option<RunnerHome> {
 // ----------------------------------------------------------------- spans
 
 /// The five build kinds' span builder: one place to hold the Rust
-/// runner's span rules (issue #41) — source [`RUNNER_SOURCE`], stage
+/// runner's span rules (issue #41) - source [`RUNNER_SOURCE`], stage
 /// [`Stage::Build`], the id hashed from the run's own key. The attrs
 /// arrive routed already: the constructors below leave out the keys
 /// that became `item`/`run`, because those keys never enter `attrs`
-/// here — the daemon's records carry them in, and
+/// here - the daemon's records carry them in, and
 /// [`crate::ingest_daemon::daemon_line_to_span`] takes them out again.
 pub(crate) fn runner_span(
     key: String,
@@ -706,29 +706,29 @@ pub(crate) fn runner_span(
     span
 }
 
-/// The `owner/repo#issue` an item displays as — the span-id key form.
+/// The `owner/repo#issue` an item displays as - the span-id key form.
 pub(crate) fn item_key(item: &ItemRef) -> String {
     format!("{item}")
 }
 
 /// `run_started` (issue #41): the runner took a queued job. Routed like
-/// the daemon's record: `repo`/`issue` → the item, `run_id` → the run —
+/// the daemon's record: `repo`/`issue` → the item, `run_id` → the run -
 /// neither stays in `attrs`. `attrs` keep `event`, `action`, the
 /// `models` chain (array; `""` is the default-model entry), the run
 /// log's `log` name and, when the queued event carried one, the
-/// originating issue's external `issue_url` (issue #121) — absent from
+/// originating issue's external `issue_url` (issue #121) - absent from
 /// `attrs` when that was `None`, never an empty string or a
 /// placeholder. The run record also declares the scope its usage
-/// costs are accounted at (issue #106): `workspace`, the default — the
+/// costs are accounted at (issue #106): `workspace`, the default - the
 /// runner's figures are the run's, never the items the run touched.
 ///
 /// The model snapshot (issue #256): `attrs.model` is the resolved chain
 /// entry the run's first attempt uses (the entry at index 0; `""` when
-/// the chain is empty — the builder's default model), and
+/// the chain is empty - the builder's default model), and
 /// `attrs.model_source` names where it came from (`factory_chain`). The
 /// record is immutable: a later change of the workspace default or of
 /// the chain leaves it exactly as it was written, so the run's history
-/// always reads the model this run actually started with — never a
+/// always reads the model this run actually started with - never a
 /// retroactively substituted one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_started_span(
@@ -743,7 +743,7 @@ pub fn run_started_span(
     agent: Option<&str>,
     issue_url: Option<&str>,
     // The runner fleet (issue #208): the job's own resolution, decided
-    // at enqueue and carried through — the scorecards read it off this
+    // at enqueue and carried through - the scorecards read it off this
     // span, so the dispatch's fleet (and any change in the workspace's
     // defaults) surfaces per run. A blank name never lands.
     runner: Option<&str>,
@@ -756,14 +756,14 @@ pub fn run_started_span(
     attrs.insert("models".into(), json!(chain));
     // The model snapshot (issue #256): the resolved chain entry the
     // run's first attempt uses, recorded once at start. An empty chain
-    // resolves to `""` — the builder's default model — so the snapshot
+    // resolves to `""` - the builder's default model - so the snapshot
     // is never absent, only possibly the default.
     let resolved = next_model(chain, 0).unwrap_or("");
     attrs.insert("model".into(), json!(resolved));
     attrs.insert("model_source".into(), json!(MODEL_SOURCE_FACTORY_CHAIN));
     attrs.insert("log".into(), json!(log_name));
     // The assignment (issue #107): which rotation member the run was
-    // pinned to at dequeue. Absent on an unpinned run — the same schema
+    // pinned to at dequeue. Absent on an unpinned run - the same schema
     // an unassigned run of the single-agent fleet carried.
     if let Some(agent) = agent {
         attrs.insert("agent".into(), json!(agent));
@@ -787,7 +787,7 @@ pub fn run_started_span(
         }
     }
     // The owner identity (issue #126): the resolved email the queued
-    // job carried — the same spelling every surface keeps. None (an
+    // job carried - the same spelling every surface keeps. None (an
     // owner-less target), no attribute; an empty one never lands.
     if let Some(owner) = owner {
         let trimmed = owner.trim();
@@ -796,7 +796,7 @@ pub fn run_started_span(
         }
     }
     // The run's base branch (issue #224): the checkout's current branch
-    // at dispatch — the context the run starts from, and the value the
+    // at dispatch - the context the run starts from, and the value the
     // base-branch change watch compares against. None (the checkout
     // read not), no attribute; an empty one never lands.
     if let Some(branch) = base_branch {
@@ -820,7 +820,7 @@ pub fn run_started_span(
 
 /// Stamp an image variant on a `run_started` span (issue #341): the
 /// variant's name and, when known, the compressed size of the image
-/// that was used. Both attributes are optional — absent when the
+/// that was used. Both attributes are optional - absent when the
 /// variant or the size is unknown.
 pub fn stamp_image_variant(
     span: &mut crate::span::Span,
@@ -836,7 +836,7 @@ pub fn stamp_image_variant(
 }
 
 /// `base_branch_changed` (issue #224): the branch of one work item's
-/// run context moved while the daemon stayed up — a live reload of the
+/// run context moved while the daemon stayed up - a live reload of the
 /// checkout the runner works from. `old` is the branch the context
 /// worked from before, `new` the one it works from now, `repo` the
 /// checkout the observation names; the item (and, when a run is in
@@ -857,7 +857,7 @@ pub fn base_branch_changed_span(
     attrs.insert("new".into(), json!(new));
     runner_span(
         // The observation's ts in the id: a checkout may change twice in
-        // its daemon's life (A→B→A) and every change is its own span —
+        // its daemon's life (A→B→A) and every change is its own span -
         // the store drops a repeated id (ADR-0001 D12).
         format!("base_branch_changed:{}:{ts}", item_key(item)),
         ts,
@@ -872,7 +872,7 @@ pub fn base_branch_changed_span(
 /// `model_retry` (issue #41): one model exited non-zero (or could not
 /// spawn, exit code `-1`) and the chain moves on. Routed: `repo`/
 /// `issue` → item, `run_id` → run. `attrs` keep `model` (the display
-/// name) and `exit_code`; `attempt` is the failing attempt's index —
+/// name) and `exit_code`; `attempt` is the failing attempt's index -
 /// the id's discriminator, so two retries never share a span id.
 pub fn model_retry_span(
     item: &ItemRef,
@@ -898,11 +898,11 @@ pub fn model_retry_span(
 }
 
 /// `agent_startup_failed` (issue #169): one attempt's agent invocation
-/// never started — `run_build` erred, the binary was never up (the
+/// never started - `run_build` erred, the binary was never up (the
 /// exit-code `-1` shape `agent_exit` stays the machine-readable record
 /// of; this span is the readable one). `attrs` keep `model`, `error`
 /// (the `AgentError`'s own words, credential-scrubbed) and
-/// `recovery` — the structured recovery instructions
+/// `recovery` - the structured recovery instructions
 /// [`startup_recovery_instructions`] built: the required dirs and the
 /// suggested env fixes the next attempt's context envelope (and the
 /// chain-exhausted comment) carry. `attempt` is the id's
@@ -937,12 +937,12 @@ pub fn agent_startup_failed_span(
 
 /// The structured recovery instructions (issue #169) for one agent
 /// invocation that never started: the required directories and the
-/// suggested environment fixes, derived from the error's own words —
+/// suggested environment fixes, derived from the error's own words -
 /// a pure text read (`error` in, instructions out), never a probe of
 /// the system the instructions are about. Bounded to the words the
 /// error names, so a scrubbed failure surfaces a scrubbed recovery.
 ///
-/// The classification is deliberately narrow — a diagnostic aid, never
+/// The classification is deliberately narrow - a diagnostic aid, never
 /// a gate: a "No such file or directory" reads as the binary (or its
 /// interpreter) missing; a permission error as ownership; the
 /// transcript or temporary-directory names as the writable homes; and
@@ -1010,19 +1010,19 @@ pub fn startup_recovery_instructions(
 }
 
 /// `agent_exit` (issue #41): the `opencode` process of one attempt came/// back (exit code, wall seconds, the session id when the stream named
-/// one). Routed like the daemon's record — `repo`/`issue` → the item,
+/// one). Routed like the daemon's record - `repo`/`issue` → the item,
 /// and no `run_id`: the span carries no run number (the scorecard tie
 /// is the ts window). `attrs` keep `model`, `exit_code`, `duration_s`
-/// and `session` — absent, not `null`, when unknown, as the daemon's
+/// and `session` - absent, not `null`, when unknown, as the daemon's
 /// omission. This Rust-runner attempt's applied reasoning-effort
-/// (issue #105) goes into `effort` — absent, not `null`, when none was
+/// (issue #105) goes into `effort` - absent, not `null`, when none was
 /// applied; so does the step's resolved advisor model (issue #213)
 /// into `advisor`, the same shape. `attempt` is the id's discriminator
 /// again: two attempts on
 /// one item never share an id. Issue #145 adds the signal forensics:
 /// `terminating_signal` (the POSIX signal that ended the attempt) and
 /// `terminator` (`runner` = the timeout kill, `external` = anything the
-/// runner did not send) — both absent when the child exited normally.
+/// runner did not send) - both absent when the child exited normally.
 #[allow(clippy::too_many_arguments)]
 pub fn agent_exit_span(
     item: &ItemRef,
@@ -1068,14 +1068,14 @@ pub fn agent_exit_span(
     )
 }
 
-/// `run_finished` (issue #41): the chain is done — `attrs.status` is
+/// `run_finished` (issue #41): the chain is done - `attrs.status` is
 /// `success`, `failed` or `timeout` (the builder hit its limit).
 /// Routed like the daemon's record: `run_id` → the run, and no `repo`/
-/// `issue` — the span carries no item and lands in the fleet file
+/// `issue` - the span carries no item and lands in the fleet file
 /// (the item's state must not read this result as a verdict; that flip
 /// stays the verifier's). `attrs` keep `status`, `model` (the model
 /// that produced; `null` when none did), `session` and `duration_s`
-/// (queue → finish) — plus `effort` (issue #105), the applied
+/// (queue → finish) - plus `effort` (issue #105), the applied
 /// reasoning-effort of the producing model, and `advisor` (issue
 /// #213), the step's resolved advisor model, both absent when none
 /// applied.
@@ -1126,7 +1126,7 @@ pub fn run_finished_span(
 }
 
 /// The mid-step human input checkpoint's own record (issue #160): the
-/// agent's pause — one span kind, four states — `checkpoint` (the
+/// agent's pause - one span kind, four states - `checkpoint` (the
 /// pause, item `Building` → `AwaitingInput`), `checkpoint_resumed`
 /// (the resume, `AwaitingInput` → `Building`),
 /// `checkpoint_cancelled` and `checkpoint_expired` (the pause ends
@@ -1137,7 +1137,7 @@ pub fn run_finished_span(
 /// question and position the agent asked, and the optional worktree
 /// and deadline the record carries.
 ///
-/// Pure: takes data and returns data — no I/O, no clock, no spawning.
+/// Pure: takes data and returns data - no I/O, no clock, no spawning.
 #[allow(clippy::too_many_arguments)]
 pub fn checkpoint_span(
     item: &ItemRef,
@@ -1170,7 +1170,7 @@ pub fn checkpoint_span(
     )
 }
 
-/// The `checkpoint_resumed` span (issue #160): the pause's answer —
+/// The `checkpoint_resumed` span (issue #160): the pause's answer -
 /// the run the resume dispatches, with the answer and position the
 /// prompt received. A paused item moves back to `Building` on this
 /// span alone (one-gate, only from `AwaitingInput`), so a cancelled
@@ -1202,7 +1202,7 @@ pub fn checkpoint_resumed_span(
 }
 
 /// The `checkpoint_cancelled` span (issue #160): the pause ended
-/// cancelled — a cancelled step does not resume, the item fails in
+/// cancelled - a cancelled step does not resume, the item fails in
 /// place (the gates' precedent, only from `AwaitingInput`).
 pub fn checkpoint_cancelled_span(
     item: &ItemRef,
@@ -1225,7 +1225,7 @@ pub fn checkpoint_cancelled_span(
 }
 
 /// The `checkpoint_expired` span (issue #160): the pause's deadline
-/// passed while it stayed open — the sweep (or a too-late resume)
+/// passed while it stayed open - the sweep (or a too-late resume)
 /// records it, the anti-forever-pause contract's failure shape, only
 /// from `AwaitingInput`.
 pub fn checkpoint_expired_span(
@@ -1249,7 +1249,7 @@ pub fn checkpoint_expired_span(
 }
 
 /// The agent's request file read: the sibling
-/// [`CHECKPOINT_FILE`](crate::runner::CHECKPOINT_FILE)'s JSON — the
+/// [`CHECKPOINT_FILE`](crate::runner::CHECKPOINT_FILE)'s JSON - the
 /// question, the position and the optional pause timeout. Fail-open:
 /// an unreadable or empty file names no request (`None`), the pause
 /// records with spare wordings instead of never pausing.
@@ -1260,12 +1260,12 @@ pub fn parse_checkpoint_request(text: &str) -> Option<crate::checkpoint::Checkpo
 /// `run_elapsed_warning` (issue #41): a run still in flight after
 /// `minutes` whole minutes (the daemon's watchdog kind). Routed:
 /// `run_id` → run, `repo`/`issue` → item. `attrs` keep `minutes`.
-/// `action_failed` (issue #151): one discrete agent action — file edit,
-/// command, tool call — with its explicit outcome. Routed like
+/// `action_failed` (issue #151): one discrete agent action - file edit,
+/// command, tool call - with its explicit outcome. Routed like
 /// `run_started`: `repo`/`issue` → the item, `run` → the run when the
 /// action carried one. `attrs` keep `action` (the action family),
 /// `target` (what was acted on), `status` (`succeeded`, `failed` or
-/// `ambiguous` — the authoritative outcome, present for every discrete
+/// `ambiguous` - the authoritative outcome, present for every discrete
 /// action regardless of whether an exit code exists, never inferred
 /// from one) and `reason` (the error detail, absent when none was
 /// reported). The state fold and the run scorecards turn the failed
@@ -1327,11 +1327,11 @@ fn round_tenth(seconds: f64) -> f64 {
 }
 
 /// `empty_run` (issue #177): the agent exited zero but produced no
-/// commits — the empty-run gate's verdict, appended after the chain
+/// commits - the empty-run gate's verdict, appended after the chain
 /// walk and before the run's failure record. Routed: `repo`/`issue` →
 /// the item, `run_id` → the run. `attrs` keep `reason` (the literal
 /// `empty-run` signature), the `worktree` the gate read and a `note`
-/// naming the branch and the count the gate found — the signature's
+/// naming the branch and the count the gate found - the signature's
 /// detail reads the note.
 pub fn empty_run_span(
     item: &ItemRef,
@@ -1361,15 +1361,15 @@ pub fn empty_run_span(
 pub const EMPTY_RUN_REASON: &str = "empty-run";
 
 /// `credential_resolved` (issue #357): the credential a run resolved
-/// through, recorded once the run's lease is held — after the
+/// through, recorded once the run's lease is held - after the
 /// acquisition, so a refused lease (the revoked-credential refusal path)
 /// leaves the item's trail empty, exactly as before. Routed: `repo`/
 /// `issue` → item, `run` → run. `attrs` keep `source_kind` (the
 /// resolution's kind, the stable wire form) and `identifier` (the
-/// winning candidate's non-sensitive name) — never the secret value, by
+/// winning candidate's non-sensitive name) - never the secret value, by
 /// construction: the resolution's identifier is the credential's name,
 /// and the value never enters the trace. The span is the record the
-/// JSON API and the dashboard read the run's credential source from —
+/// JSON API and the dashboard read the run's credential source from -
 /// including the ambient default, the case a run most needs spelled
 /// out.
 pub fn credential_resolved_span(
@@ -1396,10 +1396,10 @@ pub fn credential_resolved_span(
 
 /// `credential_divergence_warning` (issue #357): the factory's
 /// `credential_binding` names one credential and the resolution picked
-/// another — the binding diverges from the source that actually won.
+/// another - the binding diverges from the source that actually won.
 /// The warning is the visible record of the divergence: `attrs` keep
 /// `binding` (the name the definition pinned) and `source_kind` (the
-/// kind the resolution resolved to) — never either value. Routed:
+/// kind the resolution resolved to) - never either value. Routed:
 /// `repo`/`issue` → item, `run` → run. The ts is the id's discriminator:
 /// a binding that diverges on every run of the fleet spells its own
 /// span each time.
@@ -1433,30 +1433,30 @@ pub fn credential_divergence_warning_span(
 /// trimmed content may read `split` (the agent delivered only its
 /// portion of work divided across runs) or `no_change_needed` (the
 /// agent determined the issue required no code change). The runner
-/// reads it only once an attempt exited zero — a killed attempt's
-/// leftover never speaks — and the measured gates outrank it: a diff
+/// reads it only once an attempt exited zero - a killed attempt's
+/// leftover never speaks - and the measured gates outrank it: a diff
 /// the anti-churn or diff-size gates refuse is a failure whatever the
 /// file says, and a `split` mark with no commits is the empty-run
 /// failure (issue #177) as before.
 pub const STATUS_FILE: &str = ".spiral-status";
 
 /// The mark's spellings (issue #217, then #160): the contents of
-/// [`STATUS_FILE`] the runner honors — a `split` (the run delivered
+/// [`STATUS_FILE`] the runner honors - a `split` (the run delivered
 /// only its portion of work divided across runs), a
 /// `no_change_needed` (the issue needed no code change) or a
-/// `checkpoint` (issue #160, the mid-step human input pause — the
+/// `checkpoint` (issue #160, the mid-step human input pause - the
 /// sibling request file carries the words). Anything else in the file
 /// reads as no mark at all.
 pub const STATUS_SPLIT: &str = "split";
 pub const STATUS_NO_CHANGE_NEEDED: &str = "no_change_needed";
 /// The mid-step human input checkpoint (issue #160): the agent's
 /// `.spiral-status` mark naming the run stopped to ask a human a
-/// question — the runner records the pause, saves the
+/// question - the runner records the pause, saves the
 /// `CheckpointRecord` and releases the slot; a resume answers it.
 pub const STATUS_CHECKPOINT: &str = "checkpoint";
 /// The sibling request file the checkpoint mark names (issue #160):
 /// the question, the pause position and the optional pause timeout,
-/// JSON — the runner reads it off the worktree with the mark, and an
+/// JSON - the runner reads it off the worktree with the mark, and an
 /// unreadable or missing file fails open (a pause with no words).
 pub const CHECKPOINT_FILE: &str = ".spiral-checkpoint";
 
@@ -1465,7 +1465,7 @@ pub const CHECKPOINT_FILE: &str = ".spiral-checkpoint";
 
 /// The `[fleet]` table of the runner's `local.toml` (issue #122): how a
 /// run gets its isolated sandbox. The endpoint's presence switches the
-/// whole feature — a blank (or absent) `[fleet]` endpoint means the
+/// whole feature - a blank (or absent) `[fleet]` endpoint means the
 /// runs stay on the local worktree, exactly as before.
 ///
 /// Only configuration lives here; the behaviour (the TTL policy, the
@@ -1477,7 +1477,7 @@ pub struct FleetConfig {
     /// trailing slash is trimmed so request paths never double up.
     pub endpoint: String,
     /// The environment variable the runner's fleet credential reads
-    /// from (`SPIRAL_SANDBOX_TOKEN` by default) — the token is never
+    /// from (`SPIRAL_SANDBOX_TOKEN` by default) - the token is never
     /// written to configuration or spans.
     pub token_env: String,
     /// `fleet.cpu`: the sandbox's CPU ask.
@@ -1499,7 +1499,7 @@ pub struct FleetConfig {
     pub max_lifetime_seconds: u64,
     /// `fleet.max_retries`: the extra create attempts after the first.
     pub max_retries: u32,
-    /// `fleet.pull_concurrency`: the pull gate's budget (issue #205) —
+    /// `fleet.pull_concurrency`: the pull gate's budget (issue #205) -
     /// how many fleet creates may run at once before further
     /// acquisitions queue behind the ones in flight.
     pub pull_concurrency: u32,
@@ -1511,7 +1511,7 @@ pub struct FleetConfig {
     pub pull_backoff_max_seconds: u64,
     /// `fleet.image_base`: the runner image's base repository the
     /// fleet serves work from (issue #197), no tag. Required together
-    /// with the other `image_*` fields — the whole pin is present or
+    /// with the other `image_*` fields - the whole pin is present or
     /// the provenance is absent.
     pub image_base: Option<String>,
     /// `fleet.image_tag`: the base's *floating minor* tag (`1.9`,
@@ -1557,7 +1557,7 @@ impl Default for FleetConfig {
 impl FleetConfig {
     /// The image provenance the configuration names (issue #197):
     /// `Ok(None)` when no image pin is configured, `Ok(Some(_))` with
-    /// a validated provenance, or `Err` listing the problems — a
+    /// a validated provenance, or `Err` listing the problems - a
     /// partial pin (some fields set, some not), a base tag that is
     /// not a floating minor tag, an SDK version that is not an exact
     /// pin, or a missing digest. A fleet cannot serve work from an
@@ -1575,7 +1575,7 @@ impl FleetConfig {
         }
         if parts.iter().any(Option::is_none) {
             return Err(
-                "the [fleet] image pin is partial — image_base, image_tag, image_sdk_version and \
+                "the [fleet] image pin is partial - image_base, image_tag, image_sdk_version and \
                  image_base_digest stand or fall together (issue #197)"
                     .to_string(),
             );
@@ -1592,7 +1592,7 @@ impl FleetConfig {
 }
 
 /// The `[fleet]` table out of a `local.toml` text; `None` when the
-/// table is missing or its endpoint is blank — the fleet is off and
+/// table is missing or its endpoint is blank - the fleet is off and
 /// the runs go on exactly as before it existed (issue #122: the pool
 /// is a benefit, never a prerequisite).
 pub fn fleet_config(text: &str) -> Option<FleetConfig> {
@@ -1725,7 +1725,7 @@ mod tests {
         assert!(text.contains("--- ISSUE BODY ---\nship it"));
         // The reporter command appears twice, filled with the number.
         assert_eq!(text.matches("spiral report 41").count(), 2);
-        // No comment, no block — and no hole left behind.
+        // No comment, no block - and no hole left behind.
         assert!(!text.contains("TRIGGERING COMMENT"));
         assert!(text.contains("ship it\n\nYOUR JOB\n"));
     }
@@ -1747,25 +1747,25 @@ mod tests {
     /// The follow-up's template slot: the factory template places the
     /// two block placeholders ADJACENT on one line, so a run whose job
     /// carries no follow-up (and no comment) renders byte-for-byte the
-    /// prompt the pre-#174 template shaped — nothing, not even a blank
+    /// prompt the pre-#174 template shaped - nothing, not even a blank
     /// line, left behind.
     fn steered_template() -> String {
         TEMPLATE.replace("{{comment_block}}", "{{comment_block}}{{follow_up_block}}")
     }
 
     /// The follow-up block (issue #174): the steering renders in its own
-    /// block BESIDE the original issue material — both always present,
+    /// block BESIDE the original issue material - both always present,
     /// the issue's "augment, never overwrite" pitfall.
     #[test]
     fn render_gives_a_follow_up_its_own_block_beside_the_original() {
         let mut steered = job();
-        steered.follow_up = Some("skip the flaky suite — parser only".into());
+        steered.follow_up = Some("skip the flaky suite - parser only".into());
         let text = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
         assert!(text.contains("ISSUE #41 \"Rust runner\""), "{text}");
         assert!(text.contains("ISSUE BODY ---\nship it"), "{text}");
         assert!(
             text.contains(
-                "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite — parser only"
+                "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite - parser only"
             ),
             "{text}"
         );
@@ -1776,7 +1776,7 @@ mod tests {
         assert!(both.contains("FOLLOW-UP STEERING ON THIS RERUN"));
     }
 
-    /// A run whose job carries no follow-up — every webhook run — renders
+    /// A run whose job carries no follow-up - every webhook run - renders
     /// byte-identical to the shape the factory shipped before the
     /// placeholder existed: no hole, no stray block, no extra blank line.
     #[test]
@@ -1789,7 +1789,7 @@ mod tests {
 
     /// The rerun payload's own material (issue #174): `from_payload`
     /// reads the `follow_up` key the way it reads the triggering
-    /// comment — clipped, blank and non-string reading as none — and the
+    /// comment - clipped, blank and non-string reading as none - and the
     /// render puts the original body and the steering on the same prompt.
     #[test]
     fn payload_names_the_follow_up_the_rerun_prompt_renders() {
@@ -1916,7 +1916,7 @@ mod tests {
     /// The external issue URL rides the queued payload alone (issue
     /// #121): an internal task identifier (the run number) has no
     /// bearing on it. A job queued from issue 17 with run id 42 reads
-    /// the URL off the payload — and nothing derives 17 from 42 or the
+    /// the URL off the payload - and nothing derives 17 from 42 or the
     /// URL from the task's own names.
     #[test]
     fn the_url_reads_from_the_payload_never_from_the_task_number() {
@@ -1943,7 +1943,7 @@ mod tests {
 
         // The same queue-time payload, but the URL the issue carries
         // was since transferred to another repo: the event is the only
-        // source — a stripped payload leaves the field absent rather
+        // source - a stripped payload leaves the field absent rather
         // than recomputing an URL from the item or the run.
         let bare = BuilderJob::from_payload(&item, "issues", &serde_json::json!({}));
         assert_eq!(bare.issue_url, None);
@@ -1986,7 +1986,7 @@ mod tests {
 
     /// The URL lands on the first span of the run only when the queued
     /// event carried one; a blank or absent one leaves the attribute
-    /// out — no empty string, no placeholder (issue #121).
+    /// out - no empty string, no placeholder (issue #121).
     #[test]
     fn run_started_span_drops_an_unusable_external_url() {
         let item = ItemRef::parse("octo/spiral#41").unwrap();
@@ -2265,7 +2265,7 @@ mod tests {
             span.attrs.get("source_kind").and_then(Value::as_str),
             Some("saved_secret")
         );
-        // The warning names the two spellings only — never either value.
+        // The warning names the two spellings only - never either value.
         let rendered = serde_json::to_string(&span.attrs).unwrap();
         assert!(!rendered.contains("value"));
         span.validate().unwrap();
@@ -2325,11 +2325,11 @@ mod tests {
         assert!(!silent.attrs.contains_key("session"));
         assert!(
             !silent.attrs.contains_key("effort"),
-            "no effort applied — the attr stays absent"
+            "no effort applied - the attr stays absent"
         );
         assert!(
             !silent.attrs.contains_key("advisor"),
-            "no advisor resolved — the attr stays absent (issue #213)"
+            "no advisor resolved - the attr stays absent (issue #213)"
         );
         span.validate().unwrap();
         silent.validate().unwrap();
@@ -2386,7 +2386,7 @@ mod tests {
         assert_eq!(failed.attrs.get("session"), Some(&Value::Null));
         assert!(
             !failed.attrs.contains_key("effort") && !failed.attrs.contains_key("advisor"),
-            "nothing produced — neither tuning rides (issue #213)"
+            "nothing produced - neither tuning rides (issue #213)"
         );
         span.validate().unwrap();
         failed.validate().unwrap();

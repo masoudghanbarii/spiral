@@ -1,4 +1,4 @@
-//! spiral-store::catalog_store — the capability catalog's file-backed
+//! spiral-store::catalog_store - the capability catalog's file-backed
 //! cache (issue #105), under the store home:
 //!
 //! ```text
@@ -11,20 +11,20 @@
 //!
 //! The catalog itself is pure data (`spiral_core::capabilities`); this
 //! module is the I/O half: load, save (atomic, owner-only), the down
-//! migration and the cross-process refresh lock. The refresh cycle —
-//! walking a provider's pages under a scan budget — is
+//! migration and the cross-process refresh lock. The refresh cycle -
+//! walking a provider's pages under a scan budget - is
 //! [`spiral_core::capabilities::refresh_catalog`] against a caller's
 //! [`spiral_core::capabilities::CatalogFetcher`]; only coordination
 //! and persistence live here. There is no live provider-catalog client
-//! in the workspace to hand the fetcher yet — the trait is the
+//! in the workspace to hand the fetcher yet - the trait is the
 //! boundary the first client plugs into, and the tests bring their own
 //! fakes.
 //!
 //! The down migration (issue #105's catalog answer to the daemon's DB
 //! migrations over this JSONL store): `down()` removes the cached
 //! models.json, so a build that predates the catalog finds no files to
-//! misread. The cache is disposable by design — a refresh rebuilds it
-//! — so the down migration is a delete-and-forget; the `catalog/`
+//! misread. The cache is disposable by design - a refresh rebuilds it
+//! - so the down migration is a delete-and-forget; the `catalog/`
 //! directory itself stays for the locks of running replicas.
 
 use crate::trace::spiral_home;
@@ -45,7 +45,7 @@ const LOCK_DIR: &str = "refresh_lock";
 /// stamp is never read: the next refresh rebuilds the cache instead of
 /// trusting a shape this build does not know.
 const SCHEMA: u64 = 1;
-/// The refresh lock's default lease: five minutes — longer than a full
+/// The refresh lock's default lease: five minutes - longer than a full
 /// scan cycle (eight pages, retries included) with margin, still short
 /// enough that a crashed replica's hold never blocks a fleet for long.
 const DEFAULT_LEASE: Duration = Duration::from_secs(5 * 60);
@@ -96,7 +96,7 @@ impl CatalogStore {
     }
 
     /// The cached catalog; a cache never written (the file absent) is
-    /// the empty catalog, so readers never fail on absence — the first
+    /// the empty catalog, so readers never fail on absence - the first
     /// refresh fills it.
     pub fn load(&self) -> io::Result<ModelCatalog> {
         let text = match fs::read_to_string(self.models_path()) {
@@ -116,7 +116,7 @@ impl CatalogStore {
             )
         })?;
         if file.schema != SCHEMA {
-            // Unknown stamp: the cache is disposable — never trust it.
+            // Unknown stamp: the cache is disposable - never trust it.
             return Ok(ModelCatalog::new());
         }
         let mut catalog = ModelCatalog::new();
@@ -127,7 +127,7 @@ impl CatalogStore {
     }
 
     /// Replace the cache with `catalog` atomically: a fresh `0600`
-    /// file, then `rename` — a reader sees the old cache or the new
+    /// file, then `rename` - a reader sees the old cache or the new
     /// one, never a half-written listing.
     pub fn save(&self, catalog: &ModelCatalog) -> io::Result<()> {
         let file = CatalogFile {
@@ -141,7 +141,7 @@ impl CatalogStore {
     /// The down migration (issue #105): remove the cached listing, so
     /// a build that predates the catalog leaves no files to misread.
     /// Removing an absent cache is a fine `down` (a no-op). The
-    /// `catalog/` directory stays — the refresh locks of running
+    /// `catalog/` directory stays - the refresh locks of running
     /// replicas live there, and an old build ignores the folder.
     pub fn down(&self) -> io::Result<()> {
         match fs::remove_file(self.models_path()) {
@@ -156,13 +156,13 @@ impl CatalogStore {
 
     /// The file-backed [`RefreshLock`] (issue #105): only one replica
     /// of the worker fleet refreshes the catalog at a time. The lease
-    /// is five minutes — reclaim only a holder a crash left behind,
+    /// is five minutes - reclaim only a holder a crash left behind,
     /// never a live one.
     pub fn refresh_lock(&self) -> io::Result<FileRefreshLock> {
         self.refresh_lock_leased(DEFAULT_LEASE)
     }
 
-    /// [`CatalogStore::refresh_lock`] with an explicit lease — the
+    /// [`CatalogStore::refresh_lock`] with an explicit lease - the
     /// test seam.
     pub fn refresh_lock_leased(&self, stale_after: Duration) -> io::Result<FileRefreshLock> {
         let parent = self.dir().join(LOCK_DIR);
@@ -181,7 +181,7 @@ impl CatalogStore {
         })
     }
 
-    /// The store home the CLI and the app share — `$SPIRAL_HOME` when
+    /// The store home the CLI and the app share - `$SPIRAL_HOME` when
     /// set (and non-empty), else the platform's app folder.
     pub fn default_store() -> io::Result<CatalogStore> {
         CatalogStore::open(spiral_home())
@@ -189,7 +189,7 @@ impl CatalogStore {
 }
 
 /// One active refresh is one lease file, its name constant and its
-/// content the holder: `create_new` is the whole take — one winner,
+/// content the holder: `create_new` is the whole take - one winner,
 /// every loser sees the file already there; the holder's leaf is
 /// written into the file the creator alone can write. No marker
 /// second-step for the lease itself (the automation store's row-lock
@@ -199,7 +199,7 @@ impl CatalogStore {
 /// staleness bound is reclaimed, once per acquire, and a reclaim that
 /// cannot remove the file (a live holder re-created it a moment ago)
 /// reads as held. An I/O failure closes the lock, not the run of the
-/// fleet: `None` — that replica's cycle is skipped and the next one
+/// fleet: `None` - that replica's cycle is skipped and the next one
 /// tries again.
 pub struct FileRefreshLock {
     parent: PathBuf,
@@ -212,8 +212,8 @@ const LEASE_FILE: &str = "lease";
 /// The holder's leaf, written into the lease file: every character but
 /// the letters, digits, `.`, `_` and `-` becomes `_`, truncated to 64
 /// bytes. Two holder ids sanitizing to the same leaf are one holder to
-/// the disk — coarse but correct: one of them holds, the other waits
-/// its cycle out. The ticket carries the sanitized name — the disk's,
+/// the disk - coarse but correct: one of them holds, the other waits
+/// its cycle out. The ticket carries the sanitized name - the disk's,
 /// and the only one the lock can verify on release.
 fn holder_leaf(holder: &str) -> String {
     let safe: String = holder
@@ -241,7 +241,7 @@ impl FileRefreshLock {
     }
 
     /// Whether the lease file is older than the staleness bound. An
-    /// unreadable file is NOT claimed stale — a `None` answer is
+    /// unreadable file is NOT claimed stale - a `None` answer is
     /// recoverable; a phantom reclaim loses a live holder's cycle.
     fn lease_expired(&self, path: &Path) -> bool {
         let Ok(metadata) = fs::metadata(path) else {
@@ -257,7 +257,7 @@ impl FileRefreshLock {
         age > self.stale_after
     }
 
-    /// The held lease's holder, read back: the lease file's content —
+    /// The held lease's holder, read back: the lease file's content -
     /// `None` when nothing is held. A lease whose content has not
     /// landed yet (the creator's write is still in flight) reads as
     /// held with an empty name.
@@ -290,8 +290,8 @@ impl RefreshLock for FileRefreshLock {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     if !reclaim_tried && self.lease_expired(&path) {
                         reclaim_tried = true;
-                        // Whatever this returns — gone, or re-created
-                        // by a live holder a moment ago — the retry's
+                        // Whatever this returns - gone, or re-created
+                        // by a live holder a moment ago - the retry's
                         // outcome settles it; the loop runs at most
                         // twice.
                         let _ = fs::remove_file(&path);
@@ -310,7 +310,7 @@ impl RefreshLock for FileRefreshLock {
 
     fn release(&mut self, ticket: RefreshTicket) {
         if self.held_holder().as_deref() != Some(ticket.holder()) {
-            // Not the holder's own release — a foreign ticket: ignore.
+            // Not the holder's own release - a foreign ticket: ignore.
             return;
         }
         let _ = fs::remove_file(self.lease_path());
@@ -359,7 +359,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A temporary store home, unique per construction (process id +
-    /// counter), removed on drop — even when the test body panics.
+    /// counter), removed on drop - even when the test body panics.
     struct TempHome {
         path: PathBuf,
     }
@@ -523,7 +523,7 @@ mod tests {
         );
         drop(waiter_fresh_lease);
 
-        // After the lease expires the stale leaf is reclaimed — once.
+        // After the lease expires the stale leaf is reclaimed - once.
         std::thread::sleep(Duration::from_millis(700));
         assert!(
             waiter_after_sleep.try_acquire("waiter").is_some(),

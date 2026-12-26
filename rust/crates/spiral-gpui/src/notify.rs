@@ -1,12 +1,12 @@
-//! spiral_gpui::notify — notification deep-linking and focus handling
+//! spiral_gpui::notify - notification deep-linking and focus handling
 //! (issue #1517): the desktop side of the attention channel. The
 //! watcher in `spiral serve` detects attention events and writes them
 //! to the notifications log (issue #298); this module turns one event
 //! into a navigation: the payload type carries the class, the target
 //! reference and the supplemental context, the click resolver maps
 //! class + target to a route, and the focus handler brings the window
-//! to the front — with an attention-request fallback when the OS
-//! blocks the raise — so navigation always happens even when the
+//! to the front - with an attention-request fallback when the OS
+//! blocks the raise - so navigation always happens even when the
 //! raise fails.
 //!
 //! Cold-start clicks (the app was not running when the toast was
@@ -45,7 +45,7 @@ pub const PAYLOAD_FILE: &str = "payload.json";
 pub const FOCUS_FILE: &str = "focus";
 
 /// One notification's deep-link payload (issue #1517): what the toast
-/// carries — the class, the target the click resolves to, and the
+/// carries - the class, the target the click resolves to, and the
 /// supplemental context the issue names (run id, issue number, factory
 /// version at the event time).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,7 +62,7 @@ pub struct NotificationPayload {
     pub issue: Option<u64>,
     /// The factory version at the event time (ADR-0001 D9).
     pub factory: String,
-    /// The causing span's id — the dedup key the running instance
+    /// The causing span's id - the dedup key the running instance
     /// answers each payload once.
     pub span_id: String,
 }
@@ -96,7 +96,7 @@ impl NotificationPayload {
 
     /// The route a click on this payload lands on (issue #1517): the
     /// resolver's one dispatch point, an exhaustive match over classes
-    /// — every class in
+    /// - every class in
     /// [`spiral_core::notifications::ALL_CLASSES`] has a case, and the
     /// unknown-class fall-through records the payload in the log
     /// instead of dropping the click.
@@ -105,8 +105,8 @@ impl NotificationPayload {
         let class = self.class();
         // The exhaustive match: a class added without a case here fails
         // the build, not the operator's click. A payload with no
-        // resolvable target falls through to the fleet list — the
-        // landing of last resort — before the class is even consulted.
+        // resolvable target falls through to the fleet list - the
+        // landing of last resort - before the class is even consulted.
         let route = if self.item.trim().is_empty() {
             Route::Fleet
         } else {
@@ -136,7 +136,7 @@ impl NotificationPayload {
     }
 
     /// Read one payload back from its JSON text; a torn or unknown
-    /// shape answers `None` — the caller treats it as "nothing to
+    /// shape answers `None` - the caller treats it as "nothing to
     /// forward", never as an error.
     #[must_use]
     pub fn from_json(text: &str) -> Option<Self> {
@@ -221,7 +221,7 @@ fn marker_pid(text: &str) -> Option<u32> {
 
 /// Is `pid` a live process (issue #3944)? Signal 0 asks the kernel
 /// without delivering anything; `EPERM` still means the process exists
-/// — it just is not ours to signal.
+/// - it just is not ours to signal.
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -243,7 +243,7 @@ fn process_alive(_pid: u32) -> bool {
 /// Is an instance up (issue #1517, #3944): the marker exists, is
 /// fresher than the deadline, and the process it names is still alive.
 /// A marker left by a crashed instance reads as "no instance" the
-/// moment that process is gone — never after a 30-second wait — so a
+/// moment that process is gone - never after a 30-second wait - so a
 /// relaunch after a crash opens at once.
 #[must_use]
 pub fn instance_alive(paths: &HandoffPaths) -> bool {
@@ -273,7 +273,7 @@ pub fn instance_alive(paths: &HandoffPaths) -> bool {
 /// Claim the instance marker (issue #1517): this process writes its pid
 /// and the claim time at startup and refreshes it beside every ingest
 /// tick, so a fresh process launched by a notification click can tell
-/// the app is up — and can tell a crash from a live instance.
+/// the app is up - and can tell a crash from a live instance.
 pub fn claim_instance(paths: &HandoffPaths) -> std::io::Result<()> {
     std::fs::create_dir_all(&paths.dir)?;
     std::fs::write(&paths.instance, marker_text())
@@ -299,7 +299,7 @@ pub fn heartbeat(paths: &HandoffPaths) -> std::io::Result<()> {
 }
 
 /// Forward one payload from a fresh process to the running instance
-/// (issue #1517): write the payload file, then the marker — the marker
+/// (issue #1517): write the payload file, then the marker - the marker
 /// last, so a reader that sees a fresh marker without a payload finds
 /// nothing to navigate and stays put. Answers whether the payload was
 /// written; the caller exits either way once it has answered.
@@ -310,7 +310,7 @@ pub fn forward(paths: &HandoffPaths, payload: &NotificationPayload) -> std::io::
 }
 
 /// Take the forwarded payload, if one waits (issue #1517): the running
-/// instance reads the file and removes it — one payload, answered
+/// instance reads the file and removes it - one payload, answered
 /// once, a second read of the same file is empty. `None` means
 /// nothing to navigate.
 #[must_use]
@@ -338,10 +338,10 @@ pub fn take_focus(paths: &HandoffPaths) -> bool {
 
 /// The startup handshake (issue #1517, #3944): a fresh process checks
 /// whether an instance is up; when one is, it forwards its payload and
-/// exits — `Forwarded` — or, with no payload, asks the running window
-/// to come forward and exits — `FocusRequested`. When none is up (the
+/// exits - `Forwarded` - or, with no payload, asks the running window
+/// to come forward and exits - `FocusRequested`. When none is up (the
 /// marker is missing, stale, or names a process that is gone), this
-/// process claims the marker and runs — `Started`. The cold-start path
+/// process claims the marker and runs - `Started`. The cold-start path
 /// the issue's pitfall names: a click on a toast when the app was not
 /// running must not open a second window, and must not navigate
 /// nowhere either.
@@ -371,7 +371,7 @@ pub fn startup_handoff(
 /// attention-request fallback the pitfall names: when the OS blocks
 /// the raise (a backgrounded process, a focus policy that refuses),
 /// the request-attention call is the fallback and the navigation
-/// still happens — a failed raise is never a handler failure. The
+/// still happens - a failed raise is never a handler failure. The
 /// `raise` and `attention` seams are the platform calls; tests hand
 /// spies, production hands the GPUI window calls. Answers whether
 /// the raise itself landed.
@@ -389,7 +389,7 @@ pub fn acquire_foreground(raise: impl FnOnce() -> bool, attention: impl FnOnce()
 #[must_use]
 pub fn unknown_payload_log(payload: &NotificationPayload) -> String {
     format!(
-        "notification deep-link: unknown class {:?} for item {} — landing on the fleet list",
+        "notification deep-link: unknown class {:?} for item {} - landing on the fleet list",
         payload.kind, payload.item
     )
 }
@@ -397,10 +397,10 @@ pub fn unknown_payload_log(payload: &NotificationPayload) -> String {
 /// The click's full handling, the dispatch point both the in-app and
 /// the forwarded paths ride (issue #1517): resolve the payload to a
 /// route, request the foreground (raising, falling back to attention
-/// when blocked), and answer with the route the caller navigates to —
+/// when blocked), and answer with the route the caller navigates to -
 /// navigation happens even when the raise failed. An unknown class
 /// resolves to the fleet list and records the payload; a stale target
-/// (the item transitioned on) still resolves — the route is the
+/// (the item transitioned on) still resolves - the route is the
 /// current-state item route or the fleet list, never an error.
 #[must_use]
 pub fn handle_click(
@@ -432,7 +432,7 @@ pub struct ClickOutcome {
 
 /// Read the newest attention events for the toast channel (issue
 /// #1517): the log `spiral serve`'s watcher appends, newest first.
-/// Unreadable or missing reads empty — the channel degrades to no
+/// Unreadable or missing reads empty - the channel degrades to no
 /// toasts, never an error the shell has to answer.
 #[must_use]
 pub fn read_toasts(home: &Path, limit: usize) -> Vec<AttentionEvent> {
@@ -571,7 +571,7 @@ mod tests {
         let home = temp_home("dead-pid");
         let paths = HandoffPaths::new(&home);
         fs::create_dir_all(&paths.dir).expect("the dir makes");
-        // A fresh mtime, but the process it names is gone — `kill -9`
+        // A fresh mtime, but the process it names is gone - `kill -9`
         // left this behind. The relaunch must start, not wait out the
         // deadline.
         let text = format!("{} {}", dead_pid(), now_secs());
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn a_stale_payload_lands_on_the_current_state_or_the_fleet_list() {
         // The target item transitioned on after the notification: the
-        // resolver tolerates the missing/superseded target — the
+        // resolver tolerates the missing/superseded target - the
         // payload still carries the item reference, and the route
         // resolves to the item's current state, never an error.
         let moved_on = payload(RUN_FAILED, "owner/repo#7");

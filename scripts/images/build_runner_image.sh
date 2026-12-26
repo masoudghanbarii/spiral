@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# build_runner_image.sh — the runner image's build path (issue #197).
+# build_runner_image.sh - the runner image's build path (issue #197).
 # One invocation stages the pinned SDK plus its dependency tree, renders
 # the image definition (scripts/images/runner-image.dockerfile) from the
 # pin file (scripts/images/sdk-pin.toml), builds the image when docker
-# is available, and — always — runs the offline smoke check
+# is available, and - always - runs the offline smoke check
 # (scripts/images/offline_smoke.sh), in-image (with `--network none`)
 # under docker, host-side otherwise. The build path cannot produce an
 # unverified image: a build without its smoke check is a failed build.
@@ -13,7 +13,7 @@
 #   sdk/… deps/… runner-image.dockerfile   the build context
 #   <arch>.smoke          one report line, the qualification input
 #   provenance.json       the resolved SDK version, the floating base
-#                         tag and the base digest — the run-metadata
+#                         tag and the base digest - the run-metadata
 #                         pin (issue #197), the values a [fleet] image
 #                         pin carries
 #
@@ -103,7 +103,7 @@ fi
 if [ -z "$SDK_SOURCE" ]; then
   SDK_SOURCE="${SPIRAL_SDK_DIST:-$ROOT/dist/sdk}"
 fi
-[ -d "$SDK_SOURCE" ] || die "no staged SDK at $SDK_SOURCE — point --sdk-source (or SPIRAL_SDK_DIST) at the pinned SDK root"
+[ -d "$SDK_SOURCE" ] || die "no staged SDK at $SDK_SOURCE - point --sdk-source (or SPIRAL_SDK_DIST) at the pinned SDK root"
 stamped_version="$(sed -n 's/^version=//p' "$SDK_SOURCE/manifest.txt" 2>/dev/null | head -n1)"
 [ -n "$stamped_version" ] || die "the staged SDK has no version stamp at $SDK_SOURCE/manifest.txt"
 [ "$stamped_version" = "$SDK_VERSION" ] \
@@ -158,7 +158,7 @@ if use_docker; then
     || die "the in-image offline smoke check failed (see $OUT/$ARCH.smoke)"
 else
   # Host-side mode: the same check against the staged tree, honestly
-  # labelled host-side — the qualification gate refuses host-side
+  # labelled host-side - the qualification gate refuses host-side
   # reports (issue #197: only the in-image run counts).
   bash "$IMAGES_DIR/offline_smoke.sh" \
       --sdk-root "$ctx/sdk" \

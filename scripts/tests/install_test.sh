@@ -118,7 +118,7 @@ chmod +x "$PATH_OVERLAY/gh"
 
 # -- the fixtures -----------------------------------------------------------
 
-# build_release <tag> <bin version|BAD> [--no-app] — a fixture release:
+# build_release <tag> <bin version|BAD> [--no-app] - a fixture release:
 # the CLI archive (bin/spiral printing its version) at a SHA256SUMS that
 # matches it, plus the optional app archive
 build_release() {
@@ -142,13 +142,13 @@ build_release() {
   rehash_release "$tag"
 }
 
-# rehash_release <tag> — rewrite SHA256SUMS over the assets as published
+# rehash_release <tag> - rewrite SHA256SUMS over the assets as published
 # (used again by the archive-trap tests, whose assets are republished
 # after being tampered with)
 rehash_release() {
   local tag="$1"
   local fixture="$FAKE_RELEASES/$tag"
-  hash_of() { # hash_of <basename> — the hex digest, whichever tool exists
+  hash_of() { # hash_of <basename> - the hex digest, whichever tool exists
     if command -v shasum >/dev/null 2>&1; then
       shasum -a 256 "$fixture/$1" | awk '{print $1}'
     else
@@ -163,7 +163,7 @@ rehash_release() {
   done
 }
 
-# repack_cli <tag> — rebuild the CLI archive from the fixture's stage
+# repack_cli <tag> - rebuild the CLI archive from the fixture's stage
 # (after the stage was tampered with) and re-hash the release
 repack_cli() {
   local tag="$1"
@@ -173,7 +173,7 @@ repack_cli() {
   rehash_release "$tag"
 }
 
-new_home() { # new_home <label> — an empty install home
+new_home() { # new_home <label> - an empty install home
   local dir="$work/$1"
   mkdir -p "$dir"
   echo "$dir"
@@ -212,7 +212,7 @@ FAKE_LATEST=v0.2.1 "$ROOT/scripts/install.sh" --home "$home1" > "$work/latest.js
 grep -q '"installed": "v0.2.1"' "$work/latest.json" || fail "default-latest install did not install v0.2.1"
 assert_eq "$(readlink "$home1/current")" "versions/v0.2.1" "current is on the default-latest install"
 
-# expect_exit <code> <what> <cmd...> — run a command, assert its exit code
+# expect_exit <code> <what> <cmd...> - run a command, assert its exit code
 expect_exit() {
   local want="$1" what="$2"
   shift 2
@@ -292,7 +292,7 @@ assert_eq "$(cat "$home6/previous")" "versions/v1.6.0" "pruning keeps previous"
 
 # current and previous are never pruned, even when their mtimes are the
 # oldest ones: roll back, age the two versions in use, and pile on installs
-# without switching — the five newest stay, and the two in use stay with them
+# without switching - the five newest stay, and the two in use stay with them
 "$ROOT/scripts/rollback.sh" --home "$home6" >/dev/null # current <- v1.6.0, previous <- v1.7.0
 touch -t 202601010000 "$home6/versions/v1.6.0" # the current version, the oldest
 touch -t 202601020000 "$home6/versions/v1.7.0" # the previous version, next
@@ -312,7 +312,7 @@ assert_eq "$(cat "$home6/previous")" "versions/v1.7.0" "previous is as the rollb
 FAKE_GH_LOG="$work/gh.log"
 export FAKE_GH_LOG
 
-# no_checksum_path — a PATH overlay identical to a bare minimum except
+# no_checksum_path - a PATH overlay identical to a bare minimum except
 # that neither sha256sum nor shasum is on it
 no_checksum_path() {
   local d="$work/nochecksum" p t
@@ -382,8 +382,8 @@ printf '%s' "$err" | grep -q "unreachable or the request was refused" \
 
 # -- 9. the archive and platform traps (issue #216) ----------------------------
 #
-# A tampered release asset that still carries a valid SHA256SUMS line —
-# the attacker publishes both — cannot install: an unpackable garbage
+# A tampered release asset that still carries a valid SHA256SUMS line -
+# the attacker publishes both - cannot install: an unpackable garbage
 # archive exits 1 cleaning up after itself, an asset over the size cap is
 # refused before the unpack, and a symlink that escapes the version
 # directory is refused with the link and target named, while a legitimate
@@ -489,7 +489,7 @@ assert_file --missing "$home13/versions" "unsupported platform: nothing was inst
 
 # -- the desktop app must start before the switch -----------------------------
 
-# app_release <tag> <self-check body> — a release whose app answers --self-check
+# app_release <tag> <self-check body> - a release whose app answers --self-check
 app_release() {
   build_release "$1" "${1#v}"
   local fixture="$FAKE_RELEASES/$1"

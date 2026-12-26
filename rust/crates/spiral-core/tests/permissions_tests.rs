@@ -1,5 +1,5 @@
 //! spiral_core::permissions acceptance tests (issue #157): the pure
-//! layer's contracts, fakes only — no I/O, no clock (ADR-0001 D2).
+//! layer's contracts, fakes only - no I/O, no clock (ADR-0001 D2).
 //!
 //! The five regressions the issue's handoff names:
 //!
@@ -8,7 +8,7 @@
 //!    not at all) resolves to a denial.
 //! 2. **Grant with opt-in.** An authorized capability resolves to a
 //!    grant whose scopes are exactly the union of what the run
-//!    required — no more, no less.
+//!    required - no more, no less.
 //! 3. **No auto-expansion.** Nothing in the layer broadens an
 //!    authorization: a capability the run did not require provisions
 //!    nothing, whatever the manifest carries beside it, and nothing
@@ -65,7 +65,7 @@ fn detection_reads_labels_that_carry_capability_ids() {
     assert_eq!(required(&["workflowedit".to_string()], &[]), Vec::new());
     assert_eq!(required(&["write:workflows".to_string()], &[]), Vec::new());
     assert_eq!(required(&[], &[]), Vec::new());
-    // All three, in their constant order — [`ALL`]'s decision order.
+    // All three, in their constant order - [`ALL`]'s decision order.
     assert_eq!(
         required(
             &[
@@ -162,7 +162,7 @@ fn a_denial_resolves_for_an_undeclared_capability() {
     // The manifest carries no entry at all for the capability the run
     // requires: the canonical scope is the one the diagnostic names,
     // the declared bit says so. (Arm the layer with one entry beside
-    // the undeclared one — an entirely default table is the absent
+    // the undeclared one - an entirely default table is the absent
     // table, the inert grant.)
     let manifest = Permissions {
         secret_read: Some(refused(&["read:secrets"])),
@@ -216,7 +216,7 @@ fn nothing_expands_an_authorization_on_its_own() {
         ..Default::default()
     };
     // The run requires only `workflow-edit`: its scopes are the exact
-    // ones provisioned — `secret-read`'s authorization rides nowhere.
+    // ones provisioned - `secret-read`'s authorization rides nowhere.
     assert_eq!(
         resolve(
             &manifest,
@@ -249,7 +249,7 @@ fn the_manifest_gates_but_labels_and_paths_drive_it() {
 
 #[test]
 fn the_absent_table_is_inert() {
-    // Acceptance (issue #157, #13): no `[permissions]` table — the runs
+    // Acceptance (issue #157, #13): no `[permissions]` table - the runs
     // behave exactly as before. The resolution is the inert grant, no
     // capability, no scope, never a denial.
     let manifest = Permissions::default();
@@ -281,7 +281,7 @@ fn the_denial_diagnostic_names_the_three_fields() {
     let decision = resolve(&manifest, &[], &[".github/workflows/ci.yml".to_string()]);
     let text = decision.diagnostic().expect("a denial has one");
     // The capability, the scope, the configuration path to enable, and
-    // the nothing-attempted statement — all four, in words.
+    // the nothing-attempted statement - all four, in words.
     assert!(text.contains("`workflow-edit`"));
     assert!(text.contains("`write:workflows`"));
     assert!(text.contains("permissions.workflow-edit.opt_in"));
@@ -326,7 +326,7 @@ fn the_manifest_parses_through_the_factory_schema() {
     assert!(manifest.entry(Capability::WorkflowEdit).unwrap().opt_in);
 
     // Through the factory's own schema: the committed definition
-    // carries the table and parses — an entry inside `[permissions]`
+    // carries the table and parses - an entry inside `[permissions]`
     // round-trips the parse and validates clean.
     let committed = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../factory/factory.toml"),
@@ -352,7 +352,7 @@ fn the_manifest_parses_through_the_factory_schema() {
 
 #[test]
 fn an_implicit_opt_in_is_refused() {
-    // The entry without its `opt_in` key: the parse refuses — an
+    // The entry without its `opt_in` key: the parse refuses - an
     // authorization that arrived by a defaulted code path cannot
     // exist.
     let text = r#"
@@ -364,7 +364,7 @@ fn an_implicit_opt_in_is_refused() {
 
 #[test]
 fn an_unrecognized_capability_id_is_refused() {
-    // The parse refuses an id outside the vocabulary — a misspelled
+    // The parse refuses an id outside the vocabulary - a misspelled
     // capability is a configuration error, never a silent no-op.
     let text = r#"
         [permissions.database-drop]
@@ -624,7 +624,7 @@ fn the_granted_span_carries_the_exact_scopes() {
         "2026-12-01T09:00:00Z",
         "test-factory",
     );
-    // Handoff item 12: the granted span's content — the capabilities
+    // Handoff item 12: the granted span's content - the capabilities
     // and the scopes the token carries, exactly as provisioned.
     assert_eq!(span.kind, "permission_granted");
     assert_eq!(span.run, Some(run));

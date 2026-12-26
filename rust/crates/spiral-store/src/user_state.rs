@@ -1,4 +1,4 @@
-//! spiral_store::user_state — the persistent user-state store (issue
+//! spiral_store::user_state - the persistent user-state store (issue
 //! #297), under the store home:
 //!
 //! ```text
@@ -15,13 +15,13 @@
 //! The store answers the onboarding-completion and consent-flag problem
 //! (issue #297): user-scoped preferences that must survive across
 //! sessions and devices live here as one namespaced, timestamped key
-//! per row, keyed by the authenticated identity — not by the device.
+//! per row, keyed by the authenticated identity - not by the device.
 //! Every entry carries a namespace, a key, a JSON value and the
 //! last-modified moment (unix milliseconds).
 //!
 //! Every mutation verifies shape, takes the row lock, and persists
 //! atomically before the answer leaves. The lock is one advisory
-//! `flock` on `lock`: one `try_lock`, never a blocking wait — an
+//! `flock` on `lock`: one `try_lock`, never a blocking wait - an
 //! acquirer that meets a held lock gets [`UserStateError::Busy`] at
 //! once (retryable, like the owner directory's). That lock is also the
 //! read-modify-write serialization the issue calls for: a compare-and-
@@ -30,7 +30,7 @@
 //! the write. A missing document reads as an empty map (the first-run
 //! state); a document of another schema is fail-closed.
 //!
-//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` —
+//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` -
 //! the store keeps user choices, never credential material.
 
 use std::fs::{self, TryLockError};
@@ -48,12 +48,12 @@ const DIR: &str = "user_state";
 /// The per-user documents' subdirectory: one file per identity, so a
 /// full map for one user is one file read.
 const USERS_DIR: &str = "users";
-/// The advisory-lock file; created once, never unlinked — the flock on
+/// The advisory-lock file; created once, never unlinked - the flock on
 /// the fd is the lock, not the file's existence.
 const LOCK_FILE: &str = "lock";
 /// The document's schema stamp; a mismatch is fail-closed.
 const SCHEMA: u64 = 1;
-/// The longest user identity, namespace or key the store accepts —
+/// The longest user identity, namespace or key the store accepts -
 /// namespaced keys are preferences, never prose.
 const MAX_ID: usize = 200;
 /// The largest JSON value one entry may carry: a preference, not a data
@@ -69,7 +69,7 @@ pub struct Entry {
     pub namespace: String,
     /// The key inside the namespace.
     pub key: String,
-    /// The preference's JSON value — a flag, a string, a nested object.
+    /// The preference's JSON value - a flag, a string, a nested object.
     pub value: Value,
     /// The last-modified moment (unix milliseconds): the
     /// compare-and-swap token (issue #297).
@@ -94,10 +94,10 @@ impl Entry {
 /// one: a fresh holder means the caller retries, never blocks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserStateError {
-    /// The row lock is held by an in-flight writer — retryable.
+    /// The row lock is held by an in-flight writer - retryable.
     Busy(String),
     /// A document carries a schema this build does not read:
-    /// fail-closed — the file is never reinterpreted, never reset.
+    /// fail-closed - the file is never reinterpreted, never reset.
     Schema(u64),
     /// The mutation was refused on its face and nothing was written:
     /// an empty or oversized identity, a malformed namespace or key, a
@@ -115,7 +115,7 @@ impl std::fmt::Display for UserStateError {
             UserStateError::Schema(found) => {
                 write!(
                     f,
-                    "unknown user-state schema {found} — the document is not read"
+                    "unknown user-state schema {found} - the document is not read"
                 )
             }
             UserStateError::Refused(message) => write!(f, "{message}"),
@@ -128,7 +128,7 @@ impl std::error::Error for UserStateError {}
 
 /// The compare-and-swap verdict of one upsert (issue #297): the entry
 /// is either written (with the new moment) or the caller's token was
-/// stale — the conflict answers with the current entry so the client
+/// stale - the conflict answers with the current entry so the client
 /// can resolve instead of silently overwriting.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpsertOutcome {
@@ -140,7 +140,7 @@ pub enum UpsertOutcome {
 }
 
 /// The held row lock: the open fd carries the kernel's flock. Released
-/// on drop — an explicit unlock, then the fd closes; either releases
+/// on drop - an explicit unlock, then the fd closes; either releases
 /// it, and a crashed writer's release is the kernel's, not ours to
 /// fake.
 struct RowLock {
@@ -174,7 +174,7 @@ impl UserStateStore {
         Self::open(&spiral_home())
     }
 
-    /// The store under `home` — `home/user_state/`, directories made
+    /// The store under `home` - `home/user_state/`, directories made
     /// owner-only (ADR-0001 D12).
     pub fn open(home: &Path) -> io::Result<Self> {
         Self::open_dir(&home.join(DIR))
@@ -199,7 +199,7 @@ impl UserStateStore {
     }
 
     /// The user's whole map (issue #297): every namespaced entry,
-    /// namespace-and-key sorted, one file read. Lock-free by design —
+    /// namespace-and-key sorted, one file read. Lock-free by design -
     /// a reader's view; a rename atomicity makes a mid-read torn state
     /// impossible. A missing document is an empty map (first-run
     /// state); a document of another schema is fail-closed
@@ -231,7 +231,7 @@ impl UserStateStore {
 
     /// Upsert one entry (issue #297): the namespaced key takes `value`,
     /// stamped `now` (unix milliseconds). `cas` is the
-    /// compare-and-swap token — the last-modified moment the caller
+    /// compare-and-swap token - the last-modified moment the caller
     /// last saw; when given and the stored moment differs, nothing is
     /// written and [`UpsertOutcome::Conflict`] answers with the current
     /// entry. The read-modify-write runs under the row lock, so two
@@ -293,7 +293,7 @@ impl UserStateStore {
             None => {
                 // A caller whose token names a state the store never
                 // had is stale by definition: it must not silently
-                // create the row (`ts == 0` — "absent" — is the one
+                // create the row (`ts == 0` - "absent" - is the one
                 // belief that matches).
                 if let Some(token) = cas {
                     if token != 0 {
@@ -339,7 +339,7 @@ impl UserStateStore {
     }
 
     /// Read the document: the schema check is the trust boundary; a
-    /// document naming another user is refused — never silently
+    /// document naming another user is refused - never silently
     /// reinterpreted as this user's map.
     fn write_document(&self, user: &str, doc: &Document) -> Result<(), UserStateError> {
         let envelope = serde_json::to_string(doc)
@@ -349,7 +349,7 @@ impl UserStateStore {
     }
 
     /// Take the row lock: one non-blocking `try_lock` on the lock
-    /// file's fd. A held lock is [`UserStateError::Busy`] — never a
+    /// file's fd. A held lock is [`UserStateError::Busy`] - never a
     /// blocking wait; a crashed writer's lock is simply gone (the
     /// kernel releases the flock when its fd dies), so there is no
     /// lease to expire and nothing to reclaim.
@@ -431,7 +431,7 @@ fn check_user(user: &str) -> Result<(), UserStateError> {
 }
 
 /// Is the namespaced key one the store accepts? Lowercase ASCII
-/// alphanumerics with `-`, `_`, `.`, 1..={MAX_ID} — a preference's
+/// alphanumerics with `-`, `_`, `.`, 1..={MAX_ID} - a preference's
 /// address, never prose; the namespace likewise.
 fn check_ns_key(namespace: &str, key: &str) -> Result<(), UserStateError> {
     let refused = |what: &str, bad: &str| {
@@ -467,7 +467,7 @@ fn check_value(value: &Value) -> Result<(), UserStateError> {
         .unwrap_or(usize::MAX);
     if size > MAX_VALUE_BYTES {
         return Err(UserStateError::Refused(format!(
-            "the value is {size} bytes — more than the {MAX_VALUE_BYTES}-byte cap"
+            "the value is {size} bytes - more than the {MAX_VALUE_BYTES}-byte cap"
         )));
     }
     Ok(())
@@ -475,7 +475,7 @@ fn check_value(value: &Value) -> Result<(), UserStateError> {
 
 /// The encoded per-user file name of one raw identity. Deterministic,
 /// flat and filesystem-safe: the sanitized characters stay readable,
-/// every other byte's hex lands after `-x` — any raw identity maps to
+/// every other byte's hex lands after `-x` - any raw identity maps to
 /// exactly one file, and two spellings never collide (`a.b` sanitizes
 /// as `a.b`, `a/b` as `a_b-x2f`).
 #[must_use]
@@ -525,7 +525,7 @@ fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// A directory to `0700` (ADR-0001 D12) — chmod is best effort, the
+/// A directory to `0700` (ADR-0001 D12) - chmod is best effort, the
 /// store's content is preferences, not secrets.
 fn set_dir_mode_0700(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;

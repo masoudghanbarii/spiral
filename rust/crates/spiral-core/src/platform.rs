@@ -1,10 +1,10 @@
-//! spiral_core::platform — platform capability detection (issue #1514).
+//! spiral_core::platform - platform capability detection (issue #1514).
 //!
 //! Centralizes OS-specific feature support so the UI code does not
 //! scatter `cfg(target_os)` checks. Each capability returns `true` when
 //! the platform supports it, `false` when unsupported or unknown.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The platform layer (tray/badge code) queries these
 //! capabilities and gracefully degrades when a feature is unavailable.
 

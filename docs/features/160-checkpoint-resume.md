@@ -11,7 +11,7 @@ An agent run that needs a human mid-step can now stop at a named checkpoint
 instead of failing or guessing: the queue slot is released (another item runs
 while the pause waits), the question is posted as a comment with a reusable
 token, and the run's state persists on disk. A `resume` job answers the
-checkpoint and the run continues from its recorded position — its worktree,
+checkpoint and the run continues from its recorded position - its worktree,
 model and plan intact; a `cancel_checkpoint` job (or an expired deadline)
 fails the pause cleanly, and dependents stay queued until their predecessor's
 story is decided.

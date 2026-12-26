@@ -5,10 +5,10 @@
 //! configuration (`$SPIRAL_HOME/local.toml`). The two regressions the
 //! issue names are the contract:
 //!
-//!   - **silent misconfiguration** — every divergence the upgrade can
+//!   - **silent misconfiguration** - every divergence the upgrade can
 //!     hide (a default the release dropped, a budget that moved, a
 //!     mode flipped) is one visible line of the diff, never a surprise;
-//!   - **customization loss** — the merge preserves every value the
+//!   - **customization loss** - the merge preserves every value the
 //!     local file carries, on top of every default it fills in, and the
 //!     merged document re-parses.
 //!
@@ -94,7 +94,7 @@ fn entry_of<'a>(report: &'a Value, key: &str) -> &'a Value {
 fn identical_documents_diff_clean_with_exit_zero() {
     let (root, home) = fixture("identical");
     // The local document equal to the defaults: the export of the same
-    // checkout — the strongest clean case, every key on both sides.
+    // checkout - the strongest clean case, every key on both sides.
     let export = spiral_with(
         &home,
         &[
@@ -137,7 +137,7 @@ fn identical_documents_diff_clean_with_exit_zero() {
 #[test]
 fn a_changed_default_value_is_one_changed_line_never_a_silent_surprise() {
     // The regression the issue names: the release's budget moves, the
-    // user's local file still carries the old value — the diff must
+    // user's local file still carries the old value - the diff must
     // name it, so the upgrade's default change is visible instead of
     // silently misconfiguring the run.
     let (root, home) = fixture("changed");
@@ -173,7 +173,7 @@ fn a_changed_default_value_is_one_changed_line_never_a_silent_surprise() {
 fn a_dropped_default_is_a_removed_line_and_a_local_only_key_an_added_line() {
     // Both directions of the vocabulary, in one run: the release dropped
     // a knob (removed), the user carries a key the defaults never had
-    // (added) — every silent-misconfiguration shape visible as a line.
+    // (added) - every silent-misconfiguration shape visible as a line.
     let (root, home) = fixture("shapes");
     fs::write(
         home.join("local.toml"),
@@ -231,7 +231,7 @@ fn a_dropped_default_is_a_removed_line_and_a_local_only_key_an_added_line() {
 fn the_merge_preserves_every_local_value_on_top_of_the_defaults() {
     // The regression the issue names: the merge fills in the defaults
     // the local file lacks and preserves every value the local file
-    // carries — nothing clobbered, nothing lost.
+    // carries - nothing clobbered, nothing lost.
     let (root, home) = fixture("merge");
     let local = "agent_login = \"hmac\"\nopencode_path = \"/opt/bin/opencode\"\n\n[repos]\n\"owner/repo\" = \"shadow\"\n\n[intake]\nrelay_url = \"https://smee.io/test\"\nhook_secret = \"shh\"\n\n[budgets]\nrun_minutes = 90\n";
     fs::write(home.join("local.toml"), local).expect("local.toml");
@@ -370,7 +370,7 @@ fn a_missing_local_file_merges_to_pure_defaults() {
 #[test]
 fn a_type_flip_under_a_key_both_carry_is_a_changed_line() {
     // The structural difference the diff must survive: the local file
-    // flips a type under a key both carry — one changed line naming
+    // flips a type under a key both carry - one changed line naming
     // both sides, never a parse crash, never a dropped key.
     let (root, home) = fixture("structural");
     fs::write(

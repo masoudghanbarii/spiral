@@ -1,12 +1,12 @@
 //! spiral-exec::runner's permission gate (issue #157): the
 //! scheduling-time check between the operator's `[permissions]`
-//! manifest and the work item's declared scope. Fakes only — the same
+//! manifest and the work item's declared scope. Fakes only - the same
 //! harness pattern `runner_loop_tests.rs` holds.
 //!
 //! The regressions the issue's handoff names:
 //!
 //! - **Deny without opt-in** (item 8): the run stops before anything
-//!   is attempted — the agent never runs, the verdict span and a
+//!   is attempted - the agent never runs, the verdict span and a
 //!   failed finish are on the item's trail, and the outcome is the
 //!   gate's own class.
 //! - **Grant with opt-in** (item 9): the run proceeds and the token is
@@ -16,8 +16,8 @@
 //!   does not require rides nowhere.
 //! - **Diagnostic content** (item 11): the fail comment carries the
 //!   capability, the scope and the configuration path to enable.
-//! - **Inertness** (item 13): with no `[permissions]` table, the run —
-//!   and its trail — is exactly as before the feature existed.
+//! - **Inertness** (item 13): with no `[permissions]` table, the run -
+//!   and its trail - is exactly as before the feature existed.
 
 use spiral_core::intake::IntakeJob;
 use spiral_core::span::ItemRef;
@@ -69,7 +69,7 @@ fn home() -> spiral_core::runner::RunnerHome {
 }
 
 /// A config with the manifest under test set from TOML (the entries'
-/// keys are the capability ids, as `[permissions.<id>]` spells —
+/// keys are the capability ids, as `[permissions.<id>]` spells -
 /// `Permissions` is the `[permissions]` table itself).
 fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
     RunnerConfig {
@@ -137,7 +137,7 @@ scopes = [\"write:workflows\"]
 opt_in = false
 ";
 
-/// A job whose queued payload declares the CI workflow change — the
+/// A job whose queued payload declares the CI workflow change - the
 /// scope the gate reads at scheduling time.
 fn workflow_job(queued_epoch: f64) -> IntakeJob {
     IntakeJob {
@@ -260,7 +260,7 @@ fn a_denied_run_attempts_nothing_and_names_the_path_to_enable() {
     assert!(fail.body.contains("`workflow-edit`"));
     assert!(fail.body.contains("`write:workflows`"));
     assert!(fail.body.contains("permissions.workflow-edit.opt_in"));
-    // The trail: the run's own record exists and is attributable —
+    // The trail: the run's own record exists and is attributable -
     // the gate verdict rides the item's trace, the finish is failed.
     assert_eq!(
         item_kinds(&store),
@@ -300,7 +300,7 @@ fn a_denied_run_attempts_nothing_and_names_the_path_to_enable() {
 #[test]
 fn an_undeclared_capability_denies_with_the_canonical_scope() {
     // The manifest arms one capability; the run asks for the other
-    // one — its entry does not exist, so the denial names the
+    // one - its entry does not exist, so the denial names the
     // canonical scope and the missing declaration.
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new();
@@ -346,7 +346,7 @@ fn an_authorized_run_is_provisioned_with_exactly_the_union() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = store("grant");
     // The manifest authorizes two capabilities; the payload declares
-    // only the workflow one — the token carries the one scope, no
+    // only the workflow one - the token carries the one scope, no
     // more (issue #157, items 9 and 10).
     let cfg = config_with_manifest(&format!(
         "{WORKFLOW_EDIT_AUTHORIZED}\n[secret-read]\nscopes = [\"read:secrets\"]\nopt_in = true\n"
@@ -403,7 +403,7 @@ fn an_authorized_run_is_provisioned_with_exactly_the_union() {
 
 #[test]
 fn a_factory_with_no_manifest_runs_exactly_as_before() {
-    // Acceptance #13 (issue #157): no `[permissions]` table — no
+    // Acceptance #13 (issue #157): no `[permissions]` table - no
     // permission span exists anywhere, and the run is the ordinary
     // success the loop tests hold.
     let gh = FakeGitHub::new();

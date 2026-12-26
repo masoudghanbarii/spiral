@@ -1,4 +1,4 @@
-//! spiral_cli::stage — the stage-action catalog's CLI edge (issue #188).
+//! spiral_cli::stage - the stage-action catalog's CLI edge (issue #188).
 //!
 //! Runners and operators move work items between stages here, through
 //! the same pure plan the JSON API's MCP tool surface serves:
@@ -14,7 +14,7 @@
 //! The verbs are generated from [`spiral_core::stage_action::catalog`],
 //! the one typed construction: the merge reachable here is only the
 //! guarded one (`--to merged` plans through the merge gate), and a raw
-//! merge is on no path this CLI could spell — the action is not in the
+//! merge is on no path this CLI could spell - the action is not in the
 //! catalog the verbs come from. The exit codes are the issue's
 //! conflict semantics: 3 the 409-style busy/superseded conflict, 2
 //! usage, 4 a gate refusal, 1 the store failed.
@@ -56,7 +56,7 @@ pub fn run(argv: &[String]) -> i32 {
 }
 
 /// `spiral stage actions`: the generated catalog, in the one typed
-/// construction — every action's name, description and input schema
+/// construction - every action's name, description and input schema
 /// (the same list the MCP `tools/list` answer carries; the raw merge
 /// is on no list by construction).
 fn actions() -> i32 {
@@ -77,7 +77,7 @@ fn actions() -> i32 {
 }
 
 /// `spiral stage view`: the item's folded stage, its runs and the
-/// newest move's timestamp — the facts a caller needs before it moves.
+/// newest move's timestamp - the facts a caller needs before it moves.
 fn view_item(argv: &[String]) -> i32 {
     let Some(item_text) = flag_value(argv, "--item").map(|it| it.trim().to_string()) else {
         eprint!("{}", USAGE_STAGE);
@@ -271,7 +271,7 @@ fn stage_error_message(error: &StageActionError) -> String {
             format!("the item's state lock is held: {reason}")
         }
         StageActionError::Superseded => {
-            "the item's active run moved between the read and the lock — re-read and try again"
+            "the item's active run moved between the read and the lock - re-read and try again"
                 .into()
         }
         StageActionError::Plan(refusal) => match refusal {
@@ -297,7 +297,7 @@ fn resolve_home(argv: &[String]) -> Result<PathBuf, i32> {
 
 /// The policy from `--root <dir>`'s factory definition (the
 /// `[modes] stage` gate and the `[budgets] cooldown_seconds`); no
-/// factory on the root is a documented refusal — the catalog is
+/// factory on the root is a documented refusal - the catalog is
 /// mode-gated, and missing owner data never defaults the gate open.
 fn resolve_policy(argv: &[String]) -> Result<StagePolicy, i32> {
     let root = flag_value(argv, "--root")
@@ -306,7 +306,7 @@ fn resolve_policy(argv: &[String]) -> Result<StagePolicy, i32> {
     let toml_path = PathBuf::from(&root).join("factory").join("factory.toml");
     if !toml_path.exists() {
         eprintln!(
-            "spiral stage: no factory definition under {} — the stage-action catalog is mode-gated (set [modes] stage = \"on\" in factory/factory.toml)",
+            "spiral stage: no factory definition under {} - the stage-action catalog is mode-gated (set [modes] stage = \"on\" in factory/factory.toml)",
             root.display()
         );
         return Err(EXIT_REFUSED);
@@ -352,9 +352,9 @@ const USAGE_STAGE: &str = "usage: spiral stage <move|actions|view> [flags]
   spiral stage view --item owner/repo#12 [--home <dir>]
 
 The stage-action catalog of issue #188: every move plans through the
-pure stage-action checks — caller authority (active run + move
+pure stage-action checks - caller authority (active run + move
 scope), the capability mode, the optimistic from-stage, the guarded
-merge gate, the per-item cooldown — then appends one transition span
+merge gate, the per-item cooldown - then appends one transition span
 under the item's per-active-run state lock. A held lock is the
 409-style conflict of exit code 3, never a wait.
 ";

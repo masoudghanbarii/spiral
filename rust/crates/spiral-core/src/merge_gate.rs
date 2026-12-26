@@ -1,4 +1,4 @@
-//! spiral_core::merge_gate — the deterministic merge-gate tripwire
+//! spiral_core::merge_gate - the deterministic merge-gate tripwire
 //! (issue #235): the declarative rules of `[merge_gate]` evaluated
 //! against one pull request's diff, before any probabilistic judge sees
 //! the change.
@@ -6,10 +6,10 @@
 //! The tripwire is the layer the LLM judge can never be the only thing
 //! guarding: the rules live in the factory definition (ADR-0001 D9), the
 //! evaluation is pure over a parsed diff, and a fired rule names its own
-//! reason. The gate handles three rule types —
+//! reason. The gate handles three rule types -
 //!
 //!   - `path_globs` (the frozen-paths shape): the diff's changed paths,
-//!     **renamed paths included** — the diff input carries rename
+//!     **renamed paths included** - the diff input carries rename
 //!     detection, so a moved file cannot hide behind its old name
 //!     (pitfall 5);
 //!   - `content_patterns` (keyword literals): the case-insensitive
@@ -22,7 +22,7 @@
 //! where the hold bites. The hold is keyed to the diff's head and
 //! re-evaluated per attempt: the gate owns no grace window, so a CI
 //! pipeline whose aggregator check appears only after its dependents
-//! complete cannot be abandoned by a timer here (pitfall 1) — the check
+//! complete cannot be abandoned by a timer here (pitfall 1) - the check
 //! watching stays with the facts, the hold stays with the rules.
 //!
 //! The callers (the executor before the verifier agent, the ingest fold
@@ -35,7 +35,7 @@
 //! (pitfall 4), each label application riding the reason comment with
 //! the fired rules named (pitfall 8).
 //!
-//! Pure: takes data and returns data — no git call, no clock, no gh
+//! Pure: takes data and returns data - no git call, no clock, no gh
 //! (ADR-0001 D2); the diff input is parsed from the caller's git output.
 
 use crate::ci::glob_match;
@@ -46,7 +46,7 @@ use serde_json::{json, Map};
 
 /// The marker comment one gate verdict is deduplicated against
 /// (issue #235 pitfall 3): an HTML comment GitHub never paints, naming
-/// the gate, the evaluated head and the fired rules' ids in file order —
+/// the gate, the evaluated head and the fired rules' ids in file order -
 /// `<!-- spiral:merge-gate v1 sha=<head> rules=<ids> -->`. The executor
 /// and the CLI post comments that carry it; the callers match a stored
 /// comment's marker to decide update-vs-post.
@@ -87,13 +87,13 @@ pub struct Diff {
     /// The changed files, in diff order; one file appears once.
     pub files: Vec<DiffFile>,
     /// The head the diff evaluates. Empty when the caller could not
-    /// name one — a headless evaluation labels, but comment markers
+    /// name one - a headless evaluation labels, but comment markers
     /// never match a empty head, so a headless apply never updates.
     pub head: String,
 }
 
 impl Diff {
-    /// Whether any file changed at all — the empty diff (no files) is
+    /// Whether any file changed at all - the empty diff (no files) is
     /// the verdict "nothing can fire" honestly.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
@@ -103,7 +103,7 @@ impl Diff {
 /// `git diff -M -z --name-status` output as `Vec<(status, old, new)>`
 /// rows: NUL-separated entries, `X\0path\0` (one path) or
 /// `X\0old\0new\0` (a rename/copy's two paths). Non-ASCII bytes ride
-/// the lossless read of the input text — the caller decodes the diff
+/// the lossless read of the input text - the caller decodes the diff
 /// with `String::from_utf8_lossy` and the `-z` form never quotes.
 pub fn parse_name_status(raw: &str) -> Vec<(String, String, String)> {
     let mut rows = Vec::new();
@@ -138,7 +138,7 @@ pub fn parse_name_status(raw: &str) -> Vec<(String, String, String)> {
 /// The name-status rows name the files; the unified text fills
 /// `added`/`removed`/`lines`. A file the unified side names but
 /// name-status does not (no `-z` input, the executor's `gh pr diff`
-/// text) still enters — the headless merge keeps both sides' files.
+/// text) still enters - the headless merge keeps both sides' files.
 pub fn diff_from_files(rows: &[(String, String, String)], unified: &str) -> Diff {
     let mut by_path: Vec<DiffFile> = rows
         .iter()
@@ -260,8 +260,8 @@ fn unquote(name: &str) -> String {
 }
 
 /// The `a/old b/new` halves of a `diff --git` header (quoted or bare).
-/// A quoted pair — git's spelling for names with non-ASCII bytes or
-/// special characters — reads as `"a/old" "b/new"`, so the plain
+/// A quoted pair - git's spelling for names with non-ASCII bytes or
+/// special characters - reads as `"a/old" "b/new"`, so the plain
 /// ` b/` split misses; the quoted shape is split on the first name's
 /// closing quote and its quotes are stripped. Paths with spaces
 /// outside quotes resolve through the exact `---`/`+++` lines.
@@ -311,14 +311,14 @@ fn hunk_starts(rest: &str) -> (u64, u64) {
 // ---------------------------------------------------------------- verdict
 
 /// One fired rule of an evaluation: the rule's `id` and `reason`, plus
-/// the concrete hits — the paths that matched (`path_globs`), the
+/// the concrete hits - the paths that matched (`path_globs`), the
 /// `(file, line, pattern)` triples (`content_patterns`), or the size
 /// numbers that crossed the threshold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fired {
     /// The rule's id from the definition.
     pub id: String,
-    /// The rule's reason, verbatim from the definition — the words the
+    /// The rule's reason, verbatim from the definition - the words the
     /// gate comment and the panel show.
     pub reason: String,
     /// The matched paths (path rules): each changed path the rule's
@@ -352,7 +352,7 @@ impl Verdict {
         !self.fired.is_empty()
     }
 
-    /// The fired ids in evaluation order — the marker's `rules=` half
+    /// The fired ids in evaluation order - the marker's `rules=` half
     /// (sorted, so a re-run with the same rules matches regardless of
     /// the definition's reordering between runs).
     pub fn rule_tag(&self) -> String {
@@ -485,7 +485,7 @@ pub fn is_comment_line(text: &str, path: &str) -> bool {
 }
 
 /// The comment prefixes of `path`'s language, from the extension's
-/// vocabulary. Unknown extensions get no comment skipping — the matcher
+/// vocabulary. Unknown extensions get no comment skipping - the matcher
 /// reads every line (false-positive-free by construction).
 fn comment_syntax(path: &str) -> Vec<&'static str> {
     let ext = path
@@ -510,7 +510,7 @@ fn comment_syntax(path: &str) -> Vec<&'static str> {
 
 /// The known-sensitive paths the glob-gap check (pitfall 7) tests the
 /// configured rules against: one representative file per sensitive kind
-/// — the CI workflows, the release and gate scripts, the factory
+/// - the CI workflows, the release and gate scripts, the factory
 /// invariants, the SQL-migration tree and the merge-policy table. A
 /// glob gap shows as a missing hit at one of these, never as a silent
 /// pass: a rule set that names none of them warns.
@@ -526,7 +526,7 @@ const SENSITIVE_PROBES: [&str; 6] = [
 /// The glob-gap warnings of a rule set (pitfall 7): each known-sensitive
 /// probe no rule's `path_globs` matches, spelled as what it is and what
 /// would catch it. `rules` from *every* configured rule must cover a
-/// probe for the warning to stay quiet — the tripwire holds on the
+/// probe for the warning to stay quiet - the tripwire holds on the
 /// union of its rules, so a coverage gap between rules is a real gap.
 pub fn glob_gap_warnings(gate: &MergeGate) -> Vec<String> {
     if gate.rules.is_empty() {
@@ -593,7 +593,7 @@ pub fn comment_body(verdict: &Verdict, mode: MergeGateMode) -> String {
     for fired in &verdict.fired {
         body.push_str("- **");
         body.push_str(&fired.id);
-        body.push_str("** — ");
+        body.push_str("** - ");
         body.push_str(&fired.reason);
         if !fired.paths.is_empty() {
             body.push_str(" · paths: ");
@@ -636,7 +636,7 @@ pub fn rule_label(prefix: &str, rule_id: &str) -> String {
 /// every label the prefix manages is the gate's on a re-run, and the
 /// stale ones die before the fresh ones apply (pitfall 4). A stored
 /// label belongs to this gate exactly when the prefix leads it, the
-/// prefix is a real one (an empty prefix owns nothing — a definition
+/// prefix is a real one (an empty prefix owns nothing - a definition
 /// that lost its prefix must never start claiming every label), and
 /// the bare prefix itself is never one.
 pub fn is_gate_label(prefix: &str, label: &str) -> bool {
@@ -679,7 +679,7 @@ pub fn evaluated_span(
 }
 
 /// The `merge_gate_held` span (issue #235): a `enforce`-mode verdict's
-/// hold — the deterministic facts the judge must never override, the
+/// hold - the deterministic facts the judge must never override, the
 /// merge fold reads before it records a `pr_merged` fact.
 pub fn held_span(
     item: Option<ItemRef>,
@@ -702,7 +702,7 @@ pub fn held_span(
 }
 
 /// The `merge_gate_observed` span (issue #235): an `observe`-mode
-/// verdict's log — what the gate would have caught, recorded so the
+/// verdict's log - what the gate would have caught, recorded so the
 /// operator's promotion to `enforce` reads it (observe's UI surface is
 /// the span source).
 pub fn observed_span(
@@ -725,14 +725,14 @@ pub fn observed_span(
     span_of(item, run, ts, factory_version, "merge_gate_observed", attrs)
 }
 
-/// Whether a span is the tripwire's at all — the ingest fold's and the
+/// Whether a span is the tripwire's at all - the ingest fold's and the
 /// app's filter.
 pub fn is_gate_span(span: &Span) -> bool {
     span.kind.starts_with("merge_gate_")
 }
 
 /// Whether the spans carry a standing hold on `sha` (issue #235 pitfall
-/// 2): the ingest fold's merge verdict and the decide pass read this —
+/// 2): the ingest fold's merge verdict and the decide pass read this -
 /// a hold is exactly one `merge_gate_held` span naming the head, and
 /// the hold stands until a newer head arrives (sha-keyed).
 pub fn held_for_sha(spans: &[Span], sha: &str) -> bool {
@@ -850,7 +850,7 @@ mod tests {
     }
 
     /// Names with non-ASCII bytes ride through exact (`-z` never
-    /// quotes) — the lossless read the executor's `gh pr diff` cannot
+    /// quotes) - the lossless read the executor's `gh pr diff` cannot
     /// match.
     #[test]
     fn name_status_reads_non_ascii_names_exact() {
@@ -925,7 +925,7 @@ rename to scripts/release.sh
     }
 
     /// `gh pr diff`-only text (no name-status rows) still leaves one
-    /// file in — the headless merge keeps both sides' files.
+    /// file in - the headless merge keeps both sides' files.
     #[test]
     fn files_without_name_status_rows_still_enter() {
         let diff = diff_from_files(&[], "diff --git a/only.rs b/only.rs\n");
@@ -955,7 +955,7 @@ rename to scripts/release.sh
 
     // -------------------------------------------------------- evaluate
 
-    /// A path rule fires exactly on the renamed path — the old name is
+    /// A path rule fires exactly on the renamed path - the old name is
     /// gone (pitfall 5).
     #[test]
     fn a_path_rule_reads_the_renamed_path() {
@@ -972,7 +972,7 @@ rename to scripts/release.sh
     }
 
     /// Two moved names in one rename (old in, new out of the glob):
-    /// only the new name's membership decides — the rule reads `path`.
+    /// only the new name's membership decides - the rule reads `path`.
     #[test]
     fn a_move_out_of_the_globs_unfires_the_path_rule() {
         let g = gate(vec![rule("frozen-paths", |r| {
@@ -983,7 +983,7 @@ rename to scripts/release.sh
     }
 
     /// Content patterns match case-insensitively, on added lines only
-    /// (never `-` lines), with comment lines skipped (pitfall 6) — and
+    /// (never `-` lines), with comment lines skipped (pitfall 6) - and
     /// `ignore_comments = false` matches the comment too.
     #[test]
     fn content_patterns_scan_added_non_comment_lines() {
@@ -1063,7 +1063,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
         );
     }
     /// The size rule fires over the threshold and stays quiet at
-    /// equality — the threshold is inclusive-quiet ("the largest number
+    /// equality - the threshold is inclusive-quiet ("the largest number
     /// the diff may carry").
     #[test]
     fn size_rules_fire_over_not_at_the_threshold() {
@@ -1156,7 +1156,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
         assert!(warnings
             .iter()
             .any(|w| w.contains("database/migrations/0001_init.sql")));
-        // Covering the probes silences the warnings — any rule's globs
+        // Covering the probes silences the warnings - any rule's globs
         // count (the union is the tripwire).
         gap.rules.push(rule("workflows", |r| {
             r.path_globs = vec![".github/workflows/**".to_string()];
@@ -1175,7 +1175,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
 
     /// The comment body: the marker on the first line, the mode's words,
     /// every fired rule with its reason and its hits, the warnings at
-    /// the foot — and deterministic (the same verdict, the same body).
+    /// the foot - and deterministic (the same verdict, the same body).
     #[test]
     fn the_comment_bodies_are_deterministic_and_named() {
         let mut fired = fired_of("workflow-content");
@@ -1194,14 +1194,14 @@ diff --git a/lib/mod.rs b/lib/mod.rs
         let body = comment_body(&verdict, MergeGateMode::Observe);
         assert!(body.starts_with("<!-- spiral:merge-gate v1 sha=abc rules=workflow-content -->\n"));
         assert!(body.contains("## 👁 Merge gate (observe mode): no hold applied"));
-        assert!(body.contains("**workflow-content** — the workflow-content reason"));
+        assert!(body.contains("**workflow-content** - the workflow-content reason"));
         assert!(body.contains("paths: .github/workflows/ci.yml"));
         assert!(body.contains("`.github/workflows/ci.yml:7` matches `secrets.`"));
         assert!(body.contains("diff size: +500/-3"));
         assert!(body.contains("> ⚠️ a gap"));
         let enforced = comment_body(&verdict, MergeGateMode::Enforce);
         assert!(enforced.contains("## 🔒 Merge gate: held"));
-        // Determinism: the same verdict always spells the same body —
+        // Determinism: the same verdict always spells the same body -
         // the dedup update is a no-op write when nothing changed.
         assert_eq!(body, comment_body(&verdict, MergeGateMode::Observe));
     }
@@ -1233,7 +1233,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
 
     /// The spans: kinds, the evaluated one carries mode + rules + sha,
     /// the hold and the observation carry sha + rules; `held_for_sha`
-    /// matches exactly one head (pitfall 2, sha-keyed — no grace
+    /// matches exactly one head (pitfall 2, sha-keyed - no grace
     /// window, the hold dies with a newer head).
     #[test]
     fn the_spans_carry_the_verdict_and_hold_per_head() {

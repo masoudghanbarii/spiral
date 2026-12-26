@@ -1,4 +1,4 @@
-//! Issue #1965 — the lifecycle fold carries the fetch tool's requested
+//! Issue #1965 - the lifecycle fold carries the fetch tool's requested
 //! URLs through to the run record, so the timeline and live run view can
 //! display them distinctly from response URLs. The enrichment extracts
 //! sanitised URLs (HTTP/HTTPS only, credentials redacted, query/fragment
@@ -104,7 +104,7 @@ fn the_ledger_merge_preserves_requested_urls() {
         }),
     )];
     let mut ledger = ledger_row(1);
-    // The ledger row carries no requested_urls — it only knows about status.
+    // The ledger row carries no requested_urls - it only knows about status.
     ledger.as_object_mut().unwrap().remove("requested_urls");
     let runs = pair_runs(&entries, &[ledger], None);
     let r = &runs[0];

@@ -1,9 +1,9 @@
-//! Work sessions (issue #1646) — the work-campaign session, a first-class
+//! Work sessions (issue #1646) - the work-campaign session, a first-class
 //! entity independent of worktrees.
 //!
 //! A **work session** is a logical container for a stretch of work on one
 //! issue: the queued/building/verifying attempts, the merged outcome, the
-//! rolled-back or parked state — one session per issue, staying addressable
+//! rolled-back or parked state - one session per issue, staying addressable
 //! and visible whatever its worktree does. This is *not* the chat session
 //! ([`crate::chat`], a conversation), the runner's agent-CLI session id (a
 //! span attr), or the factory's session cache (issue #1777, a cache key);
@@ -12,14 +12,14 @@
 //! ## The four pitfalls this module exists to close
 //!
 //! 1. **Worktree-keyed clutter.** A session never keys on a worktree: its
-//!    id is [`session_id`] — a stable hash of the issue ref's identity — so
+//!    id is [`session_id`] - a stable hash of the issue ref's identity - so
 //!    many worktrees of one item fold into one session instead of one
 //!    session per checkout.
 //! 2. **Worktree deletion orphaning.** Nothing here reads a worktree: the
 //!    session and its whole history live in the span stream, so deleting a
 //!    worktree leaves them visible.
-//! 3. **No-isolation invisibility.** A session needs no worktree at all —
-//!    `worktrees` may be empty — so lightweight tasks (run context
+//! 3. **No-isolation invisibility.** A session needs no worktree at all -
+//!    `worktrees` may be empty - so lightweight tasks (run context
 //!    [`crate::factory::RunContext::Shared`]) still create a session and
 //!    its spans, and still appear here.
 //! 4. **Local/remote split.** The repo identity is normalized
@@ -28,8 +28,8 @@
 //!    the sidebar's session grouping never splits one repo into two
 //!    entries.
 //!
-//! The fold ([`fold_work_sessions`]) reads only span streams — the same
-//! source of truth the state fold reads — so a session's history survives
+//! The fold ([`fold_work_sessions`]) reads only span streams - the same
+//! source of truth the state fold reads - so a session's history survives
 //! every worktree and the sessions survive a store rewrite.
 //!
 //! Pure module: no I/O, no clocks, no ambient state (the house style).
@@ -86,7 +86,7 @@ pub struct WorkSession {
     /// vocabulary plus the extra states), `Seen` when the fold has no
     /// state yet.
     pub state: ItemState,
-    /// The run contexts the session's runs executed under — the isolation
+    /// The run contexts the session's runs executed under - the isolation
     /// modes of the stretch of work, first-seen order. Empty when no run
     /// span carried one.
     pub run_contexts: Vec<RunContext>,
@@ -95,7 +95,7 @@ pub struct WorkSession {
     /// that is a valid, visible session).
     pub worktrees: Vec<String>,
     /// The number of items in the session (a session with several work
-    /// items — a fleet batch's one issue — counts them all).
+    /// items - a fleet batch's one issue - counts them all).
     pub item_count: usize,
     /// The span ids of the session's run-stage spans, in first-seen order:
     /// the session's own history, addressable by id whatever its worktree.
@@ -107,7 +107,7 @@ pub struct WorkSession {
 
 /// The stable work-session id of an issue ref: `ws-` plus a 16-hex-digit
 /// FNV-1a of the normalized identity (`owner/repo#number`). The hash is of
-/// the *identity* — never of a worktree, a path or a checkout — so the id
+/// the *identity* - never of a worktree, a path or a checkout - so the id
 /// is stable across worktrees, across machines' checkouts, and across
 /// store rewrites of the same issue.
 pub fn session_id(item: &ItemRef) -> String {
@@ -139,7 +139,7 @@ pub fn session_id(item: &ItemRef) -> String {
 /// 4. The result is lowercased.
 ///
 /// Anything that does not yield two segments is returned as-is,
-/// lowercased — an identity the store already carries that this module
+/// lowercased - an identity the store already carries that this module
 /// cannot read; the caller groups it under its own name rather than
 /// dropping it.
 pub fn normalize_repo(repo: &str) -> String {
@@ -189,14 +189,14 @@ pub fn normalize_repo(repo: &str) -> String {
 }
 
 /// The repo identity of a span stream's item: `owner/repo` normalized
-/// (pitfall 4: two checkouts of one repo — one local, one remote — are
+/// (pitfall 4: two checkouts of one repo - one local, one remote - are
 /// one identity).
 pub fn item_repo(item: &ItemRef) -> String {
     normalize_repo(&format!("{}/{}", item.owner, item.repo))
 }
 
 /// The repo identity of a folded item view, normalized (pitfall 4: two
-/// checkouts of one repo — one local, one remote — are one identity).
+/// checkouts of one repo - one local, one remote - are one identity).
 pub fn view_repo(item: &ItemView) -> String {
     item.item.as_ref().map(item_repo).unwrap_or_default()
 }
@@ -230,7 +230,7 @@ pub fn run_contexts_of(spans: &[Span]) -> Vec<RunContext> {
 }
 
 /// The worktree names of a span stream, deduplicated, first-seen order:
-/// the session's worktrees — spans without one (no-isolation tasks) simply
+/// the session's worktrees - spans without one (no-isolation tasks) simply
 /// contribute nothing (pitfall 3: the list may be empty, and that is a
 /// valid session).
 pub fn worktrees_of(spans: &[Span]) -> Vec<String> {
@@ -245,7 +245,7 @@ pub fn worktrees_of(spans: &[Span]) -> Vec<String> {
     worktrees
 }
 
-/// The fold: the work session of one item's span stream — one session per
+/// The fold: the work session of one item's span stream - one session per
 /// issue ref appearing in the stream, keyed by the stable [`session_id`].
 ///
 /// The session's badge is the folded item state (the same fold the board
@@ -297,7 +297,7 @@ pub fn fold_work_sessions_batch(spans_by_item: &[(ItemRef, Vec<Span>)]) -> Vec<W
     sessions
 }
 
-/// The group key of a lifecycle state — the semantic key the collapse
+/// The group key of a lifecycle state - the semantic key the collapse
 /// state persists by (the badge name, stable across runs).
 pub fn group_key(state: ItemState) -> String {
     state.as_name().to_owned()
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn session_id_is_stable_and_worktree_independent() {
-        // Pitfall 1: the id never keys on a worktree — the same item
+        // Pitfall 1: the id never keys on a worktree - the same item
         // folds to the same id whatever checkout it ran in.
         let id = session_id(&item());
         assert!(id.starts_with("ws-"));
@@ -432,7 +432,7 @@ mod tests {
         // A path with a repo-named directory deep inside still ends in
         // the checkout's basename pair.
         assert_eq!(normalize_repo("/worktrees/o/r"), "o/r");
-        // An unparseable identity survives lowercased — grouped under
+        // An unparseable identity survives lowercased - grouped under
         // its own name, never dropped.
         assert_eq!(normalize_repo(""), "");
     }
@@ -463,7 +463,7 @@ mod tests {
             ]
         );
         assert_eq!(session.run_spans.len(), 3);
-        // Pitfall 2: the session's history is the spans — deleting a
+        // Pitfall 2: the session's history is the spans - deleting a
         // worktree changes nothing here (no path is read).
         assert!(session.id.starts_with("ws-"));
         // Pitfall 4: the repo identity is the slug.
@@ -543,7 +543,7 @@ mod tests {
     fn repo_grouping_merges_local_and_remote_checkouts() {
         // Pitfall 4, the grouping half: sessions whose runs reported
         // different remote spellings of one repository land in ONE
-        // repo group — the group key is the normalized identity.
+        // repo group - the group key is the normalized identity.
         let item = item();
         let local = fold_work_sessions(&item, &[run_span(1, Some(RunContext::Worktree), None)]);
         let remote_item = ref_of("o/r#9");

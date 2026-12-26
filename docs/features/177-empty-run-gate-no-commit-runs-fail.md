@@ -13,4 +13,4 @@ worktrees directly from git after the agent finishes, and a measured
 zero-commit verdict stops the pipeline: no completion report, no pull
 request, no merge or review, and the work item ends as failed with the
 `empty-run` signature on its trail. An unmeasurable worktree never
-fails a run — the gate only acts on what it can read.
+fails a run - the gate only acts on what it can read.

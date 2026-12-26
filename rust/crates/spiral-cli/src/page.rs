@@ -1,11 +1,11 @@
-//! spiral_cli::page — the single-file dashboard (inline HTML/JS,
+//! spiral_cli::page - the single-file dashboard (inline HTML/JS,
 //! no CDN, auto-refreshed: the active-run poll runs fast while the fleet
 //! works and backs off exponentially while idle, issue #260).
 //!
 //! The live active-agent count (issue #1709): the header's count pill
 //! renders from the one `/api/running_agents` snapshot, so the pill and
 //! the in-flight table share a revision and can never disagree (pitfall 1);
-//! the pill is always mounted (pitfall 3) — `…` until the first fold
+//! the pill is always mounted (pitfall 3) - `…` until the first fold
 //! lands, never removed.
 
 pub const PAGE: &str = r#"""
@@ -47,8 +47,8 @@ border-radius:4px;font-size:11px;padding:1px 8px}
 button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
-<h1>issue-agent — lifecycle <span id="agents" class="pill dim">…</span></h1>
-<div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">—</span></div>
+<h1>issue-agent - lifecycle <span id="agents" class="pill dim">…</span></h1>
+<div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">-</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
@@ -85,25 +85,25 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
 const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
-const fmtS=s=>s==null?'—':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
-const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'—';
+const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
+const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
 // The run pill of the in-flight/queue tables (issue #217): ok=success,
 // bad=failed, warn=the non-failure stops (`interrupted`, `split`,
-// `no_change_needed`) — visibly distinct from a failure, like the
+// `no_change_needed`) - visibly distinct from a failure, like the
 // stage drawer's runStatusPill.
 function runPill(r){if(r.status)return pill(r.status==='success'?'ok':(r.status==='failed'?'bad':'warn'),r.status);
 if(r.in_flight)return pill('ok','in-flight');
 if(r.flagged)return pill('warn',r.flagged);
 return pill('warn','unknown');}
 // The run-type badge (issue #289): keyed off the dedicated `run_type`
-// field ONLY — never the command id, and never the automation/event/action
+// field ONLY - never the command id, and never the automation/event/action
 // display label, so two runs that share a command id still render their
 // own origin. An unrecognised value renders no badge, never a wrong one.
 const RUN_TYPE_LABELS={schedule:'Scheduled',manual:'Manual',retry:'Retry',fallback:'Fallback'};
 function runTypeLabel(r){return RUN_TYPE_LABELS[String(r.run_type||'').toLowerCase()]||'';}
 // The credential source (issue #357): the source kind that funded the
-// run, always rendered when the run record carries one — the run's own
+// run, always rendered when the run record carries one - the run's own
 // field is the only authority, null renders nothing.
 const CREDENTIAL_SOURCE_LABELS={run_override:'Run override',saved_secret:'Saved secret',connected_account:'Connected account',environment_default:'Environment default'};
 function credentialSourceLabel(r){return CREDENTIAL_SOURCE_LABELS[String(r.credential_source||'').toLowerCase()]||'';}
@@ -115,7 +115,7 @@ if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_pos
 if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
 (r.model_retries||[]).forEach(m=>parts.push('retry '+esc(m.model||'?')+' exit '+esc(m.exit_code)));
 // The quota wait's own pill (issue #158): the pause the walk ended on,
-// named by its token and its window — visibly apart from a model retry.
+// named by its token and its window - visibly apart from a model retry.
 (r.quota_retries||[]).forEach(w=>parts.push('quota '+esc(w.token||'?')+' waited '+esc(w.wait_seconds!=null?w.wait_seconds+'s':'?')));
 (r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)
  +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
@@ -125,42 +125,42 @@ if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmt
 const models=(r.models||[]).join(' → ');
 if(models)parts.push('<span class="dim">chain '+esc(models)+'</span>');
 // The fetch tool's requested URLs (issue #1965): distinct from response
-// URLs — these are the URLs the agent asked to fetch, shown as pills.
+// URLs - these are the URLs the agent asked to fetch, shown as pills.
 const fetchUrls=(r.requested_urls||[]);
 if(fetchUrls.length)parts.push('<span class="dim">fetch '+fetchUrls.length+' URL'+(fetchUrls.length>1?'s':'')+'</span>');
 if(!parts.length)parts.push('<span class="dim">(no timeline)</span>');
 return parts.join(' → ');}
 // The display label (issue #117): a custom automation's own name when
 // the run's metadata carries one, else the event/action it came in by.
-// The column key (`stage`) stays separate — it names the board column
+// The column key (`stage`) stays separate - it names the board column
 // this row is placed in and is never the label, never a substring match.
 function runLabel(r){if(r.automation!=null&&String(r.automation).trim()!=='')return String(r.automation);
-if(r.event||r.action)return (r.event||'—')+'/'+(r.action||'—');return '—';}
+if(r.event||r.action)return (r.event||'-')+'/'+(r.action||'-');return '-';}
 function transcriptCell(r,live){const name=(r.log||'').split('/').pop()||'';
 if(live)return '<code>'+esc(name)+'</code>';
 if(r.snapshot==='pending')return '<span class="dim" title="archived snapshot landing">archiving…</span>';
-if(r.snapshot==='unavailable')return '<span class="dim">—</span>';
+if(r.snapshot==='unavailable')return '<span class="dim">-</span>';
 return '<code>'+esc(name)+'</code>';}
 function runDetail(r){const name=(r.log||'').split('/').pop()||'';
-if(r.snapshot==='pending')return '⏳ summary pending — the withheld transcript shows once the archived snapshot is consumed.';
-if(r.snapshot==='unavailable')return 'No archived summary for this run — its snapshot never landed.';
+if(r.snapshot==='pending')return '⏳ summary pending - the withheld transcript shows once the archived snapshot is consumed.';
+if(r.snapshot==='unavailable')return 'No archived summary for this run - its snapshot never landed.';
 if(r.snapshot==='complete')return '<code>'+esc(name)+'</code>'+
 (r.stage!=null?' <span class="dim">column '+esc(r.stage)+'</span>':'');
 return '';}
 function runRow(r,live){const el=r.total_run_s!=null?r.total_run_s:(r.duration_s!=null?r.duration_s:r.exit_duration_s);
 const phases=(r.queue_s!=null&&r.execution_s!=null)?'queue '+fmtS(r.queue_s)+' · execution '+fmtS(r.execution_s)+(r.wait_s?' · wait '+fmtS(r.wait_s):''):'';
 return '<tr tabindex="0" data-row="1" aria-label="run of #'+esc(r.issue)+'"><td>'+runPill(r)+'</td><td>#'+esc(r.issue)+'</td><td class="dim">'+
-esc(String(r.repo||'').split('/')[1]||r.repo||'—')+'</td>'+
-'<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'—':r.run_id)+'</td>'+
-'<td class="dim">'+esc(r.agent||'—')+(r.turn!=null?' <span class="pill">turn '+esc(r.turn)+'</span>':'')+'</td>'+
-'<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time — '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
+esc(String(r.repo||'').split('/')[1]||r.repo||'-')+'</td>'+
+'<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'-':r.run_id)+'</td>'+
+'<td class="dim">'+esc(r.agent||'-')+(r.turn!=null?' <span class="pill">turn '+esc(r.turn)+'</span>':'')+'</td>'+
+'<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time - '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
 '<td>'+transcriptCell(r,live)+'</td></tr>';}
 const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>agent</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
 // The not-found verdict (issue #289): a 404 is an answer, not a
-// fault — the terminal state comes back immediately, the backoff
+// fault - the terminal state comes back immediately, the backoff
 // schedule is never entered, and no further poll is scheduled.
-if(res.status===404){terminalNotFound('HTTP 404 — the lifecycle source is gone');return;}
+if(res.status===404){terminalNotFound('HTTP 404 - the lifecycle source is gone');return;}
 if(!res.ok)throw new Error('HTTP '+res.status);
 const d=await res.json();render(d);
 // The active-run poll's cadence (issue #260): runs in flight or queued
@@ -179,15 +179,15 @@ pollRunning();
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
-// once — an honest, alert-role statement that the run detail source is
-// gone — and the poll loop ends; a retried 404 is a parked view that
+// once - an honest, alert-role statement that the run detail source is
+// gone - and the poll loop ends; a retried 404 is a parked view that
 // says nothing new on any retry. The controller itself stops
 // rescheduling once the verdict is terminal.
 function terminalNotFound(reason){pollTerminal=true;
 document.getElementById('warnbar').innerHTML=
-'<div id="notFound" class="warnbar" role="alert">⚠ run detail source unavailable ('+esc(String(reason))+') — not found; not retrying</div>';}
+'<div id="notFound" class="warnbar" role="alert">⚠ run detail source unavailable ('+esc(String(reason))+') - not found; not retrying</div>';}
 // The backoff controller: one timer, armed each read with the last read's
-// verdict — and at least POLL_FAST_MS — re-arms itself until the page is
+// verdict - and at least POLL_FAST_MS - re-arms itself until the page is
 // closed or the poll met a terminal answer. `poll()` reads once;
 // `schedulePoll()` reads forever.
 const POLL_FAST_MS=5000;
@@ -198,7 +198,7 @@ let pollTerminal=false;
 function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
 // The single source of truth (issue #1709): ONE fetch of /api/running_agents
 // drives the header count pill, so the number in the pill always equals the
-// snapshot's rows — one snapshot revision, zero disagreement windows
+// snapshot's rows - one snapshot revision, zero disagreement windows
 // (pitfall 1). The pill is never removed and never hides at zero
 // (pitfall 3): '…' until the first fold, then '0 running'.
 let lastRunningRevision=-1;
@@ -209,7 +209,7 @@ function renderRunning(d){const n=d.count==null?0:d.count;
 const pillEl=document.getElementById('agents');
 pillEl.className='pill '+(n>0?'ok':'dim');
 pillEl.textContent=n+' running';
-pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'—':d.revision));
+pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'-':d.revision));
 if(d.revision!=null)lastRunningRevision=d.revision;
 document.title='issue-agent · '+(n>0?n+' running':'idle');
 }
@@ -221,7 +221,7 @@ if(d.error)bars.push('<div class="warnbar" role="alert">⚠ lifecycle build fail
 if(d.parse_errors>0)bars.push('<div class="warnbar" role="alert">⚠ '+esc(d.parse_errors)+
 ' malformed daemon-log lines were skipped (parse_errors>0)</div>');
 const s=d.stream||{};
-if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
+if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down - gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
 // The in-flight table moved to `renderRunning` (issue #1709): it renders
@@ -233,7 +233,7 @@ if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
 else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>agent</th><th>queued at</th><th>wait</th></tr>'+
 d.queue.map(qe=>'<tr><td>#'+esc(qe.position)+'</td><td>#'+esc(qe.issue)+'</td><td>'+
 esc(qe.event||'')+'/'+esc(qe.action||'')+'</td><td class="dim">'+
-esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'—')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+shortIso(qe.ts)+
+esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'-')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+shortIso(qe.ts)+
 (qe.stale?' <span class="pill warn">stale (daemon restarted)</span>':'')+'</td><td>'+fmtS(qe.elapsed_s)+'</td></tr>').join('')+'</table>'+
 ((d.queue_drops||[]).length?'<div class="dim" style="padding:6px 8px 0">recent queue_full_drop events: '+
 esc(d.queue_drops.length)+'</div>':'');
@@ -248,41 +248,41 @@ rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
 st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th></tr>'+
 '<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
-'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">—</span>')+
+'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">-</span>')+
 '</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
-'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'—':s.reconnects)+'</td></tr></table>';
+'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
 else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
 '<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
-'<td>'+fmtS(dd.uptime_s)+'</td><td>'+shortIso(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'—':dd.repos)+'</td></tr></table>';}
+'<td>'+fmtS(dd.uptime_s)+'</td><td>'+shortIso(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
 const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
 const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
 document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">none discovered</span>')+
-' <span class="dim">| ledger runs recorded: '+esc((d.ledger_stats||{}).runs_recorded==null?'—':d.ledger_stats.runs_recorded)+'</span><br>'+
+' <span class="dim">| ledger runs recorded: '+esc((d.ledger_stats||{}).runs_recorded==null?'-':d.ledger_stats.runs_recorded)+'</span><br>'+
 'daemon log: '+(lgs||'<span class="dim">none discovered</span>')+
 ' <span class="dim">| loopback-only local tool; no deployment target</span>';
 document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in flight':'idle');}
 // The work-item state pill: bad = the failure states, ok = the
 // moving/success states, warn = everything waiting or needing the
-// operator — the non-failure stops included (issue #217):
+// operator - the non-failure stops included (issue #217):
 // `interrupted` needs the operator, `partial` waits for the rest of
 // its work; neither ever reads as `failed`.
-function itemStatePill(s){if(!s)return pill('dim','—');
+function itemStatePill(s){if(!s)return pill('dim','-');
 // An archived item (issue #189) is deliberately shelved, not warning:
 // the muted pill, the same hush the archived board paints.
 if(s==='archived')return pill('dim','archived');
 const cls=(s==='failed'||s==='rolled_back')?'bad':((s==='building'||s==='verifying'||s==='released'||s==='live'||s==='answered')?'ok':'warn');
 return pill(cls,esc(String(s).replace('_',' ')));}
 // The fast-path intent pill (issue #169): an item the intake resolved
-// without a run — a health-check ping, an informational question —
+// without a run - a health-check ping, an informational question -
 // shows the intent that got it there, visibly a no-build answer next
 // to its `answered` state. Every other item renders exactly as before.
 function intentPill(it){if(!it||it.intent!=='health_check'&&it.intent!=='informational')return '';
 return pill('ok','fast path · '+esc(String(it.intent).replace('_',' ')));}
 // The sandbox allocation pill (issue #328): how the item's newest run
-// got its sandbox — warm (the pool's inventory), cold (a fresh
-// provision) or unknown (the pool didn't say) — read off the trace
+// got its sandbox - warm (the pool's inventory), cold (a fresh
+// provision) or unknown (the pool didn't say) - read off the trace
 // record, never inferred. An item with no recorded allocation renders
 // nothing: the pre-#328 shape and the sandbox-less item look alike.
 function allocationPill(it){const a=it&&it.sandbox_allocation;if(!a)return '';
@@ -290,12 +290,12 @@ const cls=a==='warm'?'ok':(a==='cold'?'warn':'dim');
 return pill(cls,'sandbox '+esc(String(a).replace('_',' ')));}
 // The task-to-run provenance (issue #113): the automation that executed
 // the creating run and a copyable `run N` reference, one cell in the
-// source panel. Nothing stamped renders the neutral placeholder — a
+// source panel. Nothing stamped renders the neutral placeholder - a
 // task with no provenance looks exactly as it did before.
 function sourceCell(it){const parts=[];
 if(it.created_by_automation)parts.push(pill('warn',it.created_by_automation));
 if(it.created_by_run!=null)parts.push('<code>run '+esc(it.created_by_run)+'</code>');
-return parts.length?parts.join(' '):'<span class="dim">—</span>';}
+return parts.length?parts.join(' '):'<span class="dim">-</span>';}
 // The retry action (issue #115): re-queue a failed run from the
 // dashboard. One button per work item row, enabled only while the item's
 // state is `failed` and the server reports a retry allowed; a submitted
@@ -309,7 +309,7 @@ let retryBusy=null;
 function retryCell(it){const r=it.retry||{};
  if(retryBusy===it.item)return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
- if(it.state!=='failed')return '<span class="dim">—</span>';
+ if(it.state!=='failed')return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
  ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
@@ -321,9 +321,9 @@ function retryAlert(msg){document.getElementById('retryAlert').innerHTML=
  '<div class="warnbar" role="alert">retry: '+esc(String(msg))+'</div>';}
 // The run-lifecycle actions (issue #339): pause, resume and cancel of
 // one work item's run, straight from the dashboard. The buttons render
-// from the payload's `lifecycle` fold — `paused` when a pause is on
+// from the payload's `lifecycle` fold - `paused` when a pause is on
 // record, and each command's refusal reason when the server would
-// refuse it — never inferred; a refused command shows the server's
+// refuse it - never inferred; a refused command shows the server's
 // message in the #retryAlert region and restores the button. The same
 // loopback boundary every mutating button rides.
 let lifecycleBusy=null;
@@ -370,7 +370,7 @@ function initRetryEvents(){const el=document.getElementById('workitems');
  if(btn&&(btn.hasAttribute('data-pause')||btn.hasAttribute('data-resume')))return; // the run-lifecycle buttons (issue #339)
  if(btn&&!btn.hasAttribute('data-archive')&&!btn.hasAttribute('data-restore'))retryItem(btn.getAttribute('data-item'));});}
 // The archive/restore actions (issue #189): shelve a work item out of
-// the active boards — the archive carries the confirmation the API
+// the active boards - the archive carries the confirmation the API
 // requires (the endpoint refuses anything else), the restore brings the
 // item back to its pre-archive state. A refused action shows the
 // server's message and restores the button; the dispatch listens on the
@@ -399,7 +399,7 @@ function initArchiveEvents(){document.addEventListener('click',function(e){
  const btn=e.target&&e.target.closest?e.target.closest('button.rbtn'):null;if(!btn)return;
  if(btn.hasAttribute('data-archive'))archiveItem(btn.getAttribute('data-archive'));
  else if(btn.hasAttribute('data-restore'))restoreItem(btn.getAttribute('data-restore'));});}
-// The archived board (issue #189): the put-away work items, one table —
+// The archived board (issue #189): the put-away work items, one table -
 // item, the muted pill, the archive moment's last activity and the
 // restore button. An archived item is never deleted and never edited:
 // the trace store stays append-only, the timeline stays readable, and
@@ -408,7 +408,7 @@ function initArchiveEvents(){document.addEventListener('click',function(e){
 // same payload the board reads, so one poll keeps both honest.
 function renderArchived(items){const el=document.getElementById('archived');
 const archived=(items||[]).filter(function(it){return it.archived===true||it.state==='archived';});
-if(!archived.length){el.innerHTML='<span class="dim">nothing archived — a work item put away with its restore button waits here</span>';return;}
+if(!archived.length){el.innerHTML='<span class="dim">nothing archived - a work item put away with its restore button waits here</span>';return;}
 rows='';archived.forEach(function(it){rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+
  '</code></td><td>'+itemStatePill(it.state)+'</td><td class="dim">'+esc(shortIso(it.last_ts))+
  '</td><td>'+restoreBtn(it)+'</td></tr>';});
@@ -418,16 +418,16 @@ const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
 rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(diag?' '+diag:'')+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'—')+'</td><td class="dim">'+esc(it.agent||'—')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'—':d.parse_errors)+'</div>';
+'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
 const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 // The run-status pill (issue #217): ok = success, bad = failed, warn =
-// everything else — deliberately the non-failure stops' class:
+// everything else - deliberately the non-failure stops' class:
 // `interrupted` (a timeout or signal kill), `split` and
 // `no_change_needed` (the agent's own stop marks) render warn, visibly
 // distinct from a failure's bad. `in flight` stays warn too.
@@ -435,7 +435,7 @@ function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn
 function stageRunRow(r){return '<div class="card" tabindex="0" data-row="1">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
 (r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+shortIso(r.first_ts)+' → '+
 shortIso(r.last_ts)+' · '+esc(r.touches)+' span(s) · kind '+esc(r.last_kind||'')+
-' · chain '+(r.chain&&r.chain.length?esc(r.chain.join(', ')):'—')+
+' · chain '+(r.chain&&r.chain.length?esc(r.chain.join(', ')):'-')+
 (r.chain_truncated?' <span class="warn">… truncated</span>':'')+'</span></div>';}
 const stageState={stage:null,status:'',filter:'',cursor:null,items:[]};
 function stageParams(reset){const p=['stage='+encodeURIComponent(stageState.stage)];
@@ -455,7 +455,7 @@ const err=document.getElementById('stageError');
 err.textContent='stage history fetch failed: '+esc(String(e));
 document.getElementById('stageFilter').setAttribute('aria-invalid','true');}}
 function renderStage(d){document.getElementById('stageMeta').textContent=
-(d.total==null?'—':d.total)+' run(s)'+(d.parse_errors?', parse_errors='+d.parse_errors:'');
+(d.total==null?'-':d.total)+' run(s)'+(d.parse_errors?', parse_errors='+d.parse_errors:'');
 document.getElementById('stageRows').innerHTML=stageState.items.map(stageRunRow).join('')||
 '<span class="dim">no runs recorded for this stage (empty trace store?)</span>';
 document.getElementById('stageMore').style.display=d.next_cursor?'':'none';}
@@ -478,7 +478,7 @@ function stopStage(){document.getElementById('stageBox').style.display='none';
  err.textContent='';document.getElementById('stageFilter').removeAttribute('aria-invalid');}
 function restore(){if(stageLastFocus){stageLastFocus.focus();stageLastFocus=null;}}
 // The focus trap of the stage drawer (issue #236): while the drawer is
-// open, Tab and Shift+Tab cycle within it and Escape dismisses it —
+// open, Tab and Shift+Tab cycle within it and Escape dismisses it -
 // keyboard focus never reaches the background content.
 function stageTrap(ev){const box=document.getElementById('stageBox');
  if(box.style.display==='none')return;
@@ -491,7 +491,7 @@ function stageTrap(ev){const box=document.getElementById('stageBox');
  else if(!box.contains(document.activeElement)){ev.preventDefault();first.focus();}}
 // The in-page failure-log viewer (issue #193): an attention-state
 // card's diagnostic, fetched from the same route the JSON API serves
-// (`/api/items/{item}/failure-log`) and rendered here — the route's
+// (`/api/items/{item}/failure-log`) and rendered here - the route's
 // terminal-spans slice and the anchored run-log window, names only:
 // the page never sees a filesystem path. "older lines…" pages back
 // one window through the same route (`?offset=`); a rotated or
@@ -506,7 +506,7 @@ return '<div class="dim" style="margin-top:6px">'+title+'</div>'+
 '<pre style="font-size:11px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word">'+esc(lines)+'</pre>';}
 function renderFailLog(item,d){
  if(item!==failLogState.item)return; // a stale answer for another subject
- document.getElementById('failLogMeta').textContent='state '+(d.state||'—')
+ document.getElementById('failLogMeta').textContent='state '+(d.state||'-')
   +(d.failure_reason?' · reason '+String(d.failure_reason).replace(/_/g,' '):'')
   +(d.failed_step?' · step '+String(d.failed_step).replace(/_/g,' '):'')
   +(d.truncated?' · older content exists, page back for it':'');
@@ -515,7 +515,7 @@ function renderFailLog(item,d){
   +esc(m.name||'the run log')+' is missing: '+esc(m.reason||'not on the store')+'</div>').join('');
  const slices=(d.log_slices||[]);
  document.getElementById('failLogBody').innerHTML=
-  slices.length?slices.map(failLogSliceRow).join(''):'<span class="dim">no slices served — see the alert above</span>';
+  slices.length?slices.map(failLogSliceRow).join(''):'<span class="dim">no slices served - see the alert above</span>';
  failLogLastWindow=slices.find(s => s.source==='run_log')||null;
  document.getElementById('failLogOlder').style.display=(failLogLastWindow&&failLogLastWindow.before)?'':'none';}
 async function loadFailLog(){const item=failLogState.item;if(!item)return;
@@ -528,7 +528,7 @@ async function loadFailLog(){const item=failLogState.item;if(!item)return;
   '<div class="warnbar" role="alert">failure-log fetch failed: '+esc(String(e))+'</div>';
   document.getElementById('failLogBody').textContent='';}}
 function openFailLogDrawer(item){
- stopStage(); // one drawer at a time — the stage drawer's trap and this one cannot fight (issue #236 pattern)
+ stopStage(); // one drawer at a time - the stage drawer's trap and this one cannot fight (issue #236 pattern)
  failLogState={item,end:null};failLogLastWindow=null;
  document.getElementById('failLogTitle').textContent='failure log · '+item;
  document.getElementById('failLogMeta').textContent='';
@@ -554,7 +554,7 @@ function initFailLogEvents(){
  document.getElementById('failLogClose').addEventListener('click',stopFailLog);
  document.getElementById('failLogOlder').addEventListener('click',function(){
   // The page-back re-asks the same route ending at the shown
-  // window's start offset; the route answers the window before it —
+  // window's start offset; the route answers the window before it -
   // the full log one window at a time (issue #193).
   const start=failLogLastWindow?failLogLastWindow.offset:null;
   if(start==null)return;
@@ -600,7 +600,7 @@ makeListNavigable('stageRows','[data-row]');}
 function renderBoard(d){const items=(d.items||[]).filter(it=>!(it.archived===true||it.state==='archived'));
 // The archived board (issue #189): an archived item never falls into a
 // pipeline column (the unmapped-state fallback would drag it to intake)
-// and never vanishes — its own panel below lists it, restore-ready.
+// and never vanishes - its own panel below lists it, restore-ready.
 renderArchived(d.items);const cols={};
 BOARD.forEach(function(stage){cols[stage]=[];});
 items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
@@ -617,7 +617,7 @@ out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});
-if(!cols[stage].length)out+='<span class="dim">—</span>';
+if(!cols[stage].length)out+='<span class="dim">-</span>';
 out+='</td>';});
 out+='</tr></table><div class="dim" style="padding:4px 8px 0">a stage column header opens that stage\'s run history (issue #103); task cards carry run context</div>';
 document.getElementById('board').innerHTML=out;}
@@ -626,8 +626,8 @@ if(!res.ok)throw new Error('HTTP '+res.status);
 renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
 '<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
 // The outcome pill (issue #217): the class comes from the card's own
-// `classification` when the API spells one — `failure` bad, `success`
-// ok, `non_failure_stop` and `in_progress` warn — falling back to the
+// `classification` when the API spells one - `failure` bad, `success`
+// ok, `non_failure_stop` and `in_progress` warn - falling back to the
 // outcome word for payloads older than the classifier. Also takes a
 // bare outcome word (the work-item card's `last_outcome`). The
 // non-failure stops (interrupted, split, no-change-needed) render
@@ -637,32 +637,32 @@ const o=card?(card.outcome||null):c;const cl=card?(card.classification||{}):{};
 const cls=cl.category==='failure'?'bad':(cl.category==='success'?'ok':
 (cl.category==='non_failure_stop'||cl.category==='in_progress')?'warn':
 (o==='shipped'||o==='answered'||o==='no_change_needed')?'ok':((o==='failed')?'bad':'warn'));
-return pill(cls,esc(String(o||'—').replace('_',' ')));}
+return pill(cls,esc(String(o||'-').replace('_',' ')));}
 function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];
 if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
 '<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
 '<td>'+fmtS(c.duration_s)+'</td><td>'+esc(c.ci_runs||0)+'</td><td>'+ctxToks(c.final_context_fill)+' / '+ctxToks(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
-'<td>'+esc(c.sandbox_allocation||'—')+'</td>'+
-'<td>'+esc(c.runner||'—')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
+'<td>'+esc(c.sandbox_allocation||'-')+'</td>'+
+'<td>'+esc(c.runner||'-')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>sandbox</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
-function ctxToks(v){return v==null?'—':v.toLocaleString('en-US');}
+function ctxToks(v){return v==null?'-':v.toLocaleString('en-US');}
 async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=
 '<span class="dim">scorecards fetch failed: '+esc(String(e))+'</span>';}}
-function pct(v){return v==null?'—':(100*v).toFixed(1)+'%';}
+function pct(v){return v==null?'-':(100*v).toFixed(1)+'%';}
 function metricsRow(f){const lead=(f.factory!=null)?('<code>'+esc(f.factory)+'</code>'):'<span class="dim">(fleet)</span>';
-return '<tr><td>'+lead+'</td><td>'+esc(f.runs==null?'—':f.runs)+'</td><td>'+esc(f.items==null?'—':f.items)+
-'</td><td>'+esc(f.items_shipped==null?'—':f.items_shipped)+'</td><td>'+pct(f.first_pass_ci_rate)+
+return '<tr><td>'+lead+'</td><td>'+esc(f.runs==null?'-':f.runs)+'</td><td>'+esc(f.items==null?'-':f.items)+
+'</td><td>'+esc(f.items_shipped==null?'-':f.items_shipped)+'</td><td>'+pct(f.first_pass_ci_rate)+
 '</td><td>'+pct(f.verifier_pass_rate)+'</td><td>'+pct(f.park_rate)+'</td><td>'+pct(f.fail_rate)+
-'</td><td>'+pct(f.escaped_defect_rate)+'</td><td>'+(f.runs_per_shipped_item==null?'—':f.runs_per_shipped_item.toFixed(2))+
+'</td><td>'+pct(f.escaped_defect_rate)+'</td><td>'+(f.runs_per_shipped_item==null?'-':f.runs_per_shipped_item.toFixed(2))+
 '</td><td>'+fmtS(f.median_duration_s)+'</td><td>'+pct(f.pool_hit_rate)+'</td><td>'+pct(f.cold_start_rate)+'</td></tr>';}
 function renderMetrics(d){const el=document.getElementById('metrics');
 const m=d.metrics;if(!m){el.innerHTML='<span class="dim">no metrics'+
-((d.error==null)?'':' — '+esc(d.error))+'</span>';return;}
+((d.error==null)?'':' - '+esc(d.error))+'</span>';return;}
 let rows=metricsRow(m);
 (d.by_factory||[]).forEach(f=>{rows+=metricsRow(f);});
 el.innerHTML='<table><tr><th>version</th><th>runs</th><th>items</th><th>shipped</th>'+
@@ -676,11 +676,11 @@ renderMetrics(await res.json());}catch(e){document.getElementById('metrics').inn
 '<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
 // The pipelines section (issue #206): the stored definitions read from
 // the list endpoint, each definition's live loop fold from its status
-// read — the `now` pin keeps the elapsed times honest across the two
+// read - the `now` pin keeps the elapsed times honest across the two
 // hops. Every state is honest: an absent artifact, an empty list and
 // loop-less traces say what they are, never a blank panel.
 function renderPipelines(list,loopGroups){const el=document.getElementById('pipelines');
-if(list.present===false){el.innerHTML='<span class="dim">no pipelines artifact yet — the first stored definition creates it</span>';return;}
+if(list.present===false){el.innerHTML='<span class="dim">no pipelines artifact yet - the first stored definition creates it</span>';return;}
 const defs=list.pipelines||[];
 if(!defs.length){el.innerHTML='<span class="dim">no pipeline definitions yet</span>';return;}
 let rows=defs.map(function(p){const steps=p.steps||[];
@@ -689,7 +689,7 @@ return '<tr><td><code>'+esc(p.name)+'</code></td><td>'+esc(steps.length)+' steps
 el.innerHTML='<table><tr><th>definition</th><th>steps</th><th>loops</th></tr>'+rows+'</table>';
 const live=(loopGroups||[]).flat();
 if(!live.length){el.innerHTML+='<div class="dim" style="padding:6px 8px 0">no live loops in the trace store</div>';return;}
-let liveRows=live.map(function(l){return '<tr><td><code>'+esc(l.pipeline)+'</code></td><td>'+esc(l.loop_name)+'</td><td>'+esc(l.item||'—')+'</td><td>'+(l.run==null?'—':'#'+esc(l.run))+'</td><td>'+esc(l.iteration)+'</td><td>'+pill(l.done?'ok':(l.status==='failed'?'bad':'warn'),l.status)+'</td><td>'+fmtS(l.elapsed_s)+'</td></tr>';}).join('');
+let liveRows=live.map(function(l){return '<tr><td><code>'+esc(l.pipeline)+'</code></td><td>'+esc(l.loop_name)+'</td><td>'+esc(l.item||'-')+'</td><td>'+(l.run==null?'-':'#'+esc(l.run))+'</td><td>'+esc(l.iteration)+'</td><td>'+pill(l.done?'ok':(l.status==='failed'?'bad':'warn'),l.status)+'</td><td>'+fmtS(l.elapsed_s)+'</td></tr>';}).join('');
 el.innerHTML+='<div class="dim" style="padding:6px 8px 0">live loops ('+esc(live.length)+'), newest iteration deciding</div><table><tr><th>pipeline</th><th>loop</th><th>item</th><th>run</th><th>iter</th><th>status</th><th>elapsed</th></tr>'+liveRows+'</table>';}
 async function pollPipelines(){try{const res=await fetch('/api/pipelines',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
@@ -701,43 +701,43 @@ renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').
 '<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
 // The automations section (issue #1650): the `automation/` store's
 // declared automations with their live state, read from the list
-// endpoint — the same strictly-opt-in read GET /api/automations
+// endpoint - the same strictly-opt-in read GET /api/automations
 // answers. Every state is honest: an absent store, an empty list and
 // a failed read say what they are, never a blank panel.
 function renderAutomations(d){const el=document.getElementById('automations');
-if(d.error){el.innerHTML='<span class="dim">automations read failed — '+esc(d.error)+'</span>';return;}
-if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet — run `spiral automation apply` to create it</span>';return;}
+if(d.error){el.innerHTML='<span class="dim">automations read failed - '+esc(d.error)+'</span>';return;}
+if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet - run `spiral automation apply` to create it</span>';return;}
 const rows=d.automations||[];
 if(!rows.length){el.innerHTML='<span class="dim">no automations declared yet</span>';return;}
 el.innerHTML='<table><tr><th>name</th><th>kind</th><th>enabled</th><th>owner</th><th>model source</th><th>bindings</th></tr>'+
 rows.map(function(a){
- const bindings=(a.bindings||[]).map(function(b){return esc(b.target||'?');}).join(' · ')||'—';
+ const bindings=(a.bindings||[]).map(function(b){return esc(b.target||'?');}).join(' · ')||'-';
  const enabled=a.enabled?pill('ok','on'):pill('dim','off');
- return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'—')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'—')+'</td><td>'+esc(a.model_source||'—')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
+ return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'-')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'-')+'</td><td>'+esc(a.model_source||'-')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
 async function pollAutomations(){try{const res=await fetch('/api/automations',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderAutomations(await res.json());}catch(e){document.getElementById('automations').innerHTML=
 '<span class="dim">automations fetch failed: '+esc(String(e))+'</span>';}}
 // The provider-status view (issue #352): every configured model
-// provider's live state — reachability, model count and last probe
-// time — read from the providers endpoint, which probes each provider
+// provider's live state - reachability, model count and last probe
+// time - read from the providers endpoint, which probes each provider
 // through the real HTTP transport. A dead provider renders as a fact,
 // not a blank panel: the row stays, its pill goes red and the probe's
 // error words name why. Polling rides the same cadence as the other
 // panels; the server probes on read, so the page's poll is the probe.
 function renderProviders(d){const el=document.getElementById('providers');
-if(d.error){el.innerHTML='<span class="dim">provider discovery failed — '+esc(d.error)+'</span>';return;}
+if(d.error){el.innerHTML='<span class="dim">provider discovery failed - '+esc(d.error)+'</span>';return;}
 const rows=d.providers||[];
-if(!rows.length){el.innerHTML='<span class="dim">no providers configured — add [[providers]] to factory/factory.toml</span>';return;}
+if(!rows.length){el.innerHTML='<span class="dim">no providers configured - add [[providers]] to factory/factory.toml</span>';return;}
 el.innerHTML='<table><tr><th>provider</th><th>url</th><th>kind</th><th>reachable</th><th>models</th><th>last probe</th></tr>'+
 rows.map(function(p){
  const reach=p.reachable?pill('ok','up'):pill('bad','down');
- const models=p.model_count==null?'—':(esc(p.model_count)+((p.models||[]).length?' <span class="dim">'+esc(p.models.join(', '))+'</span>':''));
- const probe=p.probed_at==null?'—':fmtAgo(p.probed_at)+' <span class="dim">('+esc(new Date(p.probed_at*1000).toISOString().replace('T',' ').slice(0,19))+')</span>';
- return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'—')+'</code></td><td>'+esc(p.kind||'—')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
+ const models=p.model_count==null?'-':(esc(p.model_count)+((p.models||[]).length?' <span class="dim">'+esc(p.models.join(', '))+'</span>':''));
+ const probe=p.probed_at==null?'-':fmtAgo(p.probed_at)+' <span class="dim">('+esc(new Date(p.probed_at*1000).toISOString().replace('T',' ').slice(0,19))+')</span>';
+ return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'-')+'</code></td><td>'+esc(p.kind||'-')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
-// The relative age of a unix-seconds timestamp — the same `shortIso`
+// The relative age of a unix-seconds timestamp - the same `shortIso`
 // family, but for the cache's raw seconds the probe layer stamps.
 function fmtAgo(secs){const ago=Math.max(0,Math.floor(Date.now()/1000)-Number(secs||0));
 if(ago<60)return ago+'s ago';
@@ -756,7 +756,7 @@ Object.keys(hist).sort().forEach(item=>{const msgs=hist[item]||[];
 msgs.forEach(m=>{const cls=(m.status==='sent')?'ok':((m.status==='dead_letter')?'bad':'warn');
 rows+='<tr><td><code>'+esc(item)+'</code></td><td>'+esc(m.event||'')+'</td><td>'+esc(m.channel||'')+'</td>'+
 '<td>'+pill(cls,esc(m.status||''))+'</td><td>'+esc(m.attempts==null?0:m.attempts)+'</td>'+
-'<td>'+(m.last_error?('<span class="dim">'+esc(m.last_error)+'</span>'):'—')+'</td></tr>';});});
+'<td>'+(m.last_error?('<span class="dim">'+esc(m.last_error)+'</span>'):'-')+'</td></tr>';});});
 el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+' · sent '+
 pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
 (rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+

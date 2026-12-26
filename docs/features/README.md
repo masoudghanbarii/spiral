@@ -77,10 +77,10 @@ the index and the records.
 
 ## Template files
 
-- [`_template/record.md`](_template/record.md) — copy this to start a record.
-- [`_template/pull_request_section.md`](_template/pull_request_section.md) —
+- [`_template/record.md`](_template/record.md) - copy this to start a record.
+- [`_template/pull_request_section.md`](_template/pull_request_section.md) -
   the section the pull request template carries.
-- [`_template/contributing_section.md`](_template/contributing_section.md) —
+- [`_template/contributing_section.md`](_template/contributing_section.md) -
   the section `CONTRIBUTING.md` carries.
 
 ## Portability

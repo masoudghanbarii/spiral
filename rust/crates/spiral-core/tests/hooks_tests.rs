@@ -1,5 +1,5 @@
 //! Regression tests for the webhook hook lifecycle manager (issue #108)
-//! — the secrets that never log in plaintext, the claims that time out,
+//! - the secrets that never log in plaintext, the claims that time out,
 //! the stale cleanups that abort, the interrupted work that recovers,
 //! the shared hooks that retire only when their last reference does,
 //! and the manual sync fallback.
@@ -41,7 +41,7 @@ fn provision(
     }
 }
 
-/// Strip an apply away — the mid-provision shape: the plan landed, the
+/// Strip an apply away - the mid-provision shape: the plan landed, the
 /// create never did (or is yet to). Used by the recovery tests.
 fn unland(ledger: &mut HookLedger, repo: &str) {
     if let Some(record) = ledger.hooks.get_mut(repo) {
@@ -54,7 +54,7 @@ fn unland(ledger: &mut HookLedger, repo: &str) {
 // ------------------------------------------------------- secrets at rest
 
 /// Issue #108 handoff 10: encrypted signing secrets are never written to
-/// logs or span records in plaintext — the ledger carries only the
+/// logs or span records in plaintext - the ledger carries only the
 /// ciphertext, every Debug prints `<redacted>`, and errors name classes.
 #[test]
 fn secrets_never_reach_logs_spans_or_errors_in_plaintext() {
@@ -81,7 +81,7 @@ fn secrets_never_reach_logs_spans_or_errors_in_plaintext() {
     assert!(!ledger_debug.contains(&plaintext), "{ledger_debug}");
 
     // A span built from a daemon log line that carries the hook secret
-    // in its attrs drops the key — the ingest's redaction holds for
+    // in its attrs drops the key - the ingest's redaction holds for
     // hook traffic too.
     let span = spiral_core::ingest_daemon::daemon_line_to_span(
         r#"{"ts":"2026-12-13T00:00:00Z","kind":"hook_provision","repo":"acme/widgets","secret":"hook-signing-plaintext","hook_secret":"hook-signing-plaintext"}"#,
@@ -132,9 +132,9 @@ fn secret_codec_round_trips_and_gates() {
 
 // ------------------------------------------------------------- claims
 
-/// Issue #108 handoff 12: a claim older than two minutes is reset — the
+/// Issue #108 handoff 12: a claim older than two minutes is reset - the
 /// lazy path frees the slot for a new worker, the sweep reports what it
-/// reset — and the new worker can acquire the claim and proceed.
+/// reset - and the new worker can acquire the claim and proceed.
 #[test]
 fn stale_claims_reset_after_two_minutes() {
     let mut ledger = HookLedger::new();
@@ -183,7 +183,7 @@ fn stale_claims_reset_after_two_minutes() {
 
 /// Issue #108 handoff 13: worker A holds the claim on a retirement,
 /// worker B times it out (past the two-minute window) and takes over;
-/// A's delete comes back — the updated-at guard rejects it, and B's
+/// A's delete comes back - the updated-at guard rejects it, and B's
 /// claim is not clobbered. B then finishes with its own touch.
 #[test]
 fn takeover_rejects_the_stale_worker_cleanup() {
@@ -333,8 +333,8 @@ fn shared_hook_persists_until_the_last_reference() {
 
 // ------------------------------------------------------------ recovery
 
-/// Issue #108 handoff 14: a process killed mid-provisioning — the claim
-/// held, the create never landed — and a process killed just after its
+/// Issue #108 handoff 14: a process killed mid-provisioning - the claim
+/// held, the create never landed - and a process killed just after its
 /// create answered. On restart the sweep resets and completes or rolls
 /// back, with no manual intervention.
 #[test]
@@ -423,7 +423,7 @@ fn interrupted_cleanup_is_finished_or_rejoined() {
 // ------------------------------------------------------ manual fallback
 
 /// Issue #108 handoff 16: a provisioning failure (the create call died
-/// and its claim lingers) — the manual sync fallback clears the
+/// and its claim lingers) - the manual sync fallback clears the
 /// blockage on demand and the hook configuration is restored.
 #[test]
 fn manual_sync_fallback_restores_the_hook() {
@@ -435,8 +435,8 @@ fn manual_sync_fallback_restores_the_hook() {
         provision_plan(&mut ledger, "acme/broken", URL, "w2", "worker-b", 101.0),
         ProvisionPlan::Blocked { .. }
     ));
-    // The operator's manual sync: force clears the blockage — inside
-    // the claim window, so this is the fallback, not the timeout — and
+    // The operator's manual sync: force clears the blockage - inside
+    // the claim window, so this is the fallback, not the timeout - and
     // the report names the displaced holder.
     let displaced = force_provision(&mut ledger, "acme/broken", 130.0);
     assert_eq!(displaced.as_deref(), Some("worker-a"));

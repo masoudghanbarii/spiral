@@ -10,7 +10,7 @@ date: 2026-12-15
 An operator can arm an auto-merge in `factory.toml`: the `[merge_policy]`
 table lets the daemon merge an interactive agent run's pull request once
 CI passed on the exact reviewed head, the verify capability is named, and
-a gated target's human approval is live — with no separate human merge
+a gated target's human approval is live - with no separate human merge
 instruction. The reviewed-commit pin cannot be turned off, and every other
 merge still lands through its reviewer, so disabling the table restores the
 old behaviour.

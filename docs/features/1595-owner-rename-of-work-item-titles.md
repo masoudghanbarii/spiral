@@ -9,7 +9,7 @@ date: 2026-12-23
 
 Owners can now rename a work item: `POST /api/runs/{item}/rename` (and the
 `/api/v1/` and `/api/items/` spellings) takes a new title, the actor kind
-(`owner` or `bot`, required — never guessed), and the `expected_revision` the
+(`owner` or `bot`, required - never guessed), and the `expected_revision` the
 editor read; a stale revision is refused with a 409 conflict and the current
 revision. The rename appends a `title_renamed` span recording the title, the
 previous title, and the actor/operator provenance, and the item's revision

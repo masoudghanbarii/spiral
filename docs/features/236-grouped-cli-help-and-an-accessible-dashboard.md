@@ -7,8 +7,8 @@ date: 2026-12-15
 ---
 # Grouped CLI help and an accessible dashboard
 
-The `spiral` command listing now renders under named categories — dashboard,
-factory, fleet, diagnostics, delivery — so users find commands by domain
+The `spiral` command listing now renders under named categories - dashboard,
+factory, fleet, diagnostics, delivery - so users find commands by domain
 with `spiral --help`, and `spiral help <subcommand>` prints one entry that
 names its category. Dispatcher-level failures (an unknown or missing
 subcommand) answer with one structured JSON error line on stderr and exit

@@ -1,16 +1,16 @@
-//! spiral_core::stage_pipeline — user-defined stage pipelines for
+//! spiral_core::stage_pipeline - user-defined stage pipelines for
 //! production lines (issue #200).
 //!
 //! A line's queue was a flat FIFO: one implicit stage between dispatch
-//! and done. This module is the declarative stage layer on top of it —
+//! and done. This module is the declarative stage layer on top of it -
 //! the pure model every edge shares, in the crate's own discipline
 //! (takes data, returns data, no I/O, no clock, ADR-0001 D2):
 //!
 //!   - [`StagePipeline`] / [`StageDef`], the ordered stage definitions
-//!     a line declares — parallel steps, per-stage capacity and the
+//!     a line declares - parallel steps, per-stage capacity and the
 //!     auto-advance flag, validated against a hard maximum stage count
 //!     ([`MAX_STAGES`]);
-//!   - [`configure`], the ONE parse of the declarative configuration —
+//!   - [`configure`], the ONE parse of the declarative configuration -
 //!     the plan and the apply paths both resolve through it, so equal
 //!     inputs always produce equal stage identities
 //!     ([`StageIdentity`]); a non-boolean auto-advance scalar is a
@@ -44,7 +44,7 @@
 //!     that fails fast on contention and retries the conflict instead
 //!     of blocking both holders, so a stage removal cannot deadlock;
 //!   - [`StageEditor`], the feature-flag gate: stage mutations are
-//!     refused while the flag is off — the incomplete editing surface
+//!     refused while the flag is off - the incomplete editing surface
 //!     stays unreachable.
 //!
 //! The module is deliberately apart from [`crate::pipeline`] (issue
@@ -81,7 +81,7 @@ pub const DEFAULT_STAGE_CAPACITY: u64 = 12;
 
 /// The conservative shared pool legacy rows draw from (issue #200,
 /// pitfall 1): records backfilled with an EMPTY stage key share one
-/// pool of this size instead of bypassing admission limits —
+/// pool of this size instead of bypassing admission limits -
 /// deliberately tighter than the flat queue's own `max_pending`
 /// (12): a migrated line errs slow rather than over-free, and never
 /// gives a stage-less record its own unbounded stage.
@@ -92,13 +92,13 @@ pub const LEGACY_SHARED_CAPACITY: u64 = 4;
 ///
 /// Serialisation is the `[[pipeline.stages]]` table of `factory.toml`:
 /// `deny_unknown_fields` keeps an operator's typo an error, and
-/// `auto_advance` is a TOML boolean field — a scalar like `"yes"` is a
+/// `auto_advance` is a TOML boolean field - a scalar like `"yes"` is a
 /// parse error, never an implicit `true` (issue #200, strict
 /// booleans).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageDef {
-    /// The stage key, a lowercase slug — the board column the stage is.
+    /// The stage key, a lowercase slug - the board column the stage is.
     pub key: String,
     /// The parallel steps, in declaration order. Absent or empty means
     /// the one implicit step ([`IMPLICIT_STEP`]).
@@ -112,7 +112,7 @@ pub struct StageDef {
     /// Whether completing every step of this stage hands the dispatch
     /// to the next stage automatically. When false the dispatch parks
     /// on the stage until an operator moves it. Absent (TOML) means
-    /// false — a bool, never a lenient string.
+    /// false - a bool, never a lenient string.
     #[serde(default)]
     pub auto_advance: bool,
 }
@@ -135,7 +135,7 @@ impl StageDef {
 }
 
 /// The stage pipeline of one line: the ordered stages, in declaration
-/// order — stage 0 is where a dispatch enters.
+/// order - stage 0 is where a dispatch enters.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagePipeline {
     /// The stages, in order.
@@ -182,7 +182,7 @@ impl StagePipeline {
         self.stage_of(key).map(|(_, stage)| stage.limit())
     }
 
-    /// The key of the next stage after `key`, in declaration order —
+    /// The key of the next stage after `key`, in declaration order -
     /// `None` on the last stage or for a key the definition does not
     /// name.
     pub fn next_stage(&self, key: &str) -> Option<String> {
@@ -291,7 +291,7 @@ fn conf_err(message: impl fmt::Display) -> ConfigError {
 
 /// A strict boolean read (issue #200, pitfall 9): only `true` /
 /// `false` are booleans. A scalar like `"yes"`, `"1"` or `0` is a
-/// configuration error naming the field, never an implicit `true` —
+/// configuration error naming the field, never an implicit `true` -
 /// the plan and the apply paths share this read, so no surface is
 /// lenient on its own.
 pub fn bool_strict(stage_key: &str, field: &str, value: &Yaml) -> Result<bool, ConfigError> {
@@ -360,7 +360,7 @@ fn str_strict(field: &str, value: &Yaml) -> Result<String, ConfigError> {
 }
 
 // ------------------------------------------------------------------------
-// Stage identities — the one resolver the plan and apply paths share
+// Stage identities - the one resolver the plan and apply paths share
 // ------------------------------------------------------------------------
 
 /// The identity one stage reports to the plan and to the apply: its
@@ -394,7 +394,7 @@ pub fn identities(pipeline: &StagePipeline) -> Vec<StageIdentity> {
 }
 
 /// The ONE read of a declarative stage configuration, from the YAML
-/// value a surface parsed — the plan and the apply paths both call
+/// value a surface parsed - the plan and the apply paths both call
 /// this exact function ([`plan_stages`] and [`apply_stages`] are thin
 /// over it), which is why equal inputs cannot produce divergent
 /// definitions (issue #200, handoff step 8, pitfall 10's resolution).
@@ -403,7 +403,7 @@ pub fn identities(pipeline: &StagePipeline) -> Vec<StageIdentity> {
 /// document root or its `pipeline` table). Strict throughout:
 ///
 ///   - more than [`MAX_STAGES`] stages is a configuration error, at
-///     this read — the hard maximum holds at plan AND apply (issue
+///     this read - the hard maximum holds at plan AND apply (issue
 ///     #200, handoff step 10);
 ///   - `auto_advance` only accepts a boolean: a scalar like `"yes"`
 ///     is a configuration error naming the field, never an implicit
@@ -476,8 +476,8 @@ pub fn configure(value: &Yaml) -> Result<StagePipeline, ConfigError> {
             ),
         };
         let auto_advance = match entry.get("auto_advance") {
-            // Strict (issue #200, pitfall 10): an explicit value —
-            // `null` among them — is a non-boolean scalar when it is
+            // Strict (issue #200, pitfall 10): an explicit value -
+            // `null` among them - is a non-boolean scalar when it is
             // not a boolean, and is refused. Absent means false.
             None => false,
             Some(found) => bool_strict(&key, "auto_advance", found)
@@ -509,7 +509,7 @@ pub fn configure(value: &Yaml) -> Result<StagePipeline, ConfigError> {
 }
 
 /// Read a declarative stage pipeline from YAML text and return the
-/// pipeline identity it would install — the PLAN path's resolution
+/// pipeline identity it would install - the PLAN path's resolution
 /// (issue #200, handoff step 8). Reads only; nothing applies.
 pub fn plan_stages(text: &str) -> Result<Vec<StageIdentity>, ConfigError> {
     let value = crate::automation_yaml::parse(text).map_err(ConfigError::from)?;
@@ -517,7 +517,7 @@ pub fn plan_stages(text: &str) -> Result<Vec<StageIdentity>, ConfigError> {
 }
 
 /// Read the same YAML text and return the pipeline it installs plus
-/// the identities it reports — the APPLY path's resolution. It runs
+/// the identities it reports - the APPLY path's resolution. It runs
 /// the SAME [`configure`] the plan path runs, so both paths report
 /// identical stage identities and concurrency for the same input
 /// definition, by construction (issue #200, handoff step 8).
@@ -563,14 +563,14 @@ pub enum RowState {
 /// One queue row (issue #200, handoff step 2): **one row per step**.
 /// A dispatch's rows share its delivery identity; sibling steps within
 /// a stage stay distinct by their step. `capacity` is the snapshot
-/// captured on the dispatch — the fallback an admission reads when the
+/// captured on the dispatch - the fallback an admission reads when the
 /// live definition no longer names the stage (`stage` empty on a
 /// legacy row: the conservative shared pool).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRow {
     /// The work item.
     pub item: ItemRef,
-    /// The delivery GUID — the dispatch's identity.
+    /// The delivery GUID - the dispatch's identity.
     pub delivery: String,
     /// The stage key; empty on a legacy (pre-pipeline) row.
     pub stage: String,
@@ -595,7 +595,7 @@ impl StepRow {
         }
     }
 
-    /// The row's one-per-step identity: delivery, stage, step — stable
+    /// The row's one-per-step identity: delivery, stage, step - stable
     /// across a drain and a restore (the identity change's reversibility
     /// proof, issue #200 handoff step 2).
     pub fn row_id(&self) -> String {
@@ -619,7 +619,7 @@ pub fn row_id(delivery: &str, stage: &str, step: &str) -> String {
 /// Why a pipeline operation refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineError {
-    /// The row identity is already on the ledger — one row per step
+    /// The row identity is already on the ledger - one row per step
     /// means exactly one, never an overwrite that would lose a step.
     DuplicateRow(String),
     /// The named row is not on the ledger.
@@ -667,7 +667,7 @@ impl fmt::Display for PipelineError {
 impl std::error::Error for PipelineError {}
 
 /// Push a row onto the ledger; a duplicate identity is refused
-/// ([`PipelineError::DuplicateRow`]) — never an overwrite.
+/// ([`PipelineError::DuplicateRow`]) - never an overwrite.
 pub fn push_row(rows: &mut Vec<StepRow>, row: StepRow) -> Result<(), PipelineError> {
     let id = row.row_id();
     if rows.iter().any(|existing| existing.row_id() == id) {
@@ -693,15 +693,15 @@ pub enum StageAdmit {
 }
 
 /// Resolve the admission limit for one candidate row (issue #200,
-/// pitfall 4). The resolution order is THE resolution — admission,
+/// pitfall 4). The resolution order is THE resolution - admission,
 /// advance and reporting all read it:
 ///
-///   1. an EMPTY stage key — a legacy record with no stage — draws
+///   1. an EMPTY stage key - a legacy record with no stage - draws
 ///      from the conservative shared pool ([`LEGACY_SHARED_CAPACITY`]),
 ///      never bypassing limits;
 ///   2. a stage the live definition names takes the live limit;
-///   3. a stage the live definition no longer names — a custom stage
-///      from another revision — falls back to the snapshot captured
+///   3. a stage the live definition no longer names - a custom stage
+///      from another revision - falls back to the snapshot captured
 ///      on the dispatch (`0` = unset, the default).
 pub fn capacity_at(pipeline: Option<&StagePipeline>, row: &StepRow) -> u64 {
     if row.stage.is_empty() {
@@ -721,7 +721,7 @@ pub fn capacity_at(pipeline: Option<&StagePipeline>, row: &StepRow) -> u64 {
 
 /// Stage-aware admission of `candidate` against the open rows. The
 /// occupancy is counted per stage: every open row (waiting, running,
-/// failed — done steps hold nothing) sharing the candidate's stage
+/// failed - done steps hold nothing) sharing the candidate's stage
 /// key counts, whatever its step, so the per-stage limit is the
 /// configuration's declared capacity (issue #200, handoff step 4).
 pub fn admit_row(
@@ -754,20 +754,20 @@ pub fn admit_row(
 pub struct RetryReport {
     /// The identity of the row the retry re-opened.
     pub reopened: String,
-    /// The identities of the rows the retry settled — the failed
+    /// The identities of the rows the retry settled - the failed
     /// step's later stages on the same dispatch: downstream results of
     /// an earlier failure cannot stand.
     pub settled: Vec<String>,
     /// The identities of the failed step's sibling rows (same stage,
-    /// same delivery, other steps) — untouched, named for the proof.
+    /// same delivery, other steps) - untouched, named for the proof.
     pub siblings: Vec<String>,
 }
 
 /// Retry `target` (a row identity) in place. The failed row resets to
 /// [`RowState::Waiting`]; every LATER stage of the same dispatch is
 /// settled (reported, and dropped from the ledger when `settle_later`
-/// is asked); rows of the same stage with a different step — the
-/// siblings — are never touched (issue #200, pitfall 3). For a custom
+/// is asked); rows of the same stage with a different step - the
+/// siblings - are never touched (issue #200, pitfall 3). For a custom
 /// stage the live definition no longer names, the ordering is unknown:
 /// only the failed step re-opens, nothing downstream is guessed at.
 pub fn retry_step(
@@ -823,7 +823,7 @@ pub fn retry_step(
 /// Advance one dispatch through the pipeline (issue #200, proposed
 /// work 1): when EVERY step of the dispatch's frontmost stage is done
 /// and that stage carries `auto_advance`, rows for the next stage are
-/// created — one per next-stage step, each admitted against the next
+/// created - one per next-stage step, each admitted against the next
 /// stage's resolved capacity. A next stage at capacity defers the
 /// advance (a later call retries it); a stage without the flag parks
 /// its done dispatch until an operator moves it; the last stage never
@@ -885,13 +885,13 @@ pub fn advance(
 
 /// One existing dispatch awaiting its stage snapshot (the migration's
 /// input). `stage`/`step`/`capacity` carry what the dispatch record
-/// says — an empty `stage` is a LEGACY record with no stage at all
+/// says - an empty `stage` is a LEGACY record with no stage at all
 /// (pitfall 1), `capacity == 0` means the record captured no limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyDispatch {
     /// The work item.
     pub item: ItemRef,
-    /// The delivery GUID — the dispatch's identity.
+    /// The delivery GUID - the dispatch's identity.
     pub delivery: String,
     /// The stage key the record carried (empty = legacy, no stage).
     pub stage: String,
@@ -916,7 +916,7 @@ pub struct BackfillReport {
 /// Backfill stage snapshots onto existing dispatches and return their
 /// rows (issue #200, handoff step 1). A record that carries a stage
 /// key is stamped as it stands; a record without one is backfilled
-/// key-empty — it draws from the conservative shared pool, never from
+/// key-empty - it draws from the conservative shared pool, never from
 /// a bypass. Duplicate identities (a redelivery whose row is already
 /// on the ledger) are skipped, not double-written; the report counts
 /// the rows actually written.
@@ -949,7 +949,7 @@ pub fn backfill(dispatches: &[LegacyDispatch]) -> (Vec<StepRow>, BackfillReport)
 
 /// A queue ledger in transition (issue #200, handoff step 2): the
 /// drain holds the rows, a re-key rewrites their identity in between,
-/// the restore puts them back — the reversible identity change from
+/// the restore puts them back - the reversible identity change from
 /// one row per dispatch to one row per step. No row is stranded: what
 /// the drain holds the restore returns, in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -976,7 +976,7 @@ impl PipelineRows {
     /// the entry stage and the step the entry stage's steps assign in
     /// order (the one implicit step when none are declared), with the
     /// snapshot stamped from the live definition. A row that already
-    /// carries its stage — and every row when no pipeline exists —
+    /// carries its stage - and every row when no pipeline exists -
     /// survives untouched. The identity of the pre-existing dispatch
     /// survives the round trip: drain → re-key → restore never drops
     /// a row.
@@ -1015,9 +1015,9 @@ impl PipelineRows {
     }
 }
 
-/// Expand one legacy record (ONE row per dispatch — the pre-pipeline
+/// Expand one legacy record (ONE row per dispatch - the pre-pipeline
 /// identity) onto the one-per-step identity for the stage it sits on:
-/// a stage with parallel steps becomes one row per step — siblings
+/// a stage with parallel steps becomes one row per step - siblings
 /// distinct; a single-step stage becomes the one implicit row (issue
 /// #200, handoff step 2). `steps` empty means the implicit step.
 pub fn expand_legacy(legacy: &LegacyDispatch, steps: &[String]) -> Vec<StepRow> {
@@ -1045,7 +1045,7 @@ pub fn expand_legacy(legacy: &LegacyDispatch, steps: &[String]) -> Vec<StepRow> 
 
 /// One board placement (issue #200, pitfall 8): where the board shows
 /// an item. A display-only placement is the board's own presentation
-/// of the stage — a removal CLEARS it (a dangling reference after the
+/// of the stage - a removal CLEARS it (a dangling reference after the
 /// stage is gone is exactly pitfall 8); a `manual` placement is an
 /// explicit operator move, whose record a removal PRESERVES.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1071,15 +1071,15 @@ pub struct StageRemovalPlan {
     /// The stage the plan removes.
     pub stage: String,
     /// Queued step rows on the stage, CANCELLED by the removal (their
-    /// identities, so no queued step row is orphaned — pitfall 7).
+    /// identities, so no queued step row is orphaned - pitfall 7).
     pub cancelled_rows: Vec<String>,
     /// Automations bound to the stage, DELETED by the removal (their
-    /// names — the automations must stop firing — pitfall 7).
+    /// names - the automations must stop firing - pitfall 7).
     pub deleted_automations: Vec<String>,
-    /// EXPLICIT manual moves onto the stage — preserved verbatim, the
+    /// EXPLICIT manual moves onto the stage - preserved verbatim, the
     /// removal never wipes them (pitfall 7).
     pub preserved_manual_moves: Vec<String>,
-    /// Display-only placements that referenced the stage — CLEARED
+    /// Display-only placements that referenced the stage - CLEARED
     /// (pitfall 8: never left dangling).
     pub cleared_placements: Vec<String>,
 }
@@ -1087,7 +1087,7 @@ pub struct StageRemovalPlan {
 /// Compute the stage removal plan: queued rows on the stage are
 /// cancelled, automations bound to the stage (names beside their bound
 /// stage key) are deleted, manual moves are preserved, display-only
-/// placements are cleared — computed before anything moves. Fails
+/// placements are cleared - computed before anything moves. Fails
 /// ([`PipelineError::UnknownStage`]) when the stage is not in the
 /// pipeline: a removal is a definition edit against a real stage,
 /// never a guess.
@@ -1132,7 +1132,7 @@ pub fn remove_stage_plan(
     Ok(plan)
 }
 
-/// The transactional half: apply the plan to the ledger — every
+/// The transactional half: apply the plan to the ledger - every
 /// planned row leaves the ledger (the cancelled identities are the
 /// record of what was cancelled); everything else stays in place.
 /// Returns the rows cancelled.
@@ -1145,7 +1145,7 @@ pub fn apply_removal(rows: &mut Vec<StepRow>, plan: &StageRemovalPlan) -> usize 
 }
 
 // ------------------------------------------------------------------------
-// The parent / child run locks — fail fast, retry the conflict
+// The parent / child run locks - fail fast, retry the conflict
 // ------------------------------------------------------------------------
 
 /// The bounded attempts a dual-lock acquisition takes before it
@@ -1164,12 +1164,12 @@ pub struct HeldLocks<'a> {
 
 /// Fail-fast, retriable acquisition of the parent and the child run
 /// lock (issue #200, handoff step 6, pitfall 6). Each attempt takes
-/// `try_lock` — never blocks — and on contention DROPS whatever it
+/// `try_lock` - never blocks - and on contention DROPS whatever it
 /// holds before the next round, so a contender pair whose orders
 /// differ resolves instead of deadlocking: no thread ever waits while
 /// holding. After [`LOCK_ATTEMPTS`] failed rounds the conflict is
 /// reported ([`PipelineError::LockContention`]) for the caller to
-/// retry later — bounded, never blocking forever.
+/// retry later - bounded, never blocking forever.
 pub fn acquire_both<'a>(
     parent: &'a Mutex<()>,
     child: &'a Mutex<()>,
@@ -1205,7 +1205,7 @@ pub fn acquire_both<'a>(
 
 /// The `[pipeline]` table of the line definition file (issue #200):
 /// the declared stages and the stage-editing feature flag. Absent in
-/// the file means every field default — `stages` empty (the flat
+/// the file means every field default - `stages` empty (the flat
 /// queue, exactly the pre-#200 behavior) and `stage_editing` off.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1214,7 +1214,7 @@ pub struct PipelineConfig {
     #[serde(default)]
     pub stages: Vec<StageDef>,
     /// Whether stage editing (the operator's removal, rename and add
-    /// surface) is switched on. Absent means FALSE — the surface is
+    /// surface) is switched on. Absent means FALSE - the surface is
     /// incomplete until the flag is flipped deliberately (pitfall 5:
     /// half-finished stage editing reaches no operator).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1223,7 +1223,7 @@ pub struct PipelineConfig {
 
 impl PipelineConfig {
     /// Whether the table is every default (the flat queue, editing
-    /// off) — the factory's `skip_serializing_if`.
+    /// off) - the factory's `skip_serializing_if`.
     pub fn is_default(&self) -> bool {
         self.stages.is_empty() && !self.stage_editing
     }
@@ -1257,7 +1257,7 @@ impl std::error::Error for EditError {}
 /// The stage-mutation surface (issue #200, handoff step 5, pitfall 5):
 /// an editor EXISTS only while the flag is on. Every stage mutation
 /// goes through one of its methods, and no way reaches the methods
-/// without `StageEditor::open(flag)` succeeding — the
+/// without `StageEditor::open(flag)` succeeding - the
 /// half-finished editing surface stays unreachable behind a flag
 /// that is off, and the refusal is a named error, not a silent pass.
 #[derive(Debug, Clone, Copy)]
@@ -1268,7 +1268,7 @@ pub struct StageEditor {
 }
 
 impl StageEditor {
-    /// Open an editing session when — and only when — the flag is on.
+    /// Open an editing session when - and only when - the flag is on.
     pub fn open(config: &PipelineConfig) -> Result<StageEditor, EditError> {
         if !config.stage_editing {
             return Err(EditError::FeatureDisabled);
@@ -1278,7 +1278,7 @@ impl StageEditor {
 
     /// Remove one stage from the pipeline (issue #200, handoff steps
     /// 6-7): the removal is planned from the CURRENT ledger state
-    /// (rows, automations, placements) and the plan is returned — the
+    /// (rows, automations, placements) and the plan is returned - the
     /// caller applies it transactionally and edits `pipeline` when the
     /// plan commits. The plan, not the edit: a removal is reviewable.
     pub fn remove_stage_plan(
@@ -1349,7 +1349,7 @@ impl StageEditor {
     /// [`StageEditor::rename_stage`] plus the row rebinds the rename
     /// moves, planned from the CURRENT ledger state the way a removal
     /// is. Rows on a stage-key neither the renamed stage nor the new
-    /// pipeline name strand — the plan refuses before any write, with
+    /// pipeline name strand - the plan refuses before any write, with
     /// the dry-run diff naming them, so a rename can never leave a task
     /// parked on a key that no longer exists. The caller applies the
     /// plan with [`apply_stage_rename`] and keeps the edited pipeline
@@ -1362,7 +1362,7 @@ impl StageEditor {
         rows: &[StepRow],
     ) -> Result<StageRenamePlan, PipelineError> {
         // The definition-side edit first (the same rules a bare rename
-        // answers to), then the plan reads the EDITED pipeline — the
+        // answers to), then the plan reads the EDITED pipeline - the
         // stage the rows must land on is the renamed key.
         self.rename_stage(pipeline, stage, new_key)?;
         match plan_stage_rename(pipeline, stage, new_key, rows) {
@@ -1370,7 +1370,7 @@ impl StageEditor {
             Err(error) => {
                 // The pipeline edit did not commit when the migration
                 // refuses: rename back, leaving the definition exactly
-                // as it was — an aborted plan aborts whole.
+                // as it was - an aborted plan aborts whole.
                 let _ = self.rename_stage(pipeline, new_key, stage);
                 Err(error)
             }
@@ -1379,7 +1379,7 @@ impl StageEditor {
 }
 
 /// The rebinds one stage rename performs (issue #196, pitfall 3): the
-/// in-flight rows (waiting, running or failed — a done row is history,
+/// in-flight rows (waiting, running or failed - a done row is history,
 /// its key is the record) that move from the old key to the new one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StageRenamePlan {
@@ -1387,7 +1387,7 @@ pub struct StageRenamePlan {
     pub from: String,
     /// The key the rows land on (the new pipeline's spelling).
     pub to: String,
-    /// The in-flight rows the rename moves: (item, delivery, step) —
+    /// The in-flight rows the rename moves: (item, delivery, step) -
     /// the dry-run's own list, applied wholesale by
     /// [`apply_stage_rename`].
     pub rebindings: Vec<(ItemRef, String, String)>,
@@ -1398,7 +1398,7 @@ pub struct StageRenamePlan {
 /// (it rebinds to `to`), sits on a key the new pipeline still names
 /// (it stays), or is a legacy pre-pipeline row (the shared pool, no
 /// stage name to strand). A row on a key none of those cover is
-/// STRANDED — the abort names it, so the apply never runs with a task
+/// STRANDED - the abort names it, so the apply never runs with a task
 /// parked on a stage name that no longer exists.
 pub fn plan_stage_rename(
     new_pipeline: &StagePipeline,
@@ -1415,7 +1415,7 @@ pub fn plan_stage_rename(
     }
     if new_pipeline.stage_of(from).is_some() {
         return Err(PipelineError::InvalidStage(format!(
-            "the renamed key {from:?} is still declared — a rename moves it away"
+            "the renamed key {from:?} is still declared - a rename moves it away"
         )));
     }
     let mut rebindings = Vec::new();
@@ -1427,7 +1427,7 @@ pub fn plan_stage_rename(
         // where a finished step ran is data, not routing.
         // A stranded check: an open row on a stage neither `from` nor
         // the new pipeline names (and not a legacy row) would go
-        // unmapped — the abort names it and the caller stops.
+        // unmapped - the abort names it and the caller stops.
         let unmapped = row.holds_capacity()
             && !row.stage.is_empty()
             && row.stage != from
@@ -1435,7 +1435,7 @@ pub fn plan_stage_rename(
         if unmapped {
             return Err(PipelineError::InvalidStage(format!(
                 "the stage rename would strand {} row ({} on stage {:?}): it names a stage the \
-                 new pipeline does not declare and the rename does not move — add it to the \
+                 new pipeline does not declare and the rename does not move - add it to the \
                  new definition or rename it too, then re-plan",
                 if matches!(row.state, RowState::Running) {
                     "a building"
@@ -1456,7 +1456,7 @@ pub fn plan_stage_rename(
 
 /// Apply a rename plan to the row ledger: every in-flight row on the
 /// renamed key moves to the destination (the row identity changes with
-/// it — the caller re-indexes the rows through the one-per-step row
+/// it - the caller re-indexes the rows through the one-per-step row
 /// id). Returns the count moved. Done rows keep their historical key.
 pub fn apply_stage_rename(rows: &mut [StepRow], plan: &StageRenamePlan) -> usize {
     let mut moved = 0;

@@ -2,7 +2,7 @@
 //
 //   - a rollback / state-fold replay never touches the alias table
 //     (folding a trace whose only spans are alias edits leaves the
-//     folded state's aliases untouched — the alias store is the only
+//     folded state's aliases untouched - the alias store is the only
 //     writer of its own file),
 //   - concurrent sets on different keys all persist (the single-file
 //     lock serializes, it does not drop),
@@ -15,7 +15,7 @@
 //
 // The rollback/state-fold replay check is written against the same
 // fold the daemon uses: fold a trace of alias spans, then read the
-// table — nothing folded in, nothing folded out.
+// table - nothing folded in, nothing folded out.
 
 use spiral_core::span::{ItemRef, Span, Stage};
 use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
@@ -119,7 +119,7 @@ fn test_set_is_idempotent_the_second_call_reports_unchanged() {
     }
 
     // Nothing was rewritten: the file's mtime (or absence of a new
-    // write) is untouched — the Unchanged path never opens for write.
+    // write) is untouched - the Unchanged path never opens for write.
     let mtime_after = std::fs::metadata(aliases_file(&home))
         .unwrap()
         .modified()
@@ -203,7 +203,7 @@ fn test_concurrent_sets_on_different_keys_all_persist() {
         h.join().unwrap();
     }
 
-    // Every key's last write landed — none lost to a clobbered read.
+    // Every key's last write landed - none lost to a clobbered read.
     let table = store.list().unwrap();
     assert_eq!(table.len(), 8);
     for i in 0..8 {
@@ -247,7 +247,7 @@ fn test_setting_one_key_never_deletes_the_others() {
 fn test_a_rollback_replay_of_alias_spans_never_touches_the_table() {
     // The trace store folds alias spans into state on replay. The fold
     // ignores them (unlisted kinds fall through), and the alias store
-    // is the only writer of aliases.json — so a rollback replay of a
+    // is the only writer of aliases.json - so a rollback replay of a
     // trace whose only spans are alias edits leaves the table exactly
     // as it was.
     let home = temp_home("fold-replay");
@@ -257,7 +257,7 @@ fn test_a_rollback_replay_of_alias_spans_never_touches_the_table() {
         .unwrap();
 
     // A trace of pure alias edits, appended as a rollback replay would
-    // see them: set, rename, clear — none of it may reach the table.
+    // see them: set, rename, clear - none of it may reach the table.
     let trace = TraceStore::open(&home).unwrap();
     let target = item("masoudghanbarii/spiral#38");
     let now = 1_765_320_000.0;
@@ -291,7 +291,7 @@ fn test_a_rollback_replay_of_alias_spans_never_touches_the_table() {
     let spans: Vec<Span> = trace.read_item(&target).spans;
     let _view = spiral_core::state::fold(&spans);
 
-    // The table still holds exactly what the app wrote — no alias span
+    // The table still holds exactly what the app wrote - no alias span
     // added, removed or renamed anything.
     let table = store.list().unwrap();
     assert_eq!(

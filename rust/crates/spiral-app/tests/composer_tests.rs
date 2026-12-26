@@ -1,6 +1,6 @@
 //! Headless composer tests (issue #1954): the suggestion layer must be
-//! keyboard-accept-only — clicks focus and place the caret, never
-//! insert — with the opt-out a setting of its own and the undo buffer
+//! keyboard-accept-only - clicks focus and place the caret, never
+//! insert - with the opt-out a setting of its own and the undo buffer
 //! reverting an accepted-but-unsent suggestion before submission.
 //!
 //! The paint is exercised through `egui_kittest` the way `components_tests`
@@ -34,7 +34,7 @@ fn composer_harness(text: &str, suggestion: Suggestion) -> Harness<'static, Comp
 }
 
 /// Acceptance: a synthetic click at the coordinates of the pending
-/// suggestion's label does not mutate the composer text — the click was
+/// suggestion's label does not mutate the composer text - the click was
 /// focus/positioning, nothing else.
 #[test]
 fn a_click_on_the_suggestion_inserts_nothing() {
@@ -55,7 +55,7 @@ fn a_click_on_the_suggestion_inserts_nothing() {
 }
 
 /// Acceptance: clicking in the composer while the caret sits within the
-/// suggestion text leaves the content identical to before the click — no
+/// suggestion text leaves the content identical to before the click - no
 /// accidental insertion or approval.
 #[test]
 fn a_click_with_the_caret_in_suggestion_text_changes_nothing() {
@@ -68,7 +68,7 @@ fn a_click_with_the_caret_in_suggestion_text_changes_nothing() {
     let before = harness.state().text.clone();
 
     // Click into the text field (the caret's home), then over the
-    // suggestion's label — both are pointer events the composer must
+    // suggestion's label - both are pointer events the composer must
     // route to focus and cursor placement only.
     harness.get_by_label_contains("approve").click();
     harness.get_by_label_contains("Tab to insert").click();
@@ -78,8 +78,8 @@ fn a_click_with_the_caret_in_suggestion_text_changes_nothing() {
 }
 
 /// Acceptance: the accept gesture is keyboard-only. `route_pointer` is
-/// the routing rule — a pointer event in the suggestion region focuses
-/// and reports, and never calls accept — so the composer state is
+/// the routing rule - a pointer event in the suggestion region focuses
+/// and reports, and never calls accept - so the composer state is
 /// identical after any pointer, and only the key gesture changes it.
 #[test]
 fn only_the_key_gesture_accepts() {
@@ -91,7 +91,7 @@ fn only_the_key_gesture_accepts() {
     });
     let before = composer.clone();
 
-    // Any pointer event — in or out of the suggestion region.
+    // Any pointer event - in or out of the suggestion region.
     assert!(route_pointer(&composer, true));
     assert!(!route_pointer(&composer, false));
     assert_eq!(composer, before);
@@ -160,7 +160,7 @@ fn the_opt_out_hides_the_layer_and_keeps_the_gesture() {
 }
 
 /// The paint's undo affordance is the only pointer-interactive surface
-/// in the widget — and it is the undo button, never the suggestion.
+/// in the widget - and it is the undo button, never the suggestion.
 #[test]
 fn the_undo_button_is_the_only_click_surface() {
     let suggestion = Suggestion {

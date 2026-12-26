@@ -1,8 +1,8 @@
-//! spiral_core::metrics — the fleet metrics of the hill-climbing loop
+//! spiral_core::metrics - the fleet metrics of the hill-climbing loop
 //! (ADR-0001 D8.2, issue #36). They decide whether a factory change is
 //! kept or reverted, so their definitions are exact:
 //!
-//!   - the window is the finished runs only — a scorecard whose outcome
+//!   - the window is the finished runs only - a scorecard whose outcome
 //!     is not `in_flight`; in-flight runs are excluded from every field.
 //!     The interrupted runs of issue #257 are no window exclusion: an
 //!     interrupted run left in flight forever and would otherwise hide
@@ -11,11 +11,11 @@
 //!     `shipped`;
 //!   - a rate with a zero denominator is `null`.
 //!
-//! [`by_factory`] splits the fleet per `factory` version — the version
-//! a `run_started` was stamped with (ADR-0001 D9) — so a factory change
+//! [`by_factory`] splits the fleet per `factory` version - the version
+//! a `run_started` was stamped with (ADR-0001 D9) - so a factory change
 //! is judged against the window of the version that produced it.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::attribution::SOURCE_UNKNOWN;
@@ -27,12 +27,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// Chronological sort key of a span timestamp - the tuple [`ts_key`]
 /// returns (an alias for the bookkeeping here).
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
 /// The fleet metrics over one window of scorecards (ADR-0001 D8.2, issue
-/// #36). The field order here is the serialisation order — one JSON
+/// #36). The field order here is the serialisation order - one JSON
 /// object per metrics value, on the CLI and on `/api/metrics` alike.
 /// A rate with a zero denominator is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,26 +52,26 @@ pub struct FleetMetrics {
     pub verifier_pass_rate: Option<f64>,
     /// Finished runs with outcome `parked` over the finished runs.
     pub park_rate: Option<f64>,
-    /// Finished runs with outcome `failed` over the finished runs —
+    /// Finished runs with outcome `failed` over the finished runs -
     /// real failures only (issue #257): interrupted and
     /// no-change-needed runs are stops the classifier never calls a
     /// failure, so they do not inflate this rate.
     pub fail_rate: Option<f64>,
     /// Finished runs with outcome `no_change_needed` over the finished
-    /// runs (issue #257): the measured no-ops — runs whose only stop
-    /// reason was the empty-run gate — a separate bucket beside the
+    /// runs (issue #257): the measured no-ops - runs whose only stop
+    /// reason was the empty-run gate - a separate bucket beside the
     /// failures, the way interrupted runs have been separated from
     /// in-flight ones.
     pub no_change_rate: Option<f64>,
     /// Runs with outcome `interrupted` over every outcome but
     /// in-flight (issue #257): the runs whose agent left without a
-    /// recorded finish — the scorecards' own spelling of the
-    /// `stale_restart` population the run-record view flags — shown so
+    /// recorded finish - the scorecards' own spelling of the
+    /// `stale_restart` population the run-record view flags - shown so
     /// a restart's loss is visible instead of silently excluded.
     pub interrupted_rate: Option<f64>,
     /// Finished runs with outcome `split` over the finished runs
-    /// (issue #217): the agent-marked partial runs — work divided
-    /// across multiple runs — a stop bucket of their own, never
+    /// (issue #217): the agent-marked partial runs - work divided
+    /// across multiple runs - a stop bucket of their own, never
     /// failures.
     pub split_rate: Option<f64>,
     /// Shipped runs with `escaped == true` over the shipped runs. A
@@ -85,15 +85,15 @@ pub struct FleetMetrics {
     /// runs without a duration are out of the median.
     pub median_duration_s: Option<f64>,
     /// Warm allocations over the runs that recorded an allocation
-    /// (issue #328): the pool's hit rate — finished runs whose newest
+    /// (issue #328): the pool's hit rate - finished runs whose newest
     /// sandbox rode in warm, over the finished runs that recorded a
     /// sandbox allocation at all. A run that never had a sandbox or
-    /// predates #328 is out of both numerator and denominator — the
+    /// predates #328 is out of both numerator and denominator - the
     /// rate reads the runs the fleet actually sandboxed, never an
     /// invented baseline. `null` with no recorded allocation.
     pub pool_hit_rate: Option<f64>,
     /// Cold allocations over the runs that recorded an allocation
-    /// (issue #328): the cold-start frequency — the complement of the
+    /// (issue #328): the cold-start frequency - the complement of the
     /// pool hit rate over the same recorded-allocation window. A
     /// `cold` allocation is a fresh provision: the sandbox the run
     /// waited for was made for it, not taken from the pool's
@@ -110,7 +110,7 @@ pub fn fleet_metrics(scorecards: &[Scorecard]) -> FleetMetrics {
     fleet_metrics_of(&cards)
 }
 
-/// The body of [`fleet_metrics`] over cards by reference — shared with
+/// The body of [`fleet_metrics`] over cards by reference - shared with
 /// [`by_factory`], which hands it one factory's window. The in-flight
 /// cards are dropped here: they are excluded from every field, wherever
 /// the callers got their cards from.
@@ -142,7 +142,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
     let mut escaped = 0usize;
     let mut durations: Vec<f64> = Vec::new();
     // The sandbox allocation counts (issue #328): warm and cold over the
-    // finished runs that recorded an allocation — a run without one
+    // finished runs that recorded an allocation - a run without one
     // (no sandbox, or a pre-#328 trace) is out of both, never defaulted.
     let mut warm = 0usize;
     let mut cold = 0usize;
@@ -159,7 +159,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
             parked += 1;
         }
         // The classifier (issue #257, called through its #217
-        // `classify_outcome` form): only a real failure counts — the
+        // `classify_outcome` form): only a real failure counts - the
         // non-failure stops (interrupted, split, no-change-needed)
         // bucket into their own rates instead. This is the metrics
         // aggregation path's production call site of the classifier.
@@ -179,7 +179,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
             Some(crate::factory::SandboxAllocation::Warm) => warm += 1,
             Some(crate::factory::SandboxAllocation::Cold) => cold += 1,
             // Unknown and absent: neither the pool's hit nor a fresh
-            // provision — the run is out of the allocation window
+            // provision - the run is out of the allocation window
             // entirely (an `unknown` event is the pool saying it
             // doesn't know, not a warm or cold reading).
             _ => {}
@@ -222,7 +222,7 @@ fn fleet_metrics_of(cards: &[&Scorecard]) -> FleetMetrics {
     }
 }
 
-/// `numerator / denominator`, `None` when the denominator is zero — no
+/// `numerator / denominator`, `None` when the denominator is zero - no
 /// division by zero can occur.
 fn rate(numerator: usize, denominator: usize) -> Option<f64> {
     if denominator == 0 {
@@ -247,7 +247,7 @@ fn median(values: &mut [f64]) -> Option<f64> {
 
 /// The scorecards of the `n` items that finished most recently (issue
 /// #36). The selection is by item, not by run: one item's finish time is
-/// its latest `finished_ts`, and every run of a selected item is kept —
+/// its latest `finished_ts`, and every run of a selected item is kept -
 /// an in-flight run of a selected item is kept too (the metrics drop it).
 /// A finished run without an item ref belongs to no item and is not
 /// selectable. The output keeps the input order; `n` 0 gives none.
@@ -290,11 +290,11 @@ pub fn last_n_items(scorecards: &[Scorecard], n: usize) -> Vec<Scorecard> {
 }
 
 /// One `(factory, metrics)` pair per factory version found in
-/// `scorecards` (issue #36), in chronological order — by the earliest
+/// `scorecards` (issue #36), in chronological order - by the earliest
 /// `finished_ts` of each group, ties by factory name. A version whose
 /// runs are all in flight has no finished run to be ordered by and no
 /// metric defined over it: it gets no entry. The metrics of a group run
-/// over that group's scorecards only — in-flight runs excluded.
+/// over that group's scorecards only - in-flight runs excluded.
 pub fn by_factory(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
     let mut groups: BTreeMap<String, Vec<&Scorecard>> = BTreeMap::new();
     for card in scorecards {
@@ -322,7 +322,7 @@ pub fn by_factory(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
 
 /// The serialisation shape of one [`by_factory`] entry in the CLI and
 /// `/api/metrics` payloads (issue #36): the factory version first, then
-/// the metrics fields flattened into the same object —
+/// the metrics fields flattened into the same object -
 /// `{"factory": …, "runs": …, …}`. `Value`-shaped so the caller embeds
 /// it as is; a non-object metrics serialisation (impossible today)
 /// passes through untouched.
@@ -331,13 +331,13 @@ pub fn factory_entry(factory: &str, metrics: &FleetMetrics) -> Value {
 }
 
 /// One `(source, metrics)` pair per intake source found in `scorecards`
-/// (issue #106), in the same order [`by_factory`] uses — chronological
+/// (issue #106), in the same order [`by_factory`] uses - chronological
 /// by each group's earliest finished run, ties by the group's name. A
 /// card without a `source_identity` (pre-attribution history the
 /// forward migration has not touched, or an item whose spans never
 /// carried one) groups under the forward migration's `"unknown"`
 /// bucket, so every query answers the same way the backfilled data
-/// does. The metrics of a group run over that group's scorecards only —
+/// does. The metrics of a group run over that group's scorecards only -
 /// in-flight runs excluded.
 pub fn by_source(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
     let mut groups: BTreeMap<String, Vec<&Scorecard>> = BTreeMap::new();
@@ -370,7 +370,7 @@ pub fn by_source(scorecards: &[Scorecard]) -> Vec<(String, FleetMetrics)> {
 
 /// The serialisation shape of one [`by_source`] entry (issue #106): the
 /// source identity first, then the metrics fields flattened into the
-/// same object — `{"source": …, "runs": …, …}`, the same shape
+/// same object - `{"source": …, "runs": …, …}`, the same shape
 /// [`factory_entry`] spells with `"factory"`.
 pub fn source_entry(source: &str, metrics: &FleetMetrics) -> Value {
     grouped_entry("source", source, metrics)

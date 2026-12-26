@@ -1,8 +1,8 @@
 //! Tests for `spiral_core::pipeline` (issue #206): the schema's
 //! round-trip serde, every parse-time validator the handoff names, the
-//! deep-clone override rule, the loop engine's break semantics — file,
+//! deep-clone override rule, the loop engine's break semantics - file,
 //! expression, timeout, cap, gate rejection and the explicit
-//! unsupported path — and the live loop fold. Everything runs in
+//! unsupported path - and the live loop fold. Everything runs in
 //! memory: no store, no clock, no network (ADR-0001 D2).
 
 use serde_json::{json, Map};
@@ -275,7 +275,7 @@ fn break_when_kinds_round_trip() {
     }
 }
 
-/// Unknown fields on a definition are an error — the schema keeps
+/// Unknown fields on a definition are an error - the schema keeps
 /// every future field honest.
 #[test]
 fn unknown_definition_field_is_rejected() {
@@ -539,7 +539,7 @@ fn zero_second_timeout_and_unknown_condition_rejected() {
 // -------------------------------------------------------------- overrides
 
 /// Handoff 6 (regression): an override applied to one preset never
-/// mutates another's loop body — the deep-clone rule.
+/// mutates another's loop body - the deep-clone rule.
 #[test]
 fn overrides_deep_clone_the_definition() {
     let presets = [
@@ -623,7 +623,7 @@ fn overrides_reach_run_children_not_gate_children() {
     // The run child took the override.
     assert_eq!(body[0].model.as_deref(), Some("run-model"));
     assert_eq!(body[0].harness.as_deref(), Some("run-harness"));
-    // The gate child kept its own model — not the override's.
+    // The gate child kept its own model - not the override's.
     assert_eq!(body[1].model.as_deref(), Some("gate-model"));
     assert!(body[1].harness.is_none());
     // The original definition keeps its loop body unchanged.
@@ -742,7 +742,7 @@ fn loop_engine_breaks_on_failed_expression() {
 }
 
 /// Handoff 7's regression: a definition that parses but names an
-/// action the executor cannot run is an explicit unsupported failure —
+/// action the executor cannot run is an explicit unsupported failure -
 /// never an empty success and never a silent skip.
 #[test]
 fn unsupported_action_is_explicit_failure() {
@@ -844,7 +844,7 @@ fn loop_engine_breaks_when_file_appears() {
     assert_eq!(executor.ran.len(), 4, "exactly the cap, and no more");
 }
 
-/// Handoff 7: the iteration cap is enforced — `max_iterations`
+/// Handoff 7: the iteration cap is enforced - `max_iterations`
 /// iterations run, then the loop ends `exhausted`, its iterations
 /// stamped 0..n-1.
 #[test]
@@ -878,8 +878,8 @@ fn loop_engine_exhausts_at_max_iterations() {
         })
         .collect();
     assert_eq!(statuses, vec!["ran", "ran", "ran", "exhausted"]);
-    // One span per iteration, then the cap's `exhausted` — the live
-    // fold's done marker — stamping the last iteration's index.
+    // One span per iteration, then the cap's `exhausted` - the live
+    // fold's done marker - stamping the last iteration's index.
     assert_eq!(iteration_indices(&result), vec![0, 1, 2, 2]);
     // The iterations ran with their own index stamp.
     assert_eq!(
@@ -909,7 +909,7 @@ fn loop_engine_breaks_on_timeout() {
         ..ScriptExecutor::default()
     };
     // The clock advances 60 s per tick: the loop's start reads 0, the
-    // first break reads 60 (below the ceiling — carry on), the second
+    // first break reads 60 (below the ceiling - carry on), the second
     // reads 120 (reached). Cell keeps the closure `Fn` for the engine.
     let ticks = std::cell::Cell::new(0_u32);
     let advancing_clock = || {
@@ -976,7 +976,7 @@ fn trail_gate_rejection_ends_the_pipeline() {
     assert_eq!(status_of_first_loop_span(&result), "gate_rejected");
 }
 
-/// A gate child seeing its iteration's run outcomes — the gate judges
+/// A gate child seeing its iteration's run outcomes - the gate judges
 /// the run children in body order.
 #[test]
 fn gate_child_sees_its_iteration_passes() {
@@ -1018,7 +1018,7 @@ fn gate_child_sees_its_iteration_passes() {
             .and_then(|v| v.as_u64()),
         Some(3)
     );
-    // Every iteration ended `ran`/`exhausted` — the gate held each
+    // Every iteration ended `ran`/`exhausted` - the gate held each
     // time, so only the cap stopped the loop.
     assert!(!result
         .spans
@@ -1028,7 +1028,7 @@ fn gate_child_sees_its_iteration_passes() {
 }
 
 /// A run child that did not pass does not abort a loop whose break is
-/// independent of it — the cap ends the loop; the pipeline still
+/// independent of it - the cap ends the loop; the pipeline still
 /// reports its own run-step failures.
 #[test]
 fn run_child_failure_does_not_abort_a_non_judging_loop() {
@@ -1242,7 +1242,7 @@ fn iteration_ids_differ_per_iteration() {
         .map(|span| span.id.clone())
         .collect();
     assert_eq!(iterated.len(), 3, "one span per ran iteration");
-    // Every span the run emitted — iteration and status both — holds
+    // Every span the run emitted - iteration and status both - holds
     // its own id, so the store deduplicates a replay of the same
     // iteration and never a distinct one.
     let all: std::collections::BTreeSet<_> =
@@ -1520,7 +1520,7 @@ fn script_step_schema_enforced() {
 }
 
 /// The bare-identifier regression: a placeholder outside a string
-/// literal is a validation error, never a value — the resolved script
+/// literal is a validation error, never a value - the resolved script
 /// would otherwise carry code into the source.
 #[test]
 fn bare_identifier_input_outside_string_literal_rejected() {
@@ -1559,8 +1559,8 @@ fn bare_identifier_input_outside_string_literal_rejected() {
 }
 
 /// The escaping matrix (issue #201 pitfall 3): the four mandated
-/// classes — single quote, backtick, dollar sign and the U+2028 /
-/// U+2029 line separators — come through inert, and the resolved
+/// classes - single quote, backtick, dollar sign and the U+2028 /
+/// U+2029 line separators - come through inert, and the resolved
 /// script never re-scans (no placeholder survives to be re-read).
 #[test]
 fn escaping_matrix_makes_inputs_inert_and_not_rescanned() {
@@ -1577,8 +1577,8 @@ fn escaping_matrix_makes_inputs_inert_and_not_rescanned() {
         "the four classes escape (the surrounding quote is inert here)"
     );
 
-    // Not re-scanned: the resolved script — with every placeholder
-    // gone and the escapes in place — validates as a no-input script.
+    // Not re-scanned: the resolved script - with every placeholder
+    // gone and the escapes in place - validates as a no-input script.
     assert!(
         script_source_errors(&resolved, &Vec::new()).is_empty(),
         "the resolved script is inert: no placeholder survives it"
@@ -1622,13 +1622,13 @@ fn escaping_matrix_makes_inputs_inert_and_not_rescanned() {
 }
 
 /// The stamp rules (issue #201): a reader reverted past a script
-/// definition fails loudly at parse time — the stamp names exactly
+/// definition fails loudly at parse time - the stamp names exactly
 /// this reader's dialect, missing or stale is refused; a stray stamp
 /// on a script-free definition is refused too; the stamped document
 /// round-trips.
 #[test]
 fn script_stamp_rules_loud() {
-    // A script definition with no stamp: the reverted-reader pitfall —
+    // A script definition with no stamp: the reverted-reader pitfall -
     let mut def = definition("tally", vec![script_step("tally", "return 1;", Vec::new())]);
     def.script_version = None;
     let errors = errors_of(&def);
@@ -1680,7 +1680,7 @@ fn script_stamp_rules_loud() {
 
 /// The engine's script fold: the seam's [`ScriptRun`] becomes the
 /// started/ended spans and the step outcome span, a finished run
-/// passes and an errored or budgeted run aborts the pipeline loudly —
+/// passes and an errored or budgeted run aborts the pipeline loudly -
 /// never a silent no-op (the mandated revert pitfall's run-time half).
 #[test]
 fn engine_folds_script_runs_into_spans_and_passes() {

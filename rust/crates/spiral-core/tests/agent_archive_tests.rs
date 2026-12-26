@@ -1,4 +1,4 @@
-//! Agent-archive tests (issue #2115) — the agent run's guarded
+//! Agent-archive tests (issue #2115) - the agent run's guarded
 //! archival of a work item it created, the pure half:
 //!
 //!   - the capability ladder (`[modes] agent_archive`): `off` refuses
@@ -7,7 +7,7 @@
 //!     job, under the row lock), `on` archives when the guards pass;
 //!   - the result restriction: only `archived` is a legal result;
 //!   - the ownership guard: only the run that created the task may
-//!     archive it — a different caller and an unknown creator are
+//!     archive it - a different caller and an unknown creator are
 //!     both forbidden;
 //!   - the idle-work guards: an active run, an open pull request and
 //!     an in-flight stage each block with their own conflict;
@@ -96,7 +96,7 @@ fn test_shadow_mode_evaluates_the_guards_and_appends_nothing() {
     let decision = plan(&spans, Some(7), None, true, Mode::Shadow).unwrap();
     assert!(decision.shadow);
     assert_eq!(decision.state, ItemState::Archived);
-    // The shadow refusal still refuses — a shadow guard that never
+    // The shadow refusal still refuses - a shadow guard that never
     // says no is not a shadow, it is an on.
     let refusal = plan(&spans, Some(8), None, true, Mode::Shadow)
         .err()
@@ -186,7 +186,7 @@ fn test_a_finished_run_and_a_closed_stage_pass_together() {
     assert_eq!(refusal.code(), "active_run");
     assert_eq!(refusal.http(), 409);
     // With the run finished and no closing span yet the fold may still
-    // hold `queued` — the in-flight stage guard would fire — but a
+    // hold `queued` - the in-flight stage guard would fire - but a
     // successful run's own fold answers the done state, so the
     // archival walks through on the run record alone in this fixture.
     spans.push(span(

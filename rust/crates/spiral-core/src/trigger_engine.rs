@@ -1,4 +1,4 @@
-//! spiral_core::trigger_engine — the integration-event trigger engine
+//! spiral_core::trigger_engine - the integration-event trigger engine
 //! (issue #131): user-defined automation rules that fire in response to
 //! integration events (a pull request merged, a PR closed, an issue
 //! labeled, a run finished), with merge handoff tracking and a stage
@@ -19,19 +19,19 @@
 //!
 //!   1. **Stale handoffs.** A work item has one *current* handoff
 //!      pointer ([`MergeHandoffTracker`]); every merge event replaces
-//!      it whole (the store write is one file rename — atomic). A PR
+//!      it whole (the store write is one file rename - atomic). A PR
 //!      closure event only proceeds when it matches the current
 //!      pointer, so an earlier merge's stale pointer can never block a
 //!      later PR's closure (the regression test proves both directions).
 //!   2. **The scope-scoped PR filter the editor must not have to enable
-//!      by hand.** [`TriggerRule::validated`] — the one path every
-//!      creation and update flows through — sets the rule's PR
+//!      by hand.** [`TriggerRule::validated`] - the one path every
+//!      creation and update flows through - sets the rule's PR
 //!      scope filter (enabled, repo-scoped) automatically for pull
 //!      request events. A rule created through the API or the desktop
 //!      UI never needs manual filter configuration.
 //!   3. **Stage lookups must not scan every dispatch.** The store keeps
 //!      per-stage-key index files (one open, linear read over just that
-//!      stage's rows) — never a scan of all dispatches (the store's
+//!      stage's rows) - never a scan of all dispatches (the store's
 //!      regression test proves it on a 10,000-record dataset).
 //!
 //! Rules are not retroactive: the store pass fires on the events that
@@ -39,7 +39,7 @@
 //! cursors from the store's history, so nothing predating the migration
 //! ever fires).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! Pure: takes data and returns data - no I/O, no clock, no spawning;
 //! `now`, where a timestamp is wanted, is passed in.
 
 use crate::span::{ItemRef, Stage};
@@ -58,7 +58,7 @@ pub const TRIGGER_SCHEMA: u64 = 1;
 /// `issue_reopened`, `release_published`, and the two the issue adds,
 /// `pr_closed` and `issue_labeled`); the daemon lifecycle kinds
 /// (`queued`, `run_started`, `run_finished`) let automations key on the
-/// run loop. An unknown kind is not a trigger event — evaluation skips
+/// run loop. An unknown kind is not a trigger event - evaluation skips
 /// it, and validation refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventKind {
@@ -175,7 +175,7 @@ pub struct TriggerEvent {
     /// The event kind (the span kind the ingest produced).
     pub kind: EventKind,
     /// The work item the event is about; `None` events (item-less
-    /// facts, e.g. a repo-level `revert_merged`) never fire a rule —
+    /// facts, e.g. a repo-level `revert_merged`) never fire a rule -
     /// handoffs, stages and actions are all per item.
     pub item: Option<ItemRef>,
     /// The pull request number, for pull-request events.
@@ -184,7 +184,7 @@ pub struct TriggerEvent {
     pub label: Option<String>,
     /// The event's timestamp (the span's).
     pub ts: String,
-    /// The span identity that caused the event, when known — part of
+    /// The span identity that caused the event, when known - part of
     /// the dispatch id, so a re-read of the same span dispatches once.
     pub span_id: Option<String>,
 }
@@ -285,7 +285,7 @@ pub struct TriggerRule {
     pub pr_filter: PrScopeFilter,
     /// The creating/patching request's opaque body extensions (issue
     /// #292): the POST keys outside the rule schema's named fields,
-    /// verbatim — accepted and persisted, never stripped and never
+    /// verbatim - accepted and persisted, never stripped and never
     /// rejected. Empty (and not serialized) for rules a pre-#292
     /// client or another surface created.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -329,11 +329,11 @@ impl std::fmt::Display for RuleError {
 impl std::error::Error for RuleError {}
 
 impl TriggerRule {
-    /// The validated form of a user-supplied rule — the one path every
+    /// The validated form of a user-supplied rule - the one path every
     /// creation and update flows through (the API, the CLI, the desktop
     /// UI). On a pull-request event this sets the PR scope filter
     /// automatically (enabled, scoped to the rule's own repo when it
-    /// names one): the issue's pitfall 2 — the editor never has to
+    /// names one): the issue's pitfall 2 - the editor never has to
     /// enable the filter by hand (the regression test proves it).
     #[allow(clippy::too_many_arguments)]
     pub fn validated(
@@ -382,7 +382,7 @@ impl TriggerRule {
             (action, _) => action,
         };
         // The PR scope filter of the issue (pitfall 2): configured here,
-        // once, for every pull-request rule — enabled, and scoped to the
+        // once, for every pull-request rule - enabled, and scoped to the
         // rule's own repo when the rule scopes to one.
         let pr_filter = if event.is_pull_request() {
             PrScopeFilter {
@@ -407,8 +407,8 @@ impl TriggerRule {
     }
 
     /// Whether the rule fires on an event (issue #131): enabled, the
-    /// event kind matches, the scopes match, and — on pull-request
-    /// events — the PR scope filter is enabled.
+    /// event kind matches, the scopes match, and - on pull-request
+    /// events - the PR scope filter is enabled.
     fn matches(&self, event: &TriggerEvent) -> bool {
         if !self.enabled || self.event != event.kind {
             return false;
@@ -484,9 +484,9 @@ pub struct HandoffPointer {
 }
 
 /// The merge handoff state of the fleet (issue #131): one current
-/// pointer per work item. Every merge event replaces the pointer whole —
+/// pointer per work item. Every merge event replaces the pointer whole -
 /// the pure fold's `BTreeMap` insert is the atomic replacement, and the
-/// store mirrors it with one file rename — so the most recent handoff is
+/// store mirrors it with one file rename - so the most recent handoff is
 /// always the only active one, and an earlier merge's stale pointer can
 /// never interfere with a later PR's lifecycle event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -496,7 +496,7 @@ pub struct MergeHandoffTracker {
 
 impl MergeHandoffTracker {
     /// Record one merge: the item's current-handoff pointer becomes this
-    /// pull request (a replacement, not an append — a second merge
+    /// pull request (a replacement, not an append - a second merge
     /// overwrites the first in place).
     pub fn record_merge(&mut self, item: &ItemRef, pr: i64, ts: &str) -> HandoffPointer {
         let pointer = HandoffPointer {
@@ -517,7 +517,7 @@ impl MergeHandoffTracker {
     /// automation action (issue #131): `true` when no handoff is
     /// tracked for the item (nothing to go stale), `true` when the
     /// closing PR is the current handoff's PR, and `false` only when an
-    /// older handoff is still the pointer — the stale handoff must not
+    /// older handoff is still the pointer - the stale handoff must not
     /// block the current PR's closure, but it also must not run the
     /// closure action in the stale PR's name.
     pub fn closure_allowed(&self, item: &ItemRef, pr: i64) -> bool {
@@ -537,7 +537,7 @@ impl MergeHandoffTracker {
 // --------------------------------------------------------- stage movement
 
 /// One movement of a work item through the pipeline (issue #131's stage
-/// movement model): what moved, from where, to where — with the rule
+/// movement model): what moved, from where, to where - with the rule
 /// that asked for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageMovement {
@@ -556,8 +556,8 @@ pub struct StageMovement {
 
 /// A dispatch record of the trigger engine (issue #131): one rule's
 /// outcome on one event, appended to the dispatch tables. A `Skipped`
-/// dispatch records an event a rule matched but the engine held back —
-/// the stale-handoff gate — so the audit trail shows both the firing and
+/// dispatch records an event a rule matched but the engine held back -
+/// the stale-handoff gate - so the audit trail shows both the firing and
 /// the skip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriggerDispatch {
@@ -771,7 +771,7 @@ mod tests {
     }
 
     /// The issue's regression 6, in the pure fold: two sequential merges
-    /// on one work item — the second handoff replaces the first, the
+    /// on one work item - the second handoff replaces the first, the
     /// stale pointer does not block the second PR's closure, and the
     /// stale closure is the one that gets held.
     #[test]
@@ -790,7 +790,7 @@ mod tests {
         assert_eq!(tracker.current(&item), Some(&second));
         assert_eq!(second.pr, 9002, "the current handoff is now PR 9002");
 
-        // The second PR's closure proceeds — the stale pointer from the
+        // The second PR's closure proceeds - the stale pointer from the
         // first merge does not block the second PR.
         assert!(tracker.closure_allowed(&item, 9002));
         // The first PR's closure is the stale one: the gate holds it.
@@ -801,7 +801,7 @@ mod tests {
     }
 
     /// Creating (validating) a rule configures the PR scope filter
-    /// automatically — the editor never enables it by hand (issue #131,
+    /// automatically - the editor never enables it by hand (issue #131,
     /// regression 7 in the pure half).
     #[test]
     fn a_validated_pull_request_rule_ships_with_its_pr_filter_enabled() {
@@ -1076,8 +1076,8 @@ mod tests {
             .all(|d| d.status == DispatchStatus::Fired));
     }
 
-    /// Dispatch ids are stable per rule and event — a re-read of the
-    /// same span yields the same id (the dedup anchor) — and differ per
+    /// Dispatch ids are stable per rule and event - a re-read of the
+    /// same span yields the same id (the dedup anchor) - and differ per
     /// rule or span.
     #[test]
     fn dispatch_ids_are_stable_per_rule_and_event() {
@@ -1102,7 +1102,7 @@ mod tests {
         assert_eq!(dispatch_id("r", &bare), dispatch_id("r", &bare));
     }
 
-    /// The event vocabulary round-trips, and unknown kinds are refused —
+    /// The event vocabulary round-trips, and unknown kinds are refused -
     /// a span whose kind is no trigger event never fires a rule.
     #[test]
     fn the_event_vocabulary_round_trips_and_unknown_kinds_are_refused() {

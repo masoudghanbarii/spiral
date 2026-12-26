@@ -1,13 +1,13 @@
-//! spiral_exec::stream — the relay connection of the intake (ADR-0001
+//! spiral_exec::stream - the relay connection of the intake (ADR-0001
 //! D1, issue #40). Like every external effect in this crate, it sits
 //! behind traits: [`EventSource`] yields the relay's lines, [`SseOpener`]
-//! opens one connection, and the tests' fakes script both — no process
+//! opens one connection, and the tests' fakes script both - no process
 //! is spawned, no URL is reached (ADR-0001 D2). The shipped
 //! [`CurlEventSource`] runs `curl -sS -N -H "Accept: text/event-stream"
 //! <url>` and reads its stdout.
 //!
 //! The relay URL lives only in the opener's configuration and is never
-//! part of a span or a log line (issue #40) — an [`EventSource`]'s error
+//! part of a span or a log line (issue #40) - an [`EventSource`]'s error
 //! is a safe class, an exit code or an error kind.
 //!
 //! The reconnect backoff is a pure function here; the caller decides
@@ -39,7 +39,7 @@ pub trait EventSource {
     /// The next line of the event stream, `None` at the end.
     fn next_line(&mut self) -> Option<String>;
 
-    /// A safe error class for the stream that just ended — an exit
+    /// A safe error class for the stream that just ended - an exit
     /// code, an error kind. Never the URL, never the secret.
     fn last_error(&self) -> Option<String> {
         None
@@ -244,7 +244,7 @@ impl EventSource for FakeEventSource {
 }
 
 /// The tests' [`SseOpener`]: a script of open attempts, `Some(fake)` or
-/// `None` per call, marking itself exhausted when the script runs out —
+/// `None` per call, marking itself exhausted when the script runs out -
 /// the intake runner's stop hook watches that flag, so a test's stream
 /// loop ends instead of retrying forever.
 #[derive(Debug, Clone, Default)]
@@ -275,7 +275,7 @@ impl FakeEventSourceFactory {
         }
     }
 
-    /// Whether the script has run out — a test's stop hook ends the
+    /// Whether the script has run out - a test's stop hook ends the
     /// stream loop here.
     pub fn is_exhausted(&self) -> bool {
         self.script.exhausted.get()

@@ -1,10 +1,10 @@
-//! spiral_core::lifecycle — PURE lifecycle builders for the dashboard.
+//! spiral_core::lifecycle - PURE lifecycle builders for the dashboard.
 //!
 //! Written for issue #7 as the port of the original Python dashboard core
 //! (issue #11: moved into the pure core of the spiral workspace; the
 //! Python reference was removed in issue #56). Derives a
 //! lifecycle snapshot from data that the edge layer (`spiral-cli::serve`)
-//! already read — every function here takes data and never touches the
+//! already read - every function here takes data and never touches the
 //! filesystem:
 //!
 //!   - run pairing by run_id (run_started / model_retry / agent_exit /
@@ -18,7 +18,7 @@
 //!   - daemon info (pid, version, model_chain, uptime) from the `started` line
 //!   - assignment map `repo#issue` -> in-flight run
 //!
-//! All dynamic values are `serde_json::Value` — the closest analogue of the
+//! All dynamic values are `serde_json::Value` - the closest analogue of the
 //! Python dicts this logic was written against, so missing-key vs null-key
 //! semantics survive the port verbatim (`dict.get` maps to `Value::get`,
 //! which is `None` for both absent keys and JSON null).
@@ -67,7 +67,7 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-/// `x.get("k") or falsy_replacement` — returns the value only when truthy.
+/// `x.get("k") or falsy_replacement` - returns the value only when truthy.
 fn truthy_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let val = v.get(key)?;
     if truthy(val) {
@@ -290,7 +290,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 /// Epoch -> ISO-8601 UTC string (whole seconds, `+00:00`); None-safe.
-/// Python parity: `datetime(*time.gmtime(ts)[:6]).isoformat()` — sub-second
+/// Python parity: `datetime(*time.gmtime(ts)[:6]).isoformat()` - sub-second
 /// precision is dropped and negative epochs floor toward -inf.
 pub fn iso(ts: Option<f64>) -> Option<String> {
     let t = ts?;
@@ -369,7 +369,7 @@ fn split_tail(text: &str, tail: usize) -> Vec<&str> {
 /// Parse daemon-log file texts into chronological entries.
 ///
 /// The LAST `tail` lines of each text are considered; byte-identical
-/// duplicate lines are dropped *within each source* — Python keeps a
+/// duplicate lines are dropped *within each source* - Python keeps a
 /// per-source `seen` set inside the same loop, so the port mirrors that
 /// exactly (this is what makes the byte-identical stdout mirror dedupable
 /// against its sibling file... per-file duplicates). Entries are returned
@@ -436,7 +436,7 @@ fn entry_ts(entry: &Value) -> Option<f64> {
 /// link syntax it carries is stripped down to its text
 /// ([`crate::run_summary::plain_label`]) and never leaks into the
 /// dashboard's badges, tooltips or rows. A record that carries no
-/// readable string name contributes the value unchanged — only a real
+/// readable string name contributes the value unchanged - only a real
 /// name's content is made plain.
 fn automation_display(entry: &Value) -> Value {
     match entry.get("automation").and_then(Value::as_str) {
@@ -450,16 +450,16 @@ fn automation_display(entry: &Value) -> Value {
 /// Backfill a run row's own metadata from a paired record (issue #117):
 /// `automation` (the display label a custom automation names the run by)
 /// and `stage` (the board column key, separate from the label). A value
-/// already set wins — the run's own metadata is the authority; a record
+/// already set wins - the run's own metadata is the authority; a record
 /// adds only a null. Empty strings are no value.
 fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
     // `agent`/`turn` backfill a run whose start line carried no pin
     // (issue #210): the ledger row (or a later entry) that knows the
-    // member and the turn fills them — the same rule the metadata keys
+    // member and the turn fills them - the same rule the metadata keys
     // follow, the sources the fold can trust, never a guess.
     // `run_type` rides the same rule (issue #289): a queued record or a
     // ledger row that knows the run's origin types the run whose start
-    // line pre-dates the discriminator — verbatim, never guessed from a
+    // line pre-dates the discriminator - verbatim, never guessed from a
     // shared field.
     for key in [
         "run_type",
@@ -486,7 +486,7 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
         }
         if truthy(src.get(key).unwrap_or(&Value::Null)) {
             // The display label speaks its text, never its markup
-            // (issue #117); the stage key passes through verbatim —
+            // (issue #117); the stage key passes through verbatim -
             // machine data, never painted.
             let value = if key == "automation" {
                 automation_display(src)
@@ -502,7 +502,7 @@ fn backfill_run_metadata(o: &mut Map<String, Value>, src: &Value) {
 // Run pairing
 // --------------------------------------------------------------------------
 
-/// Issue #140 — the canonical run duration, computed ONCE per fold pass in
+/// Issue #140 - the canonical run duration, computed ONCE per fold pass in
 /// the single shared location (the trace-store fold) so the live view and
 /// the historical view display the same value for the same run:
 ///
@@ -598,31 +598,31 @@ fn new_run(entry: &Value) -> Value {
         entry.get("log").cloned().unwrap_or(nul.clone()),
     );
     // The run's own metadata (issue #117): a custom automation's name
-    // is the display label — spoken as plain text, never markup — and
+    // is the display label - spoken as plain text, never markup - and
     // the stage key is separate, for board placement and filtering.
-    // Both pass through only when the run's metadata carries them —
+    // Both pass through only when the run's metadata carries them -
     // the pure layer never guesses.
     r.insert("automation".into(), automation_display(entry));
     r.insert(
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
     );
-    // The run's origin (issue #289): a dedicated `run_type` field —
-    // scheduled | manual | retry | fallback — is the ONLY discriminator
+    // The run's origin (issue #289): a dedicated `run_type` field -
+    // scheduled | manual | retry | fallback - is the ONLY discriminator
     // for the type badge. Two runs sharing a command id must render
     // distinct labels, so no shared field (automation, event, action)
     // may serve as the discriminator. Passes through only when the
-    // run's own record carries it; null when it does not — the pure
+    // run's own record carries it; null when it does not - the pure
     // layer never guesses, and an unrecognised origin never renders.
     r.insert(
         "run_type".into(),
         entry.get("run_type").cloned().unwrap_or(nul.clone()),
     );
     // The run's credential source (issue #357): which source kind
-    // funded the run — run_override | saved_secret |
+    // funded the run - run_override | saved_secret |
     // connected_account | environment_default, per the resolution
     // contract. Passes through only when the run's own record carries
-    // it; null when it does not — the pure layer never guesses.
+    // it; null when it does not - the pure layer never guesses.
     r.insert(
         "credential_source".into(),
         entry
@@ -631,9 +631,9 @@ fn new_run(entry: &Value) -> Value {
             .unwrap_or(nul.clone()),
     );
     // The pinned rotation member and its turn (issue #210): the
-    // dispatch's own fields, surfaced verbatim — `agent` names the
+    // dispatch's own fields, surfaced verbatim - `agent` names the
     // member whose credentials funded the run, `turn` its rotation
-    // sequence position. Both null on an unpinned run — the pre-#210
+    // sequence position. Both null on an unpinned run - the pre-#210
     // logs carry neither, and those runs serialise exactly as before.
     r.insert("agent".into(), or_falsy(entry.get("agent"), nul.clone()));
     r.insert(
@@ -641,7 +641,7 @@ fn new_run(entry: &Value) -> Value {
         entry.get("turn").cloned().unwrap_or(nul.clone()),
     );
     // The runner fleet (issue #184): the run's own dispatch-side
-    // record of the fleet it resolved onto — the start record's
+    // record of the fleet it resolved onto - the start record's
     // top-level `runner`, else `attrs.runner` (the trace span's routed
     // spelling). Null when the record named neither: the pre-#208
     // logs serialise exactly as before.
@@ -694,7 +694,7 @@ fn new_run(entry: &Value) -> Value {
 }
 
 /// The record's runner-fleet stamp (issue #184): the fleet name as the
-/// start record carries it — a top-level `runner` (the daemon line's
+/// start record carries it - a top-level `runner` (the daemon line's
 /// spelling) first, else `attrs.runner` (the trace span's routed
 /// spelling). A falsy top-level stamp falls through to the routed one,
 /// so a blank name is no fleet and the pre-#208 record is exactly null.
@@ -782,13 +782,13 @@ fn merge_ledger_row(run: &mut Value, row: &Value) {
             }
         }
         // The ledger row's own metadata (issue #117) backfills a run
-        // whose start line carried none — post-rotation history still
+        // whose start line carried none - post-rotation history still
         // names who dispatched it.
         backfill_run_metadata(o, row);
     }
 }
 
-/// `to_epoch(row.get("ts_epoch", row.get("ts")))` — the *default only applies
+/// `to_epoch(row.get("ts_epoch", row.get("ts")))` - the *default only applies
 /// when the KEY is missing* (a present-but-null ts_epoch yields None).
 fn ledger_row_ts(row: &Value) -> Option<f64> {
     let raw = match row.get("ts_epoch") {
@@ -798,7 +798,7 @@ fn ledger_row_ts(row: &Value) -> Option<f64> {
     to_epoch_scalar(raw)
 }
 
-/// Newest run matching pred; `at` = wall-clock of the log line — runs that
+/// Newest run matching pred; `at` = wall-clock of the log line - runs that
 /// START after `at` are invisible (they don't exist yet on the daemon's
 /// timeline; the agent_exit line carries no run_id, so a later reuse of the
 /// same repo+issue must not steal an old exit).
@@ -873,14 +873,14 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
         "stage".into(),
         entry.get("stage").cloned().unwrap_or(nul.clone()),
     );
-    // The run's origin (issue #289) — same dedicated-discriminator
+    // The run's origin (issue #289) - same dedicated-discriminator
     // rule as `new_run`: `run_type` passes through only when the
     // finish record carries it, null otherwise.
     r.insert(
         "run_type".into(),
         entry.get("run_type").cloned().unwrap_or(nul.clone()),
     );
-    // The run's credential source (issue #357) — same pass-through
+    // The run's credential source (issue #357) - same pass-through
     // rule as `new_run`: the finish record's stamp wins when present.
     r.insert(
         "credential_source".into(),
@@ -921,7 +921,7 @@ fn orphan_finish(entry: &Value, ts: Option<f64>) -> Value {
 /// Rules (derived from agent_daemon.py, not from the prototype):
 /// - `run_started` opens a run; `queued`/`event_seen` pair to the run they
 ///   preceded (by delivery id + repo#issue + chronology).
-/// - `agent_exit` has NO run_id — it attaches to the newest OPEN run with
+/// - `agent_exit` has NO run_id - it attaches to the newest OPEN run with
 ///   the same repo+issue; every attempt exit is kept in `exits`.
 /// - `run_finished(run_id)` closes the match: prefer an open run with that
 ///   run_id that received an exit; else the newest open run with that id;
@@ -1018,7 +1018,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                 continue;
             }
             // Python parity (issue #140): a dict-get of an ABSENT key reads
-            // as None — the same as an explicit null. A queued/log entry
+            // as None - the same as an explicit null. A queued/log entry
             // without repo/issue keys must still pair with a run whose own
             // keys are null (the fleet's oldest log lines pre-date the
             // fields), so both sides normalise to explicit nulls here.
@@ -1089,7 +1089,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
             }
         } else if kind == Some("quota_wait") {
             // The quota pause's own line (issue #158): the wait rides
-            // the paused run's row — the walk's exit evidence is
+            // the paused run's row - the walk's exit evidence is
             // `run_finished`'s checkpoint status, this span names the
             // token, the window and the lineage number. An orphan
             // finish (a never-started walk) opened the row above; the
@@ -1244,7 +1244,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
     );
     merge_ledger_only_runs(&mut runs, &ledger_runs, &by_run_id, &ledger_consumed);
     // Issue #140: ledger-only records (and any record whose stamps a late
-    // merge amended) get the canonical duration fields here too — one pass
+    // merge amended) get the canonical duration fields here too - one pass
     // over the final run set so every shipped record carries them.
     for run in runs.iter_mut() {
         if let Some(o) = run.as_object_mut() {
@@ -1271,7 +1271,7 @@ fn classify_runs(
     now: Option<f64>,
     last_started_ts: Option<f64>,
 ) {
-    // Python iterates by_run_id.items() — insertion order, so mirror it by
+    // Python iterates by_run_id.items() - insertion order, so mirror it by
     // keeping that order in by_run_id_keys at the call site... by_run_id is a
     // plain HashMap; iterate a sorted key snapshot? Order only matters if a
     // row merge could affect another row's target; targets are filtered by
@@ -1290,7 +1290,7 @@ fn classify_runs(
 
     for run in runs.iter_mut() {
         let o = run.as_object_mut().unwrap();
-        // Issue #140: the canonical run duration settles here — after all
+        // Issue #140: the canonical run duration settles here - after all
         // truth (queued/started/exit/finished/status) has folded into the
         // record and before either view reads it. Live folds pass `now`
         // (an in-flight run's total ticks with the refresh); historical
@@ -1307,7 +1307,7 @@ fn classify_runs(
             );
             o.insert("in_flight".into(), Value::Bool(false));
         } else if !o.get("crash_detail").map(|v| v.is_null()).unwrap_or(true) {
-            // the runner loop crashed before spawning — the run never ran
+            // the runner loop crashed before spawning - the run never ran
             o.insert("flagged".into(), Value::String("runner_crashed".into()));
             o.insert("in_flight".into(), Value::Bool(false));
         } else {
@@ -1315,7 +1315,7 @@ fn classify_runs(
             if let (Some(st), Some(lst)) = (started, last_started_ts) {
                 if st < lst {
                     // predates the newest daemon start: the process died with
-                    // this run in flight — never finish; do not fake in-flight
+                    // this run in flight - never finish; do not fake in-flight
                     o.insert("flagged".into(), Value::String("stale_restart".into()));
                     o.insert("in_flight".into(), Value::Bool(false));
                     continue;
@@ -1396,7 +1396,7 @@ fn max_first<I: Iterator<Item = usize>>(it: I, key: impl Fn(usize) -> f64) -> Op
 }
 
 /// Ledger rows with no `run_started` in the visible log window become
-/// ledger-only records (post-rotation history) — never in-flight.
+/// ledger-only records (post-rotation history) - never in-flight.
 fn merge_ledger_only_runs(
     runs: &mut Vec<Value>,
     ledger_runs: &[&Value],
@@ -1485,20 +1485,20 @@ fn ledger_only_run(row: &Value) -> Value {
     r.insert("exit_iso".into(), nul.clone());
     r.insert("exit_duration_s".into(), nul.clone());
     r.insert("status".into(), nul.clone());
-    // The ledger row's metadata (issue #117): same names, same rule —
+    // The ledger row's metadata (issue #117): same names, same rule -
     // the display label speaks its text, the stage stays machine data.
     r.insert("automation".into(), automation_display(row));
     r.insert(
         "stage".into(),
         row.get("stage").cloned().unwrap_or(nul.clone()),
     );
-    // The run's origin (issue #289): same dedicated-discriminator rule —
+    // The run's origin (issue #289): same dedicated-discriminator rule -
     // passes through only when the ledger row carries it.
     r.insert(
         "run_type".into(),
         row.get("run_type").cloned().unwrap_or(nul.clone()),
     );
-    // The run's credential source (issue #357): same rule — the
+    // The run's credential source (issue #357): same rule - the
     // ledger row's stamp, null when the row carries none.
     r.insert(
         "credential_source".into(),
@@ -1612,25 +1612,25 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             "delivery": e.get("delivery").cloned().unwrap_or(Value::Null),
             // The queued pin, when the producer names one (issue #210):
             // the member the event's turn is riding and the turn number
-            // — surfaced verbatim, null when the queued line carries
+            // - surfaced verbatim, null when the queued line carries
             // neither (the pre-#210 logs serialise exactly as before).
             "agent": e.get("agent").cloned().unwrap_or(Value::Null),
             "turn": e.get("turn").cloned().unwrap_or(Value::Null),
             // The resolved owner and runner (issues #126, #208): the
             // queue's own record of who the run rides for and the
-            // fleet it resolved onto — null when the queue carried
+            // fleet it resolved onto - null when the queue carried
             // neither (the pre-#208 logs serialise exactly as before).
             "owner": e.get("owner").cloned().unwrap_or(Value::Null),
             "runner": e.get("runner").cloned().unwrap_or(Value::Null),
             // The requested model (issue #190): the chain entry the
-            // planning edge resolved at enqueue — the run's own record
+            // planning edge resolved at enqueue - the run's own record
             // of what was queued for it, decided then, never recomputed
             // from live config on the fold. Null when the queue carried
             // none (the pre-#190 logs serialise exactly as before).
             "model": e.get("model").cloned().unwrap_or(Value::Null),
             // The stage metadata (issue #200): the stage the dispatch
             // enters and, when the record set it, the step its row
-            // is — the snapshot of a multi-stage line reports where
+            // is - the snapshot of a multi-stage line reports where
             // in the pipeline each entry waits. Absent keys stay
             // null: the pre-#200 logs serialise exactly as before.
             "stage": e.get("stage").cloned().unwrap_or(Value::Null),
@@ -1729,7 +1729,7 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
                 });
                 // The classified fields when the emitting edge carried
                 // them (issue #123): the class variant name, the status
-                // code and the concise message — the dashboard renders
+                // code and the concise message - the dashboard renders
                 // the classification, never a raw error body.
                 if let Some(detail_obj) = detail.as_object_mut() {
                     for key in ["class", "status", "message"] {
@@ -1881,7 +1881,7 @@ pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
 }
 
 /// The executed model of one run row (issue #190): the latest attempt's
-/// producing model the row's own `exits` carry — what executed, never
+/// producing model the row's own `exits` carry - what executed, never
 /// what was requested (the run row spells the requested chain in its
 /// `models`). The newest exit wins; a run whose exits recorded no model
 /// (nothing produced yet, or ever) carries null.
@@ -1922,19 +1922,19 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                     "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
                     // The pinned ownership (issue #210): the member whose
                     // credentials fund the in-flight run and the turn it
-                    // rode — the queue snapshot's own answer to "who is
+                    // rode - the queue snapshot's own answer to "who is
                     // next", never a guess off the queue's order.
                     "agent": run.get("agent").cloned().unwrap_or(Value::Null),
                     "turn": run.get("turn").cloned().unwrap_or(Value::Null),
                     // The runner fleet (issue #184): the fleet the
                     // in-flight run resolved onto, the run row's own
-                    // stamp — the map's answer to "which runner pool is
+                    // stamp - the map's answer to "which runner pool is
                     // this run holding". Null on a fleet-less run (the
                     // pre-#208 logs), so every existing row is additive.
                     "runner": run.get("runner").cloned().unwrap_or(Value::Null),
                     // The executed model (issue #190): the latest
                     // attempt's producing model the run's own trace
-                    // carries (its exits) — the model attribution rides
+                    // carries (its exits) - the model attribution rides
                     // the map, never a guess off the requested chain.
                     // Null while no exit has recorded one.
                     "model": executed_model_of_run(run),
@@ -2022,7 +2022,7 @@ pub fn build_lifecycle(
     // library calls.
     let now_resolved = now.unwrap_or(0.0);
     // Python degrades to the exception payload inside the try; the `now`
-    // local is only unassigned if resolution itself raised — impossible
+    // local is only unassigned if resolution itself raised - impossible
     // here, so the raw arg suffices for the degraded branch.
     let now_raw = now;
 
@@ -2033,7 +2033,7 @@ pub fn build_lifecycle(
         _ => &coerced,
     };
 
-    // runs: [r for r in (ledger.get("runs") or []) if isinstance(r, dict)] —
+    // runs: [r for r in (ledger.get("runs") or []) if isinstance(r, dict)] -
     // truthy non-iterable (numbers/bools) raise TypeError in Python and land
     // in the degraded payload; strings/dicts merely iterate to non-dicts.
     let ledger_runs: Vec<Value> = match truthy_get(ledger, "runs") {
@@ -2051,7 +2051,7 @@ pub fn build_lifecycle(
         _ => vec![],
     };
 
-    // Python: len(ledger.get("deliveries") or {}) — truthy numbers/bools have
+    // Python: len(ledger.get("deliveries") or {}) - truthy numbers/bools have
     // no len() and raise into the degraded payload (strings/arrays do have).
     let deliveries_len = match py_len_stat(truthy_get(ledger, "deliveries")) {
         Ok(n) => n,
@@ -2073,8 +2073,8 @@ pub fn build_lifecycle(
 
     // Issue #1570: stamp each in-flight run with its derived liveness
     // (working/stalled/idle), computed from span ingest freshness. This
-    // is the single source of truth every view reads — the desktop UI's
-    // working indicator and Stop control, the JSON API, the CLI tables —
+    // is the single source of truth every view reads - the desktop UI's
+    // working indicator and Stop control, the JSON API, the CLI tables -
     // so they can never disagree (pitfall 1).
     let in_flight: Vec<Value> = in_flight
         .into_iter()
@@ -2146,10 +2146,10 @@ pub fn build_lifecycle(
 pub const GROUP_BY_VALUES: [&str; 2] = ["owner", "status"];
 
 /// Group the lifecycle payload by owner (issue #360): `recent_runs`,
-/// `in_flight` and `queue` become owner sections — `{"owner": <id>,
-/// "items": [...]}` — instead of flat lists. The caller resolves the
+/// `in_flight` and `queue` become owner sections - `{"owner": <id>,
+/// "items": [...]}` - instead of flat lists. The caller resolves the
 /// owner identities: `resolve_owner` takes the DISTINCT owner ids seen
-/// in one pass and returns their display names (batched — never per
+/// in one pass and returns their display names (batched - never per
 /// item); an id it has no name for reads back as the raw id string.
 ///
 /// - Entries whose owner is null/empty share the `unnamed` bucket.
@@ -2159,7 +2159,7 @@ pub const GROUP_BY_VALUES: [&str; 2] = ["owner", "status"];
 ///   fallback) so a client can tell what it got; `grouped_by` is the
 ///   only key added, every other key passes through untouched.
 ///
-/// `group_by == "status"` (or anything else): zero owner lookups — the
+/// `group_by == "status"` (or anything else): zero owner lookups - the
 /// payload passes through with `grouped_by: "status"` (the fallback the
 /// UI keys off when owner data is absent). Never panics, never drops an
 /// item: every entry lands in exactly one section.
@@ -2265,7 +2265,7 @@ pub fn group_lifecycle(
 
 /// The owner id an entry groups under: the non-empty `owner` string,
 /// else empty (the shared `unnamed` bucket). Null, missing, and
-/// non-string owners all read as "no owner" — never a panic, never a
+/// non-string owners all read as "no owner" - never a panic, never a
 /// dropped item.
 fn owner_id_of(item: &Value) -> String {
     item.get("owner")

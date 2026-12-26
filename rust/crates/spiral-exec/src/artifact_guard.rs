@@ -1,4 +1,4 @@
-//! spiral_exec::artifact_guard — streaming decompression guard (issue #348).
+//! spiral_exec::artifact_guard - streaming decompression guard (issue #348).
 //!
 //! Enforces a size budget when decompressing artifacts. A gzip-compressed
 //! stream is decompressed in chunks, accumulating the total output size.
@@ -456,7 +456,7 @@ mod tests {
         match result {
             Err(GuardError::BudgetExceeded { inflated, .. }) => {
                 assert!(inflated > budget);
-                // The inflated size should not be 40 MB — we rejected early.
+                // The inflated size should not be 40 MB - we rejected early.
                 assert!(
                     inflated < 10_000_000,
                     "should reject well before full inflation"

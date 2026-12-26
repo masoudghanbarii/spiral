@@ -1,9 +1,9 @@
-//! spiral_core::image_variant — container image variant management
+//! spiral_core::image_variant - container image variant management
 //! (issue #341). Pure domain logic: version-constraint comparison,
 //! variant resolution, and the shape of a build-environment check.
 //!
 //! The actual tool-presence probing (spawning `tool --version`) lives
-//! in `spiral-cli` — this crate stays pure (ADR-0001 D2), so the check
+//! in `spiral-cli` - this crate stays pure (ADR-0001 D2), so the check
 //! takes a *checker callback* the caller supplies instead of spawning
 //! anything itself.
 
@@ -33,7 +33,7 @@ pub struct VariantCheckResult {
 
 /// Probe one tool in the build environment: `Ok(())` when the tool is
 /// present and meets its constraint, `Err` with the description of the
-/// problem otherwise. The caller supplies this (it spawns the process —
+/// problem otherwise. The caller supplies this (it spawns the process -
 /// that lives in `spiral-cli`, not here).
 pub fn probe_tool<F>(tool: &RequiredTool, probe: &F) -> Result<(), String>
 where
@@ -45,7 +45,7 @@ where
 /// Validate the image variants declared in a factory definition against
 /// the current build environment. For each declared variant every
 /// required tool is handed to `probe`; the first problem per tool is
-/// collected and reported. Deferred tools are never probed — they are
+/// collected and reported. Deferred tools are never probed - they are
 /// installed on demand at runtime, not required at build time.
 ///
 /// Returns `Ok(())` when every required tool passed, or `Err` with all
@@ -75,7 +75,7 @@ where
     }
 }
 
-/// Check all image variants and return per-variant results — the same
+/// Check all image variants and return per-variant results - the same
 /// problems `validate_build_environment` reports, grouped by the
 /// variant they belong to.
 pub fn check_all_variants<F>(factory: &Factory, probe: F) -> Vec<VariantCheckResult>

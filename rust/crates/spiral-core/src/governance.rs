@@ -1,4 +1,4 @@
-//! spiral_core::governance — the anti-churn gate and the stop rule
+//! spiral_core::governance - the anti-churn gate and the stop rule
 //! (issue #180). An agent run the empty-run gate (issue #177) lets
 //! through has produced commits; this gate asks the harder question:
 //! were the commits substance, or churn? The answer decides whether
@@ -6,34 +6,34 @@
 //! parks an item it keeps failing.
 //!
 //! The gate never reads a repository. Its input is one [`DiffSummary`]
-//! — the five measures the runner took of the run's worktree diff
-//! (`spiral-exec`'s `worktree_diff_summary`) — and its output is one
+//! - the five measures the runner took of the run's worktree diff
+//! (`spiral-exec`'s `worktree_diff_summary`) - and its output is one
 //! [`DiffVerdict`]: one of the five churn classes, whether the diff is
 //! accepted, and the one line why. The classification is a fixed
 //! ladder of testable rules, first match wins:
 //!
 //!   1. a diff above the megadiff ceiling ([`MAX_FILES`],
-//!      [`MAX_LINES_CHANGED`]) is [`ChurnClass::MegaDiff`] — the
+//!      [`MAX_LINES_CHANGED`]) is [`ChurnClass::MegaDiff`] - the
 //!      hard ceiling no run may pass;
 //!   2. a diff that deletes test assertions or test scaffolding
 //!      ([`DiffSummary::removed_asserts`]) is
-//!      [`ChurnClass::CoveragePadding`] — an accepted run never
+//!      [`ChurnClass::CoveragePadding`] - an accepted run never
 //!      weakens the tests;
 //!   3. a purely additive diff whose substance is only type
 //!      declarations (at least [`SPECULATIVE_MIN_TYPES`], and short)
-//!      is [`ChurnClass::Speculative`] — types declared before
+//!      is [`ChurnClass::Speculative`] - types declared before
 //!      anything exercises them;
 //!   4. a trivial diff spread thin (at least [`COSMETIC_MIN_FILES`]
 //!      touched by at most [`COSMETIC_MAX_LINES`] lines together) is
-//!      [`ChurnClass::Cosmetic`] — a sweep with no behavior change;
-//!   5. everything else is [`ChurnClass::Substantive`] — the only
+//!      [`ChurnClass::Cosmetic`] - a sweep with no behavior change;
+//!   5. everything else is [`ChurnClass::Substantive`] - the only
 //!      accepted class. The gate only rejects what it can label: a
 //!      diff below every churn rule passes, and an unmeasurable
 //!      worktree (`None` on the runner's side) never fails a run.
 //!
 //! The stop rule ([`stop_rule`]) is the runner-loop's park decision:
 //! an item whose last `park_after` runs were all rejected by this
-//! gate is parked — a churn loop never runs forever.
+//! gate is parked - a churn loop never runs forever.
 //!
 //! The improvement pillars ([`PILLARS`], [`select_pillar`]) are the
 //! ranked quality dimensions the improve loop names its work by: the
@@ -43,17 +43,17 @@
 //! gate: a change not driven by an external issue travels as a
 //! proposal block in its pull-request body, names one lane, the
 //! invariant it serves, the pillar it improves, its evidence and its
-//! self-assessment — and the verdict is fail-closed: anything the
+//! self-assessment - and the verdict is fail-closed: anything the
 //! block does not prove is rejected.
 //!
 //! The spans ([`anti_churn_span`], [`governance_parked_span`]) ride
-//! [`crate::runner::runner_span`]'s shape — routed item/run, stage
-//! `build`, source `spiral` — and the reason constants
+//! [`crate::runner::runner_span`]'s shape - routed item/run, stage
+//! `build`, source `spiral` - and the reason constants
 //! ([`ANTI_CHURN_REASON`], [`PARKED_REASON`]) are the signature
 //! details the fold, the scorecards and the analysis engine read
 //! (`crate::signatures`).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::factory::Mode;
@@ -80,7 +80,7 @@ pub const COSMETIC_MIN_FILES: u64 = 4;
 pub const COSMETIC_MAX_LINES: u64 = 8;
 
 /// The speculative declarations' floor: this many new type
-/// declarations in a purely additive, short diff — types declared
+/// declarations in a purely additive, short diff - types declared
 /// before anything exercises them (GOVERNANCE.md invariant G3).
 pub const SPECULATIVE_MIN_TYPES: u64 = 2;
 
@@ -101,7 +101,7 @@ pub const ANTI_CHURN_REASON: &str = "anti-churn";
 pub const PARKED_REASON: &str = "anti-churn-parked";
 
 /// The five measures the runner took of a run's worktree diff. All
-/// zero is a diff the runner measured but found empty — the empty-run
+/// zero is a diff the runner measured but found empty - the empty-run
 /// gate (issue #177) owns that case, so the classifier never sees it
 /// in a real run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -116,7 +116,7 @@ pub struct DiffSummary {
     /// definitions on added lines.
     pub new_types: u64,
     /// The deleted lines that carried test assertions or test
-    /// scaffolding — the coverage the diff took away.
+    /// scaffolding - the coverage the diff took away.
     pub removed_asserts: u64,
     /// The test bodies the diff added that assert on nothing: a new
     /// test whose first window carries no assertion marker exists to
@@ -139,14 +139,14 @@ impl DiffSummary {
 /// the churn that failed the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChurnClass {
-    /// The diff changes behavior beyond every churn rule — accepted.
+    /// The diff changes behavior beyond every churn rule - accepted.
     Substantive,
-    /// A trivial multi-file sweep (formatting, imports) — no behavior
+    /// A trivial multi-file sweep (formatting, imports) - no behavior
     /// change.
     Cosmetic,
     /// New types declared, nothing exercising them.
     Speculative,
-    /// Test assertions or scaffolding deleted — the tests weakened.
+    /// Test assertions or scaffolding deleted - the tests weakened.
     CoveragePadding,
     /// The diff exceeds the megadiff ceiling.
     MegaDiff,
@@ -165,7 +165,7 @@ impl ChurnClass {
     }
 
     /// The class behind a span's `class` label (`anti_churn` span
-    /// attrs) — the stop rule's history read. `None` on a label it
+    /// attrs) - the stop rule's history read. `None` on a label it
     /// does not spell: a history entry of foreign origin is not
     /// evidence either way.
     pub fn from_label(label: &str) -> Option<ChurnClass> {
@@ -180,7 +180,7 @@ impl ChurnClass {
     }
 
     /// Whether the class is churn: every class but `Substantive` is
-    /// — the stop rule's key.
+    /// - the stop rule's key.
     pub const fn churn(self) -> bool {
         !matches!(self, ChurnClass::Substantive)
     }
@@ -221,7 +221,7 @@ pub struct DiffVerdict {
 }
 
 /// The gate's word: classify one measured diff. Fixed ladder, first
-/// match wins — see the module's rules; only [`ChurnClass::Substantive`]
+/// match wins - see the module's rules; only [`ChurnClass::Substantive`]
 /// is accepted.
 pub fn classify(summary: &DiffSummary, limits: &ChurnLimits) -> DiffVerdict {
     let lines = summary.lines_changed();
@@ -263,7 +263,7 @@ pub fn classify(summary: &DiffSummary, limits: &ChurnLimits) -> DiffVerdict {
 /// classifications, oldest first, as the runner extracted them from
 /// the trail (accepted runs spell `Substantive`, skipped runs are not
 /// history). The item parks when the last `park_after` runs were all
-/// churn — a run the gate rejected, or a run whose diff the gate
+/// churn - a run the gate rejected, or a run whose diff the gate
 /// could not accept twice in a row never runs a third time.
 ///
 /// `park_after > 0` is required: an unbounded rule is no rule. An
@@ -278,12 +278,12 @@ pub fn stop_rule(history: &[ChurnClass], park_after: usize) -> bool {
 
 /// `anti_churn` (issue #180): the gate's verdict on a run whose diff
 /// it rejected. Appended after the run's own record, before the item
-/// may advance — the fold flips a `Building` item `Failed` (the
+/// may advance - the fold flips a `Building` item `Failed` (the
 /// empty-run precedent) so the ingest pass never opens, verifies,
 /// reviews or merges on a churn branch. Routed: `repo`/`issue` → the
 /// item, `run_id` → the run. `attrs` keep `reason` (the literal
 /// `anti-churn` signature), the `class` label the gate chose, the
-/// five measures, the `worktree` the gate read and a `note` — the
+/// five measures, the `worktree` the gate read and a `note` - the
 /// verdict's reason (the signature's detail reads the note).
 pub fn anti_churn_span(
     item: &ItemRef,
@@ -316,9 +316,9 @@ pub fn anti_churn_span(
     )
 }
 
-/// The stop rule's park span (issue #180): kind `parked` — the fold's
+/// The stop rule's park span (issue #180): kind `parked` - the fold's
 /// existing arm folds the item `Parked`, so a parked item is picked up
-/// by no re-run — with `reason` `anti-churn-parked`, the recent classes
+/// by no re-run - with `reason` `anti-churn-parked`, the recent classes
 /// the decision read, the `worktree` the last run's diff sat in and a
 /// `note` naming how many runs drove the park. Routed like
 /// [`anti_churn_span`].
@@ -360,7 +360,7 @@ pub fn governance_parked_span(
 
 /// The churn streak the tail of one history carries (issue #180): how
 /// many of the most recent runs, walking back, were all rejected by
-/// the gate — the number the park span's `note` and the park comment
+/// the gate - the number the park span's `note` and the park comment
 /// spell. Accepted (`Substantive`) and skipped (unclassified) runs
 /// end the streak.
 pub fn rejected_tail(history: &[ChurnClass]) -> usize {
@@ -373,7 +373,7 @@ pub fn rejected_tail(history: &[ChurnClass]) -> usize {
 
 // ------------------------------------------------------------------ pillars
 
-/// The improvement pillars (issue #180, handoff 3), ranked — the file
+/// The improvement pillars (issue #180, handoff 3), ranked - the file
 /// order is the priority. These are the canonical names GOVERNANCE.md
 /// spells under "The pillars, ranked"; the intake protocol's pillar
 /// names must land here, and the doc-consistency regression test keeps
@@ -389,7 +389,7 @@ pub const PILLARS: [&str; 5] = [
 ];
 
 /// A pillar's rank: 0 is the top priority, `None` a name no pillar
-/// spells (the intake rejects such a name — fail closed).
+/// spells (the intake rejects such a name - fail closed).
 pub fn pillar_rank(name: &str) -> Option<usize> {
     PILLARS.iter().position(|pillar| *pillar == name)
 }
@@ -400,7 +400,7 @@ pub fn pillar_rank(name: &str) -> Option<usize> {
 /// is the `(pillar, open_count)` pairs the fleet's queues name; a
 /// pillar no queue names and a count of zero are both "no
 /// opportunities". `None` when no ranked pillar has any: the fleet
-/// has nothing aligned to pick — park, do not churn. Unknown names
+/// has nothing aligned to pick - park, do not churn. Unknown names
 /// are never ranked opportunities: taste is not a pillar.
 pub fn select_pillar(open: &[(String, u64)]) -> Option<&'static str> {
     let mut best: Option<(usize, &'static str)> = None;
@@ -425,7 +425,7 @@ pub fn select_pillar(open: &[(String, u64)]) -> Option<&'static str> {
 
 /// The improvement-PR protocol's lanes (issue #180, GOVERNANCE.md "One
 /// protocol per class of change"): each frozen-plumbing relaxation
-/// travels in exactly one, and a body naming two is intake-rejected —
+/// travels in exactly one, and a body naming two is intake-rejected -
 /// the lanes' rules never share a proposal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
@@ -475,7 +475,7 @@ impl Lane {
 }
 
 /// The governance block a pull-request body carries for the protocol
-/// (issue #180, handoff 8) — the machine-readable marker the intake
+/// (issue #180, handoff 8) - the machine-readable marker the intake
 /// reads:
 ///
 /// ```text
@@ -486,7 +486,7 @@ impl Lane {
 /// evidence: panicking_calls 2476 -> 2501 measured by quality capture
 /// self-assessment: the test additions carry the verdict, worth the
 ///   count; the gate constants and the frozen paths are untouched
-/// gate-report: substantive — 5 files, 210 added lines, no churn rule bit
+/// gate-report: substantive - 5 files, 210 added lines, no churn rule bit
 /// -->
 /// ```
 ///
@@ -501,7 +501,7 @@ pub struct Proposal {
     /// them, order kept.
     pub invariants: Vec<String>,
     /// The pillar the block names; a name no pillar spells stays a
-    /// string here and fails [`intake_verdict`] — the words are data
+    /// string here and fails [`intake_verdict`] - the words are data
     /// before they are verdicts.
     pub pillar: String,
     /// The evidence line.
@@ -511,7 +511,7 @@ pub struct Proposal {
     /// How the anti-churn ladder treated the diff itself.
     pub gate_report: String,
     /// Whether the block named more than one lane (the protocol's
-    /// mixed-lanes rule) — [`intake_verdict`] rejects it.
+    /// mixed-lanes rule) - [`intake_verdict`] rejects it.
     pub mixed_lanes: bool,
 }
 
@@ -528,8 +528,8 @@ impl Proposal {
 /// colon separates a known key from its value. Keys, verbatim:
 /// `lane`, `invariants`, `pillar`, `evidence`, `self-assessment`,
 /// `gate-report`. A `lane:` line beyond the first names a second
-/// lane — the mixed-lanes rule bites. `None` when the body carries
-/// no block: nothing to judge is not an error here — the caller
+/// lane - the mixed-lanes rule bites. `None` when the body carries
+/// no block: nothing to judge is not an error here - the caller
 /// decides what a missing block means ([`intake_verdict`] is
 /// proposal-shaped, so the CLI folds its `None` into the rejection
 /// reasons it prints).
@@ -538,7 +538,7 @@ pub fn parse_proposal(body: &str) -> Option<Proposal> {
     let rest = &body[start + Proposal::MARKER.len()..];
     let end = match rest.find("-->") {
         Some(end) => end,
-        // An unterminated block reads to the end of the body — the
+        // An unterminated block reads to the end of the body - the
         // reader is forgiving about the closer only.
         None => rest.len(),
     };
@@ -603,7 +603,7 @@ fn split_list(value: &str) -> Vec<String> {
 /// intake carries the full report; `accepted` only when no reason
 /// bit. The rules, each the reason when it fails:
 ///
-/// 1. exactly one lane — two, or a name no lane spells, reject;
+/// 1. exactly one lane - two, or a name no lane spells, reject;
 /// 2. the invariant the lane serves is named (`frozen-path` → G1,
 ///    `budget-raise` → G7, `gate-constant` → one of G3/G4/G5);
 /// 3. the pillar is named and ranked;
@@ -653,11 +653,11 @@ pub fn intake_verdict(proposal: &Proposal) -> Result<(), Vec<String>> {
 /// `governance_intake` (issue #180, handoff 8): the improvement
 /// intake's item-side record. The fold reads the `decision` and flips
 /// a `Building` item `Failed` on `rejected` (the anti-churn
-/// precedent) — a proposal the protocol cannot prove never advances.
+/// precedent) - a proposal the protocol cannot prove never advances.
 /// Routed like [`anti_churn_span`]; the attrs carry the lane, the
 /// named invariants and pillar, the decision and the reasons.
 ///
-/// The id hashes the judged record — item, run, proposal and reasons —
+/// The id hashes the judged record - item, run, proposal and reasons -
 /// and never `ts` (ADR-0001 D4): judging the same block again for the
 /// same run is one span, however much later the re-run happens.
 pub fn intake_span(

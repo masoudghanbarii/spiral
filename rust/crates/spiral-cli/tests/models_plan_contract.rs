@@ -1,5 +1,5 @@
 //! `spiral models plan` end-to-end (issue #254): the resolved dispatch
-//! plan printed as one JSON line — the routes stamped, a legacy alias
+//! plan printed as one JSON line - the routes stamped, a legacy alias
 //! resolved, an explicit selection standing alone, and a resolution
 //! problem as `{"ok": false, "errors"}` at exit 2 (the factory check
 //! shape). Fixtures live in temporary directories; the committed

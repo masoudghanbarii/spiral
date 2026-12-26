@@ -1,4 +1,4 @@
-//! spiral_cli::signin — per-attempt loopback sign-in listener (issue #1588)
+//! spiral_cli::signin - per-attempt loopback sign-in listener (issue #1588)
 //!
 //! OAuth-style connector sign-ins for the desktop app: each attempt gets a
 //! fresh ephemeral 127.0.0.1 port, a random nonce, and a unique revision;
@@ -406,7 +406,7 @@ pub fn handle_callback(
 
     let mut store = lock_recover(credential_store);
     if !store.verify_attempt_ownership(&attempt_id, revision) {
-        // Ownership check failed — another attempt won the race
+        // Ownership check failed - another attempt won the race
         send_400(&mut stream);
         return;
     }
@@ -676,7 +676,7 @@ mod tests {
     fn test_credential_store_ownership() {
         let mut store = CredentialStore::new();
 
-        // No current attempt — ownership check fails
+        // No current attempt - ownership check fails
         assert!(!store.verify_attempt_ownership("attempt-1", 1));
 
         // Set current attempt

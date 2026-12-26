@@ -1,10 +1,10 @@
-//! spiral_store::intake_admissions — the event-admission ledger's file
+//! spiral_store::intake_admissions - the event-admission ledger's file
 //! side (issue #249): the append-only JSONL admission log under the
 //! store home, the single source of truth for which EVENTS the intake
 //! has already consumed, independent of the job lifecycle. The claim
 //! registry (`intake_claims`, issue #127) decides which pipeline
 //! definition runs an event across definitions; this ledger decides
-//! whether the event itself has run at all — across restarts, relays
+//! whether the event itself has run at all - across restarts, relays
 //! and deleted job history.
 
 //! File layout under the store home (`$SPIRAL_HOME`):
@@ -13,7 +13,7 @@
 //! intake/admissions.jsonl   one admission record per line, append order
 //! ```
 //!
-//! One line is one `spiral_core::admission::AdmissionRecord` — a lead
+//! One line is one `spiral_core::admission::AdmissionRecord` - a lead
 //! record (the admission: key, delivery, item, `disposition:
 //! "admitted"`, the per-attempt `tag`) or a note (a run id or a
 //! disposition update for a key the log already leads with). Records
@@ -26,7 +26,7 @@
 //!
 //! Compaction is the one rewrite: records whose key's recency falls
 //! behind the retention window (`spiral_core::admission::admission_retention`
-//! — at least fourteen days and twice the cooldown, so every admission
+//! - at least fourteen days and twice the cooldown, so every admission
 //! outlives the 7-day delivery-dedupe prune and every cooldown window)
 //! are folded away into one line per retained key, atomically via a
 //! temp file and a rename. Recent records are never dropped (pitfall
@@ -34,7 +34,7 @@
 //!
 //! The insert-or-check is atomic like the claim registry's: consult,
 //! append when the key is unheld, re-read and answer by who leads the
-//! file for the key — the lead record's writer `tag` decides, so of
+//! file for the key - the lead record's writer `tag` decides, so of
 //! any number of racing writers (new relays, a burst) exactly one
 //! admission wins and the rest see [`AdmissionOutcome::Held`] carrying
 //! the already-consumed truth (pitfall 5). Reader-side tolerance
@@ -55,7 +55,7 @@ const ADMISSIONS: &str = "admissions.jsonl";
 
 /// What [`IntakeAdmissionStore::admit`] answered for one attempt: the
 /// attempt's own record leads the key (`Won`) or an earlier admission
-/// does (`Held`, carrying the already-consumed entry — its run id and
+/// does (`Held`, carrying the already-consumed entry - its run id and
 /// disposition folded current, the evidence the skip span names).
 #[derive(Debug, Clone, PartialEq)]
 pub enum AdmissionOutcome {
@@ -104,7 +104,7 @@ impl IntakeAdmissionStore {
         self.home.join(INTAKE).join(ADMISSIONS)
     }
 
-    /// Every record of the log, in append order — the order the fold
+    /// Every record of the log, in append order - the order the fold
     /// reads identities and dispositions from. Malformed lines are
     /// skipped (reader-side tolerance); a log that does not exist yet
     /// is zero records.
@@ -137,14 +137,14 @@ impl IntakeAdmissionStore {
 
     /// The ledger's insert-or-check for one admitted event (issue
     /// #249, pitfall 5): consult, append the lead record when the key
-    /// is unheld, re-read and answer by who leads — an atomic,
+    /// is unheld, re-read and answer by who leads - an atomic,
     /// first-record-wins admission, the same shape as
     /// [`spiral_store::intake_claims::IntakeClaimStore::claim`]. The
     /// attempt's `tag` (unique per writer) decides the re-read, so
     /// racing deliveries see exactly one `Won` and the truth of the
     /// already-consumed entry in every `Held`.
     pub fn admit(&self, record: &AdmissionRecord) -> io::Result<AdmissionOutcome> {
-        // The consult first: an entry already holding the key decides —
+        // The consult first: an entry already holding the key decides -
         // no write, no verdict from memory alone.
         if let Some(entry) = self.consult(&record.event_key)? {
             return Ok(AdmissionOutcome::Held { entry });
@@ -152,9 +152,9 @@ impl IntakeAdmissionStore {
         // Nothing holds the key: append the lead record, then re-read
         // and answer by whoever's record leads for the key. A racing
         // writer's record between the consult and the append sits
-        // before ours in the append order — theirs is the identity,
+        // before ours in the append order - theirs is the identity,
         // ours is a `[`Held`]`. No racing writer, and our own tag
-        // leads — the admission is ours.
+        // leads - the admission is ours.
         self.append_record(record)?;
         let records = self.records()?;
         let entry = fold_records(&records)
@@ -176,7 +176,7 @@ impl IntakeAdmissionStore {
         })
     }
 
-    /// Append a note — a run id or a disposition update — after the
+    /// Append a note - a run id or a disposition update - after the
     /// admission. The key's lead record stays the authority; the note
     /// folds over it at the next read. A note never removes an entry
     /// (pitfall 2: a failed acknowledgement keeps the event consumed).
@@ -189,7 +189,7 @@ impl IntakeAdmissionStore {
     /// rest rewritten one line per key (the current truth, the lead
     /// record's timestamp and tag preserved) via a temp file and a
     /// rename. Returns the number of records removed; zero returns
-    /// touch nothing. The intake compacts at startup — single writer,
+    /// touch nothing. The intake compacts at startup - single writer,
     /// so the rename cannot drop a concurrent append.
     pub fn compact(&self, retention_s: f64, now: f64) -> io::Result<usize> {
         let records = self.records()?;
@@ -270,7 +270,7 @@ impl IntakeAdmissionStore {
             })?;
         // The record is one write: line and newline together. Two
         // separate writes let a racing appender's position land between
-        // them — the interleaved halves merge into one unparseable
+        // them - the interleaved halves merge into one unparseable
         // line, both records vanish from the re-read and the ledger
         // answers two `Won`s for one key.
         let mut bytes = line.into_bytes();

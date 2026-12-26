@@ -1,4 +1,4 @@
-//! `spiral retry` — the command line's retry-of surface (issue #3706).
+//! `spiral retry` - the command line's retry-of surface (issue #3706).
 //!
 //! The operator twin of `POST /api/runs/{item}/retry` (issue #115, in
 //! `spiral-cli/src/serve.rs`): the same pure [`spiral_core::retry::plan`]
@@ -7,7 +7,7 @@
 //! Argument discipline (issue #3706): presence and blankness are separate
 //! facts. A missing value is a usage error; a present but empty or
 //! whitespace-only `--retry-of` is refused with its own message **before the
-//! store is opened** — a blank reference never degrades into a fresh task,
+//! store is opened** - a blank reference never degrades into a fresh task,
 //! and validation never runs after a dispatch has been requested. A
 //! well-formed reference that resolves to no traced run or item is a
 //! distinct refusal that starts nothing; a resolvable reference appends the
@@ -22,9 +22,9 @@ use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::{Path, PathBuf};
 
-pub(crate) const USAGE: &str = "usage: spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]\n\nthe command line's retry-of surface (issue #3706): the operator twin of\nPOST /api/runs/{item}/retry — the same verdicts, the same span, no API.\n<ref> is a work item (`owner/repo#n`) or a run (a bare integer any one\nitem's `run_started` span carries). A blank reference is a refusal, not\na new task; an unknown reference starts nothing.\nExits 0 accepted (one JSON line), 2 refused.";
+pub(crate) const USAGE: &str = "usage: spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]\n\nthe command line's retry-of surface (issue #3706): the operator twin of\nPOST /api/runs/{item}/retry - the same verdicts, the same span, no API.\n<ref> is a work item (`owner/repo#n`) or a run (a bare integer any one\nitem's `run_started` span carries). A blank reference is a refusal, not\na new task; an unknown reference starts nothing.\nExits 0 accepted (one JSON line), 2 refused.";
 
-/// The refusal exit (the CLI's validation class — `usage` across the CLI).
+/// The refusal exit (the CLI's validation class - `usage` across the CLI).
 const REFUSED: i32 = 2;
 
 /// The parsed surface: which spelling carried the reference, and the edges
@@ -89,7 +89,7 @@ fn parse_args(repo_root: &Path, flags: &[String]) -> Result<Args, String> {
 /// Resolve the reference: a work item (`owner/repo#n`) directly, a bare
 /// integer as the run number any one item's `run_started` span carries.
 /// Returns `Err(message)` for a well-formed-but-unknown reference (a
-/// distinct refusal, no lookup ever "falls back to a new task") — the
+/// distinct refusal, no lookup ever "falls back to a new task") - the
 /// store may already be open at this point, but nothing has been written.
 fn resolve_reference(store: &TraceStore, raw: &str) -> Result<ItemRef, String> {
     if let Ok(item) = ItemRef::parse(raw) {
@@ -101,7 +101,7 @@ fn resolve_reference(store: &TraceStore, raw: &str) -> Result<ItemRef, String> {
             return Ok(item);
         }
         return Err(format!(
-            "unknown reference: no trace carries {raw} — retries start a traced failed run or work item, never a fresh task"
+            "unknown reference: no trace carries {raw} - retries start a traced failed run or work item, never a fresh task"
         ));
     }
     if let Ok(run) = raw.parse::<u64>() {
@@ -116,7 +116,7 @@ fn resolve_reference(store: &TraceStore, raw: &str) -> Result<ItemRef, String> {
             }
         }
         return Err(format!(
-            "unknown reference: no traced run {run} — retries start a traced failed run or work item, never a fresh task"
+            "unknown reference: no traced run {run} - retries start a traced failed run or work item, never a fresh task"
         ));
     }
     Err(USAGE.to_string())
@@ -125,7 +125,7 @@ fn resolve_reference(store: &TraceStore, raw: &str) -> Result<ItemRef, String> {
 /// The subscription-runner flag gate (issue #162), the endpoint's own
 /// semantics: a subscription fleet dispatches through the owner's
 /// subscription, and a flag-off worker refuses the retry with the named
-/// denial — a CLI refusal, not a silent fall-through.
+/// denial - a CLI refusal, not a silent fall-through.
 fn subscription_flag_off(root: &Path, spans: &[Span]) -> Option<String> {
     let mut runner: Option<&str> = None;
     for span in spans {
@@ -150,7 +150,7 @@ fn subscription_flag_off(root: &Path, spans: &[Span]) -> Option<String> {
         return None;
     };
     Some(format!(
-        "the runner `{runner}` dispatches through the subscription — {} ({}); a retry now would have nowhere to go",
+        "the runner `{runner}` dispatches through the subscription - {} ({}); a retry now would have nowhere to go",
         denial.code(),
         spiral_core::subscription_runner::FLAG_OFF_REASON
     ))
@@ -177,7 +177,7 @@ pub fn run_with(repo_root: &Path, flags: &[String]) -> i32 {
     };
     // A missing value and a blank value are separate facts. Only the
     // missing one is a usage error: a blank `--retry-of` is its own
-    // refusal, decided BEFORE the store is opened — a blank reference
+    // refusal, decided BEFORE the store is opened - a blank reference
     // can never reach dispatch, and no default ever starts a new task.
     let raw = match args.reference.as_deref() {
         None => {
@@ -191,7 +191,7 @@ pub fn run_with(repo_root: &Path, flags: &[String]) -> i32 {
     };
     if raw.trim().is_empty() {
         eprintln!(
-            "spiral: the retry reference is blank — pass a run number or a work item (owner/repo#n). A blank retry-of never starts a new task"
+            "spiral: the retry reference is blank - pass a run number or a work item (owner/repo#n). A blank retry-of never starts a new task"
         );
         return REFUSED;
     }
@@ -255,7 +255,7 @@ pub fn run_with(repo_root: &Path, flags: &[String]) -> i32 {
             }
         }
         Err(rejection) => {
-            eprintln!("spiral: {} — {}", rejection.code(), rejection.message());
+            eprintln!("spiral: {} - {}", rejection.code(), rejection.message());
             REFUSED
         }
     }

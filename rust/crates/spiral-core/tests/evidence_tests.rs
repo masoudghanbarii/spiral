@@ -1,4 +1,4 @@
-//! Tests for `spiral_core::evidence` — the visual-evidence gate and the
+//! Tests for `spiral_core::evidence` - the visual-evidence gate and the
 //! failure-mode coverage gate (issue #248).
 
 use serde_json::Value;
@@ -29,7 +29,7 @@ fn pass_verdict() -> Verdict {
 // --------------------------------------------------------- visual gate
 
 /// A non-visual pull request: no hints in the paths, no render code in
-/// the diff — the gate passes untouched.
+/// the diff - the gate passes untouched.
 #[test]
 fn a_non_visual_pr_skips_the_evidence_gate() {
     let a = assess(&["rust/crates/spiral-core/src/retry.rs"], "", "");
@@ -410,7 +410,7 @@ fn a_plain_assessment_writes_no_gate_attrs() {
 }
 
 /// A non-visual PR's attrs never claim the headless flag, whatever the
-/// description says — the gate ignored the declaration with the check.
+/// description says - the gate ignored the declaration with the check.
 #[test]
 fn a_declared_headless_marker_on_a_non_visual_pr_is_ignored() {
     let a = assess(&["src/plain.rs"], "", "visual-evidence: headless");

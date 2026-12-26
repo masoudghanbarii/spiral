@@ -242,7 +242,7 @@ fn parse_line_rejects_future_schema_versions() {
 #[test]
 fn parse_line_rejects_bad_ids_and_bad_timestamps() {
     let mut bad_id = span(None);
-    bad_id.id = "CBF29CE484222325".into(); // uppercase — not 16 lowercase hex
+    bad_id.id = "CBF29CE484222325".into(); // uppercase - not 16 lowercase hex
     assert!(matches!(
         parse_line(&to_line(&bad_id)),
         Err(SpanError::BadId { .. })
@@ -325,7 +325,7 @@ fn attribution_fields_round_trip_through_a_line() {
     assert_eq!(to_line(&parsed), line);
 }
 
-/// A span without attribution serialises *without* the new keys — a
+/// A span without attribution serialises *without* the new keys - a
 /// pre-#106 reader reading a post-#106 span with no attribution sees
 /// exactly the old shape (nothing nullable to trip on).
 #[test]
@@ -346,7 +346,7 @@ fn unattributed_span_omits_the_new_keys_entirely() {
 
 /// A pre-#113 line (no provenance) still parses: the two new fields
 /// read as `None`, the line round-trips byte-identical, and a legacy
-/// reader sees exactly the old shape — `SCHEMA_VERSION` unchanged
+/// reader sees exactly the old shape - `SCHEMA_VERSION` unchanged
 /// (issue #113).
 #[test]
 fn pre_113_line_round_trips_without_the_provenance_fields() {
@@ -378,7 +378,7 @@ fn provenance_fields_round_trip_through_a_line() {
     assert_eq!(to_line(&parsed), line);
 }
 
-/// A span without provenance serialises *without* the new keys — a
+/// A span without provenance serialises *without* the new keys - a
 /// pre-#113 reader sees exactly the old shape (nothing nullable).
 #[test]
 fn unstamped_span_omits_the_provenance_keys_entirely() {
@@ -387,7 +387,7 @@ fn unstamped_span_omits_the_provenance_keys_entirely() {
         assert!(!line.contains(key), "{key} must be omitted: {line}");
     }
     // A half-stamped span (only the automation named) serialises only
-    // what it carries — the fields ride the schema independently.
+    // what it carries - the fields ride the schema independently.
     let mut named = span(None);
     named.created_by_automation = Some("issue-agent".into());
     let line = to_line(&named);
@@ -400,8 +400,8 @@ fn unstamped_span_omits_the_provenance_keys_entirely() {
 
 // ------------------------------------------------- the run context (#185)
 
-/// A span without a run context serialises without the key — the
-/// pre-#185 line shape is byte-identical — and reads back as `None`.
+/// A span without a run context serialises without the key - the
+/// pre-#185 line shape is byte-identical - and reads back as `None`.
 #[test]
 fn a_span_without_a_run_context_round_trips_as_none() {
     let record = span(None);
@@ -417,7 +417,7 @@ fn a_span_without_a_run_context_round_trips_as_none() {
 /// The run context is a real field of the line: a stamped span
 /// round-trips its context through `to_line`/`parse_line` (all three
 /// spellings), and a pre-#185 line (carrying no `run_context`)
-/// still parses — the default.
+/// still parses - the default.
 #[test]
 fn a_stamped_span_round_trips_its_run_context() {
     for (name, context) in [
@@ -450,7 +450,7 @@ fn a_stamped_span_round_trips_its_run_context() {
 }
 
 /// A line that carries an unknown context word refuses to parse (the
-/// vocabulary is closed — a typo can never pass as a context).
+/// vocabulary is closed - a typo can never pass as a context).
 #[test]
 fn an_unknown_run_context_word_is_a_parse_error() {
     let line = to_line(&span(None)).replace(

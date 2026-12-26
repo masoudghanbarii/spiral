@@ -1,13 +1,13 @@
 """The declared test matrix (issue #362, deliverable 8): the
 declaration in `factory/test-matrix.toml` must match the CI it
-describes — the step names `scripts/ci.sh` emits per mode, and the
+describes - the step names `scripts/ci.sh` emits per mode, and the
 suites on disk each test-running step covers. Drift in either
 direction fails here: a step or suite added without a declaration, or
 a declaration ci.sh no longer runs (or whose files no longer exist).
 The frozen CI driver is the source of truth; the matrix records the
 contract it is held to, and this test keeps the record honest.
 
-Standard library only (tomllib, Python >= 3.11 — the same floor
+Standard library only (tomllib, Python >= 3.11 - the same floor
 `scripts/ci.sh`'s factory-files parse step already requires); runs
 under `scripts/ci.sh` (pytest on tests/).
 """

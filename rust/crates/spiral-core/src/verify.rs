@@ -1,4 +1,4 @@
-//! spiral_core::verify — the acceptance-criteria contract (ADR-0001 D6,
+//! spiral_core::verify - the acceptance-criteria contract (ADR-0001 D6,
 //! issue #25). The verifier checks a change against an implementation
 //! issue's `## Acceptance criteria` checklist. This module is the pure
 //! half of that loop:
@@ -14,7 +14,7 @@
 //!     rebuild a verdict and its criteria from such a span;
 //!   - [`feedback_comment`] / [`park_comment`], the D6/D8 report comments.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! Pure: takes data and returns data - no I/O, no clock, no spawning;
 //! time is passed in (ADR-0001 D2). Running the agent and posting the
 //! comments is V3 work, outside this module.
 
@@ -201,7 +201,7 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
 pub const VERIFIER_PROMPT_MAX_CHARS: usize = 60_000;
 
 /// The daemon's run marker (issue #29): report comments that end with it
-/// start no new builder run. The feedback comment carries no marker — the
+/// start no new builder run. The feedback comment carries no marker - the
 /// daemon treats that comment as a new event and re-runs the builder.
 pub const DAEMON_MARKER: &str = "<!-- issue-agent:autonomous-run -->";
 
@@ -331,8 +331,8 @@ fn first_json_object(text: &str) -> Option<&str> {
 /// `{"results": [{"index": 1, "pass": true, "evidence": "…"}]}`) inside
 /// prose or a fenced code block; [`first_json_object`] digs it out. With
 /// an empty `criteria` list there is nothing to check: `Skipped`. A
-/// unreadable output — no JSON object, invalid JSON, a missing or
-/// duplicated index, an index outside `criteria` — is `Error`, with the
+/// unreadable output - no JSON object, invalid JSON, a missing or
+/// duplicated index, an index outside `criteria` - is `Error`, with the
 /// problem named in the note. Otherwise every passing result gives
 /// `Pass`, anything else `Fail`.
 pub fn parse_verdict(
@@ -428,8 +428,8 @@ pub fn parse_verdict(
 /// `spiral`, the judgement and its context in `attrs`. The id
 /// distinguishes verdicts by item, SHA, overall and `attempt`
 /// (`verdict:<item>:<sha>:<overall>:<attempt>`), so re-ingesting the same
-/// verdict is idempotent while distinct attempts for one SHA — a retry
-/// after an `error`, say — stay separate spans. `attempt` counts the
+/// verdict is idempotent while distinct attempts for one SHA - a retry
+/// after an `error`, say - stay separate spans. `attempt` counts the
 /// verdicts that came before this one for the SHA (0-based); the caller
 /// does the counting, since it is the one reading the store. The criteria
 /// the verdict judged ride along in `attrs.criteria`, so the report
@@ -482,7 +482,7 @@ pub fn verdict_span(
 
 /// The criteria a `verdict` span judged, read back from its
 /// `attrs.criteria` ([`verdict_span`] writes them). An empty list when
-/// the span carries none — a span without criteria has nothing for the
+/// the span carries none - a span without criteria has nothing for the
 /// report comments to quote.
 pub fn criteria_from_span(span: &Span) -> Vec<Criterion> {
     match span.attrs.get("criteria") {
@@ -623,7 +623,7 @@ const VERIFIER_UNAVAILABLE_NOTE: &str = "verifier unavailable";
 
 /// The park comment (ADR-0001 D6.6): Markdown stating the item is parked
 /// after `retries` failed verdicts, listing the criteria still failing,
-/// and ending with `marker` on its own line — the marker keeps the park
+/// and ending with `marker` on its own line - the marker keeps the park
 /// comment from re-triggering the daemon.
 pub fn park_comment(
     verdict: &Verdict,

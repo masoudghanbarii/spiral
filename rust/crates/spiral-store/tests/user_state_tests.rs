@@ -1,4 +1,4 @@
-//! `spiral_store::user_state` — the persistent user-state store's
+//! `spiral_store::user_state` - the persistent user-state store's
 //! regressions (issue #297): the map survives a restart and follows the
 //! identity (two opens of one user read the same map), compare-and-swap
 //! refuses a stale token with the current entry (nothing is silently
@@ -58,7 +58,7 @@ fn the_map_survives_a_restart_and_follows_the_user() {
         );
     }
     // A fresh open (the next process) reads the same map for the same
-    // identity — and nothing at all for another one.
+    // identity - and nothing at all for another one.
     let store = UserStateStore::open(&home).expect("the store opens");
     assert_eq!(
         store.read("who@example.com").expect("the map reads"),
@@ -150,7 +150,7 @@ fn a_same_millisecond_second_write_still_advances_the_stamp() {
         .expect("written");
     assert_eq!(first, UpsertOutcome::Written { ts: 5_000 });
     // The second write arrives with the *same* millisecond as the
-    // first — and a token matching the stored moment.
+    // first - and a token matching the stored moment.
     let second = store
         .upsert("u", "app", "flag", json!("second"), Some(5_000), 5_000)
         .expect("written");
@@ -244,7 +244,7 @@ fn a_held_row_lock_is_busy_and_a_crash_releases_it() {
     let dir = std::env::temp_dir().join(format!("spiral-user-state-busy-{}", std::process::id()));
     let store = UserStateStore::open_dir(&dir).expect("the store opens");
     // A held lock (a foreign flock on the same file) answers Busy at
-    // once — never a blocking wait.
+    // once - never a blocking wait.
     let holder = std::fs::OpenOptions::new()
         .create(true)
         .write(true)

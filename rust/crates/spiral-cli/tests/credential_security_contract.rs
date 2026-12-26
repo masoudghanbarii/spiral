@@ -6,7 +6,7 @@
 //!
 //! The gate is armed only by `AGENT_DASHBOARD_AUTH_TOKEN` (the master
 //! token); with it unset every pre-#296 request shape answers exactly
-//! as it did — the hermeticity the shipped suite relies on.
+//! as it did - the hermeticity the shipped suite relies on.
 
 use serde_json::{json, Value};
 use spiral_cli::serve::{AgentDashboard, Options};
@@ -122,7 +122,7 @@ fn the_gate_stays_off_without_a_configured_token() {
     let home = temp_home("gate-off");
     let port = spawn("", &home);
 
-    // No header, a wrong header — every pre-#296 shape answers 200.
+    // No header, a wrong header - every pre-#296 shape answers 200.
     for extra in [
         Vec::new(),
         bearer("some-token"),
@@ -214,7 +214,7 @@ fn sessions_mint_use_and_revoke_over_live_http() {
     let port = spawn("master-token", &home);
 
     // Minting with nothing presented refuses at the gate (missing);
-    // a session bearer passes the gate but not the master re-check —
+    // a session bearer passes the gate but not the master re-check -
     // only the master mints (no nested sessions).
     let (status, _, body) = request(port, "POST", "/api/auth/sessions", Vec::new(), Some(b"{}"));
     assert_eq!(status, 401);
@@ -227,7 +227,7 @@ fn sessions_mint_use_and_revoke_over_live_http() {
         Some(b"{}"),
     );
     assert_eq!(status, 401);
-    // The un-minted pair never passes the gate — the outer refusal is
+    // The un-minted pair never passes the gate - the outer refusal is
     // the gate's, the master re-check only speaks to live sessions.
     assert_eq!(body_json(&body)["reason"], json!("unknown"));
 

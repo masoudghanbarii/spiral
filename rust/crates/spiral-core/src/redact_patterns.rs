@@ -1,7 +1,7 @@
-//! spiral_core::redact_patterns — the secret-pattern registry (issue #304).
+//! spiral_core::redact_patterns - the secret-pattern registry (issue #304).
 //!
 //! Every credential shape redaction knows is one entry of [`PATTERNS`]: the
-//! table is the single place a new shape is added — a registry entry, never
+//! table is the single place a new shape is added - a registry entry, never
 //! a redaction call site (issue #304's extensibility requirement). Each
 //! entry carries its documented regex shape (the comments below are the
 //! regex spelling; the definition itself is a token tree, never a string
@@ -183,7 +183,7 @@ pub static PATTERNS: &[Pattern] = &[
         // The literal is fake fixture data (the engine's self-check
         // needs *some* body matching this shape); the `concat!` split
         // keeps the string value byte-identical while no single source
-        // literal forms a `sk_live_` token — GitHub push protection
+        // literal forms a `sk_live_` token - GitHub push protection
         // flags the contiguous spelling as a real key, which it is not.
         sample: concat!("sk_li", "ve_Ab1Cde2Fgh3Ijk4Lmn5Opq6Rst7Uvw9"),
         negative: "the sk_live_ prefix is described in prose",
@@ -332,7 +332,7 @@ pub static PATTERNS: &[Pattern] = &[
     },
     // Bearer-scheme headers (`Authorization: Bearer <token>` and any
     // prose spelling): case-insensitive scheme word, one-or-more spaces,
-    // then a ≥20-char dotted body with a digit — a service token, never
+    // then a ≥20-char dotted body with a digit - a service token, never
     // a sentence fragment.
     Pattern {
         name: "bearer_scheme",
@@ -351,7 +351,7 @@ pub static PATTERNS: &[Pattern] = &[
     // The generic high-entropy shape: one maximal slug run of ≥40 chars
     // carrying all three character classes (lowercase, uppercase,
     // digit). The all-three rule is what spares the ordinary
-    // near-misses — lowercase commit hashes and base32 blobs fail it;
+    // near-misses - lowercase commit hashes and base32 blobs fail it;
     // the 40-char floor is what spares glued identifiers and kebab-case
     // prose that happens to mix cases.
     Pattern {

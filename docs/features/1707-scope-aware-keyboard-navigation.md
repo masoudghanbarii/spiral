@@ -9,8 +9,8 @@ date: 2026-12-22
 
 Keyboard shortcuts now resolve against a declarative, scope-aware registry:
 while a text field or the command palette holds focus, screen-scope keys
-(arrow navigation, Escape, tab walks) no longer fire — typing passes through
-untouched — and resolution falls through from the innermost open scope
+(arrow navigation, Escape, tab walks) no longer fire - typing passes through
+untouched - and resolution falls through from the innermost open scope
 (palette, agent sheet, screen) outward, so a declined binding never swallows
 the press. Tab switching walks a most-recently-used screen history
 (⌘⇧T / ⌃Tab forward, ⌃⇧Tab back) that prunes stale entries, and the

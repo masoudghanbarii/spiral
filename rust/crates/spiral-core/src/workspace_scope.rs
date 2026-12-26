@@ -1,11 +1,11 @@
-//! spiral_core::workspace_scope — workspace-scoped run isolation and
+//! spiral_core::workspace_scope - workspace-scoped run isolation and
 //! per-run provenance (issue #146). Every agent run acquires a unique
 //! scope before execution; the scope bounds the run's side effects, a
 //! retry after a focused fix allocates a FRESH scope (the failed attempt's
-//! scope is torn down first — prior state cannot re-trigger side
+//! scope is torn down first - prior state cannot re-trigger side
 //! effects), and sibling scopes are never touched.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The runner/dispatch edges (spiral-exec/cli) own the
 //! actual artifact removal.
 
@@ -20,11 +20,11 @@ pub enum ScopeState {
 }
 
 /// One run's workspace scope (issue #146, handoff step 1): the unique id,
-/// the run it belongs to, the creation instant, the lifecycle state and —
-/// for retry containment — the parent run the retry follows.
+/// the run it belongs to, the creation instant, the lifecycle state and -
+/// for retry containment - the parent run the retry follows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceScope {
-    /// `scope/run-<run>-<slot>` — unique per acquisition.
+    /// `scope/run-<run>-<slot>` - unique per acquisition.
     pub id: String,
     /// The run the scope was acquired for.
     pub run: u64,
@@ -33,7 +33,7 @@ pub struct WorkspaceScope {
     /// The creation ts (RFC 3339 UTC).
     pub created_ts: String,
     pub state: ScopeState,
-    /// The parent run this scope follows when the run is a retry —
+    /// The parent run this scope follows when the run is a retry -
     /// traceability for the fresh-scope rule (handoff step 3).
     pub parent_run: Option<u64>,
     /// Per-run provenance (issue #146, handoff step 4): which model was
@@ -67,13 +67,13 @@ pub struct PrincipalOwner {
 }
 
 /// The in-memory registry the sweep/executor edges hold. Keyed by scope id
-/// so sibling scopes are addressed only through their own id — a failed
+/// so sibling scopes are addressed only through their own id - a failed
 /// teardown of one scope cannot reach another's (the sibling-isolation
 /// contract, handoff step 2).
 #[derive(Debug, Default)]
 pub struct ScopeRegistry {
     scopes: std::collections::BTreeMap<String, WorkspaceScope>,
-    /// The next slot per run counter — id uniqueness under parallel runs.
+    /// The next slot per run counter - id uniqueness under parallel runs.
     next_slot: u64,
 }
 
@@ -84,7 +84,7 @@ impl ScopeRegistry {
 
     /// Acquires a fresh scope for `run`: unique id, Active state. A retry
     /// (`parent_run` set) demands the cited parent's scope ALREADY torn
-    /// down — prior state fully contained before the new scope is created
+    /// down - prior state fully contained before the new scope is created
     /// (handoff step 3); an unterminated parent scope refuses the retry.
     pub fn acquire(
         &mut self,
@@ -140,7 +140,7 @@ impl ScopeRegistry {
         Ok(())
     }
 
-    /// Tears ONE scope down (handoff step 2): bounded to its own id —
+    /// Tears ONE scope down (handoff step 2): bounded to its own id -
     /// sibling scopes are never touched. The scope's state flips to
     /// `TornDown` (a torn-down scope cannot acquire work again). A missing
     /// id is an error (the caller learns the teardown was a no-op).

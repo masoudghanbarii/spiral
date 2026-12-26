@@ -1,4 +1,4 @@
-//! spiral-exec::backend — the agent-backend layer's working half (issue
+//! spiral-exec::backend - the agent-backend layer's working half (issue
 //! #284). The pure vocabulary ([`spiral_core::backend`]) says what a
 //! session and a usage report are; this module is the object-safe seam
 //! the runner dispatches through, and the state that survives what the
@@ -13,21 +13,21 @@
 //!   - [`SingleShotBackend`], the pre-#284 shape wrapped: every dispatch
 //!     is its own invocation, nothing persists, behavior identical.
 //!   - [`ResumableBackend`], the session ledger: the item's session id
-//!     and its usage live in **spans** (one file, one append each — the
+//!     and its usage live in **spans** (one file, one append each - the
 //!     orphan-trap's atomic root), so a crashed process resumes what the
 //!     spans still name instead of orphaning sessions, and a usage
 //!     report is applied as a delta over the session's last seen total
 //!     (the double-count trap's arithmetic: replaying a report adds
 //!     zero).
 //!   - [`UsageLedger`], the in-memory usage accumulator over **its own
-//!     mutex**, and [`DispatchGate`], the budget's slots over another —
+//!     mutex**, and [`DispatchGate`], the budget's slots over another -
 //!     two locks, never nested (the deadlock trap: an exhausted budget
 //!     refuses immediately and the item parks; nothing waits on
 //!     anything).
 //!
 //! A backend swap mid-flight is a named fact, not a crash: every session
 //! span carries its backend's name, and a backend only ever resumes
-//! sessions that are its own — a foreign session stays recorded (its
+//! sessions that are its own - a foreign session stays recorded (its
 //! usage is already in the spans) while the new backend opens its own.
 
 use crate::agent::{AgentError, AgentExit, AgentRunner, StepTuning};
@@ -61,7 +61,7 @@ pub struct Attempt {
     /// The enforced per-attempt limit, seconds.
     pub timeout_s: u64,
     /// The attempt's resolved effort (issue #213), the level the
-    /// invocation sends — the tuning the wrapped runner reads.
+    /// invocation sends - the tuning the wrapped runner reads.
     pub effort: Option<String>,
     /// The attempt's resolved advisor (issue #213).
     pub advisor: Option<String>,
@@ -71,11 +71,11 @@ pub struct Attempt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DispatchResult {
     /// The attempt ran; `Ok` is the wrapped runner's exit, `Err` its
-    /// spawn failure — the runner loop's own mapping, unchanged.
+    /// spawn failure - the runner loop's own mapping, unchanged.
     Ran(Result<AgentExit, AgentError>),
     /// The dispatch budget said no and **nothing ran**: the caller
     /// parks the item (appends the `parked` note, hands the run back)
-    /// and never waits for the budget to free — park, not deadlock.
+    /// and never waits for the budget to free - park, not deadlock.
     BudgetRefused {
         /// Why the budget refused, the human line the span carries.
         reason: String,
@@ -136,7 +136,7 @@ impl std::error::Error for BackendError {}
 
 /// The dispatch gate (mutex #1): the budget's in-flight slots. Its
 /// methods take and give back a slot under one short lock and never call
-/// into anything else that locks — the usage ledger is a **separate**
+/// into anything else that locks - the usage ledger is a **separate**
 /// mutex and no dispatch path holds both.
 #[derive(Debug, Default)]
 pub struct DispatchGate {
@@ -165,8 +165,8 @@ impl DispatchGate {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Try to take one slot: `Some(())` on a taken slot, `None` —
-    /// immediately, never a wait — when the cap is met.
+    /// Try to take one slot: `Some(())` on a taken slot, `None` -
+    /// immediately, never a wait - when the cap is met.
     pub fn try_acquire(&self) -> Option<()> {
         let mut inner = self.lock();
         if inner.cap == 0 || inner.in_flight < inner.cap {
@@ -187,7 +187,7 @@ impl DispatchGate {
 /// The usage accumulator (mutex #2): the item totals and the per-session
 /// last seen totals, separate from the gate's lock by design. The spans
 /// are the durable truth (a restarted process rebuilds from the item's
-/// trace — [`UsageLedger::rebuild`] is a pure span replay, exact by the
+/// trace - [`UsageLedger::rebuild`] is a pure span replay, exact by the
 /// spans' own idempotence); this ledger is the working counter the
 /// dispatch budget consults and the deltas land in.
 #[derive(Debug, Default)]
@@ -243,7 +243,7 @@ impl UsageLedger {
     }
 
     /// Seed the ledger from spans (the restart's rebuild): every
-    /// `session_usage` span's `(session, cumulative)` replayed — the
+    /// `session_usage` span's `(session, cumulative)` replayed - the
     /// spans' append-once rule makes the replay exact, whatever order
     /// the reports arrived in.
     pub fn rebuild(&self, spans: &[Span]) {
@@ -271,7 +271,7 @@ impl UsageLedger {
     }
 
     /// The delta a report of `cumulative` would add over the session's
-    /// seen total — the same arithmetic [`UsageLedger::record`] applies,
+    /// seen total - the same arithmetic [`UsageLedger::record`] applies,
     /// without touching the ledger (the caller writes the span first).
     pub fn peek_delta(&self, session: &str, cumulative: u64) -> u64 {
         let inner = self.lock();
@@ -279,7 +279,7 @@ impl UsageLedger {
         spiral_core::backend::usage_delta(cumulative, last)
     }
 
-    /// The item's usage so far. A fresh ledger reads zero — callers
+    /// The item's usage so far. A fresh ledger reads zero - callers
     /// rebuild from spans first ([[`UsageLedger::rebuild`]]).
     pub fn report(&self, item: &ItemRef) -> UsageReport {
         let inner = self.lock();
@@ -299,7 +299,7 @@ impl UsageLedger {
 
 /// The wired backend options (issue #284): the factory's `[backend]`
 /// selection built on the process's shared handles. The gate and the
-/// ledger are behavioral handles, not definition — `PartialEq` compares
+/// ledger are behavioral handles, not definition - `PartialEq` compares
 /// the **configuration**.
 #[derive(Debug, Clone)]
 pub struct BackendOptions {
@@ -332,7 +332,7 @@ impl BackendOptions {
             .unwrap_or(spiral_core::backend::BACKEND_SINGLE);
         if spiral_core::backend::parse_backend_name(name).is_none() {
             eprintln!(
-                "spiral backend: backend.name {name:?} is not single or resumable — \
+                "spiral backend: backend.name {name:?} is not single or resumable - \
                  running the plain single backend"
             );
             return None;
@@ -365,9 +365,9 @@ pub trait AgentBackend: std::fmt::Debug {
     fn start_session(&self, item: &ItemRef, run: u64, ts: &str) -> Result<Session, BackendError>;
 
     /// Resume the item's open session, if the spans name one that is
-    /// **this backend's** own and still running — the crash-recovery
+    /// **this backend's** own and still running - the crash-recovery
     /// step: the session a lost process left open is picked up, not
-    /// orphaned. `Ok(None)` — nothing to resume; the caller starts one.
+    /// orphaned. `Ok(None)` - nothing to resume; the caller starts one.
     fn resume_session(
         &self,
         item: &ItemRef,
@@ -375,7 +375,7 @@ pub trait AgentBackend: std::fmt::Debug {
         ts: &str,
     ) -> Result<Option<Session>, BackendError>;
 
-    /// Cancel (end) the session — idempotent: ending an ended session
+    /// Cancel (end) the session - idempotent: ending an ended session
     /// ends it again under the same span id (the store drops the
     /// duplicate) and answers the same status.
     fn cancel_session(
@@ -394,14 +394,14 @@ pub trait AgentBackend: std::fmt::Debug {
 
     /// Apply one usage report: `cumulative` is what the agent says the
     /// session has spent so far. The backend adds only the delta over
-    /// the session's last seen total — the resumed session's re-report
+    /// the session's last seen total - the resumed session's re-report
     /// adds zero (the double-count trap's arithmetic). Returns the
     /// delta the report added.
     fn record_usage(&self, item: &ItemRef, session: &str, cumulative: u64, ts: &str) -> u64;
 }
 
 /// The backend a run dispatches through: the factory's selection built
-/// on the shared handles. `None` is the plain single backend — no gate,
+/// on the shared handles. `None` is the plain single backend - no gate,
 /// no spans, the pre-#284 shape exactly.
 pub fn open_backend<'a>(
     agent: &'a dyn AgentRunner,
@@ -452,7 +452,7 @@ pub fn ensure_session(
 
 /// The run's end, session-wise: a **success** run's session ends (the
 /// agent's work landed and the item moved on); a failed, interrupted or
-/// empty run leaves it open for the next run to resume. `None` — the
+/// empty run leaves it open for the next run to resume. `None` - the
 /// run kept no session.
 pub fn close_run_session(
     backend: &dyn AgentBackend,
@@ -474,7 +474,7 @@ pub fn close_run_session(
 
 /// The pre-#284 shape wrapped (issue #284): the single-agent path behind
 /// the trait. Every dispatch is exactly the one [`AgentRunner::run_build`]
-/// call the runner loop made before — plus, when a factory configures a
+/// call the runner loop made before - plus, when a factory configures a
 /// dispatch-level gate on the single shape, the same slot check the
 /// resumable backend runs. No session persists, no usage lands; the
 /// usage ceiling is the resumable backend's word (it has the usage
@@ -490,7 +490,7 @@ impl std::fmt::Debug for SingleShotBackend<'_> {
 pub struct SingleShotBackend<'a> {
     runner: &'a dyn AgentRunner,
     /// The dispatch gate, when one is configured (the `[backend]` gate
-    /// fields apply to every backend's dispatch — the budget is the
+    /// fields apply to every backend's dispatch - the budget is the
     /// dispatch's, not a backend's private one).
     gate: Option<&'a DispatchGate>,
 }
@@ -509,7 +509,7 @@ impl AgentBackend for SingleShotBackend<'_> {
 
     fn dispatch_attempt(&self, attempt: &Attempt) -> DispatchResult {
         // The gate's slot, when one is configured: taken under its own
-        // lock, held only over the invocation, given back after — never
+        // lock, held only over the invocation, given back after - never
         // held with anything else.
         let slot = match self.gate {
             Some(gate) => gate.try_acquire(),
@@ -590,15 +590,15 @@ impl AgentBackend for SingleShotBackend<'_> {
 /// span, so:
 ///
 ///   - the session id and its item land atomically (one line, one
-///     file) — a crash after the append is a resumable session, not an
+///     file) - a crash after the append is a resumable session, not an
 ///     orphan;
 ///   - a usage report lands as its delta under a `(session, cumulative)`
-///     id — the same report replayed is the store's duplicate;
+///     id - the same report replayed is the store's duplicate;
 ///   - a backend swap is honest: spans name their backend, and only a
 ///     matching backend resumes (the foreign session stays recorded).
 ///
 /// The dispatch-level budget runs before the agent is invoked: the
-/// parallel slot cap first, then the item's usage ceiling — the slot is
+/// parallel slot cap first, then the item's usage ceiling - the slot is
 /// given back on a ceiling refusal, and nothing in either path ever
 /// waits on a lock (the gate and the ledger are two mutexes, never held
 /// together).
@@ -616,7 +616,7 @@ pub struct ResumableBackend<'a> {
     store: &'a TraceStore,
     factory_version: String,
     options: &'a BackendOptions,
-    /// The session this backend instance has open — the in-memory
+    /// The session this backend instance has open - the in-memory
     /// pointer of the spans' truth, written on start or resume.
     open: Mutex<Option<Session>>,
 }
@@ -662,7 +662,7 @@ impl<'a> ResumableBackend<'a> {
     /// The item's still-open session of **this** backend, as the spans
     /// hold it: the newest `session_started` whose id carries no
     /// `session_ended` after it. (A session of another backend is not
-    /// this one's to resume — the swap keeps it recorded, untouched.)
+    /// this one's to resume - the swap keeps it recorded, untouched.)
     fn spans_open_session(&self, item: &ItemRef) -> Option<Session> {
         let trace = self.store.read_item(item);
         let mut started: Vec<Session> = Vec::new();
@@ -695,13 +695,13 @@ impl<'a> ResumableBackend<'a> {
     }
 
     /// Seed the shared ledger from the item's spans (the span replay is
-    /// exact and idempotent — calling it again re-derives the same truth).
+    /// exact and idempotent - calling it again re-derives the same truth).
     fn seed_ledger(&self, item: &ItemRef) {
         let trace = self.store.read_item(item);
         self.options.ledger.rebuild(&trace.spans);
     }
 
-    /// The usage a dispatch would stand on — span truth, seeded fresh.
+    /// The usage a dispatch would stand on - span truth, seeded fresh.
     fn spent(&self, item: &ItemRef) -> u64 {
         self.seed_ledger(item);
         self.options.ledger.report(item).total_tokens
@@ -738,7 +738,7 @@ impl AgentBackend for ResumableBackend<'_> {
                 };
             }
         }
-        // The attempt — the wrapped invocation, exactly the pre-#284
+        // The attempt - the wrapped invocation, exactly the pre-#284
         // call (the session bookkeeping rides around it, never in it).
         let exit = self.runner.run_build(
             Path::new(&attempt.repo_dir),
@@ -824,7 +824,7 @@ impl AgentBackend for ResumableBackend<'_> {
             ts,
             &self.factory_version,
         );
-        // Fresh or duplicate, the session is ended — the store's
+        // Fresh or duplicate, the session is ended - the store's
         // append-once rule is the idempotence.
         self.append(&span)?;
         if self.session_of().map(|s| s.id == session_id) == Some(true) {
@@ -835,7 +835,7 @@ impl AgentBackend for ResumableBackend<'_> {
 
     fn session_status(&self, item: &ItemRef, session_id: &str) -> SessionStatus {
         // The spans' word, whatever backend owns the session: open is
-        // started without an end — a status read the swap's operator
+        // started without an end - a status read the swap's operator
         // facts stay honest to (a foreign session is not ours to
         // resume, but its state is not ours to lie about either).
         let mut started = false;
@@ -870,9 +870,9 @@ impl AgentBackend for ResumableBackend<'_> {
     fn record_usage(&self, item: &ItemRef, session: &str, cumulative: u64, ts: &str) -> u64 {
         self.seed_ledger(item);
         // The delta the report stands to add (the ledger consults
-        // without mutating), the span first — the durable truth whose
+        // without mutating), the span first - the durable truth whose
         // id rides on `(session, cumulative)`, so the same report
-        // replayed is the store's duplicate — and the cache after: a
+        // replayed is the store's duplicate - and the cache after: a
         // crash between the two leaves the usage exact either way.
         let delta = self.options.ledger.peek_delta(session, cumulative);
         let span = spiral_core::backend::session_usage_span(

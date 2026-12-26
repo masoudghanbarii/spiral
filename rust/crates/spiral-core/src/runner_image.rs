@@ -1,11 +1,11 @@
-//! spiral_core::runner_image — the runner-image vocabulary (issue #197).
+//! spiral_core::runner_image - the runner-image vocabulary (issue #197).
 //! Fleet work is served from runner images: a base image carrying the
 //! agent SDK and its dependency tree, baked at build time. Two pins
 //! hold the story together, and they are deliberately different:
 //!
 //!   - the **runtime base** is pinned at *minor* level (`1.9`, never
 //!     `1.9.17`) so security patches flow through without an image
-//!     rebuild or a Spiral change — the pin names the series, the
+//!     rebuild or a Spiral change - the pin names the series, the
 //!     registry names the concrete patch, and [`ImagePin::resolve`]
 //!     records which one an image was actually built over;
 //!   - the **agent SDK** is pinned *exactly* (`1.0.0`, always three
@@ -14,7 +14,7 @@
 //! An image becomes fleet-eligible only through the qualification
 //! contract (issue #197): the offline smoke check must run *inside the
 //! built image* on every required architecture, load the SDK, complete
-//! a trivial task, and never record a fetch attempt — a local check
+//! a trivial task, and never record a fetch attempt - a local check
 //! (`checked_in_image = false`), a skipped check, a load failure or a
 //! single outbound fetch each leaves the image ineligible, however
 //! healthy the amd64 report looks by itself. The per-architecture
@@ -28,7 +28,7 @@
 //! [`ImageProvenance::run_attrs`], so scorecards and failure
 //! signatures can attribute a problem to image provenance.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::serde_json::Value;
@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 /// The architectures the hosted fleet requires (issue #197): an image
 /// is eligible only when the offline smoke check has run *inside the
 /// image* on every one of these. Verifying amd64 alone is the pitfall
-/// the contract forbids — arm64 runners would fail in production
+/// the contract forbids - arm64 runners would fail in production
 /// behind healthy local validations.
 pub const REQUIRED_ARCHES: [&str; 2] = ["amd64", "arm64"];
 
@@ -92,7 +92,7 @@ impl std::error::Error for PinError {}
 
 impl ImagePin {
     /// A pin after contract validation: the base tag must be a
-    /// floating *minor* tag (`MAJOR.MINOR`, exactly two numeric parts —
+    /// floating *minor* tag (`MAJOR.MINOR`, exactly two numeric parts -
     /// an exact patch pin blocks security updates, issue #197's
     /// pitfall), the SDK version must be an exact three-part pin, and
     /// the strings must be present and tag-shaped (no spaces, no
@@ -154,7 +154,7 @@ impl ImagePin {
     }
 
     /// The resolved base (issue #197, pitfall test): the floating
-    /// minor tag resolved against the tags the registry offers — the
+    /// minor tag resolved against the tags the registry offers - the
     /// highest patch inside the named minor series. A published
     /// security patch (`1.9.18`) moves the resolved concrete tag while
     /// the SDK version stays exactly pinned.
@@ -201,7 +201,7 @@ pub struct ResolvedBase {
     pub concrete_ref: String,
 }
 
-/// `MAJOR.MINOR` — exactly two numeric parts (the floating minor tag
+/// `MAJOR.MINOR` - exactly two numeric parts (the floating minor tag
 /// contract); anything else is told apart for the error line.
 fn parse_minor_tag(tag: &str) -> Result<(u64, u64), &'static str> {
     let parts: Vec<&str> = tag.split('.').collect();
@@ -211,7 +211,7 @@ fn parse_minor_tag(tag: &str) -> Result<(u64, u64), &'static str> {
             Ok((major, minor))
         }
         [..] if parts.len() == 3 && parts.iter().all(|p| numeric(p).is_ok()) => Err(
-            "an exact patch pin — use the floating minor tag so patches flow without an image \
+            "an exact patch pin - use the floating minor tag so patches flow without an image \
              change",
         ),
         [..] => Err("not MAJOR.MINOR"),
@@ -224,7 +224,7 @@ fn numeric(part: &str) -> Result<u64, &'static str> {
     part.parse::<u64>().map_err(|_| "not a plain number")
 }
 
-/// `MAJOR.MINOR.PATCH` — the exact SDK pin contract.
+/// `MAJOR.MINOR.PATCH` - the exact SDK pin contract.
 fn parse_exact_version(version: &str) -> Result<(u64, u64, u64), &'static str> {
     let parts: Vec<&str> = version.split('.').collect();
     match parts.as_slice() {
@@ -233,7 +233,7 @@ fn parse_exact_version(version: &str) -> Result<(u64, u64, u64), &'static str> {
             Ok((major, minor, patch))
         }
         [..] if parts.len() == 2 && parts.iter().all(|p| numeric(p).is_ok()) => {
-            Err("a minor floating tag — the SDK stays exactly pinned (MAJOR.MINOR.PATCH)")
+            Err("a minor floating tag - the SDK stays exactly pinned (MAJOR.MINOR.PATCH)")
         }
         [..] => Err("not an exact MAJOR.MINOR.PATCH pin"),
     }
@@ -265,13 +265,13 @@ pub enum SmokeOutcome {
     /// The SDK loaded, the trivial task completed, and no fetch was
     /// attempted.
     Loaded,
-    /// The check observed an outbound fetch attempt — the bake leaks
+    /// The check observed an outbound fetch attempt - the bake leaks
     /// a network dependency and the image fails qualification.
     FetchAttempted,
     /// The SDK failed to load (or the trivial task failed) with no
     /// fetch attempt.
     LoadFailed,
-    /// The check did not run at all — the worst verdict an image can
+    /// The check did not run at all - the worst verdict an image can
     /// carry: never fleet-eligible (issue #197's pitfall test).
     Skipped,
 }
@@ -306,9 +306,9 @@ impl core::fmt::Display for SmokeOutcome {
 }
 
 /// One architecture's smoke-check report (issue #197): the JSON-line
-/// the smoke script emits —
+/// the smoke script emits -
 /// `arch=amd64 sdk=1.0.0 base=sha256:… fetches=0 checked_in_image=true outcome=loaded`
-/// — and exactly what the qualification gate reads.
+/// - and exactly what the qualification gate reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmokeReport {
     /// The architecture the image was built for and checked under.
@@ -321,7 +321,7 @@ pub struct SmokeReport {
     /// The fetch attempts the offline check observed (must be 0).
     pub fetches: u32,
     /// Whether the check ran *inside the built image*. A local
-    /// (host-side) run proves the staging, never the image — the
+    /// (host-side) run proves the staging, never the image - the
     /// contract requires the in-image run on every required arch.
     pub checked_in_image: bool,
     /// What the run concluded.
@@ -432,7 +432,7 @@ impl SmokeReport {
     /// architectures the check has run on (issue #197): the outcome is
     /// an in-image loaded with zero fetch attempts, the SDK version is
     /// an exact pin, the base digest is present. The gate's final word
-    /// also needs *every* required arch to carry such a report — see
+    /// also needs *every* required arch to carry such a report - see
     /// [`ImageQualification::fleet_eligibility`].
     pub fn verified_against(&self, pin: &ImagePin) -> Result<(), String> {
         if self.outcome != SmokeOutcome::Loaded {
@@ -473,7 +473,7 @@ impl SmokeReport {
 /// hosted-fleet qualification contract tracks the contract per arch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchStatus {
-    /// The contract has nothing to track — amd64 may be verified while
+    /// The contract has nothing to track - amd64 may be verified while
     /// arm64 still is this (the pitfall: the gate refuses eligibility
     /// anyway).
     Unverified,
@@ -502,7 +502,7 @@ impl ArchStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImageQualification {
     /// The tracked statuses, architecture-keyed. Unlisted `arches`
-    /// mean [`ArchStatus::Unverified`] — every required arch is
+    /// mean [`ArchStatus::Unverified`] - every required arch is
     /// looked up through [`ImageQualification::status`], never by
     /// iteration, so absence is a status rather than a skip.
     statuses: BTreeMap<String, ArchStatus>,
@@ -572,7 +572,7 @@ impl ImageQualification {
     /// The qualification contract's final word (issue #197):
     /// fleet-eligible only when every [`REQUIRED_ARCHES`] entry is
     /// [`ArchStatus::Verified`] with a report that passes
-    /// [`SmokeReport::verified_against`] — in-image, loaded, zero
+    /// [`SmokeReport::verified_against`] - in-image, loaded, zero
     /// fetch attempts, the pinned SDK version, a base digest present.
     /// amd64-only verification leaves arm64 unverified and the whole
     /// image ineligible, whatever amd64 said.
@@ -581,10 +581,10 @@ impl ImageQualification {
         for arch in REQUIRED_ARCHES {
             match self.status(arch) {
                 ArchStatus::Unverified => reasons.push(format!(
-                    "{arch}: unverified — no in-image offline smoke report; the qualification \
+                    "{arch}: unverified - no in-image offline smoke report; the qualification \
                      contract requires the check on every required architecture"
                 )),
-                ArchStatus::Failed(reason) => reasons.push(format!("{arch}: failed — {reason}")),
+                ArchStatus::Failed(reason) => reasons.push(format!("{arch}: failed - {reason}")),
                 ArchStatus::Verified(report) => {
                     if let Err(problem) = report.verified_against(pin) {
                         reasons.push(format!("{arch}: {problem}"));
@@ -651,7 +651,7 @@ impl ImageQualification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageProvenance {
     /// The image reference the run's sandbox was provisioned with
-    /// (the floating pin spelt — `repo:1.9`).
+    /// (the floating pin spelt - `repo:1.9`).
     pub image_ref: String,
     /// The floating minor base tag (`1.9`).
     pub base_tag: String,
@@ -665,7 +665,7 @@ pub struct ImageProvenance {
 impl ImageProvenance {
     /// The provenance the run metadata rides on (issue #197): the
     /// `(attribute name, value)` pairs [`crate::span::Span`]'s `attrs`
-    /// take — the exact SDK version, the base digest and the floating
+    /// take - the exact SDK version, the base digest and the floating
     /// tag. The names are [`ATTR_IMAGE_SDK_VERSION`],
     /// [`ATTR_IMAGE_BASE_DIGEST`] and [`ATTR_IMAGE_BASE_TAG`].
     pub fn run_attrs(&self) -> Vec<(&'static str, Value)> {
@@ -683,7 +683,7 @@ impl ImageProvenance {
     }
 
     /// The provenance a valid pin names: the runner's `[fleet]`
-    /// configuration path — all four fields are required (the base
+    /// configuration path - all four fields are required (the base
     /// digest records what the qualification saw; without it the run
     /// metadata could not attribute a problem to an image). The pin's
     /// validation is the [`ImagePin::new`] contract.
@@ -807,7 +807,7 @@ mod tests {
         let verdict = qualification.fleet_eligibility(&pin());
         assert!(
             verdict.eligible(),
-            "{:?} — {:?}",
+            "{:?} - {:?}",
             verdict.reasons(),
             qualification
         );
@@ -935,7 +935,7 @@ mod tests {
         assert!(verdict
             .reasons()
             .concat()
-            .contains("arm64: failed — sdk load failed"));
+            .contains("arm64: failed - sdk load failed"));
         assert_eq!(qualification.status("arm64").as_str(), "failed");
     }
 

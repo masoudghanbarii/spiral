@@ -1,19 +1,19 @@
 //! spiral-cli scanner contract tests (issue #287).
 //!
 //! Three regressions the issue names, ported to the shipped layering
-//! (core parses, exec transports, the CLI prints — ADR-0001 D2):
+//! (core parses, exec transports, the CLI prints - ADR-0001 D2):
 //!
-//! 1. a known-vulnerable lockfile fixture is reported — the real
+//! 1. a known-vulnerable lockfile fixture is reported - the real
 //!    `requirements.txt` and `go.mod` shapes surface their published
 //!    advisories (id, aliases, severity) through the scripted OSV
 //!    transport, no network;
 //! 2. the scanner is callable from the factory runner without human
-//!    intervention — `spiral scanner <path> --json` is a pure CLI verb
+//!    intervention - `spiral scanner <path> --json` is a pure CLI verb
 //!    (no prompt, no TTY, exit 0/2) the runner's command layer can
 //!    spawn, and the runner's scan hook records one `security_finding`
 //!    span per advisory on the work item's trail, idempotent across
 //!    re-scans;
-//! 3. an unverified fix version escalates — the first pass reports the
+//! 3. an unverified fix version escalates - the first pass reports the
 //!    vulnerable pins, the escalated pass (the fix versions the
 //!    scanner proposes) comes back zero-advisory, and a pin whose
 //!    answer still carries an advisory keeps the escalated report not
@@ -220,7 +220,7 @@ fn no_lockfile_is_not_an_error() {
 #[test]
 fn scanner_verb_is_a_pure_cli_call() {
     let dir = checkout(&[("main.rs", "fn main() {}\n")]);
-    // No lockfile: exit 0, one JSON line on stdout, no prompt, no TTY —
+    // No lockfile: exit 0, one JSON line on stdout, no prompt, no TTY -
     // and no advisory query shipped at all (nothing to ask).
     let out = run_scanner(&[
         "scanner",
@@ -242,7 +242,7 @@ fn scanner_verb_is_a_pure_cli_call() {
     assert_eq!(parsed["path"], dir.path().display().to_string());
 
     // A missing path: exit 2, one JSON error line on stdout (the
-    // verb's contract — errors are reports too).
+    // verb's contract - errors are reports too).
     let missing = run_scanner(&["scanner", "/nonexistent/no-such-place", "--json"]);
     assert_eq!(missing.status.code(), Some(2));
     let parsed: serde_json::Value = serde_json::from_str(
@@ -269,7 +269,7 @@ fn factory_runner_scans_worktrees_without_intervention() {
 
     // Script: the pass-1 pair (correlate answers the advisory, the fix
     // verification is clean) and the re-scan's identical pair; every
-    // query after is clean — the clean tree's correlate hears the
+    // query after is clean - the clean tree's correlate hears the
     // silence and asks nothing further.
     let transport = FakeHttpTransport::new()
         .with_script(vec![
@@ -378,7 +378,7 @@ fn unverified_fix_version_escalates_until_zero_advisories() {
         tempfile::tempdir().unwrap_or_else(|error| panic!("escalated home: {error}"));
 
     // Pass 1: pyyaml 5.3.1 is vulnerable, fixed in 5.4. Pass 2 (the
-    // escalated pin 5.4): zero advisories — the fallback answers clean
+    // escalated pin 5.4): zero advisories - the fallback answers clean
     // for every query the escalation's re-scan makes.
     let transport = FakeHttpTransport::new()
         .with_script(vec![
@@ -406,7 +406,7 @@ fn unverified_fix_version_escalates_until_zero_advisories() {
     assert_eq!(escalated.bumped[0].to, "5.4");
 
     // When the escalated answer still carries an advisory, the report
-    // stays NOT ok — the next escalation round re-targets, the run
+    // stays NOT ok - the next escalation round re-targets, the run
     // never ships a still-vulnerable tree.
     let stubborn =
         FakeHttpTransport::new().with_fallback(osv_response(serde_json::json!([advisory(
@@ -445,7 +445,7 @@ fn unverified_fix_version_escalates_until_zero_advisories() {
 fn trace_reads_are_stable_for_the_regression() {
     // The regression above leans on the trace store deduping an
     // appended span whose id a re-scan reproduces; this guard keeps
-    // the trailing shape pinned — an empty trail reads stable.
+    // the trailing shape pinned - an empty trail reads stable.
     let home = tempfile::tempdir().unwrap_or_else(|error| panic!("store home: {error}"));
     let store = TraceStore::open(home.path()).unwrap_or_else(|error| panic!("open store: {error}"));
     let item = ItemRef::parse("owner/repo#9").unwrap_or_else(|error| panic!("item ref: {error}"));

@@ -38,7 +38,7 @@ fn an_expired_claim_cannot_complete_a_write() {
     // The completion while the claim is live: the fence passes.
     complete_attempt(&armed, &fence, now(30.0)).expect("live completion");
     // The fence failing on expiry: a claim two minutes past its begin
-    // cannot write — the takeover path proves the same refusal.
+    // cannot write - the takeover path proves the same refusal.
     let armed2 = SyncSource::zero();
     let armed2 = begin_attempt(&armed2, "worker-1", now(100.0)).expect("armed");
     let fence2 = AttemptFence {
@@ -52,7 +52,7 @@ fn an_expired_claim_cannot_complete_a_write() {
 #[test]
 fn a_displaced_worker_cannot_close_out_a_newer_generation() {
     // worker-1 begins; the claim expires; worker-2 takes over (the
-    // generation bumps); worker-1's delayed completion refuses — a stale
+    // generation bumps); worker-1's delayed completion refuses - a stale
     // worker never closes out a generation claim a newer one took over.
     let taken = begin_attempt(&SyncSource::zero(), "worker-1", now(0.0)).expect("armed");
     let after = begin_attempt(
@@ -127,8 +127,8 @@ fn service_actors_are_excluded_from_members_credentials_and_tokens() {
 #[test]
 fn coalescing_keeps_the_attempt_position_and_claims_intact() {
     let source = SyncSource::zero();
-    // A push arrives (head A, position 0); the attempt begins — the row
-    // anchors — then B and C arrive mid-attempt (unanchored), then one
+    // A push arrives (head A, position 0); the attempt begins - the row
+    // anchors - then B and C arrive mid-attempt (unanchored), then one
     // issue event rides behind them.
     let mut first =
         spiral_core::sync::enqueue_applied(&source, enqueue(&source, &["d1".to_string()], 0.0));

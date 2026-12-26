@@ -1,4 +1,4 @@
-//! spiral_core::tracker — the external work tracker's mapping half
+//! spiral_core::tracker - the external work tracker's mapping half
 //! (issue #284). A factory can name an external tracker (`linear`,
 //! `jira`, …) whose states move alongside the spiral's own work-item
 //! states; this module maps one of its states onto the internal
@@ -13,14 +13,14 @@
 //!
 //! A state that maps to nothing names itself unmapped: the event is
 //! still recorded as a span, its `internal_state` attribute simply stays
-//! absent — never silently mapped to the wrong internal state.
+//! absent - never silently mapped to the wrong internal state.
 //!
 //! The span's id rides on `(system, external_id, external_state)`, so the
-//! same external fact delivered twice — the duplicate-trap redelivery —
+//! same external fact delivered twice - the duplicate-trap redelivery -
 //! writes one span, and the trace store's append-once rule makes the
 //! second delivery a no-op (ADR-0001 D4).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no network and
+//! Pure: takes data and returns data - no I/O, no clock, no network and
 //! no tracker in this crate (ADR-0001 D2): the external system is an
 //! address, not a dependency.
 
@@ -48,7 +48,7 @@ pub fn default_state_map(system: &str) -> &'static [(&'static str, &'static str)
     }
 }
 
-/// One external state's internal spelling — the factory's `[tracker]
+/// One external state's internal spelling - the factory's `[tracker]
 /// .states` override first, then the system's built-in map. `None` is
 /// unmapped: the caller records the span without `internal_state`.
 pub fn map_external_state(
@@ -65,25 +65,25 @@ pub fn map_external_state(
         .map(|(_, internal)| (*internal).to_string())
 }
 
-/// Whether a `[tracker].states` value names an internal state — the
+/// Whether a `[tracker].states` value names an internal state - the
 /// load-time check the factory validate runs. `Err` is the message.
 pub fn state_map_problem(states: &BTreeMap<String, String>) -> Option<String> {
     for (external, internal) in states {
         if ItemState::parse_name(internal).is_none() {
             return Some(format!(
-                "tracker.states maps {external:?} to {internal:?} — not an internal state name"
+                "tracker.states maps {external:?} to {internal:?} - not an internal state name"
             ));
         }
     }
     None
 }
 
-/// `tracker_event` (issue #284): one external fact about the item —
+/// `tracker_event` (issue #284): one external fact about the item -
 /// `attrs.external_id` is the fact's identity in the external system,
 /// `external_state` the state the system reports, `internal_state` the
 /// mapped internal state (absent when the fact maps to nothing). The
 /// span's **source is the system's name** (ADR-0001 D3: the source set
-/// is open) — a trace reader can tell a linear fact from a spiral one.
+/// is open) - a trace reader can tell a linear fact from a spiral one.
 pub fn tracker_event_span(
     item: &ItemRef,
     system: &str,

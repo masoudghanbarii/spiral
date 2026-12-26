@@ -8,7 +8,7 @@ date: 2026-12-14
 # Hot reload and drain mode for pipeline configuration changes
 
 The intake daemon now watches `factory/` while it runs: a saved change to the
-pipeline definition is picked up without restarting the daemon — the current
+pipeline definition is picked up without restarting the daemon - the current
 stream drains at a clean frame boundary, nothing half-read, nothing silently
 dropped. Queued runs are re-queued with fresh run ids on the reloaded wiring,
 and a run already in flight always finishes and is never marked failed.

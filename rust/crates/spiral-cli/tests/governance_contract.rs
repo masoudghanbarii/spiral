@@ -26,7 +26,7 @@ fn repo_root() -> PathBuf {
 }
 
 /// A complete proposal body, lane budget-raise serving G7 with the top
-/// pillar named — everything the protocol proves, proved.
+/// pillar named - everything the protocol proves, proved.
 const COMPLETE: &str = "## Raise the budget\n\n\
     <!-- governance-proposal\n\
     lane: budget-raise\n\
@@ -37,7 +37,7 @@ const COMPLETE: &str = "## Raise the budget\n\n\
     gate-report: substantive - 5 files, 210 added lines\n\
     -->\n";
 
-/// A parseable block with an unranked pillar — the one-reason
+/// A parseable block with an unranked pillar - the one-reason
 /// rejection the verdict spells.
 const UNSUPPORTED: &str = "<!-- governance-proposal\n\
     lane: frozen-path\n\
@@ -217,7 +217,7 @@ fn intake_under_on_rejects_a_missing_block() {
 }
 
 /// An unranked pillar is the one-reason rejection; under `shadow` the
-/// span records but the exit stays 0 — decide and record, no effect.
+/// span records but the exit stays 0 - decide and record, no effect.
 #[test]
 fn intake_under_shadow_records_a_rejection_without_enforcing() {
     let home = temp_dir("shadow");
@@ -298,7 +298,7 @@ fn intake_under_off_prints_and_records_nothing() {
 // ------------------------------------------------------------- usage errors
 
 /// The usage errors: unknown flag, --record without --item, an
-/// unreadable body file, a missing subcommand — all exit 2 with
+/// unreadable body file, a missing subcommand - all exit 2 with
 /// nothing on stdout.
 #[test]
 fn intake_usage_errors_exit_2() {

@@ -38,7 +38,7 @@ def main(argv):
         except OSError:
             current = None
         if current != rendered:
-            print("docs/capabilities.md is stale — run scripts/gen_capabilities.py",
+            print("docs/capabilities.md is stale - run scripts/gen_capabilities.py",
                   file=sys.stderr)
             return 1
         print("capabilities index is current (%d records)" % len(records))

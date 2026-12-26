@@ -29,7 +29,7 @@ feature.
 ### 1. Principal concept in spans
 
 Each span records the acting user via an optional `principal` field. This is
-a stable, immutable identity — never a mutable display name. Spans predating
+a stable, immutable identity - never a mutable display name. Spans predating
 the field read as `None` (unattributed).
 
 ### 2. Scorecard attribution
@@ -72,7 +72,7 @@ with sessions bound to the authenticated principal.
 
 ## Pitfalls avoided
 
-1. **Attribution-only identity** — identity and isolation land together.
-2. **Single shared host context** — scoped as a capability, not a login page.
-3. **Scope creep via RFCs** — out-of-scope proposals route to this design note
+1. **Attribution-only identity** - identity and isolation land together.
+2. **Single shared host context** - scoped as a capability, not a login page.
+3. **Scope creep via RFCs** - out-of-scope proposals route to this design note
    with an explicit accept/defer decision.

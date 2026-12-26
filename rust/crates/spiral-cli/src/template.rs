@@ -1,4 +1,4 @@
-//! spiral_cli::template — the workspace template lifecycle commands
+//! spiral_cli::template - the workspace template lifecycle commands
 //! (issue #128):
 //!
 //! ```text
@@ -19,9 +19,9 @@
 //! `workspace init` allocates the name under the advisory lease,
 //! materialises the files, runs the script steps (script-only setups
 //! clear no model or billing gate), and opens the pull request with
-//! conflict retry — the orchestration in `spiral_exec::workspace`.
+//! conflict retry - the orchestration in `spiral_exec::workspace`.
 //! `workspace migrate` is the two artifacts' up/down pair: `up` builds
-//! the registry and the setups index, `down` removes both whole — no
+//! the registry and the setups index, `down` removes both whole - no
 //! orphaned schema after a rollback.
 //!
 //! Exit codes: 0 success, 1 I/O or a refused setup, 2 usage.
@@ -110,7 +110,7 @@ fn template_cmd(argv: &[String]) -> i32 {
 
 /// The registered template from a template directory: `template.toml`
 /// plus the `files/` and `scripts/` trees. The structure is validated
-/// here and again at the store — the edge refuses, the store refuses,
+/// here and again at the store - the edge refuses, the store refuses,
 /// nothing lands.
 pub fn template_from_dir(dir: &Path) -> Result<TemplateManifest, String> {
     let descriptor = dir.join("template.toml");
@@ -149,7 +149,7 @@ pub fn template_from_dir(dir: &Path) -> Result<TemplateManifest, String> {
     Ok(manifest)
 }
 
-/// The `/`-joined relative walk of `dir`, files only, sorted — (the
+/// The `/`-joined relative walk of `dir`, files only, sorted - (the
 /// path as the manifest names it, the real path to read).
 fn collect_rel(dir: &Path, prefix: &str) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
@@ -198,7 +198,7 @@ fn register_cmd(rest: &[String], home: &Path) -> i32 {
         }
     };
     // The store stamps the content hash and refuses a manifest that
-    // validate already refused — belt and braces at the edge.
+    // validate already refused - belt and braces at the edge.
     manifest.created_at = now_at();
     match store.register(manifest) {
         Ok(stamped) => {
@@ -268,7 +268,7 @@ fn workspace_cmd(argv: &[String]) -> i32 {
 /// The ignored-flags list of an init re-run over an already-completed
 /// setup (issue #155): every flag this run did not read, named with the
 /// value the operator passed. The workspace positional and the
-/// idempotency key were the lookup — never ignored themselves; a
+/// idempotency key were the lookup - never ignored themselves; a
 /// default that was never overridden is nobody's ignored flag.
 fn ignored_init_flags(
     repo: &str,
@@ -421,7 +421,7 @@ fn init_cmd(argv: &[String], home: &Path) -> i32 {
     match outcome {
         Ok(outcome) => {
             if outcome.already_completed {
-                // The issue #155 pitfall: this run acted on nothing —
+                // The issue #155 pitfall: this run acted on nothing -
                 // the flags that would have shaped a fresh setup were
                 // never read. Name each ignored flag with its value;
                 // silent drops hide operator mistakes.
@@ -565,7 +565,7 @@ usage: spiral workspace migrate up|down [--home <dir>]
 
 the workspace artifacts' migration (issue #128): up creates or
 refreshes the templates registry and the setups artifact (records,
-indexes, locks), down removes both whole — no orphaned schema after a
+indexes, locks), down removes both whole - no orphaned schema after a
 rollback; both print one JSON line
 ";
 
@@ -574,7 +574,7 @@ mod tests {
     use super::*;
     use spiral_store::setup_store::{SetupStore, DIR};
 
-    /// A temporary directory, removed on drop — even when the test
+    /// A temporary directory, removed on drop - even when the test
     /// body panics.
     struct TempDir(PathBuf);
 
@@ -617,7 +617,7 @@ mod tests {
             "name = \"blueprint\"\ndescription = \"the base blueprint\"\n",
         );
         // Leading/trailing whitespace inside a template file is its
-        // bytes — the reader never trims anything.
+        // bytes - the reader never trims anything.
         write(
             &dir.0.join("files/README.md"),
             "  leading and trailing kept  \n",
@@ -696,7 +696,7 @@ mod tests {
             listed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             vec!["alpha", "blueprint"]
         );
-        // What list reads is what register stamped — the executed
+        // What list reads is what register stamped - the executed
         // script's whitespace untouched.
         let loaded = store.load("blueprint").expect("load").expect("present");
         assert_eq!(loaded.scripts[0].contents, "\n   echo padded  \n");
@@ -734,7 +734,7 @@ mod tests {
             .expect("create");
         assert!(setups_store.by_workspace_name("ws-check").is_some());
 
-        // Down removes both artifacts whole — the templates registry
+        // Down removes both artifacts whole - the templates registry
         // too, so no rollback residue.
         let templates = template_store::migrate_down(&home.0).expect("down");
         let setups = setup::migrate_down(&home.0).expect("down");
@@ -750,7 +750,7 @@ mod tests {
 
     /// The ignored-flags warning (issue #155): a re-run over an already
     /// completed setup named every flag it did not read, with the value
-    /// the operator passed — never a silent drop.
+    /// the operator passed - never a silent drop.
     #[test]
     fn the_completed_rerun_names_its_ignored_flags() {
         // Every flag passed: all named, in flag order, the template
@@ -772,7 +772,7 @@ mod tests {
             ]
         );
         // Nothing optional passed: only the required repo and the
-        // template positional are named — a default that was never
+        // template positional are named - a default that was never
         // overridden is nobody's ignored flag.
         assert_eq!(
             ignored_init_flags("ac/repo", None, None, None, "blueprint"),

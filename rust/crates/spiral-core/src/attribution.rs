@@ -1,11 +1,11 @@
-//! spiral_core::attribution — intake source attribution (issue #106).
+//! spiral_core::attribution - intake source attribution (issue #106).
 //!
 //! Every work item carries two independently tracked answers: *where did
 //! the work come from* (the automation or intake channel that delivered
 //! it) and *who or what created it* (the event's author or trigger).
 //! They are separate fields on purpose: the creator of a work item is a
 //! person or a process, while the origin ticket is the event or issue
-//! that brought it in — conflating them loses one of the two answers.
+//! that brought it in - conflating them loses one of the two answers.
 //!
 //! The classification key is `source_identity`, a stable immutable
 //! identity (a GitHub sender's numeric id, spelt `github-<kind>-<id>`),
@@ -14,7 +14,7 @@
 //! classifying under the stable identity (the rename regression test of
 //! issue #106).
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use crate::intake::WebhookEvent;
 use crate::span::{ItemRef, Span};
@@ -39,7 +39,7 @@ pub struct Attribution {
     /// channel that produced the work item. Never a display name: this
     /// is the key every source classification reads.
     pub source_identity: Option<String>,
-    /// The source's display name as it was at ingestion time — for
+    /// The source's display name as it was at ingestion time - for
     /// humans, mutable, never the classification key.
     pub source_label: Option<String>,
     /// Who or what created the work item (the event's author or
@@ -88,7 +88,7 @@ impl Attribution {
 }
 
 /// One item's attribution out of all its spans (issue #106): the first
-/// value of each field in the store's slice order — the intake-time
+/// value of each field in the store's slice order - the intake-time
 /// spellings the item was created under. Later spans (re-queued jobs, a
 /// renamed automation) write their own spans; the classification key of
 /// the item stays the first `source_identity` it was seen under, and
@@ -117,7 +117,7 @@ pub fn first_in(spans: &[Span]) -> Attribution {
 
 /// The stable `github-<kind>-<id>` identity of a sender's numeric id
 /// and kind: `Some` only with an id. The kind is the lowercased
-/// `sender.type` (`User`, `Bot`, …) — it distinguishes a human filing
+/// `sender.type` (`User`, `Bot`, …) - it distinguishes a human filing
 /// an issue from an automated trigger; the numeric id is what survives
 /// a rename. A login alone yields no identity: keying a stable identity
 /// on a display name is the pitfall this design exists to prevent
@@ -146,7 +146,7 @@ pub fn from_webhook(event: &WebhookEvent) -> Attribution {
 
 /// Attribution of one queued job (issue #106): the job's webhook payload
 /// is the body; the job's own work item is the origin ticket. A payload
-/// that is not a JSON object (none is expected — a queued job always
+/// that is not a JSON object (none is expected - a queued job always
 /// carries one) degrades to an origin-only attribution.
 pub fn from_job(job_item: &ItemRef, payload: Option<&Value>) -> Attribution {
     Attribution {
@@ -158,7 +158,7 @@ pub fn from_job(job_item: &ItemRef, payload: Option<&Value>) -> Attribution {
 /// Attribution of one daemon record (issue #106): the log line or ledger
 /// row's `sender` fields name the trigger, the `issue`/`comment` `user`
 /// names the author, and the routed item is the origin ticket. Keys the
-/// daemon does not spell degrade to `None` — attribution is optional,
+/// daemon does not spell degrade to `None` - attribution is optional,
 /// never an error.
 pub fn from_record(obj: &Map<String, Value>, item: Option<&ItemRef>) -> Attribution {
     Attribution {
@@ -173,21 +173,21 @@ pub fn from_record(obj: &Map<String, Value>, item: Option<&ItemRef>) -> Attribut
 ///
 /// The `sender` key may be
 ///
-///   - an object — `{login, id, type}` (the GitHub webhook shape), or
-///   - a string — a bare login (the daemon's log-line shape), with
+///   - an object - `{login, id, type}` (the GitHub webhook shape), or
+///   - a string - a bare login (the daemon's log-line shape), with
 ///     `sender_id` / `sender_type` keys beside it when the daemon
 ///     carried them, or absent.
 ///
-/// The creator is the author of the event's content — `issue.user.login`
+/// The creator is the author of the event's content - `issue.user.login`
 /// for issue events, `comment.user.login` for comments, `user.login`
-/// otherwise — falling back to the sender itself.
+/// otherwise - falling back to the sender itself.
 fn sender_parts_from(body: Option<&Map<String, Value>>) -> Attribution {
     let Some(obj) = body else {
         return Attribution::default();
     };
     let Some(sender) = obj.get("sender") else {
         // No `sender` key at all: fields the daemon may spell directly
-        // (`sender_id`, `sender_type`) or not at all — `None` either way
+        // (`sender_id`, `sender_type`) or not at all - `None` either way
         // when none of it is present (issue #106: attribution is best
         // effort, a legacy record stays exactly as unattributed).
         let id = obj.get("sender_id").and_then(as_u64);
@@ -230,7 +230,7 @@ fn sender_parts_from(body: Option<&Map<String, Value>>) -> Attribution {
 
 /// The content author of one event body, as this codebase reads it: the
 /// `issue.user.login` of an issue event, the `comment.user.login` of a
-/// comment, the `user.login` otherwise — the first that is present wins.
+/// comment, the `user.login` otherwise - the first that is present wins.
 fn author_of(obj: &Map<String, Value>) -> Option<String> {
     for path in ["issue", "comment", "user"] {
         if let Some(Value::Object(nested)) = obj.get(path) {
@@ -243,7 +243,7 @@ fn author_of(obj: &Map<String, Value>) -> Option<String> {
 }
 
 /// The `login` of one GitHub user shape: the object's own `login` key, or
-/// a nested `user` object carrying it — `{login: …}` and `{user: {login:
+/// a nested `user` object carrying it - `{login: …}` and `{user: {login:
 /// …}}` are the two spellings the payloads and records use.
 fn login_of(obj: &Map<String, Value>) -> Option<String> {
     if let Some(login) = non_empty_str(obj, "login") {
@@ -366,7 +366,7 @@ mod tests {
     /// A record attributes sender, creator and origin independently
     /// (issue #106's creator-vs-origin regression): recording a different
     /// creator never moves `origin_ticket`, and a different origin never
-    /// moves `creator_identity` — the two fields answer two different
+    /// moves `creator_identity` - the two fields answer two different
     /// questions and are stored under two different keys.
     #[test]
     fn creator_and_origin_are_stored_independently() {
@@ -398,8 +398,8 @@ mod tests {
         );
     }
 
-    /// A record with no sender spells and no author — the daemon's
-    /// legacy shape — stays unattributed (issue #106: graceful legacy
+    /// A record with no sender spells and no author - the daemon's
+    /// legacy shape - stays unattributed (issue #106: graceful legacy
     /// spans, no invented identities): no identity, no label, no
     /// creator; the routed item stays the origin ticket.
     #[test]
@@ -441,7 +441,7 @@ mod tests {
     }
 
     /// A span with only some of the four fields: `first_in` reads the
-    /// fields that exist and leaves the unset ones unset — a partially
+    /// fields that exist and leaves the unset ones unset - a partially
     /// attributed history never invents values (issue #106).
     #[test]
     fn first_in_reads_fields_independently() {

@@ -7,7 +7,7 @@ date: 2026-12-16
 ---
 # Every fleet carries its own concurrency ceiling, and every surface names the fleet
 
-A fleet may now declare `max_concurrent` — the scheduler consults the
+A fleet may now declare `max_concurrent` - the scheduler consults the
 ceiling exactly as it consults the groups' caps: the in-flight membership
 counts first, a job at its fleet's ceiling defers with the fleet and the
 arithmetic named (`fleet 'name' at cap (n/m)`), and a force-started job

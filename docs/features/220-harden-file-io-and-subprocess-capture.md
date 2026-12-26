@@ -19,8 +19,8 @@ still means "start fresh", but an unreadable or corrupt cursor is
 surfaced as a typed error instead of silently resetting the positions,
 and a failed stamp write can never blank the known run-log stamps.
 
-Finally, one daemon-log pass reads a bounded window past its cursor —
-complete lines only, whatever the log's size — so a runaway daemon log
+Finally, one daemon-log pass reads a bounded window past its cursor -
+complete lines only, whatever the log's size - so a runaway daemon log
 can no longer exhaust a pass's memory; an oversized line counts as one
 lost record and the pass keeps moving. (Stderr capture: issue #255.)
 

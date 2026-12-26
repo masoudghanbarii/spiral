@@ -1,5 +1,5 @@
-//! spiral_store::workspace_files — the working tree reader (issue #231):
-//! the walk sees what is on disk — untracked files included — skips
+//! spiral_store::workspace_files - the working tree reader (issue #231):
+//! the walk sees what is on disk - untracked files included - skips
 //! build and dependency trees, and sorts what it finds.
 
 use std::fs;
@@ -34,7 +34,7 @@ fn touch(root: &Path, relative: &str) {
 fn the_walk_names_untracked_files_the_same_way_tracked_ones_come() {
     // Pitfall 3 of issue #231, at the walk: a file git has never seen
     // (no stage, no commit) is on disk, and the walk names it beside
-    // the tracked ones — a same-shaped listing, one tree.
+    // the tracked ones - a same-shaped listing, one tree.
     let root = temp_root("untracked");
     let tracked = root.join("tracked.rs");
     fs::create_dir_all(root.join(".git")).expect("the git dir creates");

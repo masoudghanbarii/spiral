@@ -1,4 +1,4 @@
-//! spiral-app::components — the reusable component kit over the theme
+//! spiral-app::components - the reusable component kit over the theme
 //! (issue #48, design system D3, ADR-0001 D15).
 //!
 //! The components are dumb paint code: each takes plain data, paints exactly
@@ -18,7 +18,7 @@
 //! compile.
 //!
 //! [`loading`] is the motion set (issue #49, design system D4): the Spiral
-//! mark itself as the loading imagery — spinner, reveal, glow, the
+//! mark itself as the loading imagery - spinner, reveal, glow, the
 //! determinate bar and the helix loader, time from `ctx.input(|i| i.time)`
 //! and static under reduced motion.
 //!
@@ -118,9 +118,9 @@ pub(crate) fn paint_button(
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), t::TEXT);
     let height = match tint {
-        // 44 — control.heightLg, the primary buttons' row (issue #48).
+        // 44 - control.heightLg, the primary buttons' row (issue #48).
         ButtonTint::Primary => t::CONTROL_HEIGHT_LG,
-        // 36 — control.heightMd, the default button height.
+        // 36 - control.heightMd, the default button height.
         ButtonTint::Secondary | ButtonTint::Ghost | ButtonTint::Danger => t::CONTROL_HEIGHT_MD,
     };
     let size = vec2(

@@ -1,11 +1,11 @@
-//! spiral_core::review_history — the review-history reconciliation
+//! spiral_core::review_history - the review-history reconciliation
 //! (issue #204). Webhook-delivered review events cannot be trusted as the
 //! sole source of truth for a pull request's reviewer state: a review can
 //! be deleted, dismissed, or simply not returned by a lookup, and a stale
 //! recorded `CHANGES_REQUESTED` / `DISMISSED` fact must never permanently
 //! block verification of a newer, valid approval. The authoritative
 //! reviewer decision comes from the pull request's fetched review history,
-//! *paginated in ascending submission order* — the API's own order, never
+//! *paginated in ascending submission order* - the API's own order, never
 //! webhook arrival order (which is arbitrary and can invert the actual
 //! decision sequence).
 //!
@@ -22,25 +22,25 @@
 //!     reviewer vetoes it).
 //!   - [`reconcile`], the hint reconciliation (issue #204 pitfall 2):
 //!     recorded review events are hints only. A hint the fetched history
-//!     does not corroborate is stale — dropped, never a veto. A vanished
+//!     does not corroborate is stale - dropped, never a veto. A vanished
 //!     event can therefore never block an approval the history supports.
 //!   - [`ReviewFold::unknown`], the authoritative no-information result of
 //!     a failed lookup (a 404, a killed call, any read failure): the
-//!     decision is unknown — never an approval, never a block — and the
+//!     decision is unknown - never an approval, never a block - and the
 //!     callers route it to the existing retry/park path.
 //!   - [`span_review_snapshot`], the snapshot as a span on the work item's
 //!     trace (source `spiral`, stage Verify): PR number, the folded
 //!     decision, the latest submission per reviewer, the run that
-//!     collected it and the count of dropped hints — the state fold's
+//!     collected it and the count of dropped hints - the state fold's
 //!     reviewer-decision input ([`crate::state::ItemView::
 //!     reviewer_decision`]).
 //!   - [`reconcile_spans`], the gate's corroboration step over one item's
 //!     spans: negative review-gate records (rejected / dismissed) that a
 //!     *fresher* fetched history does not corroborate are dropped before
-//!     the merge gate folds its verdict — and a failed lookup's unknown
+//!     the merge gate folds its verdict - and a failed lookup's unknown
 //!     snapshot corroborates nothing.
 //!
-//! Like the whole core: no I/O, no clock — time is a parameter.
+//! Like the whole core: no I/O, no clock - time is a parameter.
 
 use crate::span::{span_id, ItemRef, Span, Stage};
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,7 @@ pub struct ReviewSubmission {
     /// gh's lowercase review state (`approved`, `changes_requested`,
     /// `dismissed`, `commented`, …).
     pub state: String,
-    /// The review's id on GitHub — the submission order.
+    /// The review's id on GitHub - the submission order.
     pub submission: u64,
     /// When the review was submitted (RFC 3339, as gh reported it; empty
     /// when unreported).
@@ -123,7 +123,7 @@ pub struct ReviewHint {
     pub state: String,
 }
 
-/// `true` when the count is zero — the fold's serialisation omits an
+/// `true` when the count is zero - the fold's serialisation omits an
 /// empty drop count (a `0` reads back from the default).
 fn is_zero(count: &usize) -> bool {
     *count == 0
@@ -134,7 +134,7 @@ fn is_zero(count: &usize) -> bool {
 /// hints reconciliation dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewFold {
-    /// `approved` | `changes_requested` | `none` | `unknown` — the
+    /// `approved` | `changes_requested` | `none` | `unknown` - the
     /// authoritative reviewer decision, derived from the fetched history
     /// in submission order.
     pub decision: String,
@@ -147,8 +147,8 @@ pub struct ReviewFold {
 
 impl ReviewFold {
     /// The fold of a failed lookup (a 404, any read failure): the
-    /// decision is unknown. It confirms nothing — never an approval,
-    /// never a block — and corroborates no hint.
+    /// decision is unknown. It confirms nothing - never an approval,
+    /// never a block - and corroborates no hint.
     pub fn unknown() -> ReviewFold {
         ReviewFold {
             decision: UNKNOWN.to_string(),
@@ -173,9 +173,9 @@ impl ReviewFold {
 
 /// The aggregate decision ([`APPROVED`] | [`CHANGES_REQUESTED`] |
 /// [`NO_DECISION`]) of the latest submissions ([`ReviewFold::latest`]):
-/// an approval the history supports — at least one reviewer's latest
+/// an approval the history supports - at least one reviewer's latest
 /// submission approves, and no reviewer's latest submission stands a
-/// request — names the decision; a standing request is the other named
+/// request - names the decision; a standing request is the other named
 /// state; everything else is none.
 pub fn aggregate(latest: &[ReviewerLatest]) -> String {
     let mut approved = false;
@@ -198,8 +198,8 @@ pub fn aggregate(latest: &[ReviewerLatest]) -> String {
 
 /// Fold a pull request's fetched review history into one authoritative
 /// decision (issue #204): the submissions are ordered by submission id
-/// ascending — the paginated history's own order, never webhook arrival
-/// order — and the latest submission per reviewer wins the fold. The
+/// ascending - the paginated history's own order, never webhook arrival
+/// order - and the latest submission per reviewer wins the fold. The
 /// aggregate reads the survivors ([`aggregate`]). An unknown-state
 /// submission (`PENDING` and friends) can never win an approval.
 pub fn fold_submissions(submissions: &[ReviewSubmission]) -> ReviewFold {
@@ -237,7 +237,7 @@ pub fn fold_submissions(submissions: &[ReviewSubmission]) -> ReviewFold {
 
 /// Reconcile the recorded hints against a fetched fold (issue #204): a
 /// hint is stale when the fold's latest word about its reviewer is not
-/// the hint's own state — the recorded event no longer appears in the
+/// the hint's own state - the recorded event no longer appears in the
 /// history, so it is dropped, never a veto, never an approval. An unknown
 /// fold (a failed lookup) corroborates nothing: no hint is dropped on it.
 pub fn reconcile(folded: &ReviewFold, hints: &[ReviewHint]) -> ReviewFold {
@@ -304,7 +304,7 @@ pub fn span_review_snapshot(
     )
 }
 
-/// The snapshot's id seed: item, PR and the fold's content — the same
+/// The snapshot's id seed: item, PR and the fold's content - the same
 /// history read twice lands once.
 fn id_seed(item: &ItemRef, pr: u64, folded: &ReviewFold) -> String {
     let content = folded
@@ -354,7 +354,7 @@ pub fn fold_from_span(span: &Span) -> Option<ReviewFold> {
 }
 
 /// The newest known-decision snapshot ([`fold_from_span`] without
-/// [`UNKNOWN`]) in `spans` order — the fold the gate corroborates from.
+/// [`UNKNOWN`]) in `spans` order - the fold the gate corroborates from.
 /// A failed lookup's unknown snapshot corroborates nothing, and no
 /// snapshot at all leaves the recorded state exactly as it is.
 fn newest_known_snapshot(spans: &[Span]) -> Option<((usize, &Span), ReviewFold)> {
@@ -395,8 +395,8 @@ const NEGATIVE_KINDS: [(&str, &str); 2] = [
 ];
 
 /// Reconcile one item's spans for the gate (issue #204 at the merge gate):
-/// negative review-gate records — `review_rejected` / `review_dismissed`
-/// from [`SOURCE`] — that the newest known snapshot does *not* corroborate
+/// negative review-gate records - `review_rejected` / `review_dismissed`
+/// from [`SOURCE`] - that the newest known snapshot does *not* corroborate
 /// are stale: dropped from the returned spans, never a veto of an approval
 /// the fetched history supports. A record must also be older than the
 /// snapshot that refutes it (a fetch that ran before the record cannot see
@@ -418,7 +418,7 @@ pub fn reconcile_spans(spans: &[Span]) -> (Vec<Span>, usize) {
         if stale_negative(span, &folded)
             // The fold's fetch ran after the record landed (ts order; a
             // fetch that ran before the record cannot see it, so it
-            // corroborates nothing either way — never a drop).
+            // corroborates nothing either way - never a drop).
             && index < snapshot_index
             && ts_older_than(span, &spans[snapshot_index])
         {
@@ -432,7 +432,7 @@ pub fn reconcile_spans(spans: &[Span]) -> (Vec<Span>, usize) {
 
 /// Whether a review-decision span is a stale negative per `folded`: a
 /// [`SOURCE`]-sourcing `review_rejected` / `review_dismissed` record whose
-/// reviewer's latest fetched word is not the record's own state — the
+/// reviewer's latest fetched word is not the record's own state - the
 /// recorded event no longer appears in the history.
 fn stale_negative(span: &Span, folded: &ReviewFold) -> bool {
     if span.source != SOURCE {
@@ -520,7 +520,7 @@ mod tests {
         ]);
         assert_eq!(folded.decision, CHANGES_REQUESTED);
         // The other direction, arrival irrelevant (regression 2: webhook
-        // arrival order invariance — submission order, ascending, wins).
+        // arrival order invariance - submission order, ascending, wins).
         let shuffled = fold_submissions(&[
             sub("sam", "changes_requested", 5),
             sub("maya", "approved", 1),
@@ -663,7 +663,7 @@ mod tests {
         // Regression 1, end to end: the recorded rejection said veto (and
         // closed the round, superseding everything of the token), the
         // fetched submission-ordered history says the reviewer's latest
-        // word is approval — the record goes, the approval recorded after
+        // word is approval - the record goes, the approval recorded after
         // it stands, the gate allows.
         let spans = vec![
             round("2026-12-16T09:00:00Z"),
@@ -693,7 +693,7 @@ mod tests {
         );
         assert_eq!(reconciled.len(), 3, "the round, the approval, the snapshot");
         // The gate's verdict on the reconciled spans: the approval of the
-        // round's token is live — allowed, never blocked by the record
+        // round's token is live - allowed, never blocked by the record
         // the history refutes.
         let rules = crate::review::ReviewRules {
             reviewers: vec!["maya".into()],
@@ -704,7 +704,7 @@ mod tests {
             crate::review::Verdict::Allow
         );
         // The unreconciled spans block the same gate: the recorded veto
-        // closed the round — exactly the web-hint veto the issue bans.
+        // closed the round - exactly the web-hint veto the issue bans.
         assert_ne!(
             crate::review::merge_verdict(&spans, Some(&rules)),
             crate::review::Verdict::Allow
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn a_record_newer_than_the_fetched_snapshot_is_never_dropped() {
         // The fetch ran before the record landed: it cannot see the
-        // record, so it corroborates nothing — the record stays (a fresh
+        // record, so it corroborates nothing - the record stays (a fresh
         // fetch will judge it).
         let spans = vec![
             snapshot(

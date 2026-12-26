@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 YAML
 # Baseline mentions refs the fixture does not use; the audit must
-# still mention them (it does — it is the real report) so the only
+# still mention them (it does - it is the real report) so the only
 # violation is staleness.
 run_check "$STALE_WORKFLOWS" "$BASELINE" 1 "stale baseline entry"
 

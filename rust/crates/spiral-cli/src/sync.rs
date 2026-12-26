@@ -1,4 +1,4 @@
-//! spiral_cli::sync — the durable Git sync source's command (issue #182):
+//! spiral_cli::sync - the durable Git sync source's command (issue #182):
 //!
 //! ```text
 //! spiral sync up|down [--home <dir>]
@@ -49,7 +49,7 @@ pub fn run(argv: &[String]) -> i32 {
         "coalesce" => run_coalesce(argv),
         "reconcile" => run_reconcile(argv),
         "classes" => {
-            // `spiral sync classes` — the named error classes, one line,
+            // `spiral sync classes` - the named error classes, one line,
             // for operators and tests of the surfaced rows.
             for class in [
                 SyncRowClass::RepoDeleted,
@@ -162,7 +162,7 @@ fn run_migration(argv: &[String]) -> i32 {
     }
 }
 
-/// `spiral sync binding <owner/name> ...` — the definition's upsert under
+/// `spiral sync binding <owner/name> ...` - the definition's upsert under
 /// the binding lock (the credential reference by key id; never a secret).
 fn run_binding(argv: &[String], mut remove: bool) -> i32 {
     let (rest, home, bad) = flags(&argv[1..]);
@@ -292,7 +292,7 @@ fn run_binding(argv: &[String], mut remove: bool) -> i32 {
     }
 }
 
-/// `spiral sync status [<owner/name>]` — the binding definitions' and the
+/// `spiral sync status [<owner/name>]` - the binding definitions' and the
 /// source records' projections, one JSON line. A repo name narrows to it.
 fn run_status(argv: &[String]) -> i32 {
     let (rest, home, bad) = flags(&argv[1..]);
@@ -365,7 +365,7 @@ fn run_status(argv: &[String]) -> i32 {
 }
 
 /// `spiral sync actors <owner/name> list|eligible --members <m1,m2,...>`
-/// — the service-actor registry's projection: `list` prints the
+/// - the service-actor registry's projection: `list` prints the
 /// registry; `eligible` prints the members the filter keeps (the count
 /// and the credential/token resolutions read the same filter).
 fn run_actors(argv: &[String]) -> i32 {
@@ -459,7 +459,7 @@ fn run_actors(argv: &[String]) -> i32 {
     }
 }
 
-/// `spiral sync enqueue <owner/name> --delivery <id> [...]` — the one
+/// `spiral sync enqueue <owner/name> --delivery <id> [...]` - the one
 /// received event's batched enqueue (the burst path's shape: the store's
 /// one-commit batch; a burst is the caller batching more rows).
 fn run_enqueue(argv: &[String]) -> i32 {
@@ -577,7 +577,7 @@ fn run_enqueue(argv: &[String]) -> i32 {
     }
 }
 
-/// `spiral sync coalesce <owner/name>` — one boundary coalescing under
+/// `spiral sync coalesce <owner/name>` - one boundary coalescing under
 /// the source lock; the dropped count rides the answer.
 fn run_coalesce(argv: &[String]) -> i32 {
     let (rest, home, bad) = flags(&argv[1..]);
@@ -606,7 +606,7 @@ fn run_coalesce(argv: &[String]) -> i32 {
 }
 
 /// `spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>]`
-/// — one bounded pass over the checkout's factory targets.
+/// - one bounded pass over the checkout's factory targets.
 fn run_reconcile(argv: &[String]) -> i32 {
     let (rest, home, bad) = flags(&argv[1..]);
     if bad != 0 {
@@ -714,7 +714,7 @@ fn run_reconcile(argv: &[String]) -> i32 {
             }
             if report.has_errors() {
                 // Surfaced error rows are the pass's answer, not a
-                // failure — exit 0 says the pass ran; the rows are on
+                // failure - exit 0 says the pass ran; the rows are on
                 // the record.
             }
             0
@@ -748,7 +748,7 @@ const USAGE_SYNC: &str = "usage: spiral sync up|down [--home <dir>]
 
 the durable Git sync source (issue #182): up creates or refreshes the
 sync artifact (schema, bindings, sources, reconcile state, locks) and
-scaffolds the factory targets' bindings, down removes it whole — no
+scaffolds the factory targets' bindings, down removes it whole - no
 orphans after a rollback; binding is the definition's write (the
 credential reference by key id, never a secret; the service-actor
 registry is the filter credential lookups, member counts and token
@@ -756,7 +756,7 @@ resolutions read); status prints the versioned records (generation,
 cursor, claim, inbox) as one JSON line; enqueue is the batched receipt
 of one webhook event; coalesce runs the push coalescing once; reconcile
 runs one bounded reconciliation pass of the open PR rows (idempotent,
-position-paged, rate-limit aware, serialized across replicas — deleted
+position-paged, rate-limit aware, serialized across replicas - deleted
 repositories and removed PRs surface as named sync errors, never
 closures). exits 0 on success, 1 on I/O or a held lock (busy is
 retryable), 2 on usage

@@ -1,9 +1,9 @@
-//! spiral-store::credentials — the subscription-credential store (issue
+//! spiral-store::credentials - the subscription-credential store (issue
 //! #102). Spiral's agent runs lease provider subscription credentials
 //! instead of ever touching a long-lived key: a member connects their
 //! subscription once, the token is sealed at rest with a master key that
 //! never lives in the store, and each run reserves a short-lived lease
-//! that pins one credential version for its whole life — so a later
+//! that pins one credential version for its whole life - so a later
 //! version bump never breaks it. When the credential is revoked or its
 //! owner rotates, the in-flight leases are drained or revalidated, and
 //! every proxied request records one usage row so the cost and usage
@@ -19,7 +19,7 @@
 //! The seals are a keystream over SHA-256 (FIPS 180-4) in counter mode
 //! with a checksum tag: pure standard library, which is what the
 //! dependency list (ADR-0001 D13) allows. The threat model is at-rest
-//! plaintext reads — the token is never recoverable from the store
+//! plaintext reads - the token is never recoverable from the store
 //! without the master key, which comes from the environment or a key
 //! file and is nowhere in the document.
 //!
@@ -49,7 +49,7 @@ pub const SCHEMA_VERSION: u64 = 2;
 pub enum CredError {
     /// The credential or lease id is not in the store.
     NotFound(&'static str),
-    /// The credential is revoked — new leases are refused and open
+    /// The credential is revoked - new leases are refused and open
     /// leases were reclaimed at the revoke.
     Revoked,
     /// A login attempt raced on the generation identifier and lost:
@@ -59,7 +59,7 @@ pub enum CredError {
     StaleGeneration(u64),
     /// The call's credential kind is not the one the record holds
     /// (for example an OAuth token handed where an API key is
-    /// required — issue #282).
+    /// required - issue #282).
     WrongKind(&'static str),
     /// The credential's owner rotated and the lease is awaiting
     /// revalidation; it cannot be used until it passes or drains.
@@ -83,7 +83,7 @@ impl std::fmt::Display for CredError {
             CredError::Revoked => write!(f, "the credential is revoked"),
             CredError::StaleGeneration(current) => write!(
                 f,
-                "the login attempt raced on a stale generation identifier — the store's \
+                "the login attempt raced on a stale generation identifier - the store's \
                  current generation is {current}"
             ),
             CredError::WrongKind(what) => {
@@ -190,7 +190,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Lowercase hex of a byte slice — the store's textual form of seals.
+/// Lowercase hex of a byte slice - the store's textual form of seals.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -216,7 +216,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 // --------------------------------------------------------------- keys
 
-/// Where the master key comes from — never the store. The key material
+/// Where the master key comes from - never the store. The key material
 /// is derived from the source (environment value or key-file bytes)
 /// with SHA-256 and never persisted anywhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,7 +273,7 @@ pub fn seal(key: &[u8; 32], nonce: [u8; NONCE_LEN], plaintext: &[u8]) -> (Vec<u8
 }
 
 /// Open a seal: verify the tag (failure is a wrong key or a corrupted
-/// store — never a printed token) and unmask. `None` on any mismatch.
+/// store - never a printed token) and unmask. `None` on any mismatch.
 pub fn open_seal(
     key: &[u8; 32],
     nonce: [u8; NONCE_LEN],
@@ -333,7 +333,7 @@ fn keystream(key: &[u8; 32], nonce: [u8; NONCE_LEN], len: usize) -> Vec<u8> {
 /// The three indexes are the store's "partial indexes": the
 /// revalidation sweep reads only `revocation_pending`, the expiry sweep
 /// reads only `expiry_index`, and a revoke drains through
-/// `active_by_credential` — no lifecycle sweep ever scans the lease
+/// `active_by_credential` - no lifecycle sweep ever scans the lease
 /// table.
 fn empty_doc(version: u64) -> Value {
     json!({
@@ -379,7 +379,7 @@ pub fn migrate_up(doc: &mut Value) {
 }
 
 /// The down migration (issue #102: "down migrations are empty or
-/// missing" is a trap): the exact reverse of `migrate_up` — the
+/// missing" is a trap): the exact reverse of `migrate_up` - the
 /// credential-proxy tables are emptied and the schema version reverts
 /// one step, so the document re-ups to the identical shape. All sealed
 /// material, leases and usage rows are destroyed by it; that is what a
@@ -423,14 +423,14 @@ pub fn migrate_down(doc: &mut Value) -> Result<(), CredError> {
 }
 
 /// The store root (`<spiral home>/credproxy/credentials.json`) for a
-/// home — the layout the other stores follow.
+/// home - the layout the other stores follow.
 pub fn store_path(home: &Path) -> PathBuf {
     home.join("credproxy").join("credentials.json")
 }
 
 // -------------------------------------------------------------- store
 
-/// A per-process counter for credential and lease ids, seeded at 1 —
+/// A per-process counter for credential and lease ids, seeded at 1 -
 /// deterministic under tests.
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -453,13 +453,13 @@ pub const LEASE_ACTIVE: &str = "active";
 /// Lease state `revalidating`: an owner rotation suspended the lease.
 pub const LEASE_REVALIDATING: &str = "revalidating";
 /// Lease state `reclaimed`: finished, cancelled, expired, revoked or
-/// drained — the terminal state.
+/// drained - the terminal state.
 pub const LEASE_RECLAIMED: &str = "reclaimed";
 
 const CRED_ACTIVE: &str = "active";
 const CRED_REVOKED: &str = "revoked";
 
-/// What a revoke or a rotation did to the leases it touched — the
+/// What a revoke or a rotation did to the leases it touched - the
 /// drain report the caller records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainReport {
@@ -536,7 +536,7 @@ impl CredentialStore {
         let _ = self.persist();
     }
 
-    /// The document, mutable — the migration functions in the tests'
+    /// The document, mutable - the migration functions in the tests'
     /// direct mode.
     pub fn document_mut(&mut self) -> &mut Value {
         &mut self.doc
@@ -582,7 +582,7 @@ impl CredentialStore {
     }
 
     /// Bump the credential's version: a rotation seals the new token
-    /// as a new version. Every old version stays openable — the leases
+    /// as a new version. Every old version stays openable - the leases
     /// pinned to one keep working; only new lease requests adopt the
     /// new version. Returns the new version number.
     pub fn bump_version(
@@ -634,7 +634,7 @@ impl CredentialStore {
 
     /// Revoke a credential: new leases are refused from now on, and
     /// every still-open lease is reclaimed (drained through the
-    /// `active_by_credential` index — never a full lease-table scan).
+    /// `active_by_credential` index - never a full lease-table scan).
     /// The sealed versions stay in the document (the at-rest record)
     /// but stop opening; only `migrate_down_store` wipes them.
     pub fn revoke_credential(
@@ -679,8 +679,8 @@ impl CredentialStore {
 
     /// Change a credential's owner: memberships rotate (a member
     /// leaving a pool is the case Spiral cares about). The version
-    /// bumps too — a fresh sign-in must not be invalidated by a stale
-    /// version — and every open lease moves to `revalidating` +
+    /// bumps too - a fresh sign-in must not be invalidated by a stale
+    /// version - and every open lease moves to `revalidating` +
     /// `revocation_pending` until the sweep keeps or drains it.
     pub fn rotate_owner(
         &mut self,
@@ -731,7 +731,7 @@ impl CredentialStore {
 
     /// The revalidation sweep for in-flight leases after an owner
     /// rotation. Walks only `revocation_pending` (the sweep's "partial
-    /// index") — `keep` names the leases the caller revalidated (still
+    /// index") - `keep` names the leases the caller revalidated (still
     /// legitimate); everything else is drained. Returns the drained
     /// ids.
     pub fn revalidate_pending(&mut self, keep: &[String], now: f64) -> Vec<String> {
@@ -759,7 +759,7 @@ impl CredentialStore {
         drained
     }
 
-    /// How many leases are awaiting revalidation (the index's size —
+    /// How many leases are awaiting revalidation (the index's size -
     /// never a scan).
     pub fn pending_revalidations(&self) -> usize {
         self.doc["revocation_pending"]
@@ -821,7 +821,7 @@ impl CredentialStore {
     }
 
     /// The runner receipt handshake (issue #102): the runner confirms
-    /// it has started, and only then does the lease go `active` — the
+    /// it has started, and only then does the lease go `active` - the
     /// state the server treats as "the run is live". A receipt against
     /// a credential that was revoked is refused and the lease is
     /// reclaimed, so the caller's pre-receipt failure cannot orphan
@@ -860,7 +860,7 @@ impl CredentialStore {
 
     /// Release a lease because the run finished, was cancelled or its
     /// runner never sent the receipt: the lease is reclaimed. The
-    /// issue's orphan rule — never a lease left over after the run's
+    /// issue's orphan rule - never a lease left over after the run's
     /// outcome is known.
     pub fn release_lease(&mut self, lease_id: &str, now: f64) -> Result<(), CredError> {
         let state = self.lease(lease_id)?["state"].clone();
@@ -934,7 +934,7 @@ impl CredentialStore {
     /// Open the leased credential's token for injection: the lease
     /// must be active, its credential unrevoked, and its pinned
     /// version must still be a live version (a version bump after the
-    /// reservation does not invalidate it — the pin is the contract).
+    /// reservation does not invalidate it - the pin is the contract).
     /// Returns the plaintext, which lives only in the caller's
     /// process; the proxy redacts it from everything it passes on.
     pub fn lease_token(&self, lease_id: &str, key: &KeySource) -> Result<String, CredError> {
@@ -943,7 +943,7 @@ impl CredentialStore {
         let cred = self.credential(&credential_id)?;
         if cred["status"] == json!(CRED_REVOKED) {
             // A revoked credential's token never opens, whatever the
-            // lease state says — the revocation is the typed answer.
+            // lease state says - the revocation is the typed answer.
             return Err(CredError::Revoked);
         }
         match lease["state"].as_str() {
@@ -986,7 +986,7 @@ impl CredentialStore {
 
     // ---- usage
 
-    /// The provider the lease's credential speaks — the token
+    /// The provider the lease's credential speaks - the token
     /// accounting's normalization key (issue #283). `None` for a stray
     /// lease id.
     pub fn lease_provider(&self, lease_id: &str) -> Option<String> {
@@ -998,7 +998,7 @@ impl CredentialStore {
         })
     }
 
-    /// One usage record per completed proxied request — the cost and
+    /// One usage record per completed proxied request - the cost and
     /// usage tracking's per-run attribution row. Rejected requests
     /// record too, with their rejection kind as the status, so the
     /// dashboard can never silently miss a path.
@@ -1014,13 +1014,13 @@ impl CredentialStore {
 
     /// One usage record with the token accounting (issue #283): the
     /// adapter boundary hands over the lease's provider spelling and
-    /// the usage figure it normalized — the four disjoint buckets of
-    /// [`spiral_core::usage::TokenBuckets`] — and the store records
+    /// the usage figure it normalized - the four disjoint buckets of
+    /// [`spiral_core::usage::TokenBuckets`] - and the store records
     /// both verbatim (`"provider"`, `"tokens"`); the boundary is where
     /// the double-counting pitfall is fixed, the store never
     /// renormalizes. A lease whose credential names no provider (or an
     /// unknown spelling) still records: the buckets land as the caller
-    /// normalized them — zeros stay the visible zeros, never guesses.
+    /// normalized them - zeros stay the visible zeros, never guesses.
     pub fn record_usage_tokens(
         &mut self,
         lease_id: &str,
@@ -1052,7 +1052,7 @@ impl CredentialStore {
 
     /// The token buckets of one run, folded across its usage rows
     /// (issue #283): the recorded buckets are disjoint by
-    /// normalization, so the fold is exact — the sum is the run's
+    /// normalization, so the fold is exact - the sum is the run's
     /// token spend, never a double count. Rows without token buckets
     /// (the pre-accounting spelling, or a rejected request) fold as
     /// nothing.
@@ -1069,7 +1069,7 @@ impl CredentialStore {
     }
 
     /// The token buckets of the whole store, folded across every usage
-    /// row — the `credproxy status` totals (issue #283).
+    /// row - the `credproxy status` totals (issue #283).
     pub fn usage_buckets(&self) -> spiral_core::usage::TokenBuckets {
         let mut fold = spiral_core::usage::TokenBuckets::default();
         if let Some(rows) = self.doc["usage"].as_array() {
@@ -1121,7 +1121,7 @@ impl CredentialStore {
     }
 
     /// The credential a lease rode (the rotation's diagnostics and the
-    /// tests' discriminator — issue #107's pin must show up here):
+    /// tests' discriminator - issue #107's pin must show up here):
     /// `None` for an unknown lease id.
     pub fn lease_credential(&self, lease_id: &str) -> Option<String> {
         self.doc["leases"].as_array().and_then(|list| {
@@ -1212,7 +1212,7 @@ impl CredentialStore {
 
 /// A deterministic per-record nonce: derived from the master key, the
 /// credential id and the add/rotate time. std gives no randomness, and
-/// the seal differs whenever any input does — the nonce is the seal's
+/// the seal differs whenever any input does - the nonce is the seal's
 /// identity, not a secret.
 pub(crate) fn derive_nonce(key: &[u8; 32], id: &str, now: f64) -> [u8; NONCE_LEN] {
     let mut input = Vec::with_capacity(32 + id.len() + 8);
@@ -1225,7 +1225,7 @@ pub(crate) fn derive_nonce(key: &[u8; 32], id: &str, now: f64) -> [u8; NONCE_LEN
     nonce
 }
 
-/// Write a file owner-only (0600) by atomic replace — the trace
+/// Write a file owner-only (0600) by atomic replace - the trace
 /// store's write discipline.
 pub(crate) fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
@@ -1295,7 +1295,7 @@ impl LeaseSnapshot {
 
 /// The lease gate (issue #102: "lease checks acquire shared locks per
 /// message" is a trap). Checkers read a published snapshot through one
-/// short mutex whose critical section is only an `Arc` clone — no
+/// short mutex whose critical section is only an `Arc` clone - no
 /// store lock, no I/O, nothing contentable on the message path. A
 /// snapshot staler than the TTL is rebuilt by one thread at a time
 /// (the others keep answering from the snapshot in hand while the
@@ -1402,7 +1402,7 @@ impl LeaseGate {
 
 /// The credential's auth kind (issue #282): the unified interface the
 /// agent runs and the proxy edges address the store through. One
-/// store, several auth methods — never a wrong-auth-header mistake.
+/// store, several auth methods - never a wrong-auth-header mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialKind {
     /// A provider API key: sent as the provider's key header.
@@ -1441,9 +1441,9 @@ impl CredentialKind {
 /// (issue #282: an OAuth token is never passed as an API key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthHeader {
-    /// `Authorization: Bearer <token>` — the OAuth flow's header.
+    /// `Authorization: Bearer <token>` - the OAuth flow's header.
     Bearer,
-    /// The provider's `x-api-key` header — the API key's header.
+    /// The provider's `x-api-key` header - the API key's header.
     XApiKey,
     /// The subscription proxy's headers: `X-Spiral-Lease` names the
     /// lease and the token never leaves the proxy.
@@ -1461,7 +1461,7 @@ pub fn auth_header_for(kind: CredentialKind) -> AuthHeader {
 
 /// The environment variables one agent run receives for its
 /// credential (issue #282: secrets are accessible to shell-based
-/// agent invocations, and each kind lands in its own variable — never
+/// agent invocations, and each kind lands in its own variable - never
 /// an OAuth token in an API-key variable). `lease_id` rides only the
 /// subscription scheme (the proxy's lease header is environment
 /// visible, the token itself is not).
@@ -1524,7 +1524,7 @@ pub struct ScopedEnv {
 }
 
 impl ScopedEnv {
-    /// A scope from the credential's env pairs — the scope owns every
+    /// A scope from the credential's env pairs - the scope owns every
     /// name it sets.
     pub fn from_pairs(pairs: &[(String, String)]) -> ScopedEnv {
         ScopedEnv {
@@ -1535,7 +1535,7 @@ impl ScopedEnv {
 
     /// The transition from one run's scope to the next: the owned
     /// variables of `from` that `to` does not set again are unset
-    /// first, then `to`'s pairs are set. Returns `(unset, set)` —
+    /// first, then `to`'s pairs are set. Returns `(unset, set)` -
     /// the environment operations, in order.
     pub fn transition(from: &ScopedEnv, to: &ScopedEnv) -> (Vec<String>, Vec<(String, String)>) {
         let mut unset: Vec<String> = Vec::new();
@@ -1645,7 +1645,7 @@ impl CredentialStore {
     /// expiry, nothing is due and the store is untouched. When the
     /// renewal is due (and the credential has not already expired),
     /// the new token is sealed as the next version and the expiry is
-    /// pushed out by the full lifetime — the run that reconnects picks
+    /// pushed out by the full lifetime - the run that reconnects picks
     /// up the new version (the version tracking on reconnect).
     /// Returns the version the renewal produced, or `None` when
     /// nothing was due.
@@ -1689,7 +1689,7 @@ impl CredentialStore {
     /// Begin a login attempt with generation-based concurrency control
     /// (issue #282): the attempt carries the generation identifier it
     /// read (`seen`); the store's counter is moved to `seen + 1` only
-    /// when the store is still on `seen` — a concurrent attempt that
+    /// when the store is still on `seen` - a concurrent attempt that
     /// already moved the counter is refused with
     /// [`CredError::StaleGeneration`] carrying the current generation,
     /// so no stale generation identifier can ever drive a login.
@@ -1731,7 +1731,7 @@ impl CredentialStore {
     }
 
     /// Reconnect with the credential (issue #282: the version tracking
-    /// on reconnect): the credential's current version — a reconnect
+    /// on reconnect): the credential's current version - a reconnect
     /// that pinned an old version is detected by comparing. Returns
     /// `(version, kind)`.
     pub fn reconnect_credential(

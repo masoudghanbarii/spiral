@@ -1,5 +1,5 @@
-//! spiral-app::components::loading::glow — the idle/paused state (issue
-//! #49): the mark breathing — scale 0.94..1.02 and rotation −4..+4° over
+//! spiral-app::components::loading::glow - the idle/paused state (issue
+//! #49): the mark breathing - scale 0.94..1.02 and rotation −4..+4° over
 //! `motion.glowMs` (2400 ms), with a gold halo of a few widening
 //! translucent strokes around it.
 

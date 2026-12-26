@@ -1,10 +1,10 @@
-//! spiral-core — bounded UI state for the desktop shell (issue #1668,
+//! spiral-core - bounded UI state for the desktop shell (issue #1668,
 //! SPR-1434).
 //!
 //! The desktop UI displays a large fleet of concurrent work items. A UI
 //! built naively in an immediate-mode framework keeps per-item state
-//! objects alive as long as a row exists — even when the row is collapsed,
-//! scrolled out, or sitting in a hidden pane — and those objects can hold
+//! objects alive as long as a row exists - even when the row is collapsed,
+//! scrolled out, or sitting in a hidden pane - and those objects can hold
 //! full historical run snapshots (whole trace-span vecs, folded states,
 //! deep-cloned scorecard projections). The heap then grows unboundedly
 //! across a long session while the visible node count stays tiny.
@@ -12,19 +12,19 @@
 //! This module is the state architecture that makes the naive failure
 //! mode structurally impossible:
 //!
-//! * [`ItemHandle`] — the entire per-item UI state: an id, a view mode and
+//! * [`ItemHandle`] - the entire per-item UI state: an id, a view mode and
 //!   expansion flags. No owned history, ever. The type has no `Vec` or
 //!   `Map` of trace data; the compiler enforces the "no owned history"
 //!   rule as long as new fields stay small and `Copy`-able.
-//! * [`HistorySource`] — the documented, on-demand read path. History and
+//! * [`HistorySource`] - the documented, on-demand read path. History and
 //!   scorecards go through the trace store, by short-lived borrow, and are
 //!   never stored in the handle. Implementations exist for the fold and
 //!   the store; UI code holds the trait object, never the data.
-//! * [`UiStateRegistry`] — the registry of live per-item bindings with a
+//! * [`UiStateRegistry`] - the registry of live per-item bindings with a
 //!   bounded per-item ring buffer of *recent rendered points* (not whole
 //!   snapshots) and a sweep that expires handles for items no longer
 //!   owned, so orphaned bindings cannot accumulate.
-//! * [`FrozenView`] — pause/inspect support: the freeze captures only the
+//! * [`FrozenView`] - pause/inspect support: the freeze captures only the
 //!   compact typed data actually rendered; reactivation releases the
 //!   frozen selection and the item resumes live state.
 //!
@@ -51,7 +51,7 @@ pub const DEFAULT_RENDERED_HISTORY: usize = 32;
 pub const DEFAULT_HANDLE_CAP: usize = 4096;
 
 /// One compact rendered point: what a row actually painted, nothing more.
-/// Deliberately `Copy`-free of any history — a state name, a timestamp and
+/// Deliberately `Copy`-free of any history - a state name, a timestamp and
 /// a small scalar, so a ring of these stays a few hundred bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedPoint {
@@ -132,7 +132,7 @@ pub struct ItemHandle {
     /// The view mode the row renders in (issue #1668 rule 1: "id, view
     /// mode, expansion flags").
     pub mode: ViewMode,
-    /// Whether the row is expanded. A collapsed row still has a handle —
+    /// Whether the row is expanded. A collapsed row still has a handle -
     /// but the handle carries no data (rule: collapsed rows must not pin
     /// full historical state).
     pub expanded: bool,
@@ -167,7 +167,7 @@ pub enum ViewMode {
 }
 
 /// One registry entry: the handle plus the bounded ring of recent rendered
-/// points. The ring holds at most `rendered_history` [`RenderedPoint`]s —
+/// points. The ring holds at most `rendered_history` [`RenderedPoint`]s -
 /// compact counters, never trace data.
 #[derive(Debug, Clone)]
 struct Entry {
@@ -255,8 +255,8 @@ impl UiStateRegistry {
     }
 
     /// Mark `item`'s binding as no longer owned (the item is gone, or the
-    /// pane that owned it closed). The handle is not dropped here — the
-    /// sweep does that on its cadence — but it becomes eligible for
+    /// pane that owned it closed). The handle is not dropped here - the
+    /// sweep does that on its cadence - but it becomes eligible for
     /// expiry, which is what stops orphaned bindings (rule 3).
     pub fn release(&mut self, item: &ItemRef) {
         if let Some(entry) = self.entries.get_mut(item) {
@@ -310,7 +310,7 @@ impl UiStateRegistry {
         if self.entries.len() > self.handle_cap {
             // Over cap: keep the newest `handle_cap` by insertion order.
             // BTreeMap iteration is sorted by ItemRef, so we drop the
-            // smallest keys — deterministic, and bounded either way.
+            // smallest keys - deterministic, and bounded either way.
             let excess = self.entries.len() - self.handle_cap;
             for item in self
                 .entries
@@ -378,8 +378,8 @@ impl Entry {
 /// A frozen inspection (rule 4: "the freeze captures only compact typed
 /// data actually rendered").
 ///
-/// The view holds the *projection* a row painted — state name, counters,
-/// newest timestamps — never the trace. Reactivation releases the frozen
+/// The view holds the *projection* a row painted - state name, counters,
+/// newest timestamps - never the trace. Reactivation releases the frozen
 /// selection and the item resumes live streaming; a reactivated collapsed
 /// section must not reconstruct stale snapshots, which this makes
 /// impossible: there is no snapshot here to reconstruct from.
@@ -449,8 +449,8 @@ impl FrozenView {
 ///
 /// Long-lived UI closures carry ids, not data. A frame callback that
 /// captures a large snapshot in its environment retains it for the
-/// lifetime of the closure chain; the guard's contract — and the test in
-/// `ui_state_tests.rs` — is that nothing outlives the frame.
+/// lifetime of the closure chain; the guard's contract - and the test in
+/// `ui_state_tests.rs` - is that nothing outlives the frame.
 pub struct FrameScope<'a> {
     #[allow(dead_code)]
     source: &'a dyn HistorySource,
@@ -496,7 +496,7 @@ impl<'a> FrameScope<'a> {
 /// any kept handle (the orphaned-binding pitfall).
 #[derive(Debug)]
 pub struct DropProbe {
-    /// A large inline payload — the "historical snapshot" stand-in.
+    /// A large inline payload - the "historical snapshot" stand-in.
     pub payload: Vec<u8>,
     dropped: Arc<std::sync::atomic::AtomicBool>,
 }

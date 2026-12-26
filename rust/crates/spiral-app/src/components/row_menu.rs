@@ -1,4 +1,4 @@
-//! spiral-app::components::row_menu — the row action menu (issue #1696):
+//! spiral-app::components::row_menu - the row action menu (issue #1696):
 //! a popup menu with Run now, Edit, and Remove actions for a work item row.
 //! The menu trigger stays enabled and focused during async requests, and
 //! focus is restored to the list container or next row on deletion.

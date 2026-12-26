@@ -2,8 +2,8 @@
 //! watcher reads a real `factory/` under a temp checkout, and the
 //! stream's change checks run on the scripted fakes of
 //! `spiral-exec::stream`. The full `run_with` reload cycle stays
-//! untested here — the shipped opener is a real `curl` child, and a
-//! clean drain joins the runner thread it cannot fake in-process — so
+//! untested here - the shipped opener is a real `curl` child, and a
+//! clean drain joins the runner thread it cannot fake in-process - so
 //! the cycle is built from the pieces these tests pin: the watcher's
 //! poll, the loop's frame-boundary checks, and the runner's drain
 //! (`spiral-exec/tests/runner_loop_tests.rs`, the drain section).
@@ -113,7 +113,7 @@ fn fleet_kinds(store: &TraceStore) -> Vec<String> {
 
 /// A clock that moves: every call one epoch later. The store refuses a
 /// span whose id it already holds (`kind|ts`), so a watcher asked twice
-/// needs two distinct stamps — a frozen clock would silently drop the
+/// needs two distinct stamps - a frozen clock would silently drop the
 /// trail's second span.
 fn ticking_clock() -> Box<dyn FnMut() -> f64> {
     let mut tick = 1000.0f64;
@@ -246,7 +246,7 @@ fn a_fail_closed_account_directory_is_a_rejected_reload() {
     let mut watch = FactoryWatch::new(&home, &root, &current, &store, ticking_clock());
 
     // A resolution the directory lacks: offered (never silently
-    // substituted — the gates reject that target's events by reason).
+    // substituted - the gates reject that target's events by reason).
     let owned = FACTORY_TOML.replace("cd = false", "cd = false\nowner = \"who@example.com\"");
     write_checkout(&root, &owned);
     assert!(
@@ -297,7 +297,7 @@ fn a_fail_closed_account_directory_is_a_rejected_reload() {
 #[test]
 fn the_intake_off_change_is_offered_for_the_stop_cycle() {
     // The stop-cycle trigger: the reloaded definition turns the intake
-    // off — a clean candidate the daemon's cycle handles by stopping,
+    // off - a clean candidate the daemon's cycle handles by stopping,
     // after the drained runs land.
     let home = temp_dir("off-home");
     let root = temp_dir("off-root");
@@ -372,7 +372,7 @@ const HOOK_SECRET: &str = "redaction-probe-secret-key-42";
 
 #[test]
 fn a_change_seen_at_a_judged_frame_ends_the_stream_without_an_error() {
-    // One signed event, judged — then the watcher says changed. The
+    // One signed event, judged - then the watcher says changed. The
     // cycle's clean end carries no `stream_error` span: the connection
     // was healthy, and no reconnect ever ran.
     let home = temp_dir("frame-home");
@@ -385,7 +385,7 @@ fn a_change_seen_at_a_judged_frame_ends_the_stream_without_an_error() {
     let source = FakeEventSource::new([envelope_line("del-frame", 40, D40), String::new()]);
     let opener = FakeEventSourceFactory::new([Some(source)]);
 
-    // Epochs: 10.0 opens, 11.0 judges — and the clock runs out the
+    // Epochs: 10.0 opens, 11.0 judges - and the clock runs out the
     // moment anything beyond the judged frame happens.
     let epochs = Rc::new(RefCell::new(VecDeque::from(vec![10.0, 11.0])));
     let mut now_fn = {
@@ -498,7 +498,7 @@ fn a_change_seen_at_the_reconnect_ends_the_cycle_without_a_second_error() {
     };
     let mut stop_fn = || false;
     // Poll #1: the loop top before the open. Poll #2: the judged frame
-    // boundary (false — the change is not adopted mid-frame here).
+    // boundary (false - the change is not adopted mid-frame here).
     // Poll #3: the loop top after the break (true).
     let polls = Rc::new(RefCell::new(0u32));
     let polls_in = Rc::clone(&polls);

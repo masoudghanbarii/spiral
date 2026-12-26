@@ -1,11 +1,11 @@
-//! spiral_core::evidence — verification-evidence policy (issue #248,
+//! spiral_core::evidence - verification-evidence policy (issue #248,
 //! ADR-0001 D6). The verifier's verdict was judged on the acceptance
 //! criteria and the CI evidence; two more evidence checks join it, so a
 //! change cannot merge on criteria alone:
 //!
 //!   - the visual-evidence gate ([`is_visual_pr`] + [`visual_evidence`]):
-//!     a pull request that touches a rendered surface — desktop app
-//!     views, UI components, styling, rendered output — must carry a
+//!     a pull request that touches a rendered surface - desktop app
+//!     views, UI components, styling, rendered output - must carry a
 //!     screenshot or video of the rendered result in its description, or
 //!     explicitly declare itself headless (`visual-evidence: headless`),
 //!     which flags it for human review instead of silently passing;
@@ -24,7 +24,7 @@
 //! verdict span, so the structured verdict carries its evidence checks
 //! beside the criteria results.
 //!
-//! Pure: data in, data out — the executor fetches paths, diff and PR
+//! Pure: data in, data out - the executor fetches paths, diff and PR
 //! body (ADR-0001 D2).
 
 use crate::verify::{Overall, Verdict};
@@ -68,7 +68,7 @@ pub const HEADLESS_DECLARATION: &str = "visual-evidence: headless";
 
 /// Spelling variants of the headless declaration the reader accepts,
 /// all lowercase. The first is [`HEADLESS_DECLARATION`]; the others
-/// exist so a natural-language recording — "headless: no display" —
+/// exist so a natural-language recording - "headless: no display" -
 /// still counts as an explicit missing-verification record rather than
 /// a silent omission.
 const HEADLESS_VARIANTS: &[&str] = &[
@@ -267,7 +267,7 @@ pub struct FailureMode {
     pub id: &'static str,
     /// The one-line description for the feedback comment.
     pub label: &'static str,
-    /// Name fragments of the test that covers the mode — the diff must
+    /// Name fragments of the test that covers the mode - the diff must
     /// add or change a function whose name carries one. Lowercase.
     pub test_markers: &'static [&'static str],
 }
@@ -394,7 +394,7 @@ pub const SENSITIVE_AREAS: &[SensitiveArea] = &[
 /// handoff step 5): for every sensitive area the changed paths touch,
 /// scan the diff's added lines for test functions that name the mode.
 /// A mode counts covered when an added line is (or carries) a function
-/// definition whose name has one of the mode's markers — `fn
+/// definition whose name has one of the mode's markers - `fn
 /// corrupt_archive_is_rejected` covers the corrupt-archive mode; a
 /// helper call inside a test body does not, so the coverage is named
 /// and greppable, not vibes.
@@ -434,7 +434,7 @@ pub enum Gate {
     /// Both checks pass (or do not apply): the verdict stands.
     Pass,
     /// The gate fails: `reasons` name the missing evidence for the
-    /// feedback comment. `review` marks the headless-declared case —
+    /// feedback comment. `review` marks the headless-declared case -
     /// the verdict is still held, but the pull request is flagged as
     /// requiring human review before merge rather than non-compliant.
     Fail { reasons: Vec<String>, review: bool },
@@ -509,7 +509,7 @@ pub fn assess(changed_paths: &[&str], diff: &str, pr_body: &str) -> Assessment {
 impl Assessment {
     /// The assessment as verdict-span attrs (issue #248): the results
     /// the structured verdict carries beside the criteria results.
-    /// Only meaningful keys are written — `visual_evidence` for a
+    /// Only meaningful keys are written - `visual_evidence` for a
     /// visual pull request, `missing_failure_modes` when any are
     /// missing, `requires_human_review` when the headless case holds.
     pub fn attrs(&self) -> Map<String, Value> {
@@ -540,16 +540,16 @@ impl Assessment {
 }
 
 impl Gate {
-    /// Is this the headless-declared case — a held verdict flagged for
+    /// Is this the headless-declared case - a held verdict flagged for
     /// human review rather than a non-compliant one?
     pub fn requires_human_review(&self) -> bool {
         matches!(self, Gate::Fail { review: true, .. })
     }
 
     /// The verdict this gate produces (issue #248, handoff steps 2–3):
-    /// a gate failure turns the overall into [`Overall::Fail`] —
+    /// a gate failure turns the overall into [`Overall::Fail`] -
     /// whatever the criteria said, the verifier must not issue a merge
-    /// verdict — with the missing evidence named in the note, so the
+    /// verdict - with the missing evidence named in the note, so the
     /// factory's feedback comment tells the author what to add. An
     /// [`Overall::Error`] verdict is unusable already and carries
     /// through untouched: its retry path is its own.

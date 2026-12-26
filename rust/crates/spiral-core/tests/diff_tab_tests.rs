@@ -5,20 +5,20 @@
 //!
 //! 1. **The cadence.** The re-read rides its own `DIFF_INTERVAL_SECONDS`
 //!    gate while the Diff tab is open and the selected item is live;
-//!    inside the window — or on a non-live item, or with the tab closed —
+//!    inside the window - or on a non-live item, or with the tab closed -
 //!    no read goes out. The first entry asks for exactly one.
 //! 2. **Scroll survives the refresh** (pitfall 2). A fresh answer keeps
 //!    the viewer's anchor; an answer the operator scrolled away from
 //!    releases it. A superseded answer writes nothing at all.
 //! 3. **The fold's subject gate.** An answer whose item is not the shown
-//!    selection is dropped — not the files, not the anchor.
+//!    selection is dropped - not the files, not the anchor.
 //!
 //! The run-summary tests' shape: the fold's own messages drive a real
 //! `AppState`, and effects are asserted by value (issue #353 tokens
 //! come from the state's own streams, as the worker would have echoed).
 //!
 //! `worktree_watch`'s pure anchor logic is unit-tested in its own
-//! module and is not re-tested here — these tests cover the app state's
+//! module and is not re-tested here - these tests cover the app state's
 //! behavior only.
 
 use spiral_core::app::{
@@ -78,8 +78,8 @@ fn diff(item: &ItemRef) -> WorktreeDiff {
 
 /// The Diff tab open on a live (building) selection: the shape the real
 /// window holds right after `Msg::SetTab(InspectorTab::Diff)`. The user
-/// state is marked fetched — the real window's first fetch landed at
-/// startup — so a tick's only candidate effects are the diff's own.
+/// state is marked fetched - the real window's first fetch landed at
+/// startup - so a tick's only candidate effects are the diff's own.
 fn state_with_live_item() -> AppState {
     AppState {
         selected: Some(item()),
@@ -111,7 +111,7 @@ fn entering_the_diff_tab_asks_for_one_read() {
     );
     assert_eq!(state.tab, InspectorTab::Diff);
 
-    // A first entry with nothing selected asks for nothing — the diff
+    // A first entry with nothing selected asks for nothing - the diff
     // has no subject to read.
     let mut empty = AppState::default();
     assert!(update(&mut empty, Msg::SetTab(InspectorTab::Diff)).is_empty());
@@ -120,7 +120,7 @@ fn entering_the_diff_tab_asks_for_one_read() {
 /// The cadence gate (the issue's "once a second while the tab is open"):
 /// a tick inside the window issues no read; a tick at the window's edge
 /// re-reads. The gate is `now >= last_load + DIFF_INTERVAL_SECONDS`, so
-/// the edge is inclusive — the read goes out on the first tick that is a
+/// the edge is inclusive - the read goes out on the first tick that is a
 /// full second past the last one.
 #[test]
 fn the_tick_rides_the_diff_cadence_only() {
@@ -131,7 +131,7 @@ fn the_tick_rides_the_diff_cadence_only() {
     // The same second as the last read: inside the window, quiet.
     assert!(update(&mut state, Msg::Tick(NOW)).is_empty());
 
-    // At the edge the read goes out — the diff stream's next token, and
+    // At the edge the read goes out - the diff stream's next token, and
     // nothing else: the load cycle's own gate (issue #1989) stays shut
     // while the window is unfocused, which is the default, and the
     // user-state re-ask is answered by the helper's fetched marker.
@@ -145,7 +145,7 @@ fn the_tick_rides_the_diff_cadence_only() {
     assert_eq!(state.diff.last_load, NOW + 1);
 
     // The cadence is one read per second, every second, while the tab
-    // is open and the item live: the next tick — the new window's edge —
+    // is open and the item live: the next tick - the new window's edge -
     // reads again, with the diff stream's next token.
     assert_eq!(
         update(&mut state, Msg::Tick(NOW + 2)),
@@ -264,7 +264,7 @@ fn a_fresh_answer_folds_in_and_keeps_the_anchor() {
     assert!(!state.diff.scrolled_away);
 }
 
-/// A superseded answer writes nothing at all — not the files, not the
+/// A superseded answer writes nothing at all - not the files, not the
 /// anchor (pitfall 2: the scroll belongs to the newest answer's frame).
 /// The in-flight marker stays set until the latest answer settles.
 #[test]
@@ -297,7 +297,7 @@ fn a_superseded_answer_writes_nothing() {
 }
 
 /// The fold's subject gate: an answer whose item is not the shown
-/// selection is dropped — the old subject's files never surface over a
+/// selection is dropped - the old subject's files never surface over a
 /// new one's, and the new subject's anchor is not touched.
 #[test]
 fn an_answer_for_another_item_is_dropped() {
@@ -340,7 +340,7 @@ fn a_refresh_releases_the_anchor_once_scrolled_away() {
         Msg::DiffLoaded(Request::new(token, diff(&item()))),
     );
     assert!(effects.is_empty());
-    // The files still land — the release is the anchor's, not the
+    // The files still land - the release is the anchor's, not the
     // answer's.
     assert_eq!(
         state.diff.diff.as_ref().map(|d| d.item.clone()),
@@ -351,8 +351,8 @@ fn a_refresh_releases_the_anchor_once_scrolled_away() {
 }
 
 /// The selection move (pitfall 3's boundary): a step to another item
-/// resets the diff view entirely — the old subject's files, anchor,
-/// scroll state and cadence stamp — while the run view resets with it.
+/// resets the diff view entirely - the old subject's files, anchor,
+/// scroll state and cadence stamp - while the run view resets with it.
 #[test]
 fn stepping_the_selection_resets_the_diff_view() {
     let mut state = state_with_live_item();
@@ -385,7 +385,7 @@ fn stepping_the_selection_resets_the_diff_view() {
     assert_eq!(state.run, spiral_core::app::RunView::default());
 }
 
-/// `SelectPrevious` owes the same reset — the gate reads the new
+/// `SelectPrevious` owes the same reset - the gate reads the new
 /// selection's position, not the direction.
 #[test]
 fn stepping_back_resets_the_diff_view_too() {

@@ -1,4 +1,4 @@
-//! The activity model — running items map with tool-call tracking (issue #1857).
+//! The activity model - running items map with tool-call tracking (issue #1857).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

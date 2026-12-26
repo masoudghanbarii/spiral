@@ -1,4 +1,4 @@
-//! Stage-action executor regression tests (issue #188) — the I/O half:
+//! Stage-action executor regression tests (issue #188) - the I/O half:
 //! the locked append hand-off, the NOWAIT conflict (409-style, never a
 //! wait) with the crash-owned retry, the lock keyed by the active run
 //! alone (no history growth), the superseded race guard (the stale
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A temporary store home, unique per construction (process id +
-/// counter), removed on drop — even when the test body panics.
+/// counter), removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -302,7 +302,7 @@ fn a_repeat_of_the_same_move_dedupes() {
 // ------------------------------------------------------------- the conflict
 
 /// The NOWAIT policy (issue #188): a held state lock is a typed
-/// Conflict — the HTTP layer's 409 — taken without waiting, and the
+/// Conflict - the HTTP layer's 409 - taken without waiting, and the
 /// item's state and spans are untouched.
 #[test]
 fn a_held_state_lock_conflicts_and_waits_for_nothing() {
@@ -355,7 +355,7 @@ fn a_held_state_lock_conflicts_and_waits_for_nothing() {
 }
 
 /// The NOWAIT retry contract: the conflict is advisory, owned by the
-/// kernel's life of the holder — a holder that drops (a crashed mover's
+/// kernel's life of the holder - a holder that drops (a crashed mover's
 /// fd) leaves the lock free, and the very next move lands.
 #[test]
 fn a_released_lock_lets_the_next_move_land() {
@@ -416,7 +416,7 @@ fn a_released_lock_lets_the_next_move_land() {
 
 /// The lock is keyed by the item's active run alone (issue #188's
 /// history-growth degradation): an item with long run history takes
-/// exactly one lock file — the active run's — moves never contend with
+/// exactly one lock file - the active run's - moves never contend with
 /// the history, and a long sequence of moves keeps the lock set at
 /// that one file and stays fast.
 #[test]
@@ -424,7 +424,7 @@ fn the_lock_is_keyed_by_the_active_run_alone() {
     let home = TempHome::new("history");
     let store = home.store();
     let it = item(HOME_ITEM);
-    // Four hundred historical runs — the item carries their facts —
+    // Four hundred historical runs - the item carries their facts -
     // whose newest is the active one.
     let history: u64 = 400;
     for run in 1..=history {
@@ -477,7 +477,7 @@ fn the_lock_is_keyed_by_the_active_run_alone() {
         "100 moves over a 400-run history took {elapsed:?}"
     );
 
-    // The lock artifact: exactly one file, the active run's — never a
+    // The lock artifact: exactly one file, the active run's - never a
     // per-move or per-run family (no history growth).
     let mut locks: Vec<String> = match std::fs::read_dir(home.lock_dir()) {
         Ok(entries) => entries
@@ -500,9 +500,9 @@ fn the_lock_is_keyed_by_the_active_run_alone() {
 /// The under-lock re-read (issue #188's resolution race): an item whose
 /// active run moves *under* a mover refuses the race. Driven by a
 /// concurrent appender stepping the run forward while a frozen caller
-/// (run 1) tries again and again: every attempt is refused — either
+/// (run 1) tries again and again: every attempt is refused - either
 /// superseded (the race the executor catches under the lock) or the
-/// pure stale-run authority refusal — no move span ever lands during
+/// pure stale-run authority refusal - no move span ever lands during
 /// the storm, and when the storm settles, the caught-up caller moves.
 #[test]
 fn the_superseded_guard_dies_the_double_advance() {
@@ -574,7 +574,7 @@ fn the_superseded_guard_dies_the_double_advance() {
     stop.store(true, Ordering::Relaxed);
     appender.join().expect("the storm ends");
     // The caught-up caller acts for the item's active run after the
-    // storm — the pre-seeded step plus whatever the storm appended.
+    // storm - the pre-seeded step plus whatever the storm appended.
     let final_run = fold(&store.read_item(&it).spans)
         .runs
         .last()
@@ -598,7 +598,7 @@ fn the_superseded_guard_dies_the_double_advance() {
     );
 
     // Settled, the caught-up caller (the storm's last run is active)
-    // moves — the same executor, no race left.
+    // moves - the same executor, no race left.
     let outcome = actor
         .execute(
             &store,
@@ -620,7 +620,7 @@ fn the_superseded_guard_dies_the_double_advance() {
 }
 
 /// Two movers racing on the same item at the same instant: one move
-/// wins, the other is refused without a second span — conflict, dedupe
+/// wins, the other is refused without a second span - conflict, dedupe
 /// or same-stage, never a double append.
 #[test]
 fn two_concurrent_movers_land_one_move() {
@@ -758,7 +758,7 @@ fn an_admission_refusal_leaves_the_item_exactly_as_they_were() {
 // ------------------------------------------------- the authority refusals
 
 /// The stale caller's authority refusal (issue #188's authority model)
-/// refused before anything moved — the store's own execution of it.
+/// refused before anything moved - the store's own execution of it.
 #[test]
 fn a_stale_caller_refuses_before_any_state_moves() {
     let home = TempHome::new("stale");
@@ -891,7 +891,7 @@ fn the_mode_off_refuses_before_anything_moves() {
 
 /// The shadow mode records without folding (ADR-0001 D10): the outcome
 /// is the typed Recorded, the span lands in the trail with the shadow
-/// flag, and the fold ignores it — the item's state unchanged.
+/// flag, and the fold ignores it - the item's state unchanged.
 #[test]
 fn the_shadow_mode_records_and_folds_to_nothing() {
     let home = TempHome::new("shadow");
@@ -931,7 +931,7 @@ fn the_shadow_mode_records_and_folds_to_nothing() {
     assert_eq!(recorded_to.as_str(), "verifying");
     assert_eq!(*recorded_run, 1);
     let trace = store.read_item(&it);
-    // Recorded, with the flag — and the outcome's span id is the id in
+    // Recorded, with the flag - and the outcome's span id is the id in
     // the trail.
     let shadow_moves: Vec<&Span> = trace
         .spans
@@ -1037,7 +1037,7 @@ fn the_guarded_merge_moves_a_passing_item_and_refuses_a_failing_one() {
 // ----------------------------------------------------- cancel and log
 
 /// The cancellation probe (issue #188's context pitfall) aborts at the
-/// first step boundary with nothing written — the typed Cancelled, the
+/// first step boundary with nothing written - the typed Cancelled, the
 /// HTTP layer's 499.
 #[test]
 fn a_cancelled_request_aborts_at_a_boundary_and_writes_nothing() {
@@ -1071,7 +1071,7 @@ fn a_cancelled_request_aborts_at_a_boundary_and_writes_nothing() {
     assert!(!home.lock_dir().exists());
 }
 
-/// A probe that never cancels is a complete no-op for the whole run —
+/// A probe that never cancels is a complete no-op for the whole run -
 /// and a probe checked at every boundary passes through it (a request
 /// cancelled just after the append reports landed, not cancelled).
 #[test]
@@ -1103,7 +1103,7 @@ fn a_never_cancelling_probe_moves_cleanly() {
 
 /// The nil-logger safety (issue #188's instrument-optional pitfall):
 /// every path completes with no log sink at all, and an instrumented
-/// one sees the walk of the steps in order — resolve, lock, append.
+/// one sees the walk of the steps in order - resolve, lock, append.
 #[test]
 fn the_nil_logger_completes_and_the_instrumented_one_walks_the_steps() {
     let home = TempHome::new("logger");
@@ -1168,7 +1168,7 @@ fn the_nil_logger_completes_and_the_instrumented_one_walks_the_steps() {
 // ------------------------------------------------- the factory-unavailable seam
 
 /// An edge without a factory definition answers the safe default: mode
-/// off — the executor's `StagePolicy::off()` refuses every move and no
+/// off - the executor's `StagePolicy::off()` refuses every move and no
 /// path assumes a factory exists.
 #[test]
 fn the_off_policy_is_the_factory_unavailable_default() {

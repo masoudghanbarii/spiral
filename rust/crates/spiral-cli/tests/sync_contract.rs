@@ -2,7 +2,7 @@
 //! round-trip against a live checkout (the factory targets' bindings
 //! scaffolded), the binding definition's one locked write (the
 //! credential reference by key id; the service-actor registry), the
-//! status projection, and a received event's batched enqueue — the
+//! status projection, and a received event's batched enqueue - the
 //! binary is `spiral`, the home under an isolated temp dir.
 
 use std::fs;

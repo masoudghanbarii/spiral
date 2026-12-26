@@ -1,4 +1,4 @@
-//! spiral-app::components::toggle — the 38×22 switch (issue #48): on is
+//! spiral-app::components::toggle - the 38×22 switch (issue #48): on is
 //! gold with an `onGold` knob, off is surface2 with a muted knob, radius
 //! a full pill, the label to the right at one space step. The switch is
 //! one surface: pill and label are one focusable, clickable widget
@@ -14,7 +14,7 @@ use egui::{
 };
 
 /// The issue's exact component: the switch for `checked`, labelled
-/// `label`. The flip happens inside — the response is the caller's
+/// `label`. The flip happens inside - the response is the caller's
 /// layout handle, not the action.
 pub fn toggle(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
     let enabled = ui.is_enabled();
@@ -22,7 +22,7 @@ pub fn toggle(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), t::TEXT);
-    // The issue's 38×22 — a size no token carries.
+    // The issue's 38×22 - a size no token carries.
     let (pill_width, pill_height): (f32, f32) = (38.0, 22.0);
     let size = vec2(
         pill_width + t::SPACE_2 + galley.size().x,
@@ -37,7 +37,7 @@ pub fn toggle(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
 
     let pill = Rect::from_min_size(rect.left_top(), vec2(pill_width, pill_height));
     let (knob_color, track_color) = if !enabled {
-        // Disabled: surface2 track, muted knob — the kit-wide rule.
+        // Disabled: surface2 track, muted knob - the kit-wide rule.
         (t::TEXT_MUTED, t::SURFACE_2)
     } else if *checked {
         // On: gold (hover gold300, the primary ramp), onGold knob.

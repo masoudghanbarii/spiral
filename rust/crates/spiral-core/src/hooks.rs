@@ -1,4 +1,4 @@
-//! spiral_core::hooks — the webhook hook lifecycle manager (issue #108).
+//! spiral_core::hooks - the webhook hook lifecycle manager (issue #108).
 //!
 //! Spiral observes webhook deliveries after the fact (spans, stream
 //! health) but never managed the hooks that produce them. This module is
@@ -13,13 +13,13 @@
 //!     cleanup decisions (one holder per record), with the two-minute
 //!     stale-claim reset ([`CLAIM_TIMEOUT_S`]; lazy in
 //!     [`acquire_claim`], sweeping in [`reset_stale_claims`]);
-//!   - [`EncryptedSecret`], the signing secret encrypted at rest — the
+//!   - [`EncryptedSecret`], the signing secret encrypted at rest - the
 //!     plaintext never enters the ledger, a span or an error message
 //!     ([`encrypt_secret`] / [`decrypt_secret`], HMAC-SHA256-CTR with an
 //!     HMAC tag, so a wrong key fails loudly);
 //!   - [`provision_plan`] / [`cleanup_plan`], the decisions the edge
 //!     executes, and the `apply_*` functions that record their outcomes
-//!     — the GitHub calls live in spiral-exec and spiral-cli, never here;
+//!     - the GitHub calls live in spiral-exec and spiral-cli, never here;
 //!   - [`apply_retired`]'s updated-at guard (issue #108 step 5): a stale
 //!     worker's cleanup never overwrites a newer worker's claim;
 //!   - [`recover`], the startup/periodic sweep that detects interrupted
@@ -27,7 +27,7 @@
 //!   - [`readiness`], per-repository, whether the hook exists, the
 //!     secret is configured and the last delivery was recent enough.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no process
+//! Pure: takes data and returns data - no I/O, no clock, no process
 //! spawning (ADR-0001 D2). Time arrives as epoch-second `now`
 //! parameters; the repository arrives as the edge's calls and their
 //! outcomes.
@@ -43,7 +43,7 @@ use std::fmt;
 pub const HOOKS_SCHEMA: u64 = 1;
 
 /// The two-minute claim threshold (issue #108): a claim not touched for
-/// this long — a crashed worker's — is stale and may be reclaimed. Both
+/// this long - a crashed worker's - is stale and may be reclaimed. Both
 /// the lazy path ([`acquire_claim`]) and the sweep
 /// ([`reset_stale_claims`]) use it.
 pub const CLAIM_TIMEOUT_S: f64 = 120.0;
@@ -58,7 +58,7 @@ pub const DEFAULT_DELIVERY_FRESH_S: f64 = 3600.0;
 const CIPHER_PREFIX: &str = "enc.v1";
 
 /// The HMAC-SHA256 pair the intake already uses for webhook signatures
-/// (ADR-0001 D13) — the crypto of the at-rest codec, no new dependency.
+/// (ADR-0001 D13) - the crypto of the at-rest codec, no new dependency.
 pub type HmacSha256 = Hmac<Sha256>;
 
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ impl fmt::Display for SecretError {
 impl std::error::Error for SecretError {}
 
 /// The single error of the apply functions: the caller's claim is no
-/// longer the current one. Nothing about the newer holder leaks here —
+/// longer the current one. Nothing about the newer holder leaks here -
 /// the caller only learns to try again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaleCleanup;
@@ -112,7 +112,7 @@ impl std::error::Error for StaleCleanup {}
 /// One signing secret, encrypted at rest (issue #108). The plaintext
 /// never lives here: the type holds `enc.v1.<nonce>.<ciphertext>.<tag>`,
 /// its [`Debug`] and [`Display`] print `<redacted>`, and its serde form
-/// is exactly the ciphertext string — so a ledger, a span or a log that
+/// is exactly the ciphertext string - so a ledger, a span or a log that
 /// echoes it echoes only the encrypted bytes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -125,7 +125,7 @@ impl EncryptedSecret {
     }
 
     /// Build one from an at-rest form, only when it wears the module's
-    /// prefix — the store adapter's decode and the tests' malformed
+    /// prefix - the store adapter's decode and the tests' malformed
     /// shapes both arrive here.
     pub fn from_form(text: &str) -> Option<Self> {
         text.starts_with(CIPHER_PREFIX)
@@ -165,7 +165,7 @@ fn from_hex(text: &str, byte_len: usize) -> Option<Vec<u8>> {
 }
 
 /// The keystream of `key` and `nonce`: `HMAC-SHA256(key, prefix || nonce
-/// || block counter)` blocks, concatenated — a counter-mode stream
+/// || block counter)` blocks, concatenated - a counter-mode stream
 /// cipher over the intake's allowed primitive (no new dependency).
 fn keystream(key: &str, nonce: u64, length: usize) -> Result<Vec<u8>, SecretError> {
     if key.is_empty() {
@@ -188,7 +188,7 @@ fn keystream(key: &str, nonce: u64, length: usize) -> Result<Vec<u8>, SecretErro
     Ok(out)
 }
 
-/// One blob's HMAC tag: `HMAC-SHA256(key, prefix || nonce || bytes)` —
+/// One blob's HMAC tag: `HMAC-SHA256(key, prefix || nonce || bytes)` -
 /// verifying it in constant time (hmac's `verify_slice`) is the
 /// wrong-key and wrong-blob gate of every read.
 fn blob_tag(key: &str, nonce: u64, bytes: &[u8]) -> Result<Vec<u8>, SecretError> {
@@ -227,7 +227,7 @@ pub fn encrypt_secret(
     )))
 }
 
-/// Decrypt one at-rest secret. The tag must verify under `key` — a wrong
+/// Decrypt one at-rest secret. The tag must verify under `key` - a wrong
 /// key or a tampered blob is [`SecretError::WrongKey`], never bytes.
 pub fn decrypt_secret(key: &str, secret: &EncryptedSecret) -> Result<String, SecretError> {
     let text = secret.ciphertext_form();
@@ -262,7 +262,7 @@ pub fn decrypt_secret(key: &str, secret: &EncryptedSecret) -> Result<String, Sec
 /// A fresh signing secret for a hook about to be created (issue #108):
 /// `HMAC-SHA256(entropy, prefix || epoch seconds)`, 64 hex characters.
 /// The edge feeds entropy it already holds (its at-rest key, the repo,
-/// the attempt) — this module stays clock-free and rng-free.
+/// the attempt) - this module stays clock-free and rng-free.
 pub fn new_signing_secret(entropy: &str, epoch_s: f64) -> String {
     let mut mac = HmacSha256::new_from_slice(entropy.as_bytes()).expect("hmac takes any key");
     mac.update(b"spiral/hooks/signing");
@@ -285,19 +285,19 @@ pub enum HookState {
     /// The hook exists on the repository and the secret is configured.
     Active,
     /// The last reference is gone and the hook's retirement is claimed
-    /// but not finished — the interrupted-cleanup state [`recover`]
+    /// but not finished - the interrupted-cleanup state [`recover`]
     /// completes or the edge deletes.
     Retiring,
     /// The last provisioning attempt failed (issue #202): the class
-    /// name rides the record's `failure` field — the stderr and every
+    /// name rides the record's `failure` field - the stderr and every
     /// secret stay at the edge. The claim released with the failure, so
     /// a retry claims the slot at once; a success clears the failure.
     Failed,
 }
 
-/// One provisioning failure (issue #202): the class name only — a
+/// One provisioning failure (issue #202): the class name only - a
 /// static kind (`create_failed`, `update_failed`, `secret_failed`,
-/// `list_failed`), never the stderr underneath, never secret material —
+/// `list_failed`), never the stderr underneath, never secret material -
 /// and when it was recorded. Cleared by the next successful sync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookFailure {
@@ -308,8 +308,8 @@ pub struct HookFailure {
 }
 
 /// One record's claim (issue #108): one holder at a time, its own touch
-/// timestamps. `updated_at` moves whenever the *claim* moves — acquire,
-/// takeover, holder re-ask — and is the guard [`apply_retired`]
+/// timestamps. `updated_at` moves whenever the *claim* moves - acquire,
+/// takeover, holder re-ask - and is the guard [`apply_retired`]
 /// compares; a delivery touching the record never extends a claim's
 /// life.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,7 +318,7 @@ pub struct Claim {
     pub holder: String,
     /// When this claim began.
     pub claimed_at: f64,
-    /// The claim's last touch — the staleness measure and the takeover
+    /// The claim's last touch - the staleness measure and the takeover
     /// guard.
     pub updated_at: f64,
 }
@@ -329,7 +329,7 @@ pub struct Claim {
 /// delivery the hook produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagedHook {
-    /// The repository, `owner/name` — the ledger's key.
+    /// The repository, `owner/name` - the ledger's key.
     pub repo: String,
     /// The relay target the hook posts to, as configured.
     pub webhook_url: String,
@@ -346,11 +346,11 @@ pub struct ManagedHook {
     /// The current claim, when a worker is mid-decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
-    /// The workspaces sharing this hook — the reference count is this
+    /// The workspaces sharing this hook - the reference count is this
     /// set's length (issue #108 step 7).
     pub workspaces: BTreeSet<String>,
     /// The last delivery this hook produced (epoch seconds), as the
-    /// intake recorded it — the readiness freshness input.
+    /// intake recorded it - the readiness freshness input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_delivery_s: Option<f64>,
     /// The last provisioning failure, when one was recorded (issue
@@ -358,7 +358,7 @@ pub struct ManagedHook {
     /// the field degrade to none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<HookFailure>,
-    /// The record's last touch of any kind (a mutation, a delivery) —
+    /// The record's last touch of any kind (a mutation, a delivery) -
     /// the recovery sweep's input, never the claim's.
     pub updated_at: f64,
 }
@@ -404,7 +404,7 @@ impl ManagedHook {
 /// by field, never by crash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookLedger {
-    /// The document schema ([`HOOKS_SCHEMA`] — the `Default` impl
+    /// The document schema ([`HOOKS_SCHEMA`] - the `Default` impl
     /// answers the current schema, never schema 0: a degraded read is
     /// a usable ledger).
     #[serde(default)]
@@ -472,7 +472,7 @@ impl HookLedger {
 
     /// Record one delivery a hook produced (issue #108): the readiness
     /// freshness input. Deliveries on unknown repositories are not kept
-    /// — only managed hooks are observed. Touches `updated_at`, never a
+    /// - only managed hooks are observed. Touches `updated_at`, never a
     /// claim's.
     pub fn record_delivery(&mut self, repo: &str, epoch_s: f64) -> bool {
         match self.hooks.get_mut(repo) {
@@ -512,8 +512,8 @@ pub struct ResetClaim {
 
 /// Take the claim on one record if nobody fresh holds it (issue #108
 /// steps 1 and 4): a live foreign claim answers
-/// [`ClaimAcquire::Held`]; a stale one is reset here first — the lazy
-/// form of the two-minute timeout — and the slot is taken with a fresh
+/// [`ClaimAcquire::Held`]; a stale one is reset here first - the lazy
+/// form of the two-minute timeout - and the slot is taken with a fresh
 /// claim. A same-holder re-ask extends the live claim. The record must
 /// exist (the flows ensure it before asking); a missing record answers
 /// `Held` with an empty holder as a stop.
@@ -584,7 +584,7 @@ pub fn reset_stale_claims(ledger: &mut HookLedger, now: f64) -> Vec<ResetClaim> 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProvisionPlan {
     /// No hook yet: create one through the repository API with a fresh
-    /// signing secret, then finish with [`apply_hook_created`] — still
+    /// signing secret, then finish with [`apply_hook_created`] - still
     /// holding the claim this plan was made under.
     Create {
         /// The repository to create the hook on.
@@ -600,7 +600,7 @@ pub enum ProvisionPlan {
         hook_id: u64,
     },
     /// A fresh foreign claim holds the slot; provisioning waits. The
-    /// operation is recoverable later — the timeout reset, or the
+    /// operation is recoverable later - the timeout reset, or the
     /// manual sync fallback.
     Blocked {
         /// The repository that is blocked.
@@ -614,7 +614,7 @@ pub enum ProvisionPlan {
 
 /// Provision one workspace's hook on one repository (issue #108 steps
 /// 1, 2 and 7): the record and the workspace reference are ensured,
-/// then a short claim is taken — a live foreign claim blocks; a stale
+/// then a short claim is taken - a live foreign claim blocks; a stale
 /// one is reset and the slot taken. Under the claim, a hook that
 /// already exists and carries a secret is shared in (no repository
 /// call); any other state is a create plan. The claim stays with the
@@ -657,7 +657,7 @@ pub fn provision_plan(
 }
 
 /// Finish a create (issue #108 step 2): the caller must still hold the
-/// claim it planned under — a takeover in between answers
+/// claim it planned under - a takeover in between answers
 /// [`StaleCleanup`]. The hook id and the encrypted secret land, the
 /// state turns active, the claim releases in the same touch.
 pub fn apply_hook_created(
@@ -705,10 +705,10 @@ pub fn apply_hook_shared(
 }
 
 /// Record one provisioning failure (issue #202): the same short
-/// transaction face as the other applies — the caller must still hold
+/// transaction face as the other applies - the caller must still hold
 /// the claim it planned under, or a takeover in between answers
 /// [`StaleCleanup`] and the failure is the winner's to record. The kind
-/// only — the static class name the flow's outcome carried; the stderr
+/// only - the static class name the flow's outcome carried; the stderr
 /// and every secret stay at the edge, never in the ledger. The claim
 /// releases with the failure, so a retry claims the slot at once: the
 /// retry-reset, no staleness wait.
@@ -740,7 +740,7 @@ pub fn apply_hook_failed(
 }
 
 /// The manual sync fallback (issue #108 step 9): `--force` clears a
-/// blockage — including a fresh claim another worker forgot to release —
+/// blockage - including a fresh claim another worker forgot to release -
 /// marks the hook for re-provisioning and returns the holder it
 /// displaced, so the operator's report names it. The displaced worker's
 /// finishing touch will find no claim: its apply answers abort, and the
@@ -783,7 +783,7 @@ pub enum CleanupPlan {
         repo: String,
         /// The hook to delete.
         hook_id: u64,
-        /// The claim touch to present at [`apply_retired`] — the
+        /// The claim touch to present at [`apply_retired`] - the
         /// updated-at guard (issue #108 step 5).
         claim_updated_at: f64,
     },
@@ -799,7 +799,7 @@ pub enum CleanupPlan {
 }
 
 /// Clean up one workspace's use of a repository hook (issue #108 step
-/// 3): the reference decrement happens in-ledger — no long-running
+/// 3): the reference decrement happens in-ledger - no long-running
 /// decision, no repository call while it is being made. When other
 /// references remain, the decision is complete here and the hook
 /// persists; when the count reaches zero the record turns `retiring`
@@ -861,11 +861,11 @@ pub fn cleanup_plan(
     }
 }
 
-/// Finish a retirement (issue #108 steps 3 and 5) — the updated-at
+/// Finish a retirement (issue #108 steps 3 and 5) - the updated-at
 /// guard: the caller must hold a claim whose touch is exactly the one
 /// its plan carried, and the record must still be that retirement (the
-/// same hook, still `retiring`). A takeover in between — worker B times
-/// out worker A, takes the slot, and A's delete comes back — aborts
+/// same hook, still `retiring`). A takeover in between - worker B times
+/// out worker A, takes the slot, and A's delete comes back - aborts
 /// with [`StaleCleanup`]; a record already gone is success (someone
 /// else finished). The record is removed, so the repository drops out
 /// of [`readiness`].
@@ -902,15 +902,15 @@ pub enum RecoveryAction {
     /// A stale claim was reset (a [`ResetClaim`] mutation).
     ResetClaim { repo: String, holder: String },
     /// An interrupted retirement was rolled back to consistent state
-    /// here — references re-appeared mid-retirement, so the record
+    /// here - references re-appeared mid-retirement, so the record
     /// turned active again and unclaimed.
     RejoinRetiring { repo: String },
-    /// An interrupted provisioning was completed here — the hook id and
+    /// An interrupted provisioning was completed here - the hook id and
     /// the secret had already landed, only the state and claim trailed:
     /// now active and unclaimed.
     CompleteProvision { repo: String },
     /// An interrupted provisioning was rolled back to consistent state
-    /// here — no hook id ever landed, the claim is released, and the
+    /// here - no hook id ever landed, the claim is released, and the
     /// record waits unclaimed for the next provision pass.
     RollbackProvision { repo: String },
     /// An interrupted retirement needs the edge: the hook still exists
@@ -976,7 +976,7 @@ pub fn recover(ledger: &mut HookLedger, now: f64) -> Vec<RecoveryAction> {
 
 /// The `[hooks]` configuration of the edge (issue #108): the relay url
 /// every hook points at and the at-rest key the signing secrets are
-/// encrypted under — the two pieces `$SPIRAL_HOME/local.toml` carries.
+/// encrypted under - the two pieces `$SPIRAL_HOME/local.toml` carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HooksConfig {
     /// The relay url every created hook posts to.
@@ -993,7 +993,7 @@ impl HooksConfig {
 }
 
 /// The `[hooks]` table of a `local.toml` text (issue #108): `webhook_url`
-/// and `secret_key`. `None` is no usable configuration — a missing or
+/// and `secret_key`. `None` is no usable configuration - a missing or
 /// unparsable file, or an incomplete table. The key is never echoed by
 /// anything that reads this.
 pub fn hooks_config(text: &str) -> Option<HooksConfig> {
@@ -1024,7 +1024,7 @@ pub fn hooks_config(text: &str) -> Option<HooksConfig> {
 
 /// One repository's readiness (issue #108 step 8): the facts the fleet
 /// dashboard and `spiral hooks status` read. No secret material of any
-/// kind appears here — only the boolean.
+/// kind appears here - only the boolean.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepoReadiness {
     /// The repository, `owner/name`.
@@ -1033,7 +1033,7 @@ pub struct RepoReadiness {
     pub state: String,
     /// The expected hook exists on the repository.
     pub hook_exists: bool,
-    /// The signing secret is configured (a boolean — no material).
+    /// The signing secret is configured (a boolean - no material).
     pub secret_configured: bool,
     /// The workspaces sharing the hook.
     pub workspaces: Vec<String>,
@@ -1041,14 +1041,14 @@ pub struct RepoReadiness {
     pub last_delivery_s: Option<f64>,
     /// The delivery's age in seconds, when one was recorded.
     pub delivery_age_s: Option<f64>,
-    /// Whether the last delivery fell inside the freshness window —
+    /// Whether the last delivery fell inside the freshness window -
     /// `None` when no delivery was ever recorded.
     pub delivery_fresh: Option<bool>,
     /// Ready for event delivery: a hook in place, the secret set, the
     /// references live.
     pub ready: bool,
     /// The last provisioning failure's class name, when one is
-    /// recorded (`create_failed`, …) — the class only, no failure
+    /// recorded (`create_failed`, …) - the class only, no failure
     /// material of any kind (issue #202).
     pub failure_kind: Option<String>,
     /// When the failure was recorded (epoch seconds).
@@ -1056,7 +1056,7 @@ pub struct RepoReadiness {
 }
 
 /// The readiness projection of a whole ledger (issue #108 step 8), one
-/// row per managed repository in ledger order — a mixed fleet (some
+/// row per managed repository in ledger order - a mixed fleet (some
 /// provisioned, some not) reads exactly as its records say.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HooksReadiness {
@@ -1183,7 +1183,7 @@ mod tests {
         );
 
         // The readiness projection carries the class name and the
-        // timestamp — and nothing else of the failure.
+        // timestamp - and nothing else of the failure.
         let readiness = readiness(&ledger, 30.0, DEFAULT_DELIVERY_FRESH_S);
         let row = &readiness.repos[0];
         assert_eq!(row.state, "failed");
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(!row.ready, "a failed provision is not ready");
 
         // The retry-reset: the slot is free, the next sync claims it at
-        // once — no staleness wait.
+        // once - no staleness wait.
         assert!(matches!(
             provision_plan(
                 &mut ledger,

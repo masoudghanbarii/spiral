@@ -1,6 +1,6 @@
 //! `spiral score` and `GET /api/scorecards` end-to-end (issue #17,
 //! ADR-0001 F7). Runs the real binary against a temp store; the server
-//! tests use live HTTP round-trips on ephemeral ports — the house
+//! tests use live HTTP round-trips on ephemeral ports - the house
 //! contract-test shapes of `ingest_contract.rs` and `server_contract.rs`.
 
 use serde_json::Value;
@@ -62,7 +62,7 @@ fn fact(item: &str, ts: &str, kind: &str, attrs: Value) -> Span {
 /// through a runless `pr_merged` in its window.
 fn seed_item(store: &TraceStore) {
     let item = ITEM;
-    // Run 1 (open — no scorecard span may be appended for it).
+    // Run 1 (open - no scorecard span may be appended for it).
     store
         .append(&sp(
             item,
@@ -91,7 +91,7 @@ fn seed_item(store: &TraceStore) {
             serde_json::json!({"status": "success"}),
         ))
         .unwrap();
-    // Run 3: shipped — the merge is a runless fact inside the window.
+    // Run 3: shipped - the merge is a runless fact inside the window.
     store
         .append(&sp(
             item,
@@ -205,28 +205,28 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "reached_sdk",
             // The context-usage meter (issue #295): the fills serialize
             // as `null` when the meter recorded nothing (this
-            // fixture's runs), the count as `0` — the old cards'
+            // fixture's runs), the count as `0` - the old cards'
             // posture, never a refusal.
             "peak_context_fill",
             "final_context_fill",
             "compaction_count",
             // The result-delivery fold (issue #1966): the three counts
             // serialize as `0` when the run's folds recorded nothing
-            // (this fixture's runs) — the pre-#1966 posture, never a
+            // (this fixture's runs) - the pre-#1966 posture, never a
             // refusal.
             "delivered_payload_bytes",
             "wake_fold_count",
             "digest_count",
             // The desktop lifecycle (issue #1561): the two cost figures
             // serialize as `0` when the run provisioned no desktop
-            // (this fixture's runs) — the pre-#1561 posture, never a
+            // (this fixture's runs) - the pre-#1561 posture, never a
             // refusal. `desktop_id` is an Option skipped when absent.
             "desktop_disk_bytes",
             "desktop_boot_seconds",
         ]
     );
     // The pinned ownership (issue #210) rides in the new columns: the
-    // fixture's runs carry no pin, so both read null — the unpinned
+    // fixture's runs carry no pin, so both read null - the unpinned
     // posture's spelling.
     assert_eq!(cards[2]["agent"], serde_json::json!(null));
     assert_eq!(cards[2]["turn"], serde_json::json!(null));
@@ -385,7 +385,7 @@ fn serve(home: &Path) -> (u16, PathBuf) {
 
 /// `GET /api/scorecards` on an empty store: `{"scorecards": []}`, the
 /// spec shape plus the response envelope's version stamp (issue #292)
-/// — the payload keys, envelope aside, are exactly the spec's.
+/// - the payload keys, envelope aside, are exactly the spec's.
 #[test]
 fn scorecards_api_empty_store_is_exactly_the_empty_shape() {
     let home = temp_dir("api-empty");
@@ -439,7 +439,7 @@ fn scorecards_api_lists_finished_runs_newest_first() {
     let _ = fs::remove_dir_all(&home);
 }
 
-/// `GET /api/scorecards` returns at most 100 entries, newest first —
+/// `GET /api/scorecards` returns at most 100 entries, newest first -
 /// 105 finished runs (of one item) drop the 5 oldest.
 #[test]
 fn scorecards_api_caps_at_100_newest_first() {
@@ -542,10 +542,10 @@ fn seed_context_meter(store: &TraceStore) {
 }
 
 /// The meter's readings ride the whole pipeline (issue #295): the
-/// `spiral score` line carries `peak`/`final`/count — the peak the
+/// `spiral score` line carries `peak`/`final`/count - the peak the
 /// 12000 observation, the final the most recently active agent-role
 /// reading (5000, not the 8000 the condenser reading would pin), the
-/// count the recorded event — and `GET /api/scorecards` names the
+/// count the recorded event - and `GET /api/scorecards` names the
 /// same three, so the dashboard's run row and the API agree.
 #[test]
 fn score_and_api_carry_the_context_meter_readings() {

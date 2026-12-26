@@ -5,7 +5,7 @@
 //! the operator's click, the page-back re-asks from the shown window's
 //! start, a same-name refresh never re-reads, and a missing-log answer
 //! installs as the shown finding instead of reloading forever. The
-//! fold is driven through the real `update` — no test seam on the
+//! fold is driven through the real `update` - no test seam on the
 //! production code path.
 
 use spiral_core::app::{
@@ -37,7 +37,7 @@ fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: serde_json::Value) -> Span 
     )
 }
 
-/// An app selected on [`REF`], Run tab open, no detail yet — the shape
+/// An app selected on [`REF`], Run tab open, no detail yet - the shape
 /// right after a selection, before the detail answer arrives.
 fn fresh_state() -> AppState {
     AppState {
@@ -118,7 +118,7 @@ fn a_failed_detail_asks_for_the_named_log_once() {
 }
 
 /// The panel is one click for a non-failed attention state and silent
-/// for a delivered one — the fold asks only when the detail names a
+/// for a delivered one - the fold asks only when the detail names a
 /// log, and auto-opens only on `Failed`.
 #[test]
 fn a_parked_panel_arrives_folded_and_a_moving_item_asks_nothing() {
@@ -176,8 +176,8 @@ fn a_parked_panel_arrives_folded_and_a_moving_item_asks_nothing() {
     );
 }
 
-/// The failed item's answered slice installs open — the auto-open of
-/// the issue — over an empty view and, once answered, stays put under
+/// The failed item's answered slice installs open - the auto-open of
+/// the issue - over an empty view and, once answered, stays put under
 /// a same-name detail refresh (no re-ask, no collapse, no jump back).
 #[test]
 fn a_failed_panels_first_slice_auto_opens_and_a_same_name_refresh_stays_put() {
@@ -299,7 +299,7 @@ fn the_toggle_flips_and_a_page_back_at_the_head_asks_nothing() {
 }
 
 /// A moved run starts a new run view (ADR-0001 A4): the failure panel's
-/// state resets with it — the next detail refresh re-asks for the new
+/// state resets with it - the next detail refresh re-asks for the new
 /// stop run's window.
 #[test]
 fn a_moved_run_resets_the_failure_panel_with_the_run_view() {
@@ -353,7 +353,7 @@ fn a_moved_run_resets_the_failure_panel_with_the_run_view() {
         Some(12),
         "the moved run starts the transcript over"
     );
-    // The state is Building now — no failure name, no reset ask; the
+    // The state is Building now - no failure name, no reset ask; the
     // panel's field is the run view's reset truth.
     assert!(
         state.run.failure.is_none() || state.run.run == Some(12),

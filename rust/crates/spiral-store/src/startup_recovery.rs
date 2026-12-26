@@ -1,11 +1,11 @@
-//! spiral_store::startup_recovery — the guarded store initialization
+//! spiral_store::startup_recovery - the guarded store initialization
 //! (issue #290): the desktop app (`spiral-app`, ADR-0001 A1) and the
 //! daemon (`spiral serve`) open the same store home, and every upgrade
 //! that changes a store artifact's schema is a potential crash on
 //! launch for anyone with an existing home. This module runs before any
 //! main loop: it wraps one initialization closure (the open plus the
-//! schema migrations), classifies a failure, and — only when the
-//! failure says the home's schema is stale — recovers exactly once.
+//! schema migrations), classifies a failure, and - only when the
+//! failure says the home's schema is stale - recovers exactly once.
 //!
 //! The detect–classify–recover sequence, and the five pitfalls it is
 //! written against:
@@ -14,7 +14,7 @@
 //!     migration-flavoured error is caught; recovery backs the home up
 //!     and runs the closure again on a fresh one, so the process starts.
 //!   - **Detection must be specific** (pitfall 2): [`is_migration_related`]
-//!     matches the schema-mismatch vocabulary only — the schema-error
+//!     matches the schema-mismatch vocabulary only - the schema-error
 //!     spellings of a database-backed store ("no such table", "no such
 //!     column", "table has no column named", "duplicate column name",
 //!     the `CREATE TABLE` `already exists` form) and this store's own
@@ -26,18 +26,18 @@
 //!   - **A reset must not destroy user data** (pitfall 3): the stale
 //!     home is copied whole to a timestamped sibling
 //!     (`<home>.startup-backup-<UTC stamp>`) before the original is
-//!     removed — nothing destructive happens until the backup copy is
-//!     complete — and [`salvage`] then copies the user-critical state
+//!     removed - nothing destructive happens until the backup copy is
+//!     complete - and [`salvage`] then copies the user-critical state
 //!     from the backup into the fresh home, one parse gate per file:
 //!     `settings.json` (user preferences), `setups/records/**`
-//!     (workspace metadata) and the trace JSONL — whose lines survive
+//!     (workspace metadata) and the trace JSONL - whose lines survive
 //!     only when they are valid schema spans (issue #106's
 //!     line-migration contract: kept lines keep their ids, so re-ingest
 //!     still dedupes; stale-schema lines are dropped). Cursors, locks,
 //!     indexes and stamps are machine state the fresh migration
 //!     regenerates; they are never copied.
 //!   - **Recovery stays narrow** (pitfall 4): an unclassified error is
-//!     propagated unchanged — no backup, no reset, the home untouched.
+//!     propagated unchanged - no backup, no reset, the home untouched.
 //!   - **At most one attempt** (pitfall 5): the recovery path calls the
 //!     closure a second time and never classifies a third failure; a
 //!     fresh-home failure is surfaced with both parts of the story,
@@ -47,7 +47,7 @@
 //! files are written `0600` and the directories `0700`, owner-only, in
 //! the home's parent (a sibling is never scanned as store content; the
 //! fresh home replaces the stale one at the same path). The `factory/`
-//! definition is repo checkout data — recovery touches only the store
+//! definition is repo checkout data - recovery touches only the store
 //! home.
 
 use spiral_core::span::{parse_line, to_line};
@@ -57,7 +57,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The schema-mismatch phrases of [`is_migration_related`] — lowercased,
+/// The schema-mismatch phrases of [`is_migration_related`] - lowercased,
 /// matched by substring. The four database spellings are the issue's own
 /// examples; the `already exists` form is matched only beside a
 /// `CREATE TABLE`; the serde four are what a strictly parsed store
@@ -80,8 +80,8 @@ const SCHEMA_PATTERNS: [&str; 10] = [
 const BACKUP_INFIX: &str = ".startup-backup-";
 
 /// The failure classes recovery never touches, whatever the message
-/// says: the environment refused — permission, disk full, read-only,
-/// device I/O — and resetting the home would destroy data for nothing
+/// says: the environment refused - permission, disk full, read-only,
+/// device I/O - and resetting the home would destroy data for nothing
 /// (pitfall 4). The kind speaks first; a `raw_os_error` covers the
 /// errors that reach us with a lost kind.
 fn environment_denied(err: &io::Error) -> bool {
@@ -93,7 +93,7 @@ fn environment_denied(err: &io::Error) -> bool {
 }
 
 /// Whether one startup failure says the store home's schema is stale or
-/// incompatible with the running reader — the only error class recovery
+/// incompatible with the running reader - the only error class recovery
 /// is allowed to reset the home for (pitfall 4). The check is narrow by
 /// construction:
 ///
@@ -117,7 +117,7 @@ pub fn is_migration_related(err: &io::Error) -> bool {
 }
 
 /// What a recovery changed, for the caller to report (the daemon logs
-/// one stderr line, the app one note — the report never reaches the UI
+/// one stderr line, the app one note - the report never reaches the UI
 /// as an error: a recovery is a success the user is informed of).
 #[derive(Debug, Clone)]
 pub struct RecoveryReport {
@@ -132,7 +132,7 @@ pub struct RecoveryReport {
 }
 
 /// One guarded initialization's outcome: the value the closure built,
-/// and — when the first attempt failed with a stale schema — the report
+/// and - when the first attempt failed with a stale schema - the report
 /// of the one recovery that followed.
 #[derive(Debug, Clone)]
 pub struct Startup<T> {
@@ -140,8 +140,8 @@ pub struct Startup<T> {
     pub recovered: Option<RecoveryReport>,
 }
 
-/// The normal initialization path both edges run — the bare store open
-/// plus the schema-stamped artifacts' migrations — and the closure
+/// The normal initialization path both edges run - the bare store open
+/// plus the schema-stamped artifacts' migrations - and the closure
 /// [`guarded_open`] wraps. Idempotent: every artifact the two
 /// migrations own is created or rebuilt in place.
 pub fn open_store(home: &Path) -> io::Result<crate::trace::TraceStore> {
@@ -154,7 +154,7 @@ pub fn open_store(home: &Path) -> io::Result<crate::trace::TraceStore> {
 /// Open a store home under the startup-recovery guard (issue #290): run
 /// the [`open_store`] initialization; on a classified schema mismatch,
 /// recover once and salvage what [`salvage`] can from the backup. An
-/// unclassified error — or a first launch onto an empty path —
+/// unclassified error - or a first launch onto an empty path -
 /// propagates exactly as it arrived, and recovery never fires
 /// (pitfall 4).
 pub fn guarded_open(home: &Path) -> io::Result<Startup<crate::trace::TraceStore>> {
@@ -164,7 +164,7 @@ pub fn guarded_open(home: &Path) -> io::Result<Startup<crate::trace::TraceStore>
 /// The guarded initialization itself (issue #290, the handoff): wrap
 /// any open-and-migrate closure in the detect–classify–recover
 /// sequence. One recovery attempt, then the errors surface; recovery
-/// is not guarded a second time — a fresh-home failure comes back with
+/// is not guarded a second time - a fresh-home failure comes back with
 /// both the original and the retry in its message, and nothing loops
 /// (pitfall 5).
 pub fn guarded_init<F, T>(home: &Path, init: F) -> io::Result<Startup<T>>
@@ -228,19 +228,19 @@ where
 /// contract: every refusal is a note in the second vector, never an
 /// error to the caller.
 ///
-///   - `settings.json` — the app's one user-preferences file, copied
+///   - `settings.json` - the app's one user-preferences file, copied
 ///     byte-exact when the backup carries a valid JSON value (the app's
 ///     readers already tolerate whatever they cannot use);
-///   - `setups/records/**.json` — the workspace metadata records,
+///   - `setups/records/**.json` - the workspace metadata records,
 ///     copied per file when they parse (the setups migration's next up
 ///     pass rebuilds their indexes, so a copy may trail the index row
-///     it needs — the migration heals the drift);
-///   - `traces/**.jsonl` — the run-history evidence, copied line by
+///     it needs - the migration heals the drift);
+///   - `traces/**.jsonl` - the run-history evidence, copied line by
 ///     line: a line survives only when it reads as a valid schema span,
 ///     with its id and order intact (issue #106); stale-schema and
 ///     malformed lines are dropped.
 ///
-/// Everything else in the backup — cursors, locks, indexes, stamps —
+/// Everything else in the backup - cursors, locks, indexes, stamps -
 /// is machine state the fresh migration regenerates.
 pub fn salvage(from: &Path, to: &Path) -> (Vec<String>, Vec<String>) {
     let mut salvaged = Vec::new();
@@ -375,7 +375,7 @@ fn list_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The backup target of a recovery: `<name>.startup-backup-<UTC stamp>`
-/// beside the home — the home's parent, so a sibling is never scanned as
+/// beside the home - the home's parent, so a sibling is never scanned as
 /// store content and only ever named in the report. A same-second
 /// second recovery on one machine appends the nanos, so two recoveries
 /// never share a backup (the first target's copy is complete and on
@@ -399,7 +399,7 @@ fn backup_path(home: &Path) -> PathBuf {
     }
 }
 
-/// The UTC stamp of a backup name, `YYYYMMDDThhmmssZ` — UTC, never the
+/// The UTC stamp of a backup name, `YYYYMMDDThhmmssZ` - UTC, never the
 /// local zone: a backup must name the same moment on every machine.
 fn utc_stamp(now: SystemTime) -> String {
     let secs = now
@@ -431,7 +431,7 @@ fn utc_stamp(now: SystemTime) -> String {
 /// A whole-tree copy, owner-only: every regular file and directory
 /// under `from` duplicated at the same relative path under `to` (files
 /// `0600`, directories `0700`, ADR-0001 D12). The copy is complete or
-/// failed — the caller aborts recovery when it failed, so a partial
+/// failed - the caller aborts recovery when it failed, so a partial
 /// backup never precedes a destructive step.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir(to)
@@ -467,7 +467,7 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Write one file `0600` — byte-exact, owner-only (ADR-0001 D12).
+/// Write one file `0600` - byte-exact, owner-only (ADR-0001 D12).
 fn write_0600_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -524,7 +524,7 @@ mod tests {
     use std::sync::Arc;
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -756,7 +756,7 @@ mod tests {
             "the backup carries the machine state too"
         );
         // Salvage: preferences and workspace metadata byte-exact, the
-        // valid span lines kept in order — not the stale line, not the
+        // valid span lines kept in order - not the stale line, not the
         // machine state.
         assert_eq!(
             read(&home.join_with("settings.json")),

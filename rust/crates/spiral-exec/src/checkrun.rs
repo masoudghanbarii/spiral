@@ -1,7 +1,7 @@
-//! spiral-exec::checkrun — the check-run twin of the commit status
+//! spiral-exec::checkrun - the check-run twin of the commit status
 //! (issue #253). The verification flow (ADR-0001 D6.4, issue #26)
 //! speaks GitHub's commit-status vocabulary; developers' merge
-//! confidence, though, reads the PR's check runs — the same fact in
+//! confidence, though, reads the PR's check runs - the same fact in
 //! GitHub's richer shape, with a spinner while the assessment runs
 //! and a terminal conclusion when it completes. This module publishes
 //! that shape: [`GitHub::set_status`](crate::github::GitHub::set_status)
@@ -11,37 +11,37 @@
 //! The contracts, each one a regression test in
 //! `tests/checkrun_tests.rs`:
 //!
-//! - the external id is stable — a deterministic pure function of the
+//! - the external id is stable - a deterministic pure function of the
 //!   work item and the attempt ([`external_id`]), so a retry after an
 //!   interrupted creation finds the half-created run by listing the
 //!   commit's check runs ([`GitHub::check_runs`]) instead of
 //!   duplicating it;
-//! - a terminal run is never reopened — a delayed `in_progress`
+//! - a terminal run is never reopened - a delayed `in_progress`
 //!   write ([`Phase::Started`]) onto a completed run is skipped, not
 //!   written, so a slow pending can never turn a delivered result
 //!   back into a spinner;
-//! - a completed success is never downgraded — recovery replays of a
+//! - a completed success is never downgraded - recovery replays of a
 //!   `failure` write onto a run that already concluded `success` are
 //!   skipped ([`SkipReason::DowngradeGuard`]); the current state is
 //!   read before anything is written;
-//! - superseded attempts do not leave stale spinners — a caller that
+//! - superseded attempts do not leave stale spinners - a caller that
 //!   knows the earlier cycles passes them as [`Request::stale`], and
 //!   a still-running check run of a superseded cycle is completed as
 //!   `cancelled` ("superseded"), while an already-terminal one is
 //!   left untouched;
-//! - permission failures retry with a bound — a `403`-shaped gh error
+//! - permission failures retry with a bound - a `403`-shaped gh error
 //!   ([`is_permission`]) makes the write retry ([`Request::attempts`])
 //!   times before the typed [`PublishError::Permission`] carries it
-//!   back; everything else — including a dead repository or
-//!   organization (`404`-shaped) — surfaces immediately, never
+//!   back; everything else - including a dead repository or
+//!   organization (`404`-shaped) - surfaces immediately, never
 //!   silently dropped;
-//! - terminal results deliver to the commit they verify — the
+//! - terminal results deliver to the commit they verify - the
 //!   publish targets [`Request::sha`], the verified commit, never a
 //!   branch's moved-forward head.
 //!
 //! The executor wires this into the verification flow: every
 //! [`Action::SetStatus`](spiral_core::decide::Action::SetStatus) write
-//! publishes its twin on the same commit — a pending status as
+//! publishes its twin on the same commit - a pending status as
 //! [`Phase::Started`], the verdict as [`Phase::Succeeded`] or
 //! [`Phase::Failed`]. An action whose check run failed re-runs on a
 //! later pass (`action_failed`), the next attempt recovering through
@@ -51,7 +51,7 @@
 use crate::github::{GhError, GitHub};
 use std::fmt;
 
-/// Why a requested write did not happen — the quiet outcomes that are
+/// Why a requested write did not happen - the quiet outcomes that are
 /// correct, not failures (issue #253). A skip is read off the state
 /// that is already there, before anything was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ impl fmt::Display for SkipReason {
 }
 
 /// What one publish did (issue #253). `id` is the run the request
-/// governed — created, updated, found or superseded.
+/// governed - created, updated, found or superseded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Published {
     /// The check run's id on the repository (the one written, kept, or
@@ -98,27 +98,27 @@ pub struct Published {
 
 /// The phase the check run moves to (issue #253): GitHub's spinner
 /// during the assessment and the terminal conclusions at its end.
-/// Maps from the commit-status vocabulary of the verification flow —
-/// `pending`/`success`/`failure` — one-to-one. Issue #211 adds the
+/// Maps from the commit-status vocabulary of the verification flow -
+/// `pending`/`success`/`failure` - one-to-one. Issue #211 adds the
 /// merge-confidence assessment's inconclusive verdict: a trace where
 /// neither verifiable signal has spoken yet is a completed `neutral`
 /// run, the honest middle between a spinner and a verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// The assessment is running: the run goes (or stays)
-    /// `in_progress` — the spinner developers watch.
+    /// `in_progress` - the spinner developers watch.
     Started,
     /// The assessment delivered a pass: `completed` + `success`.
     Succeeded,
     /// The assessment delivered a rejection: `completed` + `failure`.
     Failed,
     /// The assessment delivered nothing readable yet (issue #211):
-    /// `completed` + `neutral` — no spinner held open, no fake red.
+    /// `completed` + `neutral` - no spinner held open, no fake red.
     Neutral,
 }
 
 impl Phase {
-    /// The output title the phase lands with — the line under the
+    /// The output title the phase lands with - the line under the
     /// check's name (issue #253).
     pub fn title(&self) -> &'static str {
         match self {
@@ -143,7 +143,7 @@ impl Phase {
 
 /// Why one check-run publish could not happen (issue #253). Typed so
 /// the executor records the `Display` form in `action_failed`'s
-/// `attrs.error`, and so a permission problem is visible as such —
+/// `attrs.error`, and so a permission problem is visible as such -
 /// bounded, named, never silently dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishError {
@@ -152,7 +152,7 @@ pub enum PublishError {
     /// integration without scopes. `attempts` is the written bound;
     /// `source` is the last error.
     Permission { attempts: u32, source: GhError },
-    /// The gh call failed otherwise — a dead repository or
+    /// The gh call failed otherwise - a dead repository or
     /// organization (`404`), a timeout, a parse miss. Surface as-is,
     /// without retrying: only the permission shape retries, everything
     /// else is real, immediate news.
@@ -185,13 +185,13 @@ pub struct Stale<'a> {
 }
 
 /// One check-run publish's request (issue #253). Everything the
-/// write needs to be deterministic — and everything recovery needs to
-/// be idempotent — rides on the request.
+/// write needs to be deterministic - and everything recovery needs to
+/// be idempotent - rides on the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request<'a> {
     /// The repository, `owner/name`.
     pub repo: &'a str,
-    /// The check's display name — the status context (`spiral/verify`).
+    /// The check's display name - the status context (`spiral/verify`).
     pub name: &'a str,
     /// The stable external id this publisher's writes match on
     /// ([`external_id`] or [`verification_external_id`]).
@@ -202,7 +202,7 @@ pub struct Request<'a> {
     pub sha: &'a str,
     /// The phase the run moves to.
     pub phase: Phase,
-    /// The request's summary — the check's output body (the status's
+    /// The request's summary - the check's output body (the status's
     /// description line).
     pub summary: &'a str,
     /// The earlier cycles this publish supersedes (issue #253), when
@@ -214,13 +214,13 @@ pub struct Request<'a> {
     pub attempts: u32,
 }
 
-/// The default write-attempt bound (issue #253): three — one try and
+/// The default write-attempt bound (issue #253): three - one try and
 /// two bounded retries. More than that and the token genuinely has
 /// no permission; the error goes up instead of looping.
 pub const ATTEMPTS: u32 = 3;
 
 /// The stable external id of one work item's attempt (issue #253):
-/// `spiral:{work_item}:a{attempt}` — deterministic, so the same
+/// `spiral:{work_item}:a{attempt}` - deterministic, so the same
 /// attempt's retry and the recovery search land on the same id, and
 /// a superseded attempt's id never collides with its successor's.
 pub fn external_id(work_item: &str, attempt: u32) -> String {
@@ -229,7 +229,7 @@ pub fn external_id(work_item: &str, attempt: u32) -> String {
 
 /// The stable external id of one verification cycle (issue #253):
 /// `spiral:{work_item}:verify:{sha}`. The verification flow keys to a
-/// commit head — every push is a new cycle, each cycle's writes share
+/// commit head - every push is a new cycle, each cycle's writes share
 /// one id whatever the executor's action attempts did, and the
 /// recovery after an interrupted publish finds the exact run.
 pub fn verification_external_id(work_item: &str, sha: &str) -> String {
@@ -237,7 +237,7 @@ pub fn verification_external_id(work_item: &str, sha: &str) -> String {
 }
 
 /// The stable external id of one merge-confidence assessment (issue
-/// #211): `spiral:{work_item}:merge:{sha}` — the same per-commit key
+/// #211): `spiral:{work_item}:merge:{sha}` - the same per-commit key
 /// the verification cycle uses. One assessed commit owns exactly one
 /// merge-confidence run on that commit: a re-assessment updates it by
 /// the recovery search, a force-push starts a new id, and a replayed
@@ -248,7 +248,7 @@ pub fn confidence_external_id(work_item: &str, sha: &str) -> String {
 
 /// Whether a gh failure is the permission shape (issue #253): a
 /// `403`, an integration's "Resource not accessible", a plain
-/// `Forbidden`. Only this shape retries — bounded — because it is
+/// `Forbidden`. Only this shape retries - bounded - because it is
 /// the one that can transiently ride a token refresh; the rest is
 /// ground truth to carry back.
 pub fn is_permission(error: &GhError) -> bool {
@@ -264,7 +264,7 @@ pub fn is_permission(error: &GhError) -> bool {
 
 /// One bounded write or read (issue #253): call `op` up to `attempts`
 /// times when the failure is the permission shape, hand the typed
-/// [`PublishError`] back otherwise — immediately for a non-permission
+/// [`PublishError`] back otherwise - immediately for a non-permission
 /// error, after the bound for a persistent permission one.
 fn bounded<T>(
     mut op: impl FnMut() -> Result<T, GhError>,
@@ -303,12 +303,12 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
     // 1. The superseded cycles: a still-running run under an earlier
     //    external id is completed `cancelled`; an already-terminal one
     //    is left exactly as it stands (the pitfall: superseded
-    //    attempts must not leave stale pending checks — and must not
+    //    attempts must not leave stale pending checks - and must not
     //    be rewritten either).
     let mut superseded = Vec::new();
     for stale in request.stale {
         // Defensive: a cycle keyed to the request's own commit is the
-        // current one, never stale — the recovery below would find
+        // current one, never stale - the recovery below would find
         // both under the same head.
         if stale.sha == request.sha {
             continue;
@@ -337,7 +337,7 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
     }
 
     // 2. The recovery read: the run under *this* external id, on this
-    //    commit — found, kept, or created in one place.
+    //    commit - found, kept, or created in one place.
     let existing = bounded(
         || gh.check_runs(request.repo, request.sha),
         request.attempts,
@@ -362,9 +362,9 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
                 }
                 // The downgrade guard: the run already concluded
                 // `success`; a recovered failure write may not clobber
-                // it (issue #253's pitfall — a replay never downgrades
+                // it (issue #253's pitfall - a replay never downgrades
                 // a delivered pass). Issue #211: neither may an
-                // inconclusive one — `neutral` is weaker news than a
+                // inconclusive one - `neutral` is weaker news than a
                 // delivered pass, so it never rewrote one either.
                 Phase::Failed if run.conclusion.as_deref() == Some("success") => {
                     Some(SkipReason::DowngradeGuard)
@@ -373,7 +373,7 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
                     Some(SkipReason::DowngradeGuard)
                 }
                 // A success recovers any non-success conclusion (a
-                // cancelled supersede, a timed-out run) — the pass is
+                // cancelled supersede, a timed-out run) - the pass is
                 // the final fact for this id. A failure recovers every
                 // other non-success state, and a neutral recovers
                 // everything weaker than a pass.
@@ -389,7 +389,7 @@ pub fn publish(gh: &dyn GitHub, request: &Request) -> Result<Published, PublishE
             }
         }
         // 2b. Found, still running: the interrupted create's half
-        //     work. Update by id — never a second create for the same
+        //     work. Update by id - never a second create for the same
         //     external id.
         Some(run) => write(gh, request, run.id, &mut superseded),
         // 2c. No run under the id: create it.

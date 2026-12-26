@@ -1,10 +1,10 @@
-//! spiral_core::cleanup — the run's teardown runner (issue #3916).
+//! spiral_core::cleanup - the run's teardown runner (issue #3916).
 //!
 //! A run accumulates transient state around itself: the queue's
 //! in-flight slot, the item's in-flight label and assignee, the fleet
 //! sandbox lease, the credential proxy's lease and the token rotation's
 //! scheduler. Releasing all of it matters, but no single step of that
-//! release is allowed to abort the others — a teardown sequence that
+//! release is allowed to abort the others - a teardown sequence that
 //! stops at its first failure is how runs park (and retry) with debris
 //! from the attempt before: live leases, occupied slots and stale
 //! entries the next attempt trips over.
@@ -15,12 +15,12 @@
 //! one [`StepResult`] per step. The contract:
 //!
 //!   * every registered step is attempted, whatever the earlier steps
-//!     did — a synchronous failure (an `Err`, or a panic the step's
+//!     did - a synchronous failure (an `Err`, or a panic the step's
 //!     implementation lets escape) is caught at the call site here,
 //!     never allowed to unwind into the caller's control flow;
-//!   * the execution order is the runner's canonical phase order —
+//!   * the execution order is the runner's canonical phase order -
 //!     [`CleanupPhase::Stream`] first, then [`CleanupPhase::Cache`],
-//!     then [`CleanupPhase::Transport`] — explicit in
+//!     then [`CleanupPhase::Transport`] - explicit in
 //!     [`CleanupRunner::run`] and never implied by the position the
 //!     steps happened to be registered in (issue #3916: the transport
 //!     release executes even when the stream and cache steps both fail
@@ -29,7 +29,7 @@
 //!     to [`CleanupRunner::run`]; the module emits nothing on its own
 //!     so a record never prints twice;
 //!   * the runner never panics and never returns an error: the result
-//!     is advisory, callers log it and move on — a step that failed is
+//!     is advisory, callers log it and move on - a step that failed is
 //!     a line in the log, never a failure the run turns into.
 //!
 //! The daemon-era names map onto the actual teardown surface: the run's
@@ -38,11 +38,11 @@
 //! lease) are the cache entries; live per-run handles (the credential
 //! lease, the token scheduler) are the transport releases.
 //!
-//! Pure glue: takes closures and returns data — no I/O of its own, no
+//! Pure glue: takes closures and returns data - no I/O of its own, no
 //! clock, no spawning (ADR-0001 D2).
 
 /// The canonical phase a registered teardown step belongs to. The
-/// phase — not the registration order — decides when a step runs.
+/// phase - not the registration order - decides when a step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CleanupPhase {
     /// The run's observability keys: labels, assignee, the queue's
@@ -52,7 +52,7 @@ pub enum CleanupPhase {
     /// its pool.
     Cache,
     /// Live per-run handles: the credential lease, the token scheduler.
-    /// Always the last phase — release even when everything before it
+    /// Always the last phase - release even when everything before it
     /// failed.
     Transport,
 }
@@ -126,7 +126,7 @@ impl<'a> CleanupRunner<'a> {
 
     /// Register one named step under a phase. The name identifies the
     /// step in its result and its log record; registration order is
-    /// free — `run` executes by phase.
+    /// free - `run` executes by phase.
     pub fn named<F>(&mut self, phase: CleanupPhase, name: &str, step: F)
     where
         F: FnOnce() -> Result<(), String> + 'a,
@@ -137,22 +137,22 @@ impl<'a> CleanupRunner<'a> {
     /// Walk every registered step, in the canonical phase order
     /// (`Stream`, then `Cache`, then `Transport`; registration order
     /// breaks ties inside one phase), and hand back one result per
-    /// step. A step's failure — its `Err`, or a panic escaping it — is
+    /// step. A step's failure - its `Err`, or a panic escaping it - is
     /// caught here and reported exactly twice: once in its result, once
     /// through `log(name, text)`. The remaining steps still run, the
     /// walk itself never panics, and no error goes to the caller.
     ///
     /// `AssertUnwindSafe` is deliberate (the fail-soft posture, issue
     /// #3916): each step owns only its own best-effort release, holds
-    /// no state across steps, and the walk's invariant — every step
-    /// visited exactly once — is established before the closures run.
+    /// no state across steps, and the walk's invariant - every step
+    /// visited exactly once - is established before the closures run.
     pub fn run<L>(self, log: &mut L) -> Vec<StepResult>
     where
         L: FnMut(&str, &str),
     {
         // The canonical order, explicit here and nowhere else (issue
         // #3916): stream keys first, then cache entries, the transport
-        // release last — never "whatever the array position was".
+        // release last - never "whatever the array position was".
         let Self { steps } = self;
         let mut steps: Vec<(CleanupPhase, String, Step<'_>)> = steps.into_iter().collect();
         steps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));

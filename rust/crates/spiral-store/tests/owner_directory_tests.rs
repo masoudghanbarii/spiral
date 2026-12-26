@@ -1,8 +1,8 @@
-//! `spiral_store::owner_directory` — the durable half of the owner
+//! `spiral_store::owner_directory` - the durable half of the owner
 //! identity resolution's regressions (issue #126): the accounts survive
 //! a restart, a fresh holder is `Busy` (retryable, never a blocking
 //! wait), a foreign schema is fail-closed, duplicates and non-email
-//! addresses are refused — and persisted atomic writes carry the
+//! addresses are refused - and persisted atomic writes carry the
 //! envelope the readers expect. No test touches the network.
 
 use spiral_core::owners::{Account, AccountType, Connection, MemberStatus};
@@ -129,7 +129,7 @@ fn a_foreign_schema_is_fail_closed() {
         matches!(refusal, OwnerStoreError::Schema(99)),
         "got {refusal:?}"
     );
-    // Mutations answer the same refusal — never a destructive rewrite.
+    // Mutations answer the same refusal - never a destructive rewrite.
     assert!(matches!(
         store.add(human(4, "other@example.com")).unwrap_err(),
         OwnerStoreError::Schema(99)

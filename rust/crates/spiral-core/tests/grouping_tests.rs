@@ -2,7 +2,7 @@
 //! `container → workspace → item` hierarchy [`group_tree`] builds, the
 //! threshold that decides when it is the default presentation, the
 //! collapse state persisted by semantic keys, and every pitfall the
-//! issue lists — collapse preserving children, empty groups after
+//! issue lists - collapse preserving children, empty groups after
 //! filtering, hierarchy under a child match, and item churn leaving
 //! group state intact.
 
@@ -31,8 +31,8 @@ fn view_ws(ref_: &str, workspace: Option<&str>, ts: &str) -> ItemView {
 }
 
 /// The mock fleet of issue #302's handoff step 8, shrunk to one
-/// container: nine items across two workspaces — five in `alpha`, four
-/// in `beta` — plus one workspace-less item under the default (unnamed)
+/// container: nine items across two workspaces - five in `alpha`, four
+/// in `beta` - plus one workspace-less item under the default (unnamed)
 /// workspace.
 fn nine_items() -> Vec<ItemView> {
     let mut items = Vec::new();
@@ -102,7 +102,7 @@ fn the_tree_groups_container_then_workspace() {
 }
 
 /// A leaf is the item itself: the reference as key and label, no
-/// children, never collapsed — even a leaf-named spell-alike key in the
+/// children, never collapsed - even a leaf-named spell-alike key in the
 /// persisted set reads as nothing on a leaf.
 #[test]
 fn leaves_carry_the_item_and_never_collapse() {
@@ -159,7 +159,7 @@ fn leaves_sort_newest_first() {
 // --------------------------------------------------------------- threshold
 
 /// Below the threshold the flat presentation stays the default; past
-/// it — and only past it — the tree takes over.
+/// it - and only past it - the tree takes over.
 #[test]
 fn the_tree_is_the_default_only_past_the_threshold() {
     assert!(
@@ -188,11 +188,11 @@ fn the_filter_hides_empty_groups_and_keeps_matches_nested() {
     assert_eq!(
         tree[1].children.len(),
         2,
-        "alpha and beta — every spiral item runs in a named workspace"
+        "alpha and beta - every spiral item runs in a named workspace"
     );
 
     // A query naming only `beta` (its workspace name): `alpha` and the
-    // default workspace vanish — no visible children, no group — while
+    // default workspace vanish - no visible children, no group - while
     // `beta` keeps its leaves nested under its container.
     let filter = Filter {
         query: "beta".into(),
@@ -244,7 +244,7 @@ fn group_nodes_read_their_state_from_the_persisted_keys() {
     let some_collapsed = BTreeSet::from([
         "container:spiral".to_string(),
         "container:spiral|workspace:alpha".to_string(),
-        // A key for a group that no longer exists reads as nothing —
+        // A key for a group that no longer exists reads as nothing -
         // dormant state, never corruption.
         "container:gone|workspace:phantom".to_string(),
     ]);
@@ -268,7 +268,7 @@ fn group_nodes_read_their_state_from_the_persisted_keys() {
 }
 
 /// The semantic key spellings are stable and unambiguous (issue #302:
-/// "semantic keys, not positional indices") — they survive the items
+/// "semantic keys, not positional indices") - they survive the items
 /// they were minted from.
 #[test]
 fn group_keys_are_the_persisted_spellings() {
@@ -332,7 +332,7 @@ fn item_churn_leaves_group_state_intact() {
         "only the surviving leaves group"
     );
 
-    // The re-expanded read: drop the container key only — the
+    // The re-expanded read: drop the container key only - the
     // workspace's state is exactly what it was before the parent
     // collapsed and re-expanded.
     let mut reopened = collapsed.clone();

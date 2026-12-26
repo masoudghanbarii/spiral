@@ -1,5 +1,5 @@
 //! `spiral_core::governance`'s tests (issue #180): the classification
-//! ladder — first match wins, every rule a table row — the stop rule
+//! ladder - first match wins, every rule a table row - the stop rule
 //! and the two spans' shapes. Pure: tables in, verdicts out.
 
 use spiral_core::governance::{
@@ -27,7 +27,7 @@ fn item() -> ItemRef {
 
 // ------------------------------------------------- the classification
 
-/// The empty default: the classifier labels it substantive — the
+/// The empty default: the classifier labels it substantive - the
 /// empty-run gate (issue #177) owns the no-work runs, and a diff the
 /// rules cannot label churn passes.
 #[test]
@@ -37,7 +37,7 @@ fn an_empty_measured_diff_is_substantive() {
     assert!(verdict.accepted);
 }
 
-/// A real feature: files, lines both ways, no churn signals — the one
+/// A real feature: files, lines both ways, no churn signals - the one
 /// accepting class.
 #[test]
 fn a_feature_diff_is_substantive() {
@@ -46,7 +46,7 @@ fn a_feature_diff_is_substantive() {
     assert!(verdict.accepted);
 }
 
-/// Invariant G5: a diff above the ceiling is a megadiff — the files
+/// Invariant G5: a diff above the ceiling is a megadiff - the files
 /// rule and the changed-lines rule each on its own.
 #[test]
 fn a_diff_above_either_ceiling_is_a_megadiff() {
@@ -60,7 +60,7 @@ fn a_diff_above_either_ceiling_is_a_megadiff() {
         classify(&lines, &ChurnLimits::default()).class,
         ChurnClass::MegaDiff
     );
-    // At the ceiling exactly: not a megadiff — the ceiling is the
+    // At the ceiling exactly: not a megadiff - the ceiling is the
     // ceiling, and a diff at it passes the first rung.
     let at = summary(25, 1_000, 500, 0, 0);
     assert_eq!(
@@ -87,7 +87,7 @@ fn removed_assertions_are_coverage_padding() {
 /// and a net of zero is not padding.
 #[test]
 fn coverage_padding_beats_the_cosmetic_read() {
-    // A sweep that also deletes an assertion is padding — the ladder's
+    // A sweep that also deletes an assertion is padding - the ladder's
     // second rung answers before the sweep rule does.
     let verdict = classify(&summary(6, 5, 2, 0, 1), &ChurnLimits::default());
     assert_eq!(verdict.class, ChurnClass::CoveragePadding);
@@ -110,7 +110,7 @@ fn short_purely_additive_type_declarations_are_speculative() {
     assert_eq!(no_types.class, ChurnClass::Substantive);
 }
 
-/// Invariant G4: the trivial sweep — many files, almost no lines —
+/// Invariant G4: the trivial sweep - many files, almost no lines -
 /// is cosmetic.
 #[test]
 fn a_trivial_multi_file_sweep_is_cosmetic() {
@@ -122,13 +122,13 @@ fn a_trivial_multi_file_sweep_is_cosmetic() {
     assert_eq!(single.class, ChurnClass::Substantive);
 }
 
-/// Precedence: the megadiff ceiling beats the coverage read — a huge
+/// Precedence: the megadiff ceiling beats the coverage read - a huge
 /// diff that deletes assertions is a megadiff (the ceiling is the
 /// ladder's first rung), and padding beats speculative.
 #[test]
 fn the_ladder_runs_first_match_wins() {
     // Megadiff beats coverage padding: a huge diff that deletes
-    // assertions is a megadiff — the ceiling is the ladder's first
+    // assertions is a megadiff - the ceiling is the ladder's first
     // rung.
     let mega = classify(&summary(40, 900, 700, 5, 3), &ChurnLimits::default());
     assert_eq!(mega.class, ChurnClass::MegaDiff);
@@ -157,7 +157,7 @@ fn the_class_labels_round_trip() {
     }
 }
 
-/// The tests' own limits: a smaller ceiling catches a smaller sweep —
+/// The tests' own limits: a smaller ceiling catches a smaller sweep -
 /// the rules read the passed `ChurnLimits`, not constants.
 #[test]
 fn the_limits_are_data() {
@@ -178,7 +178,7 @@ fn the_limits_are_data() {
 fn two_late_rejections_park() {
     let history = [
         ChurnClass::Cosmetic,
-        ChurnClass::Substantive, // resets — too early
+        ChurnClass::Substantive, // resets - too early
         ChurnClass::Speculative,
         ChurnClass::MegaDiff,
     ];
@@ -186,7 +186,7 @@ fn two_late_rejections_park() {
     assert_eq!(rejected_tail(&history), 2);
 }
 
-/// A `Substantive` run in the tail is no rejections — no park.
+/// A `Substantive` run in the tail is no rejections - no park.
 #[test]
 fn a_substantive_tail_never_parks() {
     let history = [
@@ -214,7 +214,7 @@ fn the_streak_needs_length_and_the_rule_needs_a_bound() {
 #[test]
 fn skipped_runs_are_not_history() {
     // The runner's window rule: a rejected run, a run failed before
-    // the gate (no verdict), a rejected run — the two verdicts are
+    // the gate (no verdict), a rejected run - the two verdicts are
     // the whole history, and two consecutive rejections park.
     let history = [ChurnClass::Cosmetic, ChurnClass::CoveragePadding];
     assert!(stop_rule(&history, 2));
@@ -261,7 +261,7 @@ fn the_anti_churn_span_tells_the_class_and_the_measures() {
     );
 }
 
-/// The park span: kind `parked` — the fold's existing arm — the
+/// The park span: kind `parked` - the fold's existing arm - the
 /// reason, the recent classes and the streak its note spells.
 #[test]
 fn the_park_span_folds_parked_carries_the_classes() {
@@ -295,7 +295,7 @@ fn the_park_span_folds_parked_carries_the_classes() {
 // ------------------------------------------------- padding (handoff 4)
 
 /// A diff that only adds test bodies asserting on nothing is
-/// coverage-padding — the gate flags it without any deleted coverage
+/// coverage-padding - the gate flags it without any deleted coverage
 /// (issue #180, handoff 4).
 #[test]
 fn padding_tests_alone_are_coverage_padding() {
@@ -343,7 +343,7 @@ fn deleted_assertions_and_padded_tests_share_the_class() {
 }
 
 /// The anti-churn span carries the padding count among the measures
-/// (issue #180, handoff 4) — the fold, the scorecards and the
+/// (issue #180, handoff 4) - the fold, the scorecards and the
 /// analysis engine all read the span's numbers.
 #[test]
 fn the_anti_churn_span_carries_the_padding_count() {
@@ -399,8 +399,8 @@ fn the_selector_answers_the_highest_ranked_open_pillar() {
 
 // ------------------------------------------------ intake (handoff 8)
 
-/// The proposal block parse: a full block reads whole — lane,
-/// invariants, pillar and the three word fields — and a body without
+/// The proposal block parse: a full block reads whole - lane,
+/// invariants, pillar and the three word fields - and a body without
 /// a block parses to `None` (the caller folds nothing to judge into
 /// a rejection).
 #[test]
@@ -429,7 +429,7 @@ fn a_proposal_block_parses_whole() {
 
 /// The intake verdict: a well-formed proposal passes with no reasons;
 /// every failure carries its own reason and nothing passes partly
-/// (fail closed — issue #180, handoff 8).
+/// (fail closed - issue #180, handoff 8).
 #[test]
 fn the_intake_verdict_is_fail_closed() {
     use spiral_core::governance::{intake_verdict, parse_proposal, Lane, Proposal};
@@ -489,7 +489,7 @@ fn the_intake_verdict_is_fail_closed() {
     assert!(intake_verdict(&no_words).is_err());
 }
 
-/// The per-lane served invariants: the protocol's lane table holds —
+/// The per-lane served invariants: the protocol's lane table holds -
 /// frozen-path serves G1, budget-raise G7, gate-constant any of the
 /// constants' gates (issue #180).
 #[test]
@@ -518,7 +518,7 @@ fn the_lanes_serve_their_own_invariants() {
 }
 
 /// The intake span: kind `governance_intake`, the decision the fold
-/// reads (`rejected` flips a `Building` item `Failed` — the
+/// reads (`rejected` flips a `Building` item `Failed` - the
 /// anti-churn precedent), the lane and the reasons the report carries.
 #[test]
 fn the_intake_span_carries_the_verdict() {

@@ -1,6 +1,6 @@
 ---
 title: Factory overview
-description: What the software factory is and how its pieces fit — the loop engine that turns issues into shipped changes.
+description: What the software factory is and how its pieces fit - the loop engine that turns issues into shipped changes.
 ---
 
 The **software factory** turns GitHub issues into shipped changes autonomously. Three pieces make the loop:
@@ -29,6 +29,6 @@ Each hop is a **span** in the trace store. Nothing gates a human: human input co
 
 ## Where to read next
 
-- [The crate map](/spiral/factory/crates/) — the Rust workspace layout
-- [Modes and promotion](/spiral/factory/modes/) — off / shadow / on per capability
-- [The daemon intake](/spiral/daemon/intake/) — the nine gates, ported contract
+- [The crate map](/spiral/factory/crates/) - the Rust workspace layout
+- [Modes and promotion](/spiral/factory/modes/) - off / shadow / on per capability
+- [The daemon intake](/spiral/daemon/intake/) - the nine gates, ported contract

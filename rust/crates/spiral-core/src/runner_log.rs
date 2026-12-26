@@ -1,8 +1,8 @@
-//! spiral_core::runner_log — the runner host's log-export contract
+//! spiral_core::runner_log - the runner host's log-export contract
 //! (issue #194). When a runner host (a fleet VM serving work) stops
 //! unexpectedly, its filesystem-local journals and boot-time service
 //! logs die with it, so a post-mortem depends on logs already shipped
-//! off-host. This module owns the contract of that shipping path —
+//! off-host. This module owns the contract of that shipping path -
 //! pure, no I/O, no clock, no spawning (ADR-0001 D2):
 //!
 //!   - the `[log_export]` configuration (the runner host's `local.toml`
@@ -11,31 +11,31 @@
 //!     account (workload identity) the export writes through, and the
 //!     three pipeline sources;
 //!   - the dedicated ops-agent config (`LogExportConfig::agent_config`)
-//!     with exactly three pipelines — the runner's own service log,
+//!     with exactly three pipelines - the runner's own service log,
 //!     the *filtered* system journal (pitfall 4: a unit allowlist plus
 //!     kernel-OOM / reboot / shutdown records, never the full journal
-//!     — a render without a filter is refused, not produced), and the
-//!     boot/provisioning output — all writing to the log scope;
+//!     - a render without a filter is refused, not produced), and the
+//!     boot/provisioning output - all writing to the log scope;
 //!   - the installation order (`INSTALL_STEPS`, `run_install_steps`):
 //!     the ops agent is set up *before* the runner binary is
-//!     downloaded (pitfall 2), and its setup is strictly best-effort —
+//!     downloaded (pitfall 2), and its setup is strictly best-effort -
 //!     a failure is recorded as a warning and the installation
 //!     continues, never aborted or even retried (pitfall 1);
 //!   - the shutdown flush (`shutdown_flush`): best-effort by
-//!     construction — a failed flush records its failure and the
+//!     construction - a failed flush records its failure and the
 //!     shutdown proceeds; no record ever claims a guaranteed
 //!     attribution of the final events or a guaranteed SIGTERM
 //!     delivery (pitfall 5);
 //!   - the retention state (`RetentionPolicy`, `retention_status`):
 //!     verified only when a verification pass has observed logs
 //!     surviving *both* a host reboot and a host deletion against the
-//!     current configuration's fingerprint — anything else is
+//!     current configuration's fingerprint - anything else is
 //!     honestly `unverified`, never relied upon (pitfall 6).
 //!
 //! The acting half (`spiral-exec::sandbox_manager`) threads the
 //! resolved scope onto the sandbox leases (the `sandbox_created` span,
 //! the run's own `log_scope` attribute), and the daemon's lifecycle
-//! payload surfaces the configuration state — so an operator navigates
+//! payload surfaces the configuration state - so an operator navigates
 //! from a run or work item to the corresponding host logs.
 
 use crate::serde_json::{json, Map, Value};
@@ -49,7 +49,7 @@ use crate::serde_json::{json, Map, Value};
 pub const ATTR_LOG_SCOPE: &str = "log_scope";
 
 /// The scope id's shape (issue #194): a Spiral-owned log scope,
-/// derived from the runner host — stable across reboots by spelling,
+/// derived from the runner host - stable across reboots by spelling,
 /// never a random id a post-mortem could not re-derive.
 pub fn derive_log_scope(host_id: &str) -> String {
     let sanitized: String = host_id
@@ -75,7 +75,7 @@ pub fn derive_log_scope(host_id: &str) -> String {
 // --------------------------------------------------- the journal filter
 
 /// The system journal pipeline's unit allowlist (issue #194, default):
-/// the units relevant to runner operation whose records export — the
+/// the units relevant to runner operation whose records export - the
 /// runner's own service, the intake daemon's and the provisioner's.
 /// Never empty when the journal pipeline is rendered, and never the
 /// whole journal (pitfall 4).
@@ -99,7 +99,7 @@ pub const JOURNAL_LIFECYCLE_FILTER: [&str; 2] = ["reboot", "shutdown"];
 /// The `[log_export]` table of the runner host's `local.toml` (issue
 /// #194). The cloud provider's ops agent, the Spiral-owned log scope
 /// the export lands in, and the three pipeline sources. The table's
-/// presence with a non-empty `provider` is the feature's on switch —
+/// presence with a non-empty `provider` is the feature's on switch -
 /// a blank (or absent) table means system logs stay on the host only,
 /// exactly as before.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub struct LogExportConfig {
     /// not spelled out (`host_id`).
     pub host_id: Option<String>,
     /// The environment variable the export's service account
-    /// (workload identity) reads its write credentials from —
+    /// (workload identity) reads its write credentials from -
     /// `SPIRAL_LOG_EXPORT_KEY` by default; the credential itself is
     /// never written to configuration, spans or payloads.
     pub service_account_env: String,
@@ -123,7 +123,7 @@ pub struct LogExportConfig {
     /// The boot-time provisioning output, the third pipeline's source.
     pub boot_log_path: String,
     /// The system journal pipeline's unit allowlist (the default set
-    /// when the table names none — never empty, never absent:
+    /// when the table names none - never empty, never absent:
     /// unfiltered is a render error, pitfall 4).
     pub journal_units: Vec<String>,
 }
@@ -153,14 +153,14 @@ impl LogExportConfig {
     /// The Spiral-owned log scope id the export writes to (issue
     /// #194): the explicitly configured scope, or the scope derived
     /// from the configured runner host. `Err` when neither is present
-    /// — an unspeakable destination is refused, never guessed.
+    /// - an unspeakable destination is refused, never guessed.
     pub fn resolve_scope(&self) -> Result<String, String> {
         match self.scope.as_deref().map(str::trim) {
             Some(scope) if !scope.is_empty() => Ok(scope.to_string()),
             _ => match self.host_id.as_deref().map(str::trim) {
                 Some(host) if !host.is_empty() => Ok(derive_log_scope(host)),
                 _ => Err("the [log_export] table names no scope and no host_id \
-                          — the export cannot name its destination (issue #194)"
+                          - the export cannot name its destination (issue #194)"
                     .to_string()),
             },
         }
@@ -169,20 +169,20 @@ impl LogExportConfig {
     /// The configuration's validation against the write identity
     /// (issue #194, pitfall 3): logging enabled without a service
     /// account (workload identity) that can write the target log
-    /// scope is refused with a clear error — the export would
+    /// scope is refused with a clear error - the export would
     /// otherwise silently drop everything it was configured to ship.
     /// `credentials_present` answers whether the named environment
     /// variable reads non-empty on this host.
     pub fn validate(&self, credentials_present: bool) -> Result<(), String> {
         self.resolve_scope()?;
         if self.service_account_env.trim().is_empty() {
-            return Err("the [log_export] table names no service_account_env — \
+            return Err("the [log_export] table names no service_account_env - \
                         the export needs an identity to write through (issue #194)"
                 .to_string());
         }
         if !credentials_present {
             return Err(format!(
-                "log export is enabled but ${} reads not — \
+                "log export is enabled but ${} reads not - \
                  enabling the export requires a service account with write access \
                  to the target log scope (issue #194)",
                 self.service_account_env
@@ -193,9 +193,9 @@ impl LogExportConfig {
 
     /// The dedicated ops-agent configuration (issue #194): exactly
     /// three pipelines, every one writing to the Spiral-owned log
-    /// scope. The system journal pipeline always carries its filter —
+    /// scope. The system journal pipeline always carries its filter -
     /// the unit allowlist plus the kernel-OOM and reboot/shutdown
-    /// records — because an empty allowlist or a missing filter is a
+    /// records - because an empty allowlist or a missing filter is a
     /// render error, never a silently unfiltered export (pitfall 4).
     /// `Err` lists the problem the render refused.
     pub fn agent_config(&self) -> Result<String, String> {
@@ -203,13 +203,13 @@ impl LogExportConfig {
         if self.runner_log_path.trim().is_empty() || self.boot_log_path.trim().is_empty() {
             return Err(
                 "the [log_export] table names no runner_log_path and no boot_log_path \
-                 — all three pipelines need their sources (issue #194)"
+                 - all three pipelines need their sources (issue #194)"
                     .to_string(),
             );
         }
         if self.journal_units.is_empty() {
             return Err(
-                "the [log_export] journal allowlist is empty — exporting the full \
+                "the [log_export] journal allowlist is empty - exporting the full \
                  system journal is refused; a filtered pipeline needs units or the \
                  default set (issue #194, pitfall 4)"
                     .to_string(),
@@ -226,9 +226,9 @@ impl LogExportConfig {
             units.push_str(&format!("filter_units = \"{unit}\"\n"));
         }
         Ok(format!(
-            "# The runner host's ops-agent configuration (issue #194) — the\n\
+            "# The runner host's ops-agent configuration (issue #194) - the\n\
              # dedicated config file the logging agent is set up against.\n\
-             # Retention: UNVERIFIED — survival across a host reboot and a host\n\
+             # Retention: UNVERIFIED - survival across a host reboot and a host\n\
              # deletion has not been observed for this configuration; rely on\n\
              # nothing until a verification pass records otherwise (issue #194).\n\
              \n\
@@ -242,7 +242,7 @@ impl LogExportConfig {
              \n\
              # Pipeline 2 of 3: the system journal, FILTERED (issue #194,\n\
              # pitfall 4): the runner-relevant units plus the kernel OOM and\n\
-             # the reboot/shutdown records — never the full journal.\n\
+             # the reboot/shutdown records - never the full journal.\n\
              [[pipeline]]\n\
              name = \"system_journal\"\n\
              source = \"journal\"\n\
@@ -251,7 +251,7 @@ impl LogExportConfig {
              filter_lifecycle = {lifecycle}\n\
              destination = \"{scope}\"\n\
              \n\
-             # Pipeline 3 of 3: the boot-time provisioning output — the early\n\
+             # Pipeline 3 of 3: the boot-time provisioning output - the early\n\
              # boot sequence that explains why a runner never came up.\n\
              [[pipeline]]\n\
              name = \"boot_provisioning\"\n\
@@ -267,7 +267,7 @@ impl LogExportConfig {
 }
 
 /// The `[log_export]` table out of a `local.toml` text (issue #194);
-/// `None` when the table is missing or its provider is blank — the
+/// `None` when the table is missing or its provider is blank - the
 /// export is off and the system logs stay, exactly as before.
 pub fn log_export_config(text: &str) -> Option<LogExportConfig> {
     use serde::Deserialize;
@@ -335,10 +335,10 @@ pub fn log_export_config(text: &str) -> Option<LogExportConfig> {
 /// The prepared state of the log export for one host (issue #194):
 /// `Ok(None)` when the export is off, `Ok(Some(setup))` with the
 /// validated configuration and its resolved scope, or the refusal
-/// (`Err`) — always with a clear problem, never a silent enable. The
+/// (`Err`) - always with a clear problem, never a silent enable. The
 /// credential lookup stays with the caller (pure: no environment
 /// reads here), so the daemon and the JSON API decide it their way;
-/// the refusal is a warning the callers record — the fleet runs on.
+/// the refusal is a warning the callers record - the fleet runs on.
 pub fn prepared_log_export(
     text: &str,
     credentials_present: impl Fn(&str) -> bool,
@@ -354,7 +354,7 @@ pub fn prepared_log_export(
 }
 
 /// A validated log export (issue #194): the configuration and the
-/// scope id it resolved to — what the acting wiring and the daemon
+/// scope id it resolved to - what the acting wiring and the daemon
 /// info carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedLogExport {
@@ -365,7 +365,7 @@ pub struct PreparedLogExport {
 }
 
 impl PreparedLogExport {
-    /// The run metadata the scope stamps (issue #194): one attribute —
+    /// The run metadata the scope stamps (issue #194): one attribute -
     /// the scope id, never a secret.
     pub fn run_attrs(&self) -> Vec<(&'static str, Value)> {
         vec![(ATTR_LOG_SCOPE, json!(self.scope))]
@@ -376,8 +376,8 @@ impl PreparedLogExport {
 
 /// The installation steps, in their fixed order (issue #194, pitfall
 /// 2): the ops agent's logging setup happens BEFORE the runner binary
-/// is downloaded, so the early boot sequence — exactly what explains
-/// why a runner never came up — is captured. Every runner
+/// is downloaded, so the early boot sequence - exactly what explains
+/// why a runner never came up - is captured. Every runner
 /// installation walks this order; a test pins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStep {
@@ -434,7 +434,7 @@ pub struct HostInstall {
 /// `apply` once per step in the fixed order and reads the results as
 /// they come, so the logging-setup failure costs no waiting. A
 /// `logging_setup` failure records a warning and continues (pitfall
-/// 1); any later failure halts the steps after it. No I/O here — the
+/// 1); any later failure halts the steps after it. No I/O here - the
 /// caller's `apply` does the actual work, which keeps this testable
 /// with fakes (ADR-0001 D2).
 pub fn run_install_steps(mut apply: impl FnMut(InstallStep) -> Result<(), String>) -> HostInstall {
@@ -450,7 +450,7 @@ pub fn run_install_steps(mut apply: impl FnMut(InstallStep) -> Result<(), String
             Err(problem) => {
                 if step == InstallStep::LoggingSetup {
                     // Best-effort (pitfall 1): recorded, warned, never fatal,
-                    // never retried — the installation continues unchanged.
+                    // never retried - the installation continues unchanged.
                     outcomes.push(StepOutcome {
                         step: step.as_str(),
                         warning: true,
@@ -478,7 +478,7 @@ pub fn run_install_steps(mut apply: impl FnMut(InstallStep) -> Result<(), String
 }
 
 /// The fixed installation order (issue #194): the ops agent first,
-/// the binary download second, the service start last — the order the
+/// the binary download second, the service start last - the order the
 /// regression test pins, so an early-boot-capturing agent never loses
 /// its seat to a refactor (pitfall 2).
 pub const INSTALL_STEPS: [InstallStep; 3] = [
@@ -491,15 +491,15 @@ pub const INSTALL_STEPS: [InstallStep; 3] = [
 
 /// The shutdown flush's record (issue #194, pitfall 5): the stopping
 /// condition the host recorded, honestly labelled. The flush is
-/// best-effort by construction — the agent flushes what it reached
+/// best-effort by construction - the agent flushes what it reached
 /// (the event count it observed), a failure is recorded as one, and
 /// the shutdown proceeds either way. The record's every word says
 /// best-effort: no code path claims a guaranteed attribution of the
-/// final events or a guaranteed SIGTERM delivery — the attribution
+/// final events or a guaranteed SIGTERM delivery - the attribution
 /// attribute is literally `best_effort`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShutdownFlush {
-    /// Whether the flush call answered success at all — no more than
+    /// Whether the flush call answered success at all - no more than
     /// what the agent managed to reach before (or past) the stop.
     pub ok: bool,
     /// The event count the flush reported it reached; the best number
@@ -516,7 +516,7 @@ pub struct ShutdownFlush {
 pub const FLUSH_ATTRIBUTION: &str = "best_effort";
 
 /// The best-effort shutdown flush (issue #194, pitfall 5): calls
-/// `flush` once, records what it answered, and returns the record —
+/// `flush` once, records what it answered, and returns the record -
 /// the caller's shutdown proceeds whether the call succeeded or not.
 /// A failure is a record, never an abort.
 pub fn shutdown_flush(flush: impl FnOnce() -> Result<u64, String>) -> ShutdownFlush {
@@ -537,7 +537,7 @@ pub fn shutdown_flush(flush: impl FnOnce() -> Result<u64, String>) -> ShutdownFl
 impl ShutdownFlush {
     /// The span attributes one flush record stamps (issue #194): the
     /// stopping condition, honestly attributed. `attribution` is
-    /// always `best_effort` — the word a post-mortem reads, never a
+    /// always `best_effort` - the word a post-mortem reads, never a
     /// guarantee claim.
     pub fn to_attrs(&self) -> Vec<(&'static str, Value)> {
         vec![
@@ -554,7 +554,7 @@ impl ShutdownFlush {
 /// One retention verification pass (issue #194, pitfall 6): what it
 /// observed, when, and against which configuration fingerprint. A pass
 /// that has not observed BOTH a host reboot and a host deletion is a
-/// partial pass — it does not verify the record, whatever it saw.
+/// partial pass - it does not verify the record, whatever it saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionProof {
     /// The pass observed logs surviving a host reboot.
@@ -563,7 +563,7 @@ pub struct RetentionProof {
     pub deletion_observed: bool,
     /// When the pass ran (`ts`, the caller's clock).
     pub at: String,
-    /// The configuration fingerprint the pass ran against — a proof
+    /// The configuration fingerprint the pass ran against - a proof
     /// for a configuration that has since changed proves nothing.
     pub fingerprint: String,
 }
@@ -583,7 +583,7 @@ impl RetentionProof {
 
 /// The retention state of one configuration (issue #194, pitfall 6):
 /// `verified` when a completed proof names the configuration's current
-/// fingerprint, `unverified` in every other case — including a proof
+/// fingerprint, `unverified` in every other case - including a proof
 /// for a stale fingerprint, a partial pass, and no proof at all. The
 /// unverified state is a plain fact callers document and surfaces, so
 /// retention is never claimed before it is observed.
@@ -633,7 +633,7 @@ pub fn retention_status(fingerprint: &str, proof: Option<&RetentionProof>) -> Re
 /// digest of the export-relevant configuration fields, so a proof
 /// made against one configuration never claims another's retention.
 /// A local FNV-1a over the rendered decision values (no external
-/// dependencies — the workspace ships none beyond serde/toml).
+/// dependencies - the workspace ships none beyond serde/toml).
 pub fn config_fingerprint(cfg: &LogExportConfig) -> String {
     let mut material = String::new();
     material.push_str(cfg.provider.as_str());
@@ -659,8 +659,8 @@ pub fn config_fingerprint(cfg: &LogExportConfig) -> String {
 }
 
 /// The retention payload rows one export state carries (issue #194):
-/// the state's spelling plus — when unverified, the default until a
-/// verification pass runs — the honest note the payloads attach.
+/// the state's spelling plus - when unverified, the default until a
+/// verification pass runs - the honest note the payloads attach.
 pub fn retention_attrs(
     fingerprint: &str,
     proof: Option<&RetentionProof>,
@@ -692,7 +692,7 @@ pub fn retention_attrs(
 
 /// The `log_export_configured` span one runner startup records when
 /// the export validated (issue #194): the scope, the provider and the
-/// retention state — the state fold and the API read the scope off
+/// retention state - the state fold and the API read the scope off
 /// it. No secret ever rides: the credential stays an environment name.
 pub fn configured_span(scope: &str, provider: &str, fingerprint: &str) -> Value {
     let mut attrs = Map::new();
@@ -813,7 +813,7 @@ mod tests {
     fn a_logging_setup_failure_never_aborts_or_delays_the_installation() {
         // Pitfall 1: the setup failure is recorded and survived, and the
         // remaining steps still run to completion. The executor makes one
-        // call per step — no retry, no delay, exactly the no-slowing shape.
+        // call per step - no retry, no delay, exactly the no-slowing shape.
         let called = std::cell::Cell::new(Vec::<&'static str>::new());
         let install = run_install_steps(|step| {
             let mut seen = called.take();
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn the_agent_config_renders_three_filtered_pipelines_to_the_scope() {
         // Pitfall 4: the journal pipeline is filtered, and there is no
-        // unfiltered path — an empty allowlist is a render error.
+        // unfiltered path - an empty allowlist is a render error.
         let scope = "spiral-host-7-runner-logs";
         let text = cfg().agent_config().expect("the config renders");
         for pipeline in ["runner_service", "system_journal", "boot_provisioning"] {
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn the_shutdown_flush_is_best_effort_and_never_claims_guarantees() {
         // Pitfall 5: a failed flush is a record, and the caller's shutdown
-        // proceeds — the record carries no guarantee wording anywhere.
+        // proceeds - the record carries no guarantee wording anywhere.
         let failed = shutdown_flush(|| Err("the agent answered not".to_string()));
         assert!(!failed.ok, "{failed:?}");
         assert!(failed.detail.contains("answered not"), "{failed:?}");
@@ -924,7 +924,7 @@ mod tests {
 
     #[test]
     fn retention_is_unverified_until_a_pass_observes_both_survivals() {
-        // Pitfall 6: nothing is verified until observed — a partial pass,
+        // Pitfall 6: nothing is verified until observed - a partial pass,
         // a stale fingerprint and no proof at all all stay unverified.
         let c = cfg();
         let fp = config_fingerprint(&c);
@@ -957,7 +957,7 @@ mod tests {
                 at: observed.at.clone()
             }
         );
-        // The config that changed re-derives a different fingerprint — the
+        // The config that changed re-derives a different fingerprint - the
         // proof no longer names it, and the state honestly unverifies.
         let mut changed = c;
         changed.boot_log_path = "/var/log/spiral-boot.log".to_string();

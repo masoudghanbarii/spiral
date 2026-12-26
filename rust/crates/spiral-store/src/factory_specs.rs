@@ -1,4 +1,4 @@
-//! spiral_store::factory_specs — the durable half of the factory-spec
+//! spiral_store::factory_specs - the durable half of the factory-spec
 //! lifecycle (issue #299): the `factory_specs/` artifact of the store
 //! home, holding one installed factory spec per file and the outcome
 //! streams the lifecycle's operations append to.
@@ -12,7 +12,7 @@
 //!                               written atomically (temp + rename)
 //!   outcomes/<stream>.jsonl     one OutcomeEntry per line, append-only:
 //!                               written with open-append, never rewritten,
-//!                               and never removed by a spec delete — the
+//!                               and never removed by a spec delete - the
 //!                               entries a deleted spec wrote stay
 //!                               queryable under their original stream id
 //!                               (issue #299's pitfall 4)
@@ -68,7 +68,7 @@ pub struct OutcomeEntry {
     /// The wall-clock timestamp the caller passed (the I/O layer never
     /// reads the clock).
     pub ts: f64,
-    /// The lifecycle operation that produced the entry — `install`,
+    /// The lifecycle operation that produced the entry - `install`,
     /// `apply`, `delete`, `outcome`, ….
     pub op: String,
     /// The spec id the entry describes.
@@ -153,7 +153,7 @@ impl From<io::Error> for StoreError {
 /// One record's JSON bytes (issue #299): the serialise failure mapped
 /// to the store's IO edge instead of a panic. These records' fields are
 /// strings, integers and arrays, so `serde_json` cannot fail a write
-/// here — the mapping keeps the store's API panic-free either way.
+/// here - the mapping keeps the store's API panic-free either way.
 fn serialise<T: serde::Serialize>(value: &T, what: &str) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(value).map_err(|error| StoreError::io(io::Error::other(error), what))
 }
@@ -261,7 +261,7 @@ pub fn load_spec(store_home: &Path, id: &str) -> Result<Option<SpecRecord>, Stor
 /// a duplicate factory name, and any id that is not the spec-id shape.
 /// The registry (the specs directory) is scanned for the name, so the
 /// name uniqueness holds across every installed spec. Time is a
-/// parameter — the caller's clock stamps `installed_at`.
+/// parameter - the caller's clock stamps `installed_at`.
 pub fn install_spec(
     store_home: &Path,
     record: SpecRecord,
@@ -345,7 +345,7 @@ pub fn save_spec(
 }
 
 /// Delete one spec (issue #299 step 5): only the spec's own record file
-/// is removed — the automations, runs, spans and any other store
+/// is removed - the automations, runs, spans and any other store
 /// artifact that references the factory are untouched, and the outcome
 /// streams are never removed. `Ok(false)` when the spec was not installed.
 pub fn delete_spec(store_home: &Path, id: &str) -> Result<bool, StoreError> {
@@ -367,7 +367,7 @@ fn stream_file(store_home: &Path, stream: &str) -> PathBuf {
 }
 
 /// Whether a stream id is the stream name shape (lowercase letters,
-/// digits, `-` and `_`; no separators of the filesystem — so a caller
+/// digits, `-` and `_`; no separators of the filesystem - so a caller
 /// can never walk out of the outcomes directory).
 pub fn outcome_stream_is_valid(stream: &str) -> bool {
     !stream.is_empty()
@@ -378,7 +378,7 @@ pub fn outcome_stream_is_valid(stream: &str) -> bool {
 }
 
 /// Append one entry to one stream (issue #299 step 7): a plain
-/// open-append — the file is created on the first entry and never
+/// open-append - the file is created on the first entry and never
 /// rewritten, so a written entry is immutable and a later spec update
 /// or delete cannot unwrite it. The stream id must be the stream shape.
 pub fn append_outcome(

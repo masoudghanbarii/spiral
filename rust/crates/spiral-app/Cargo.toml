@@ -20,11 +20,11 @@ spiral-desktop = { path = "../spiral-desktop" }
 # ADR-0001 A1's dependency list: the process-spawning adapter crate rides
 # along already, wired into the app with the later phases that need it
 # (agent runs, probes). Nothing calls it yet, so its unused-dependency
-# entry is expected — see the [lints] table below.
+# entry is expected - see the [lints] table below.
 spiral-exec = { path = "../spiral-exec" }
 # The UI stack, pinned to one exact version (ADR-0001 A1 and D13's letter
 # of the law: third-party crates are the ones the issues name, pinned
-# exactly). egui_kittest is a dev-dependency and pulls no renderer — the
+# exactly). egui_kittest is a dev-dependency and pulls no renderer - the
 # headless tests drive the accessibility tree and need no GPU.
 egui = "=0.38.0"
 eframe = "=0.38.0"

@@ -1,4 +1,4 @@
-//! spiral-store — the trace store and file-based ingest adapters (ADR-0001
+//! spiral-store - the trace store and file-based ingest adapters (ADR-0001
 //! D2): appends spans, holds cursors, reads and writes files only. It sits
 //! between the pure core (which it depends on) and `spiral-exec` (which
 //! depends on it). Process spawning lives in `spiral-exec`, never here.

@@ -1,4 +1,4 @@
-//! The title bar's menus, as the Kite frames "Menu — …" draw them. What
+//! The title bar's menus, as the Kite frames "Menu - …" draw them. What
 //! each says is [`items`], generated from the frames.
 
 use gpui::prelude::*;

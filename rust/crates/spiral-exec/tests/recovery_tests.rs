@@ -1,5 +1,5 @@
 //! spiral-exec::recovery's tests (issue #114, the additional pitfalls):
-//! fakes only — no test touches the network (ADR-0001 D2). Each of the
+//! fakes only - no test touches the network (ADR-0001 D2). Each of the
 //! further pitfalls the issue's review added is paired with its
 //! regression test, numbered to the comment:
 //!
@@ -9,12 +9,12 @@
 //! 3. the refresh budget is the refresh's own, never the task's;
 //! 4. a refreshed credential recovers a transient failure without
 //!    re-invoking the tool;
-//! 5. a secret never prints — no log, no error, no `{:?}`;
+//! 5. a secret never prints - no log, no error, no `{:?}`;
 //! 6. a renewal cannot escalate the token's scopes;
 //! 7. a task that outlives its startup TTL completes through the
 //!    proactive renewal;
 //! 8. a failed publication names its step and restores the prior
-//!    token — nothing half-published, nothing discarded.
+//!    token - nothing half-published, nothing discarded.
 
 use spiral_exec::recovery::{
     classify, recover_on_event, recover_transient, scrub, Recovery, RefreshClass, RunEvent,
@@ -95,7 +95,7 @@ impl TokenAuthority for FakeAuthority {
         match script.len() {
             // Two or more entries: this ask consumes the next one.
             2.. => script.pop_front().expect("len checked"),
-            // One entry: it repeats — the fake never invents an answer
+            // One entry: it repeats - the fake never invents an answer
             // the test did not script, nor runs out silently.
             1 => script.front().expect("len checked").clone(),
             0 => Err(AuthorityError::Down {
@@ -106,7 +106,7 @@ impl TokenAuthority for FakeAuthority {
     }
 }
 
-/// The sleeps the code ordered, recorded — never really slept.
+/// The sleeps the code ordered, recorded - never really slept.
 type SleepLog = Rc<Cell<Vec<f64>>>;
 
 fn recorder() -> (SleepLog, impl FnMut(f64)) {
@@ -185,7 +185,7 @@ fn renewed_ticket(
 
 /// Emit a sequence of reasoning / progress / status events followed by
 /// a genuine tool-execution event: recovery is *not* triggered by the
-/// non-execution events — no call made, no credential touched — and is
+/// non-execution events - no call made, no credential touched - and is
 /// triggered by the execution event (whose 401 renews and retries).
 #[test]
 fn pit1_non_execution_events_do_not_arm_recovery_but_an_execution_does() {
@@ -209,7 +209,7 @@ fn pit1_non_execution_events_do_not_arm_recovery_but_an_execution_does() {
     assert!(log.take().is_empty(), "a gated event ordered no wait");
 
     // The armed side: a genuine tool execution whose endpoint answers
-    // 401, then succeeds on the retry — the renewal fired and the call
+    // 401, then succeeds on the retry - the renewal fired and the call
     // happened exactly twice.
     let authority = FakeAuthority::new(vec![
         FakeAuthority::granted("s1", None),
@@ -243,9 +243,9 @@ fn pit1_non_execution_events_do_not_arm_recovery_but_an_execution_does() {
 
 // ---------------- pitfall 2: the failure modes never blur into one blob
 
-/// Inject each of the three failure modes independently — a permanent
+/// Inject each of the three failure modes independently - a permanent
 /// grant rejection, a temporary refresh failure, connection contention
-/// — and read three distinct classifications: codes apart, user-facing
+/// - and read three distinct classifications: codes apart, user-facing
 /// messages apart, each guidance its own.
 #[test]
 fn pit2_the_three_refresh_failure_modes_classify_distinctly() {
@@ -339,7 +339,7 @@ fn pit2_the_three_refresh_failure_modes_classify_distinctly() {
 // ------------------- pitfall 3: the budget belongs to the refresh alone
 
 /// A task with a long expected duration that hits a credential expiry
-/// mid-task still renews — and succeeds — inside the refresh's own
+/// mid-task still renews - and succeeds - inside the refresh's own
 /// budget: two temporary refusals, two backoffs, the grant. The task
 /// having run 7200 seconds never shortened the window.
 #[test]
@@ -366,7 +366,7 @@ fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
         .expect("the refresh succeeds within its own window");
     assert_eq!(ticket.renewals(), 1);
     assert_eq!(authority.call_count(), 4);
-    // The waits are the plain exponential rhythm — the budget (30s)
+    // The waits are the plain exponential rhythm - the budget (30s)
     // never cut them, because it started whole at the refresh.
     assert_eq!(log.take(), vec![2.0, 4.0]);
     // The refreshed token carries the refresh moment's own lifetime:
@@ -381,7 +381,7 @@ fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // The window closes, too: a budget of three seconds against a
-    // 2-4-8 backoff spends itself on the second wait — a third retry
+    // 2-4-8 backoff spends itself on the second wait - a third retry
     // is refused with the window spent, the budget honoured.
     let authority = FakeAuthority::new(vec![Err(AuthorityError::Down {
         status: 503,
@@ -410,7 +410,7 @@ fn pit3_the_refresh_budget_is_the_refreshs_own_not_the_tasks() {
 
 // ------------- pitfall 4: a refresh never re-executes the tool's work
 
-/// A transient failure — the tool may already have executed — followed
+/// A transient failure - the tool may already have executed - followed
 /// by a successful credential refresh: the tool is *not* re-executed.
 /// The refreshed credential stands ready; the caller resumes with it,
 /// nothing runs twice.
@@ -434,14 +434,14 @@ fn pit4_a_transient_failure_refreshes_without_reinvoking_the_tool() {
     assert_eq!(calls.get(), 1);
 
     // The recovery: the credential refreshes, and the tool is not
-    // re-invoked — the call count stays exactly one.
+    // re-invoked - the call count stays exactly one.
     let mut now = clock(&[EPOCH + 1.0]);
     let (log, mut sleep) = recorder();
     recover_transient(&ticket, &mut now, &mut sleep)
         .expect("the refresh succeeds and nothing re-runs");
     assert_eq!(calls.get(), 1, "the tool was never re-executed");
     assert_eq!(ticket.renewals(), 1);
-    // The refreshed credential is in place — the file carries the new
+    // The refreshed credential is in place - the file carries the new
     // secret, so the caller resumes on it rather than replaying work.
     let delivered = std::fs::read_to_string(dir.join("token")).expect("the token file reads");
     assert_eq!(delivered, "s2");
@@ -457,7 +457,7 @@ fn pit4_a_transient_failure_refreshes_without_reinvoking_the_tool() {
 /// A credential-bearing path with verbose debug and failure text:
 /// neither the token's `{:?}` nor an issuing grant's `{:?}` carries the
 /// secret, and a failure reason that somehow echoes it is scrubbed
-/// before it reaches a log line — the digest appears instead.
+/// before it reaches a log line - the digest appears instead.
 #[test]
 fn pit5_no_secret_prints_in_debug_or_failure_text() {
     let secret = "sk-rot-9f2e0d1c-raw-token";
@@ -574,7 +574,7 @@ fn pit6_renewal_cannot_escalate_the_grants_scope() {
 /// A task whose duration passes the startup credential's whole TTL:
 /// the proactive renewal fired before the expiry (at the 60% point the
 /// checkpoints watch), so work continuing past the original expiry is
-/// accepted — never an expiry failure at the first authenticated call.
+/// accepted - never an expiry failure at the first authenticated call.
 #[test]
 fn pit7_a_task_outliving_the_startup_ttl_still_completes() {
     let authority = FakeAuthority::new(vec![
@@ -582,7 +582,7 @@ fn pit7_a_task_outliving_the_startup_ttl_still_completes() {
         FakeAuthority::granted("s2", None),
     ]);
     let (ticket, dir) = renewed_ticket(authority.clone(), &[EPOCH]);
-    // The startup token is live at the task's start — and would die at
+    // The startup token is live at the task's start - and would die at
     // EPOCH+300, mid-task.
     assert!(ticket
         .current()
@@ -591,7 +591,7 @@ fn pit7_a_task_outliving_the_startup_ttl_still_completes() {
     assert!((ticket.current().expires() - (EPOCH + 300.0)).abs() < 1e-9);
 
     // The task runs on; the first checkpoint past the 60% points
-    // (EPOCH+180) renews *before* the expiry — never after it.
+    // (EPOCH+180) renews *before* the expiry - never after it.
     let mut now = clock(&[EPOCH + 240.0]);
     let (log, mut sleep) = recorder();
     ticket
@@ -602,7 +602,7 @@ fn pit7_a_task_outliving_the_startup_ttl_still_completes() {
     assert!(log.take().is_empty(), "a clean renewal ordered no backoff");
 
     // Work continues past the original TTL's end: the continued calls
-    // are accepted — the task completes.
+    // are accepted - the task completes.
     let current = ticket.current();
     assert!((current.expires() - (EPOCH + 540.0)).abs() < 1e-9);
     assert!(
@@ -620,7 +620,7 @@ fn pit7_a_task_outliving_the_startup_ttl_still_completes() {
 /// The publication step (the receipt handshake) fails after the
 /// renewed token was delivered: the error names the failed step
 /// ("receipt"), and the previously confirmed token is restored to the
-/// file — the completed change is not silently discarded, and nothing
+/// file - the completed change is not silently discarded, and nothing
 /// half-published is left for the runner environment to read.
 #[test]
 fn pit8_a_failed_publication_names_its_step_and_restores_the_prior_token() {

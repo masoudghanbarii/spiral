@@ -1,20 +1,20 @@
-//! spiral_store::session_cache — the session-scoped lookup cache
+//! spiral_store::session_cache - the session-scoped lookup cache
 //! (issue #1777).
 //!
 //! The fleet's lookup caches fold spans to decide what a fleet member
 //! may do next. They are shared across sessions, so a fold made for one
-//! session answers another's — and a stale fold, made under one factory
+//! session answers another's - and a stale fold, made under one factory
 //! version, keeps answering after the version that made it stale. This
 //! module makes the fold cache session-safe:
 //!
-//!   - every entry is keyed by `(session id, factory version)` — a
+//!   - every entry is keyed by `(session id, factory version)` - a
 //!     session's view of the world never answers another session, and a
 //!     version's view never outlives it;
 //!   - a session carries a generation counter that bumps when its
 //!     invalidation lands; a lookup attaches the generation, and a
 //!     fold made under an older generation is never installed;
 //!   - invalidation is narrow: one session's bump evicts only that
-//!     session's entries — every other session's cache stays warm;
+//!     session's entries - every other session's cache stays warm;
 //!   - the reaper evicts settled sessions' entries (Closed, Parked,
 //!     RolledBack, Failed) so their footprint does not grow the
 //!     process's for the life of the daemon;
@@ -25,7 +25,7 @@
 //! The spans stay the source of truth; this is a cache. A miss reads
 //! the store and warms on what was asked (the [`crate::provenance`]
 //! pattern), and an entry is a pure function of `(session, factory
-//! version, spans)` — a fold recomputed after a bump is the bump's
+//! version, spans)` - a fold recomputed after a bump is the bump's
 //! whole effect.
 
 use std::collections::HashMap;
@@ -52,8 +52,8 @@ enum Found {
     Miss,
 }
 
-/// The cache's one interior state. `Arc`-shared so clones of a cache —
-/// the serve threads, the daemon's ingest thread — share one state, the
+/// The cache's one interior state. `Arc`-shared so clones of a cache -
+/// the serve threads, the daemon's ingest thread - share one state, the
 /// way the provenance index is shared.
 #[derive(Default)]
 struct Inner {
@@ -137,7 +137,7 @@ impl SessionCache {
         let inner = self.lock();
         // Every session that has touched the cache: one that has been
         // invalidated, or one whose lookups have been counted. A
-        // session with neither is not in the stats — it never asked.
+        // session with neither is not in the stats - it never asked.
         let mut sessions: Vec<&String> = inner
             .generations
             .keys()
@@ -167,7 +167,7 @@ impl SessionCache {
 
     /// Bump the session's generation and evict only its entries
     /// (issue #1777's narrow invalidation): every other session's cache
-    /// stays warm. The spans stay the source of truth — the bump makes
+    /// stays warm. The spans stay the source of truth - the bump makes
     /// the next lookup of this session re-read and re-fold.
     pub fn invalidate_session(&self, session: &str) {
         let mut inner = self.lock();
@@ -176,8 +176,8 @@ impl SessionCache {
     }
 
     /// The reaper (issue #1777): evict the entries of sessions the
-    /// store has settled — `closed`, `parked`, `rolled_back`, `failed`
-    /// — up to `budget` sessions per pass, so a fleet of closed
+    /// store has settled - `closed`, `parked`, `rolled_back`, `failed`
+    /// - up to `budget` sessions per pass, so a fleet of closed
     /// sessions cannot grow the process's footprint for the life of the
     /// daemon. Returns the number of sessions evicted.
     ///
@@ -192,7 +192,7 @@ impl SessionCache {
             inner.entries.retain(|(s, _), _| s != session);
             if had {
                 // The settled session's whole footprint goes: its
-                // entries and its counter rows — the fleet-wide
+                // entries and its counter rows - the fleet-wide
                 // `evicted_sessions` total is what remembers it.
                 inner.hits.remove(session);
                 inner.misses.remove(session);
@@ -249,7 +249,7 @@ impl SessionCache {
         }
     }
 
-    /// Install a fold under `generation` — the generation the session's
+    /// Install a fold under `generation` - the generation the session's
     /// lookup ran under. If the session's generation has moved since
     /// (the rebind-mid-lookup race, issue #1777: the invalidation
     /// landed between the lookup and this install), the fold was made
@@ -280,7 +280,7 @@ impl SessionCache {
     /// view when the session's current generation holds it, else the
     /// `fold` closure's answer, installed and counted as a miss. The
     /// generation is read *before* the fold, so an invalidation that
-    /// lands while the fold runs leaves the fold's result uninstalled —
+    /// lands while the fold runs leaves the fold's result uninstalled -
     /// a fold of a world that has moved on. The fold's result is still
     /// returned: the caller asked for a view, and a discarded install
     /// never serves a wrong one.

@@ -11,7 +11,7 @@ Run state now has a journal contract: stores declare which journal versions
 they serve up front (V1 appends, V2 adds fence-gated guarded writes),
 callers negotiate before writing, and the answer is either the served
 version, the snapshot fallback with a visible warning, or a typed
-"requested version not declared" error — never a silently different mode.
+"requested version not declared" error - never a silently different mode.
 
 The file-backed journal reuses the trace's JSONL discipline: one whole line
 per entry, atomic sequence allocation behind a single lock, duplicate

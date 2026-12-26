@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 /// round trip exactly (issue #234, handoff step 3).
 #[test]
 fn split_multibyte_rune_survives_chunk_boundary() {
-    let full = "café € 100 — naïve 日本語";
+    let full = "café € 100 - naïve 日本語";
     let bytes = full.as_bytes();
     let split_at = bytes.len() / 2;
     let (first, second) = bytes.split_at(split_at);
@@ -40,7 +40,7 @@ fn nul_bytes_are_stripped_with_a_warning_and_no_content_loss() {
 // ── layer 2: the durable admission ledger ────────────────────────────────
 
 /// An admitted event whose terminal job is deleted is STILL refused on
-/// re-admission — the durable ledger exists independent of job records
+/// re-admission - the durable ledger exists independent of job records
 /// (issue #234, handoff step 7).
 #[test]
 fn delete_then_readmit_is_refused_by_the_durable_ledger() {
@@ -62,7 +62,7 @@ fn delete_then_readmit_is_refused_by_the_durable_ledger() {
     assert!(state.was_admitted("del-234"));
 
     // Terminal-job deletion: the queue empties AND the deliveries map is
-    // cleared (the naive cleanup the issue warns about) — but the
+    // cleared (the naive cleanup the issue warns about) - but the
     // ADMISSION ledger survives.
     state.queue = VecDeque::new();
     state.deliveries.clear();
@@ -76,8 +76,8 @@ fn delete_then_readmit_is_refused_by_the_durable_ledger() {
 }
 
 /// The delivery-independent identity (issue #249, handoff step 1): the
-/// same occurrence redelivered on a FRESH GUID — every GUID-keyed
-/// ledger and delivery window wiped, history deleted — is still
+/// same occurrence redelivered on a FRESH GUID - every GUID-keyed
+/// ledger and delivery window wiped, history deleted - is still
 /// refused, and every disposition refuses: a failed acknowledgement
 /// re-admits nothing. A genuinely new occurrence admits again.
 #[test]
@@ -126,13 +126,13 @@ fn a_fresh_guid_redelivery_is_refused_by_the_admission_key() {
     state.admissions.clear();
 
     // The redelivery: refused under its OWN reason, the entry's
-    // disposition irrelevant — every disposition refuses.
+    // disposition irrelevant - every disposition refuses.
     match admit(&redelivered, &state, &factory, 200.0) {
         spiral_core::intake::Admit::Skip(SkipReason::AlreadyAdmitted) => {}
         other => panic!("the redelivery should skip as already admitted, got {other:?}"),
     }
 
-    // A genuinely new occurrence — different body — admits again once
+    // A genuinely new occurrence - different body - admits again once
     // the item's own cooldown has passed.
     let later = WebhookEvent::parse(&spiral_core::intake::SseEvent {
         event: "issues".into(),
@@ -261,7 +261,7 @@ fn test_factory() -> Factory {
         }],
         quality_budget: None,
         image_variants: vec![],
-        // Issue #157: no manifest in the fixture — the permission
+        // Issue #157: no manifest in the fixture - the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
         merge: None,

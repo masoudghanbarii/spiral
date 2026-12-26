@@ -5,7 +5,7 @@
 //! and the trace download's name follows its payload (gzip body →
 //! `.jsonl.gz` + the gzip media type, plain body → `.jsonl`). Static
 //! page needles on `PAGE`, live HTTP round-trips on an ephemeral
-//! loopback port — the suite's style.
+//! loopback port - the suite's style.
 
 use spiral_cli::page::PAGE;
 use spiral_cli::serve as server;
@@ -127,7 +127,7 @@ fn the_run_detail_badge_reads_the_dedicated_discriminator_only() {
 }
 
 /// The credential-source pill (issue #357): the dashboard's run detail
-/// reads the dedicated `credential_source` key — never a shared field —
+/// reads the dedicated `credential_source` key - never a shared field -
 /// and its labels are the four source kinds the resolution contract
 /// defines, spelled exactly as `CredentialSourceKind::as_str()` emits
 /// them. A run carrying no `credential_source` renders no pill.
@@ -160,12 +160,12 @@ fn the_credential_source_pill_reads_the_dedicated_key_only() {
 
 // ------------------------------------------------- the 404 terminal
 /// The poll's 404 is terminal (issue #289): the response is answered
-/// the moment it arrives — no backoff wait, no rescheduled retry — and
+/// the moment it arrives - no backoff wait, no rescheduled retry - and
 /// the not-found indication renders with alert semantics.
 #[test]
 fn the_poll_treats_a_not_found_as_terminal_no_retry_scheduled() {
     for needle in [
-        "if(res.status===404){terminalNotFound('HTTP 404 — the lifecycle source is gone');return;}",
+        "if(res.status===404){terminalNotFound('HTTP 404 - the lifecycle source is gone');return;}",
         "function terminalNotFound(reason){pollTerminal=true;",
         "role=\"alert\"",
         "not found; not retrying",
@@ -175,7 +175,7 @@ fn the_poll_treats_a_not_found_as_terminal_no_retry_scheduled() {
         assert!(PAGE.contains(needle), "the page misses {needle}");
     }
     // The terminal branch's return happens before the generic
-    // not-ok-throw that would ride the normal retry cadence — the
+    // not-ok-throw that would ride the normal retry cadence - the
     // order is the contract: 404 never reaches the throw.
     let at_404 = PAGE.find("res.status===404").unwrap();
     let at_throw = PAGE.find("if(!res.ok)throw").unwrap();
@@ -208,7 +208,7 @@ fn a_plain_trace_download_carries_the_jsonl_name() {
 }
 
 /// The pitfall regression (issue #289): gzip-compressed bytes on file
-/// download with the `.jsonl.gz` name and the gzip media type — the
+/// download with the `.jsonl.gz` name and the gzip media type - the
 /// extraction tools downstream are never told a plain-file lie.
 #[test]
 fn a_gzip_trace_download_carries_the_jsonl_gz_name() {
@@ -229,7 +229,7 @@ fn a_gzip_trace_download_carries_the_jsonl_gz_name() {
     );
 }
 
-/// A missing trace is the 404 the route already answers — the fetch
+/// A missing trace is the 404 the route already answers - the fetch
 /// policy's Terminal::NotFound case, served by the daemon side.
 #[test]
 fn a_missing_trace_answers_not_found() {
@@ -242,7 +242,7 @@ fn a_missing_trace_answers_not_found() {
 }
 
 // The store writer: an item's trace file under the store home, the
-// layout the download route reads. Nothing is appended — the route
+// layout the download route reads. Nothing is appended - the route
 // serves the bytes the file carries. `tag` isolates homes across the
 // tests: they run in parallel and never share a trace path.
 fn write_trace(tag: &str, bytes: &[u8]) -> String {

@@ -1,23 +1,23 @@
-//! spiral_core::user_state — the client side of the persistent
+//! spiral_core::user_state - the client side of the persistent
 //! user-state store (issue #297): every decision the app makes about
 //! backend-authoritative preferences, made here and pure (ADR-0001 D2).
 //!
 //! The backend store is the canonical source of truth; the app's
 //! `settings.json` is the offline cache. The protocol has exactly three
-//! moments, each one function of this module — no change-tracking is
+//! moments, each one function of this module - no change-tracking is
 //! scattered across components (the store's read-all / write-one
 //! surface is the only interface):
 //!
-//! - **fetch** ([`fetch_outcome`]) — on startup the app asks the
+//! - **fetch** ([`fetch_outcome`]) - on startup the app asks the
 //!   backend for the full user-state map. Backend values win; the
 //!   locally-queued offline writes replay on top through
 //!   compare-and-swap; local choices the backend has never seen upload.
-//! - **write-through** ([`write_through`]) — the fold that changed the
+//! - **write-through** ([`write_through`]) - the fold that changed the
 //!   settings ships the diff as upserts; each one carries the caller's
 //!   compare-and-swap token (the backend moment it last saw) when
 //!   known, so a concurrent writer's newer value is detected, never
 //!   silently overwritten.
-//! - **reconcile** ([`saved_outcome`]) — the backend's answer per
+//! - **reconcile** ([`saved_outcome`]) - the backend's answer per
 //!   upsert: acknowledge the moment, resolve a conflict by
 //!   last-write-wins (the newer side wins; a newer backend value folds
 //!   back into the settings, a newer local value ships an unconditional
@@ -50,7 +50,7 @@ pub const QUEUE_CAP: usize = 64;
 /// One pending write of the offline cache's queue (issue #297): the
 /// app's settings file persists it across restarts until the backend
 /// takes it. `value` is the compact JSON text of the preference (it
-/// keeps the settings document's `Eq` shape — the exact bytes are
+/// keeps the settings document's `Eq` shape - the exact bytes are
 /// replayed, never a re-derivation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct QueuedWrite {
@@ -58,7 +58,7 @@ pub struct QueuedWrite {
     pub key: String,
     #[serde(default)]
     pub value: String,
-    /// The write's own moment (unix milliseconds) — the stamp the
+    /// The write's own moment (unix milliseconds) - the stamp the
     /// last-write-wins reconciliation compares.
     #[serde(default)]
     pub ts: u64,
@@ -67,7 +67,7 @@ pub struct QueuedWrite {
 /// One upsert the client asks the backend for (issue #297): the value
 /// travels as JSON text (`{"namespace": …, "key": …, "value": <json>,
 /// "cas": <ts>}` at the store), and `cas` is the optional
-/// compare-and-swap token — the backend moment the caller last saw.
+/// compare-and-swap token - the backend moment the caller last saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Upsert {
     #[serde(default)]
@@ -100,7 +100,7 @@ pub struct RemoteEntry {
 /// One upsert's outcome as the worker parsed it from the store's
 /// answer (issue #297): `Written` (with the new backend moment),
 /// `Conflict` (the stored moment and value, for the reconciliation),
-/// `Busy` (a held row lock — retryable), or `Refused` (the store said
+/// `Busy` (a held row lock - retryable), or `Refused` (the store said
 /// no; the reason is the message).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpsertAnswer {
@@ -132,7 +132,7 @@ pub struct UserStateSync {
 }
 
 /// The settings as the sync's wire view: (key, compact JSON text) per
-/// synced field, canonical order — the onboarding and preference flags
+/// synced field, canonical order - the onboarding and preference flags
 /// (issue #297), the notifications opt-in (issue #298) plus
 /// `model_efforts` (issue #105; the runner
 /// cross-checks the same file, so one map, one spelling). The
@@ -288,7 +288,7 @@ pub struct FetchOutcome {
 /// Fold one read-all of the user-state map into the app state (issue
 /// #297). The order is the protocol's:
 ///
-/// 1. Backend values win — every map entry under [`APP_NAMESPACE`]
+/// 1. Backend values win - every map entry under [`APP_NAMESPACE`]
 ///    whose key is the sync's folds into the settings, and the fold
 ///    records the backend moment it rested at.
 /// 2. Offline writes replay on top (they are the client's own later
@@ -297,7 +297,7 @@ pub struct FetchOutcome {
 ///    already holds a *newer* backend value loses by timestamp and
 ///    leaves the queue (the conflict is counted).
 /// 3. Local choices the backend has never seen (and repairs after a
-///    type mismatch) upload — the differences from the defaults only,
+///    type mismatch) upload - the differences from the defaults only,
 ///    so a fresh device seeds the store with choices, not with noise.
 #[must_use]
 pub fn fetch_outcome(
@@ -329,7 +329,7 @@ pub fn fetch_outcome(
     outcome.settings = merged;
     // The offline queue replays, newest stamp first, each with the
     // just-read moment as its token (0 when the backend has never
-    // seen the key). The queue itself keeps its stored order — the
+    // seen the key). The queue itself keeps its stored order - the
     // replay's order is the ask's order only.
     for write in queue.iter().rev() {
         let outcome_queue = match backend.get(&write.key) {
@@ -358,7 +358,7 @@ pub fn fetch_outcome(
         }
     }
     // The local-only uploads: synced keys the backend has never seen,
-    // or ones whose stored value the app could not type-check —
+    // or ones whose stored value the app could not type-check -
     // shipped only when the operator actually chose something.
     for (key, text) in synced {
         if backend.contains_key(&key) && !outcome.repairs.contains(&key) {
@@ -458,7 +458,7 @@ fn enqueue(queue: &mut Vec<QueuedWrite>, write: QueuedWrite) -> bool {
 /// - a `Written` acknowledges the new backend moment and drops the
 ///   queue's writes it superseded;
 /// - a `Conflict` is the last-write-wins decision (issue #297): the
-///   newer side wins — a newer backend value folds back (and counts
+///   newer side wins - a newer backend value folds back (and counts
 ///   the conflict), a newer local value ships as one unconditional
 ///   override (a plain write carries no token, so the store takes it
 ///   and no loop can form);
@@ -508,7 +508,7 @@ pub fn saved_outcome(
                 } else {
                     outcome.last_synced.insert(write.key.clone(), *ts);
                     // The backend's value won: it folds back into the
-                    // settings (a synced key only — an unknown key
+                    // settings (a synced key only - an unknown key
                     // leaves the settings as they are).
                     match apply_remote(&mut outcome.settings, &write.key, value) {
                         RemoteApply::Applied | RemoteApply::Unknown => {}
@@ -628,7 +628,7 @@ mod tests {
         assert!(outcome.repairs.is_empty());
     }
 
-    /// A remote key outside the sync's vocabulary changes nothing —
+    /// A remote key outside the sync's vocabulary changes nothing -
     /// its moment is recorded, the settings keep their values.
     #[test]
     fn an_unknown_remote_key_leaves_the_settings_alone() {
@@ -655,7 +655,7 @@ mod tests {
     }
 
     /// A backend value that does not type-check leaves the local value
-    /// standing and uploads it (the repair), with no token — an
+    /// standing and uploads it (the repair), with no token - an
     /// unconditional write settles the store.
     #[test]
     fn a_type_mismatch_is_repaired_by_upload() {
@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(shell.cas, Some(40), "the just-read moment is the token");
         assert_eq!(shell.ts, 50);
         // A key the backend has never seen replays with the `0` token
-        // — the one belief that matches "absent".
+        // - the one belief that matches "absent".
         let cursor = upsert_of(&outcome.upserts, "cursor");
         assert_eq!(cursor.value, "\"Bar\"");
         assert_eq!(cursor.cas, Some(0));
@@ -890,7 +890,7 @@ mod tests {
                 ts: 50,
                 cas: None,
             }],
-            "the override carries no token — the store takes it"
+            "the override carries no token - the store takes it"
         );
         assert_eq!(won.settings, base, "nothing folded back");
     }

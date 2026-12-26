@@ -1,11 +1,11 @@
-//! spiral_cli::lan_endpoint — routable LAN endpoint selection for the
+//! spiral_cli::lan_endpoint - routable LAN endpoint selection for the
 //! dashboard's serve output (issue #1839).
 //!
 //! When the serve command reports the URL the dashboard is reachable at,
 //! the advertised host must be an address other devices on the LAN can
 //! actually route to. Taking the "first external address" of an interface
 //! enumeration frequently yields a link-local address (169.254/16 for
-//! IPv4, fe80::/10 for IPv6) that other devices cannot reach — and
+//! IPv4, fe80::/10 for IPv6) that other devices cannot reach - and
 //! browsers cannot open a bare fe80 URL at all without a zone id.
 //!
 //! The selection rules, in order:
@@ -104,7 +104,7 @@ pub fn is_loopback(addr: IpAddr) -> bool {
     addr.is_loopback()
 }
 
-/// How the endpoint was chosen — surfaced so the serve output can label
+/// How the endpoint was chosen - surfaced so the serve output can label
 /// a last-resort fallback distinctly from a routable primary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointKind {
@@ -190,7 +190,7 @@ fn endpoint_of(c: &Candidate, kind: EndpointKind) -> Endpoint {
 /// The routable endpoint selection for the serve output (issue #1839).
 ///
 /// Explicit-bind precedence: when the operator passed a bind host, it is
-/// reported verbatim — enumeration never overrides an explicit bind
+/// reported verbatim - enumeration never overrides an explicit bind
 /// (admin intent wins). Otherwise the routable selection from the
 /// enumerator is used. Returns `None` only when there is no bind and the
 /// machine exposes no non-loopback address at all.
@@ -225,14 +225,14 @@ pub fn endpoint_label(endpoint: &Endpoint) -> String {
         EndpointKind::Routable => endpoint.host.clone(),
         EndpointKind::LinkLocalFallback => {
             format!(
-                "{} (link-local last resort — may be unreachable)",
+                "{} (link-local last resort - may be unreachable)",
                 endpoint.host
             )
         }
     }
 }
 
-/// Whether a host string is a bare fe80::/10 IPv6 literal — the shape
+/// Whether a host string is a bare fe80::/10 IPv6 literal - the shape
 /// browsers cannot open without a zone id. Used to keep a zone-id-less
 /// fe80 host out of a primary advertised URL.
 pub fn is_bare_link_local_v6(host: &str) -> bool {
@@ -280,7 +280,7 @@ pub fn system_candidates() -> Vec<Candidate> {
         // SAFETY: cur is a valid ifaddrs node while non-null.
         let entry = unsafe { &*cur };
         let name = cstr_to_string(entry.ifa_name);
-        // Skip alias labels ("en0:1") — the base address is the same.
+        // Skip alias labels ("en0:1") - the base address is the same.
         if name.contains(':') {
             cur = entry.ifa_next;
             continue;

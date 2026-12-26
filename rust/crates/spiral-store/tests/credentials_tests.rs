@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A temporary store file, unique per construction, removed on drop —
+/// A temporary store file, unique per construction, removed on drop -
 /// even when the test body panics.
 struct TempStore {
     path: PathBuf,
@@ -49,7 +49,7 @@ const KEY: KeySource = KeySource::Key([7u8; 32]);
 // ------------------------------------------------------------- at rest
 
 /// #102 regression: a subscription token cannot be read in plaintext
-/// from the database — every byte of the sealed record is keyed, and
+/// from the database - every byte of the sealed record is keyed, and
 /// the master key nowhere in the store.
 #[test]
 fn token_is_never_plaintext_at_rest() {
@@ -93,7 +93,7 @@ fn token_is_never_plaintext_at_rest() {
 
 // ---------------------------------------------------------- migrations
 
-/// #102 regression: the down migration is neither empty nor missing —
+/// #102 regression: the down migration is neither empty nor missing -
 /// it is the exact reverse of the up migration.
 #[test]
 fn migrations_up_and_down_are_reversible() {
@@ -165,7 +165,7 @@ fn cancelling_a_run_reclaims_its_lease() {
     store.release_lease(&lease, 2.5).expect("idempotent");
 }
 
-/// #102 regression: a lease is never left orphaned — a run that
+/// #102 regression: a lease is never left orphaned - a run that
 /// finishes is released, and a lease whose TTL passes under a silent
 /// runner is reclaimed by the expiry sweep without touching other
 /// leases.
@@ -201,7 +201,7 @@ fn expired_leases_are_reclaimed_by_the_index_sweep() {
 // ---------------------------------------------------- version pinning
 
 /// #102 regression: bumping the credential version while a lease is
-/// active does not invalidate the lease — the pin is at reservation
+/// active does not invalidate the lease - the pin is at reservation
 /// time and version bumps only affect new lease requests.
 #[test]
 fn version_bumps_never_break_reserved_leases() {
@@ -226,7 +226,7 @@ fn version_bumps_never_break_reserved_leases() {
         "tok-v1"
     );
 
-    // New lease requests adopt the new version — and a new sign-in is
+    // New lease requests adopt the new version - and a new sign-in is
     // not invalidated by a stale version (the fresh lease opens the
     // latest token, not the stale one).
     let fresh = store.reserve_lease(&id, 6, 600, 4.0).expect("reserves");
@@ -243,7 +243,7 @@ fn version_bumps_never_break_reserved_leases() {
 // ------------------------------------------------- revocation/rotation
 
 /// #102 regression: revoking a credential mid-run drains every
-/// in-flight lease — the run is gracefully drained, never left proxying.
+/// in-flight lease - the run is gracefully drained, never left proxying.
 #[test]
 fn revocation_drains_in_flight_leases() {
     let mut store = CredentialStore::open_memory();
@@ -265,7 +265,7 @@ fn revocation_drains_in_flight_leases() {
         Err(CredError::Revoked)
     ));
 
-    // New leases are refused while revoked — the revalidate path
+    // New leases are refused while revoked - the revalidate path
     // cannot resurrect a revoked credential.
     assert_eq!(
         store.reserve_lease(&id, 13, 600, 6.0),
@@ -273,7 +273,7 @@ fn revocation_drains_in_flight_leases() {
     );
 }
 
-/// #102 regression: an owner rotation revalidates in-flight leases —
+/// #102 regression: an owner rotation revalidates in-flight leases -
 /// the ones the caller keeps continue, the others drain, through the
 /// revocation-pending index (never a full table scan).
 #[test]
@@ -302,7 +302,7 @@ fn owner_rotation_revalidates_through_the_pending_index() {
         Err(CredError::Revalidating)
     ));
 
-    // The sweep keeps the revalidated lease and drains the other —
+    // The sweep keeps the revalidated lease and drains the other -
     // and never resurrects a non-pending lease (the index view).
     let drained = store.revalidate_pending(std::slice::from_ref(&keep), 6.0);
     assert_eq!(drained, vec![drain.clone()]);
@@ -321,7 +321,7 @@ fn owner_rotation_revalidates_through_the_pending_index() {
 
 // -------------------------------------------------------------- usage
 
-/// #102 regression: usage recording runs in the store's record path —
+/// #102 regression: usage recording runs in the store's record path -
 /// every recorded response lands one usage row attributed to the run.
 #[test]
 fn usage_rows_are_recorded_per_proxied_request() {
@@ -353,7 +353,7 @@ fn usage_rows_are_recorded_per_proxied_request() {
 
 /// #283 regression: the token accounting lands provider, normalization
 /// key and buckets on the usage row verbatim, and the fold reads the
-/// run's exact spend — disjoint buckets sum without double counting.
+/// run's exact spend - disjoint buckets sum without double counting.
 #[test]
 fn token_buckets_record_and_fold_exactly() {
     let mut store = CredentialStore::open_memory();
@@ -407,7 +407,7 @@ fn token_buckets_record_and_fold_exactly() {
         .record_usage(&lease_o, 12, "rejected:redirect", 4.0)
         .expect("records the legacy-row shape");
 
-    // The provider rides the row — the credential's own spelling.
+    // The provider rides the row - the credential's own spelling.
     assert_eq!(
         store.lease_provider(&lease_o).as_deref(),
         Some("openai"),
@@ -467,7 +467,7 @@ fn token_buckets_record_and_fold_exactly() {
 }
 
 /// #283 pitfall (the subscription blind spot): a credential whose
-/// provider the boundary could not spell still records — with the
+/// provider the boundary could not spell still records - with the
 /// visible zero buckets, never a guessed sum.
 #[test]
 fn unknown_providers_record_visible_zero_buckets() {
@@ -499,7 +499,7 @@ fn unknown_providers_record_visible_zero_buckets() {
 // --------------------------------------------------------------- gate
 
 /// #102 regression: concurrent lease checks never produce
-/// service-unavailable errors or per-message shared locks — every check
+/// service-unavailable errors or per-message shared locks - every check
 /// answers from a published snapshot, the refreshes coalesce, and no
 /// lock contention poisons anything.
 #[test]
@@ -575,7 +575,7 @@ fn gate_denies_stale_and_reclaimed_leases() {
 }
 
 /// The hash primitive pins the FIPS 180-4 standard digests: the
-/// constants below are sha256("") and sha256("abc") from the spec —
+/// constants below are sha256("") and sha256("abc") from the spec -
 /// a typo in a K constant or the padding would show here, not just as
 /// an internal roundtrip.
 #[test]

@@ -1,6 +1,6 @@
 //! spiral-exec's model discovery integration tests (issue #352): the
 //! probe layer, the discovery cache and the fallback ordering wired
-//! together against a mock provider. No test touches the network —
+//! together against a mock provider. No test touches the network -
 //! every transport is a scripted [`FakeHttpTransport`], every clock a
 //! `now_secs` parameter (ADR-0001 D2). The point of this file is the
 //! seams: probe → cache → liveness ordering, including the event-driven
@@ -80,7 +80,7 @@ fn a_probe_feeds_the_cache_and_the_fallback_ordering() {
     assert!(listings.contains_key("llamacpp"));
 
     // A plan entry the listing vouches for is live; one it does not
-    // carry is deprioritized — never dropped.
+    // carry is deprioritized - never dropped.
     let plan = vec![
         entry("llamacpp/ghost-model"),
         entry("llamacpp/llama3:70b-instruct-q4"),
@@ -138,7 +138,7 @@ fn a_config_change_invalidates_the_cached_listing_immediately() {
     assert!(cache.get(&provider).is_some());
 
     // The provider's URL moves: the stored listing's config hash no
-    // longer matches, so the read refuses the stale answer at once —
+    // longer matches, so the read refuses the stale answer at once -
     // no TTL wait (issue #352's event-driven invalidation).
     let moved = local("llamacpp", "http://127.0.0.1:9090");
     assert!(cache.get(&moved).is_none());

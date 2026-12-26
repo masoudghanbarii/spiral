@@ -1,4 +1,4 @@
-//! spiral_store::setup_store — the recorded workspace setups (issue
+//! spiral_store::setup_store - the recorded workspace setups (issue
 //! #128), under the store home:
 //!
 //! ```text
@@ -12,8 +12,8 @@
 //! ```
 //!
 //! The three index directories are the store's shape of the issue's
-//! *foreign key indexes*: every lookup a query would answer — by
-//! workspace name, by idempotency key, by applied path — reads one
+//! *foreign key indexes*: every lookup a query would answer - by
+//! workspace name, by idempotency key, by applied path - reads one
 //! small index file (a direct hit, the way a covering index answers a
 //! query plan) instead of scanning every record. [`migrate_up`] builds
 //! (or rebuilds) every index from the records, so drift heals and a
@@ -24,8 +24,8 @@
 //!
 //!   - [`migrate_up`] creates the artifact, stamps the schema and
 //!     rebuilds the indexes; idempotent.
-//!   - [`migrate_down`] removes the artifact whole — records, indexes,
-//!     schema stamp and runtime locks — so a rollback leaves no
+//!   - [`migrate_down`] removes the artifact whole - records, indexes,
+//!     schema stamp and runtime locks - so a rollback leaves no
 //!     residue needing manual cleanup. Idempotent: `Ok(false)` when
 //!     absent.
 
@@ -63,7 +63,7 @@ pub struct SetupRecord {
     pub workspace: String,
     /// The template the setup runs.
     pub template: String,
-    /// The template's content hash at setup time — a re-run against a
+    /// The template's content hash at setup time - a re-run against a
     /// changed template is a different setup.
     pub template_sha256: String,
     /// The idempotency key, when the caller supplied one.
@@ -204,7 +204,7 @@ impl SetupStore {
     }
 
     /// The setup id a record derives from: workspace, template and the
-    /// registration time — the same inputs twice produce one id.
+    /// registration time - the same inputs twice produce one id.
     pub fn id_for(workspace: &str, template: &str, created_at: &str) -> String {
         let digest = spiral_core::automation::sha256_hex(
             format!("{workspace}\0{template}\0{created_at}").as_bytes(),
@@ -213,7 +213,7 @@ impl SetupStore {
     }
 
     /// Open one setup: claim the workspace name in the name index
-    /// (a second claim of the same name is refused — the allocation is
+    /// (a second claim of the same name is refused - the allocation is
     /// the advisory contract), write the record and the idempotency
     /// key's index.
     pub fn create(
@@ -401,7 +401,7 @@ impl SetupStore {
     }
 
     /// The setup a workspace name resolves to, through the name index
-    /// (one direct hit — no scan over the records).
+    /// (one direct hit - no scan over the records).
     pub fn by_workspace_name(&self, workspace: &str) -> Option<SetupRecord> {
         self.through_index(&self.name_index_path(workspace))
             .unwrap_or(None)
@@ -519,7 +519,7 @@ pub struct UpReport {
     pub index_rows: usize,
 }
 
-/// The up migration: create (or refresh) the setups artifact — the
+/// The up migration: create (or refresh) the setups artifact - the
 /// directories, the owner-only modes, the schema stamp and a rebuild of
 /// every index row from the records. Idempotent.
 pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
@@ -534,8 +534,8 @@ pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
     })
 }
 
-/// The down migration: remove the artifact whole — every record, every
-/// index row, the schema stamp and the runtime lease files — so a
+/// The down migration: remove the artifact whole - every record, every
+/// index row, the schema stamp and the runtime lease files - so a
 /// rollback leaves no orphan and no schema artifact behind (issue
 /// #128). Idempotent: `Ok(false)` when absent.
 pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
@@ -551,7 +551,7 @@ pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
 }
 
 /// Keep a file owner-only: written `0600` through a temporary file and
-/// a rename — a reader sees the old file or the new one, never a
+/// a rename - a reader sees the old file or the new one, never a
 /// half-written artifact.
 fn write_private_atomic(path: &Path, body: &str) -> io::Result<()> {
     let temp = path.with_extension("tmp");
@@ -591,7 +591,7 @@ mod tests {
     use spiral_core::workspace::{SetupScript, TemplateFile};
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -643,8 +643,8 @@ mod tests {
 
     #[test]
     fn create_records_the_setup_and_indexes_every_lookup() {
-        // The index regression's substance (issue #128): the lookups —
-        // by workspace name, by idempotency key, by path — read direct
+        // The index regression's substance (issue #128): the lookups -
+        // by workspace name, by idempotency key, by path - read direct
         // index artifacts, not scans, and each row exists after the up
         // migration builds them.
         let home = TempHome::new();
@@ -715,7 +715,7 @@ mod tests {
 
     /// A held claim file that fails to parse is refused with its cause
     /// named (issue #232): the former `.ok()` chain collapsed it to an
-    /// anonymous "another setup" — the refusal survived, but the reason
+    /// anonymous "another setup" - the refusal survived, but the reason
     /// the store could not name the holder was invisible.
     #[test]
     fn a_corrupt_held_claim_refuses_with_its_cause_named() {
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn the_migration_up_builds_every_index_and_down_removes_everything() {
         // The rollback regression (issue #128): down removes the
-        // records, the indexes and the runtime locks — no residue, and
+        // records, the indexes and the runtime locks - no residue, and
         // up after down rebuilds cleanly.
         let home = TempHome::new();
         let store = home.store();

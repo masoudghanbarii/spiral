@@ -1,10 +1,10 @@
-//! spiral-exec::credential_lifecycle — the runner fleet's credential
+//! spiral-exec::credential_lifecycle - the runner fleet's credential
 //! lifecycle manager (issue #214). The daemon's runners work against a
 //! stored access/refresh credential pair; a long task can outlive the
 //! startup credential and fail at publication after the code changes
-//! already landed. This module owns the full cycle — storage, rotation
+//! already landed. This module owns the full cycle - storage, rotation
 //! (elapsed time *and* proximity to expiry), refresh, resync after
-//! transient failures, the publication gate — and the guards around
+//! transient failures, the publication gate - and the guards around
 //! it: every failure is classified before the stored tokens change,
 //! the logs and messages are token-free by construction, a read-only
 //! repository cannot gain a write scope, and recovery never races an
@@ -16,7 +16,7 @@
 //! - rotation fires on the elapsed interval *or* when the remaining
 //!   lifetime closes past [`EXPIRY_PROXIMITY_SECONDS`]
 //!   ([`CredentialLifecycle::rotation_is_due`]); a successful rotation
-//!   installs the new credential first and revokes the old one after —
+//!   installs the new credential first and revokes the old one after -
 //!   a failed rotation never destroys the working credential;
 //! - refresh errors classify into exactly three buckets
 //!   ([`classify_refresh_error`]): transient (DNS failure, connection
@@ -26,18 +26,18 @@
 //!   preserves the stored tokens and schedules a resync with
 //!   exponential backoff ([`ResyncSchedule`]); a permanent one clears
 //!   the credential and requires full re-authorization; an
-//!   unclassified error also preserves (the anti-wipe default — an
+//!   unclassified error also preserves (the anti-wipe default - an
 //!   unreadable failure must never cost the stored tokens);
 //! - the publication gate ([`CredentialLifecycle::ensure_for_publication`])
 //!   answers before a pull request opens: a credential below
 //!   [`PUBLISH_MIN_REMAINING_SECONDS`] is refreshed proactively, so a
 //!   task that outlives its startup credential still publishes;
 //! - the refresh budget ([`RefreshBudget`]) runs from the refresh
-//!   sequence's own start, never from the task's elapsed time — a
+//!   sequence's own start, never from the task's elapsed time - a
 //!   task that has run for a day still gets its full budget;
 //! - every log line is built token-free and scrubbed again through
 //!   the proxy's `redact`, and URLs are stripped of query parameters
-//!   ([`strip_query`]) — no credential material reaches the log, a
+//!   ([`strip_query`]) - no credential material reaches the log, a
 //!   message or a URL;
 //! - scope policy ([`renewal_scopes`], [`grant_within_boundary`]): a
 //!   read-only repository's renewal keeps only read scopes; a
@@ -45,15 +45,15 @@
 //!   never accepted;
 //! - event-kind discipline ([`StreamEventKind`]):
 //!   [`CredentialLifecycle::on_run_event`] considers credential
-//!   recovery only on tool-execution events — a reasoning or progress
+//!   recovery only on tool-execution events - a reasoning or progress
 //!   event inside the expiry window triggers nothing; recovery fires
 //!   on the tool-execution event that actually needs the credential;
 //! - distinct surfaces per category ([`RefreshFailure::label`],
 //!   [`RefreshFailure::user_message`], [`RefreshFailure::to_attrs`]):
 //!   the user reads `temporary refresh failure`, `permanent rejection`,
-//!   `connection contention` — never one generic message;
+//!   `connection contention` - never one generic message;
 //! - tool-execution integrity ([`ToolTracker`]): recovery during an
-//!   in-flight tool call waits for it, or cancels it cleanly first —
+//!   in-flight tool call waits for it, or cancels it cleanly first -
 //!   the tool's effect is never duplicated.
 //!
 //! External effects sit behind [`CredentialAuthority`] (ADR-0001 D2):
@@ -71,7 +71,7 @@ use crate::credproxy::redact;
 
 /// The elapsed-time rotation trigger (issue #214, handoff 1): four
 /// hours since the credential was stored or last rotated, it rotates
-/// whatever its remaining lifetime — long-lived tokens stop
+/// whatever its remaining lifetime - long-lived tokens stop
 /// accumulating.
 pub const ROTATION_INTERVAL_SECONDS: f64 = 4.0 * 3600.0;
 
@@ -82,11 +82,11 @@ pub const EXPIRY_PROXIMITY_SECONDS: f64 = 300.0;
 
 /// The publication gate's threshold (issue #214, handoff 4): a pull
 /// request must not open on a credential with less lifetime left than
-/// this — the gate refreshes proactively first.
+/// this - the gate refreshes proactively first.
 pub const PUBLISH_MIN_REMAINING_SECONDS: f64 = 120.0;
 
 /// The refresh retry budget (issue #214, handoff 9): each refresh
-/// sequence — a first try and its resync attempts — owns this much
+/// sequence - a first try and its resync attempts - owns this much
 /// time, measured from the sequence's own start. The task's elapsed
 /// time is never subtracted from it.
 pub const REFRESH_BUDGET_SECONDS: f64 = 45.0;
@@ -99,12 +99,12 @@ pub const RESYNC_BASE_SECONDS: f64 = 2.0;
 pub const RESYNC_CAP_SECONDS: f64 = 60.0;
 
 /// The resync attempt bound (issue #214): past this many consecutive
-/// transient failures the schedule gives up and reports — the runner
+/// transient failures the schedule gives up and reports - the runner
 /// surfaces the persistent-refresh state instead of retrying forever.
 pub const RESYNC_MAX_ATTEMPTS: u32 = 6;
 
 /// The contention retry spacing (issue #214, handoff 2): a concurrent
-/// refresh attempt waits this long and retries once — the other
+/// refresh attempt waits this long and retries once - the other
 /// holder's work is the recovery.
 pub const CONTENTION_RETRY_SECONDS: f64 = 1.0;
 
@@ -114,7 +114,7 @@ pub const CONTENTION_RETRY_SECONDS: f64 = 1.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeRefusal {
     /// The request asked only for write scopes on a read-only
-    /// repository — there is nothing to narrow down to.
+    /// repository - there is nothing to narrow down to.
     WriteOnlyRequest {
         /// The scopes the caller asked for, as the refusal reports.
         requested: Vec<String>,
@@ -135,8 +135,8 @@ fn is_write_scope(scope: &str) -> bool {
 }
 
 /// The scopes a renewal may request (issue #214, handoff 6). A
-/// read-only repository's renewal is narrowed to the read scopes —
-/// any write scope is stripped before the wire — and an entirely
+/// read-only repository's renewal is narrowed to the read scopes -
+/// any write scope is stripped before the wire - and an entirely
 /// write-shaped request is refused before anything goes out. A
 /// read-write repository's renewal passes through unchanged. Pure.
 pub fn renewal_scopes(requested: &[String], read_only: bool) -> Result<Vec<String>, ScopeRefusal> {
@@ -175,7 +175,7 @@ pub fn grant_within_boundary(granted: &[String], read_only: bool) -> Result<(), 
 // ------------------------------------------------- failure classification
 
 /// Why a permanent rejection was decided (issue #214, handoff 2):
-/// re-authorization is the recovery — retrying cannot help.
+/// re-authorization is the recovery - retrying cannot help.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermanentReason {
     /// The refresh grant is no longer accepted (`invalid_grant`).
@@ -207,7 +207,7 @@ pub enum RefreshFailure {
     /// Retryable: a transport drop or a busy service. The stored
     /// tokens are preserved and a resync is scheduled.
     Transient {
-        /// The one-line reason, a class name — never body or token material.
+        /// The one-line reason, a class name - never body or token material.
         reason: String,
     },
     /// The authority's verdict: the credential is no good. The stored
@@ -234,7 +234,7 @@ impl RefreshFailure {
     }
 
     /// The user-facing message (issue #214, handoff 8): each category
-    /// distinct, and every one says what the runner will do — no
+    /// distinct, and every one says what the runner will do - no
     /// catch-all "refresh failed", and no advice that retry cannot
     /// help when the failure is actually transient.
     pub fn user_message(&self) -> String {
@@ -275,7 +275,7 @@ impl RefreshFailure {
 }
 
 /// The transient-failure fingerprints (issue #214, handoff 2): DNS
-/// failures, connection resets, EOF on a body read — the transport's
+/// failures, connection resets, EOF on a body read - the transport's
 /// vocabulary, matched case-insensitively. An unclassified message
 /// defaults to transient: an unreadable failure must never wipe the
 /// stored tokens (the anti-wipe default).
@@ -304,7 +304,7 @@ const PERMANENT_MARKERS: [(&str, PermanentReason); 6] = [
 /// Classify one credential-refresh failure (issue #214, handoff 2),
 /// from the status code the authority answered with (when it answered)
 /// and its body text. Order: HTTP verdicts first, then the permanent
-/// markers, then the transient markers — a permanent marker wins over
+/// markers, then the transient markers - a permanent marker wins over
 /// a transient one in the same body, because re-authorization is the
 /// safe answer to a mixed signal. Pure.
 pub fn classify_refresh_error(message: &str, status: Option<u16>) -> RefreshFailure {
@@ -369,7 +369,7 @@ pub struct ResyncSchedule {
 impl ResyncSchedule {
     /// Record one more transient failure at `now`: the next attempt
     /// waits [`resync_backoff`] again. Past [`RESYNC_MAX_ATTEMPTS`]
-    /// the sequence is exhausted and reports `f64::INFINITY` — the
+    /// the sequence is exhausted and reports `f64::INFINITY` - the
     /// runner surfaces the persistent state instead of retrying
     /// forever.
     pub fn defer(&mut self, now: f64) {
@@ -395,7 +395,7 @@ impl ResyncSchedule {
 }
 
 /// The wait the retry after `failures_so_far` transient failures
-/// takes, in seconds — exponential from [`RESYNC_BASE_SECONDS`]
+/// takes, in seconds - exponential from [`RESYNC_BASE_SECONDS`]
 /// (2, 4, 8, 16, …), capped at [`RESYNC_CAP_SECONDS`]. Pure and public
 /// so the tests pin the sequence.
 pub fn resync_backoff(failures_so_far: u32) -> f64 {
@@ -405,11 +405,11 @@ pub fn resync_backoff(failures_so_far: u32) -> f64 {
 
 // ------------------------------------------------------- refresh budget
 
-/// The refresh retry budget (issue #214, handoff 9): one sequence — a
-/// first try plus its resync attempts — owns [`REFRESH_BUDGET_SECONDS`]
+/// The refresh retry budget (issue #214, handoff 9): one sequence - a
+/// first try plus its resync attempts - owns [`REFRESH_BUDGET_SECONDS`]
 /// from *its own* start. A task that has been running for hours must
 /// not have its budget consumed by that age, and the budget must not
-/// borrow the task's remaining time — the two clocks are independent.
+/// borrow the task's remaining time - the two clocks are independent.
 /// Time is a parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RefreshBudget {
@@ -420,7 +420,7 @@ pub struct RefreshBudget {
 }
 
 impl RefreshBudget {
-    /// A fresh budget for the sequence starting at `at` — the task's
+    /// A fresh budget for the sequence starting at `at` - the task's
     /// elapsed time never enters here.
     pub fn starting(at: f64) -> RefreshBudget {
         RefreshBudget {
@@ -449,11 +449,11 @@ impl RefreshBudget {
 /// The distinction decides whether credential recovery may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamEventKind {
-    /// The model's thinking — narration only.
+    /// The model's thinking - narration only.
     Reasoning,
-    /// Progress narration — narration only.
+    /// Progress narration - narration only.
     Progress,
-    /// A tool call executed — the only kind credential recovery
+    /// A tool call executed - the only kind credential recovery
     /// considers.
     ToolExecution,
 }
@@ -484,7 +484,7 @@ impl StreamEventKind {
     }
 
     /// Does this kind trigger credential recovery (issue #214,
-    /// handoff 7)? Only tool execution does — equating any narration
+    /// handoff 7)? Only tool execution does - equating any narration
     /// event with tool execution silently skips safe recovery.
     /// Pure.
     pub fn triggers_credential_recovery(self) -> bool {
@@ -512,7 +512,7 @@ enum ToolState {
 
 /// The in-flight tool tracker (issue #214, handoff 10): credential
 /// recovery during a tool call must wait for the call or cancel it
-/// cleanly — never retry the call while its previous effect is still
+/// cleanly - never retry the call while its previous effect is still
 /// possible, never duplicate the tool's external side effect.
 #[derive(Debug, Default)]
 pub struct ToolTracker {
@@ -530,8 +530,8 @@ impl ToolTracker {
 
     /// The tool call completed. `true` when the call ran to
     /// completion and its result may be committed; `false` when the
-    /// call had been cancelled — its result must be discarded, not
-    /// committed — the recovery path cannot verify the effect landed
+    /// call had been cancelled - its result must be discarded, not
+    /// committed - the recovery path cannot verify the effect landed
     /// once.
     pub fn complete(&mut self, id: u64) -> bool {
         match self.state {
@@ -566,7 +566,7 @@ impl ToolTracker {
     }
 
     /// The recovery gate's answer to this tracker's state. Pure by
-    /// construction — it reads, it changes nothing.
+    /// construction - it reads, it changes nothing.
     pub fn decision(&self) -> RecoveryDecision {
         match self.state {
             ToolState::Idle => RecoveryDecision::Proceed,
@@ -581,7 +581,7 @@ impl ToolTracker {
 pub enum RecoveryDecision {
     /// Nothing is in flight: recovery may run.
     Proceed,
-    /// A tool call is in flight: wait for it — retrying now could
+    /// A tool call is in flight: wait for it - retrying now could
     /// duplicate its external side effect.
     Wait,
     /// A tool call was cancelled cleanly: discard its unverified
@@ -593,7 +593,7 @@ pub enum RecoveryDecision {
 
 /// One authority rejection (issue #214): the status code the authority
 /// answered with (`0` when no answer arrived) and the body. The body
-/// is the classifier's input, never a message's — the surfaces a human
+/// is the classifier's input, never a message's - the surfaces a human
 /// sees are built from the class, not the body, so no token and no
 /// provider page can travel out of a rejection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -708,7 +708,7 @@ pub enum RotationOutcome {
         /// The remaining lifetime after the rotation (seconds).
         remaining_after: f64,
     },
-    /// Rotation was not due — nothing ran.
+    /// Rotation was not due - nothing ran.
     NotDue,
     /// Rotation was due but the authority refused; the working
     /// credential is preserved (a failed rotation never destroys it).
@@ -716,7 +716,7 @@ pub enum RotationOutcome {
         /// The classification of the refusal.
         class: RefreshFailure,
     },
-    /// Rotation was due but the scope policy refused — the boundary
+    /// Rotation was due but the scope policy refused - the boundary
     /// keeps the working credential (issue #214, handoff 6).
     RefusedByBoundary {
         /// The scope policy's refusal.
@@ -734,7 +734,7 @@ pub enum RefreshOutcome {
         remaining_after: f64,
     },
     /// A transient failure: the stored tokens are preserved (issue
-    /// #214 — a momentary network blip never wipes them) and a resync
+    /// #214 - a momentary network blip never wipes them) and a resync
     /// is scheduled.
     PreservedAwaitingResync {
         /// When the next attempt is due (epoch seconds).
@@ -756,7 +756,7 @@ pub enum PublicationCredential {
     Current,
     /// Proactively refreshed in the gate: publish with the renewal.
     Refreshed,
-    /// No credential to publish with — a refresh did not land (a
+    /// No credential to publish with - a refresh did not land (a
     /// resync is scheduled, or the permanent path wants a fresh
     /// sign-in). Publication must not open.
     Unusable,
@@ -766,7 +766,7 @@ pub enum PublicationCredential {
 /// event-kind discipline, as the run loop reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventAction {
-    /// Narration only — no credential recovery was considered.
+    /// Narration only - no credential recovery was considered.
     None,
     /// A tool-execution event passed the gate; nothing needed doing.
     Observed,
@@ -823,7 +823,7 @@ impl CredentialLifecycle {
     /// Store the run's startup credential (issue #214: "startup
     /// credentials expiring during long-running tasks"). The scope
     /// policy narrows the stored scopes at once for a read-only
-    /// repository — a write-only request dies at the doorstep, not
+    /// repository - a write-only request dies at the doorstep, not
     /// after a rotation failed.
     pub fn store(
         &mut self,
@@ -854,7 +854,7 @@ impl CredentialLifecycle {
         self.credential.as_ref().map(|cred| cred.expires_at - now)
     }
 
-    /// The stored pair — the proxy lease path's one caller that must
+    /// The stored pair - the proxy lease path's one caller that must
     /// hand the concrete access token to its consumer.
     pub fn stored(&self) -> Option<&StoredCredential> {
         self.credential.as_ref()
@@ -896,22 +896,22 @@ impl CredentialLifecycle {
     }
 
     /// A tool call completed: `false` when the call had been
-    /// cancelled clean — its result must be discarded, not committed
+    /// cancelled clean - its result must be discarded, not committed
     /// (the effect is never verified to have landed exactly once).
     pub fn on_tool_complete(&mut self, id: u64) -> bool {
         self.tools.complete(id)
     }
 
     /// Cancel the in-flight tool call cleanly (issue #214, handoff
-    /// 10) — the recovery path's answer to "the call must not be
+    /// 10) - the recovery path's answer to "the call must not be
     /// retried while its effect is still possible".
     pub fn cancel_inflight_tool(&mut self) -> bool {
         self.tools.cancel_inflight()
     }
 
     /// The recovery gate's answer (issue #214, handoff 10). The caller
-    /// re-asks after the in-flight call completes — or cancels it
-    /// cleanly first — and then retries: the tool's effect is never
+    /// re-asks after the in-flight call completes - or cancels it
+    /// cleanly first - and then retries: the tool's effect is never
     /// duplicated.
     pub fn recovery_decision(&self) -> RecoveryDecision {
         self.tools.decision()
@@ -919,7 +919,7 @@ impl CredentialLifecycle {
 
     /// Append a redacted log entry (issue #214, handoff 5): the line
     /// is built token-free, then scrubbed against every secret the
-    /// manager holds — belt and braces, so an interpolation mistake
+    /// manager holds - belt and braces, so an interpolation mistake
     /// cannot leak a token.
     fn note(&mut self, at: f64, line: &str) {
         let line = redact(line, &self.secrets);
@@ -928,7 +928,7 @@ impl CredentialLifecycle {
 
     /// The run loop's context line, piped into the token-free log
     /// (issue #214, handoff 5): callers narrate what happened around
-    /// the credential — a fetched URL, a proxy hop — and the line is
+    /// the credential - a fetched URL, a proxy hop - and the line is
     /// scrubbed against every secret the manager holds before it
     /// lands, with any URL's query parameters stripped. Whatever the
     /// caller interpolates, no credential material survives here.
@@ -957,7 +957,7 @@ impl CredentialLifecycle {
 
     /// Rotate now, whatever the due point says (issue #214, handoff
     /// 1): issue a new credential, install it, and only then revoke
-    /// the old access token — the new pair never depends on the old,
+    /// the old access token - the new pair never depends on the old,
     /// and a failed rotation leaves the working pair in place.
     pub fn rotate(&mut self, now: f64) -> RotationOutcome {
         if !self.rotation_is_due(now) {
@@ -1010,7 +1010,7 @@ impl CredentialLifecycle {
         self.last_rotation_at = Some(now);
         // The old credential is revoked after the new one is installed
         // (issue #214, handoff 1): a revoke failure does not
-        // un-install the new pair — it is logged for the next tick's
+        // un-install the new pair - it is logged for the next tick's
         // revoke retry.
         if let Some(old_access) = old_access {
             match self.authority.revoke(&self.config.runner, &old_access) {
@@ -1059,7 +1059,7 @@ impl CredentialLifecycle {
         let Some(cred) = self.credential.clone() else {
             self.note(
                 now,
-                "refresh refused: nothing stored — re-authorization is required",
+                "refresh refused: nothing stored - re-authorization is required",
             );
             return RefreshOutcome::ReauthorizationRequired;
         };
@@ -1109,7 +1109,7 @@ impl CredentialLifecycle {
                 self.note(
                     now,
                     &format!(
-                        "{} — the stored pair is preserved; resync scheduled",
+                        "{} - the stored pair is preserved; resync scheduled",
                         class.label()
                     ),
                 );
@@ -1125,7 +1125,7 @@ impl CredentialLifecycle {
                 self.budget = None;
                 self.note(
                     now,
-                    &format!("{} — re-authorization is required", class.label()),
+                    &format!("{} - re-authorization is required", class.label()),
                 );
                 RefreshOutcome::ReauthorizationRequired
             }
@@ -1133,7 +1133,7 @@ impl CredentialLifecycle {
                 // The other holder is refreshing; this attempt loses
                 // without side effects and retries shortly.
                 self.resync.next_attempt_at = now + CONTENTION_RETRY_SECONDS;
-                self.note(now, &format!("{} — waiting for the holder", class.label()));
+                self.note(now, &format!("{} - waiting for the holder", class.label()));
                 RefreshOutcome::Contention
             }
         }
@@ -1155,7 +1155,7 @@ impl CredentialLifecycle {
     }
 
     /// One scheduled resync attempt (issue #214, handoff 3): a
-    /// transient failure that keeps the sequence alive defers again —
+    /// transient failure that keeps the sequence alive defers again -
     /// with the budget still independent of the task's age; a renewed
     /// or permanent answer moves the state on.
     fn resync_attempt(&mut self, now: f64) {
@@ -1165,7 +1165,7 @@ impl CredentialLifecycle {
             return;
         };
         // The sequence's own budget: when it ran out, a fresh one
-        // starts from now (issue #214, handoff 9) — the task's age
+        // starts from now (issue #214, handoff 9) - the task's age
         // never enters either budget.
         let budget = self.budget.unwrap_or_else(|| RefreshBudget::starting(now));
         if budget.exhausted(now) {
@@ -1184,7 +1184,7 @@ impl CredentialLifecycle {
                         "resync refused: the granted scope left the read-only boundary",
                     );
                     self.credential = None;
-                    self.note(now, "permanent_rejection — re-authorization is required");
+                    self.note(now, "permanent_rejection - re-authorization is required");
                     return;
                 }
                 self.install(
@@ -1202,14 +1202,14 @@ impl CredentialLifecycle {
 
     /// The publication gate (issue #214, handoff 4): answer what a
     /// pull request may open on. A credential with more lifetime than
-    /// [`PUBLISH_MIN_REMAINING_SECONDS`] stands; below the threshold —
-    /// or expired, the startup credential dying mid-task — the gate
+    /// [`PUBLISH_MIN_REMAINING_SECONDS`] stands; below the threshold -
+    /// or expired, the startup credential dying mid-task - the gate
     /// refreshes proactively, so the task's publication still lands.
     pub fn ensure_for_publication(&mut self, now: f64) -> PublicationCredential {
         let Some(remaining) = self.remaining(now) else {
             self.note(
                 now,
-                "publication gate: nothing stored — re-authorization is required",
+                "publication gate: nothing stored - re-authorization is required",
             );
             return PublicationCredential::Unusable;
         };
@@ -1220,7 +1220,7 @@ impl CredentialLifecycle {
         self.note(
             now,
             &format!(
-                "publication gate: {:.0}s remain, below the threshold — refreshing proactively",
+                "publication gate: {:.0}s remain, below the threshold - refreshing proactively",
                 remaining.max(0.0)
             ),
         );
@@ -1263,7 +1263,7 @@ impl CredentialLifecycle {
 }
 
 /// Strip a URL's query parameters (issue #214, handoff 5: credentials
-/// never travel in a URL — `?access_token=…` in any surfaced text
+/// never travel in a URL - `?access_token=…` in any surfaced text
 /// dies here). Pure.
 pub fn strip_query(url: &str) -> String {
     match url.split_once('?') {
@@ -1272,7 +1272,7 @@ pub fn strip_query(url: &str) -> String {
     }
 }
 
-/// An authority status of `0` means "no answer arrived" — no verdict —
+/// An authority status of `0` means "no answer arrived" - no verdict -
 /// so the classifier must judge by the body alone. Pure.
 fn nonzero(status: u16) -> Option<u16> {
     (status != 0).then_some(status)
@@ -1282,7 +1282,7 @@ fn nonzero(status: u16) -> Option<u16> {
 
 /// A fleet-level `credential_refresh` span (issue #214, handoff 8):
 /// the category label, the optional permanent reason, the redacted
-/// message and the status code as structured `attrs` — the trace
+/// message and the status code as structured `attrs` - the trace
 /// store's per-failure surface, and never a byte of token material.
 /// Time, identity and factory version are the caller's.
 pub fn credential_span(item: &ItemRef, failure: &RefreshFailure, ts: &str, factory: &str) -> Span {

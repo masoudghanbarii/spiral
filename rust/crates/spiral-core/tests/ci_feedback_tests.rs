@@ -1,5 +1,5 @@
 //! CI failure feedback loop tests (issue #212): one regression per
-//! decision the spec names — the newest failing fact, the per-SHA round
+//! decision the spec names - the newest failing fact, the per-SHA round
 //! chain, the in-flight lock, the exhausted line, the bounded tails and
 //! the id-dedup spans. Pure fakes only: hand-stamped timestamps.
 
@@ -136,8 +136,8 @@ fn an_unanswered_round_is_in_flight_not_a_second_retry() {
     assert_eq!(plan.round, 2, "the plan still names the next round");
 }
 
-/// An answered round — the trace carried a newer run after it (a second
-/// red fact after the round) — is not a lock: the chain advances.
+/// An answered round - the trace carried a newer run after it (a second
+/// red fact after the round) - is not a lock: the chain advances.
 #[test]
 fn an_answered_round_advances_the_chain() {
     // The round span, then a NEWER red fact: the round was answered by a
@@ -212,15 +212,15 @@ fn tails_are_line_and_character_bounded() {
         joined_tail.ends_with(&"b".repeat(50)),
         "the most recent lines win",
     );
-    // One line longer than the whole cap: it gives way entirely — the
+    // One line longer than the whole cap: it gives way entirely - the
     // tail joins whole lines, never truncates mid-line.
     let over_cap = join_tail(&[long_line], MAX_TAIL_CHARS);
     assert!(over_cap.is_empty(), "no partial line ever rides the plan");
 }
 
 /// The plan caps the logs the edge passed in: at most
-/// [`MAX_LOG_RUNS`] entries — the edge passes them newest-first, the
-/// cap keeps the head — each tail re-cut to the budget.
+/// [`MAX_LOG_RUNS`] entries - the edge passes them newest-first, the
+/// cap keeps the head - each tail re-cut to the budget.
 #[test]
 fn the_plan_caps_the_log_runs() {
     let logs: Vec<FeedbackLog> = (0..MAX_LOG_RUNS + 2)
@@ -261,7 +261,7 @@ fn the_plan_caps_the_log_runs() {
 // ── the evaluate shape ──────────────────────────────────────────────────
 
 /// No failing fact (nothing, or only green checks) evaluates to nothing
-/// — the caller sees `None` and prints `no_failure`.
+/// - the caller sees `None` and prints `no_failure`.
 #[test]
 fn no_failing_fact_is_a_none_evaluation() {
     let only_green = vec![sp(
@@ -323,7 +323,7 @@ fn retried_span_ids_dedup_per_sha_and_round() {
     assert_ne!(first.id, other_sha.id, "a new SHA → a new id");
 }
 
-/// The exhausted line is once per item and SHA — no round in the id.
+/// The exhausted line is once per item and SHA - no round in the id.
 #[test]
 fn exhausted_span_ids_are_once_per_sha() {
     let spans = vec![

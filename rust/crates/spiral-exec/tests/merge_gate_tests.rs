@@ -1,13 +1,13 @@
 //! spiral-exec::runner's merge gate (issue #246): the pre-merge
 //! token-scope check between the operator's `[merge]` manifest and the
-//! daemon token's effective permissions. Fakes only — the same harness
+//! daemon token's effective permissions. Fakes only - the same harness
 //! pattern `permission_gate_tests.rs` holds.
 //!
 //! The regressions the issue names:
 //!
 //! - **Fail before the merge** (the acceptance's first regression): a
 //!   token missing a required scope stops the run before the chain
-//!   walk — the agent never runs, the `permission_check` deny span
+//!   walk - the agent never runs, the `permission_check` deny span
 //!   and a failed finish are on the item's trail, the diagnostic
 //!   names every missing scope with its required level, and the
 //!   outcome is the gate's own class.
@@ -16,11 +16,11 @@
 //!   proceeds exactly as before.
 //! - **Fail closed on the unprovable**: an introspection that cannot
 //!   answer (a non-App token's 404, no network) is an `unverified`
-//!   verdict and stops the run too — never an allow.
+//!   verdict and stops the run too - never an allow.
 //! - **The manifest is the operator's**: the factory's `required_scopes`
 //!   list replaces the shipped default whole.
 //! - **Inertness** (the #157 posture): with no `[merge]` table, the run
-//!   — and its trail — is exactly as before the feature existed, and
+//!   - and its trail - is exactly as before the feature existed, and
 //!   the introspection is never consulted.
 
 use spiral_core::intake::IntakeJob;
@@ -75,8 +75,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 
 /// A config with the `[merge]` table under test set from TOML: the
 /// table's body as the operator spells it (`""` = an armed table with
-/// no `required_scopes` — the shipped default manifest; `None` = no
-/// table at all — the gate inert).
+/// no `required_scopes` - the shipped default manifest; `None` = no
+/// table at all - the gate inert).
 fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     RunnerConfig {
         plugin_refs: Default::default(),
@@ -125,7 +125,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     }
 }
 
-/// A job whose merge step will run under the daemon token — the gate
+/// A job whose merge step will run under the daemon token - the gate
 /// reads the token's effective permissions at scheduling time.
 fn job(queued_epoch: f64) -> IntakeJob {
     IntakeJob {
@@ -256,7 +256,7 @@ fn a_token_missing_a_scope_stops_before_any_merge_activity() {
     assert!(fail.body.contains("`actions`"), "{:?}", fail.body);
     assert!(fail.body.contains("read"), "{:?}", fail.body);
     assert!(fail.body.contains("Merge aborted"), "{:?}", fail.body);
-    // The trail: the run's own record exists and is attributable —
+    // The trail: the run's own record exists and is attributable -
     // the gate's deny verdict rides the item's trace, the finish is
     // failed.
     assert_eq!(
@@ -318,7 +318,7 @@ fn a_granting_token_records_the_allow_verdict_and_the_run_proceeds() {
     );
     assert_eq!(agent.build_calls(), 1);
     // The verdict record: the allow rides the item's trail (the read
-    // order is the store's, not the append's — filter for the kind).
+    // order is the store's, not the append's - filter for the kind).
     let kinds = item_kinds(&store);
     assert!(
         kinds.iter().all(|k| k != "permission_denied"),
@@ -342,7 +342,7 @@ fn a_granting_token_records_the_allow_verdict_and_the_run_proceeds() {
 #[test]
 fn an_unprovable_token_fails_closed_and_names_the_reason() {
     // A non-App token, a network failure, anything `gh` cannot
-    // answer: the verdict is `unverified` and the run stops — "the
+    // answer: the verdict is `unverified` and the run stops - "the
     // merge worked before" is never a substitute for proof.
     let gh = FakeGitHub::new().with_token_permissions_error("404 (not an app)");
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
@@ -403,7 +403,7 @@ fn an_unprovable_token_fails_closed_and_names_the_reason() {
 fn the_operators_list_replaces_the_default_manifest() {
     // The factory's `required_scopes` list replaces the shipped
     // default whole: the operator declares only `contents:write`, so
-    // a token reading `contents:read` misses exactly that one — the
+    // a token reading `contents:read` misses exactly that one - the
     // downgraded level named.
     let gh = FakeGitHub::new().with_token_permissions(serde_json::json!({
         "permissions": { "contents": "read" }
@@ -456,7 +456,7 @@ fn the_operators_list_replaces_the_default_manifest() {
 
 #[test]
 fn a_factory_with_no_merge_table_runs_exactly_as_before() {
-    // No `[merge]` table — no gate, no introspection (the fake's
+    // No `[merge]` table - no gate, no introspection (the fake's
     // introspection is unconfigured: a consult would fail the test
     // loudly), no merge span anywhere, and the ordinary success the
     // loop tests hold.

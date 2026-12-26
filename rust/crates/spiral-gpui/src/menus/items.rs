@@ -3,7 +3,7 @@
 
 use super::{Item, Menu};
 
-/// Menu — AI (561e24d0-e779-4e93-8316-14d39c868ad6)
+/// Menu - AI (561e24d0-e779-4e93-8316-14d39c868ad6)
 pub const AI: Menu = Menu { name: "AI", items: &[
     Item { label: "New Agent Pane", hint: "⌃Space" },
     Item { label: "Attach Selection as Agent Context", hint: "⌃⇧Space" },
@@ -12,7 +12,7 @@ pub const AI: Menu = Menu { name: "AI", items: &[
     Item { label: "Open MCP Servers", hint: "" },
 ] };
 
-/// Menu — Blocks (0f89c05f-9025-4f5a-a96e-3284fa54e8d7)
+/// Menu - Blocks (0f89c05f-9025-4f5a-a96e-3284fa54e8d7)
 pub const BLOCKS: Menu = Menu { name: "Blocks", items: &[
     Item { label: "Clear Blocks", hint: "⌘K" },
     Item { label: "Select Previous Block", hint: "⌘↑" },
@@ -31,7 +31,7 @@ pub const BLOCKS: Menu = Menu { name: "Blocks", items: &[
     Item { label: "Show Warpified SSH Blocks", hint: "" },
 ] };
 
-/// Menu — Drive (cedb4c62-bbc1-431a-b442-302d9ae218ba)
+/// Menu - Drive (cedb4c62-bbc1-431a-b442-302d9ae218ba)
 pub const DRIVE: Menu = Menu { name: "Drive", items: &[
     Item { label: "New Personal Workflow", hint: "" },
     Item { label: "New Personal Notebook", hint: "" },
@@ -50,7 +50,7 @@ pub const DRIVE: Menu = Menu { name: "Drive", items: &[
     Item { label: "Share Current Session", hint: "" },
 ] };
 
-/// Menu — Edit (879464f3-bea4-498f-bc66-593f92fa3ad8)
+/// Menu - Edit (879464f3-bea4-498f-bc66-593f92fa3ad8)
 pub const EDIT: Menu = Menu { name: "Edit", items: &[
     Item { label: "Undo", hint: "⌘Z" },
     Item { label: "Redo", hint: "⇧⌘Z" },
@@ -70,7 +70,7 @@ pub const EDIT: Menu = Menu { name: "Edit", items: &[
     Item { label: "✓ Copy on Select within the Terminal", hint: "" },
 ] };
 
-/// Menu — Spiral (48e2fb33-ae6b-4244-808d-ee54c490f9c8)
+/// Menu - Spiral (48e2fb33-ae6b-4244-808d-ee54c490f9c8)
 pub const SPIRAL: Menu = Menu { name: "Spiral", items: &[
     Item { label: "About Spiral", hint: "" },
     Item { label: "Invite People…", hint: "" },
@@ -86,7 +86,7 @@ pub const SPIRAL: Menu = Menu { name: "Spiral", items: &[
     Item { label: "Quit Spiral", hint: "⌘Q" },
 ] };
 
-/// Menu — Tab (91ce5382-1e89-4a3a-978a-0de9bea727a3)
+/// Menu - Tab (91ce5382-1e89-4a3a-978a-0de9bea727a3)
 pub const TAB: Menu = Menu { name: "Tab", items: &[
     Item { label: "Rename the Current Tab", hint: "" },
     Item { label: "Split Pane Right", hint: "⌘D" },
@@ -105,7 +105,7 @@ pub const TAB: Menu = Menu { name: "Tab", items: &[
     Item { label: "Close Tabs Below", hint: "" },
 ] };
 
-/// Menu — View (638acc8a-081d-4a05-bdf1-cf724de54d42)
+/// Menu - View (638acc8a-081d-4a05-bdf1-cf724de54d42)
 pub const VIEW: Menu = Menu { name: "View", items: &[
     Item { label: "Open Left Panel", hint: "⌘\\" },
     Item { label: "Command Palette", hint: "⌘P" },
@@ -127,7 +127,7 @@ pub const VIEW: Menu = Menu { name: "View", items: &[
     Item { label: "Reset Zoom", hint: "⌘0" },
 ] };
 
-/// Menu — Window (bc9cd90d-8050-43c2-bd40-61dc69438a14)
+/// Menu - Window (bc9cd90d-8050-43c2-bd40-61dc69438a14)
 pub const WINDOW: Menu = Menu { name: "Window", items: &[
     Item { label: "Minimize", hint: "⌘M" },
     Item { label: "Zoom", hint: "" },

@@ -1,5 +1,5 @@
 //! Trigger-regression contract tests (issue #131): the behaviors the
-//! issue calls out, end to end — two sequential merges gating the
+//! issue calls out, end to end - two sequential merges gating the
 //! closures through the current handoff, the 10 000-dispatch indexed
 //! stage lookup reading only its own rows in well under the bound, the
 //! delete-all reversion to the pre-trigger behavior, the `spiral
@@ -123,7 +123,7 @@ fn two_sequential_merges_gate_the_closures_through_the_current_handoff() {
         Some(Stage::Improve)
     );
 
-    // The audit records both closures with their PRs and outcomes — the
+    // The audit records both closures with their PRs and outcomes - the
     // skip is on the record, never blocking.
     let audit = std::fs::read_to_string(home.join("triggers/dispatches.jsonl")).unwrap();
     let records: Vec<serde_json::Value> = audit
@@ -169,7 +169,7 @@ fn thousands_of_dispatch_records_read_the_one_stage_index() {
     // close through the fresh handoff (1 000 more on Improve).
     //
     // The issue's bound is on 10 000 records; the shape is the same and
-    // the test stays in CI's budget — dispatches + a few index files.
+    // the test stays in CI's budget - dispatches + a few index files.
     const MERGED: usize = 4_000;
     const CLOSED: usize = 1_000;
     for n in 0..MERGED {
@@ -212,8 +212,8 @@ fn thousands_of_dispatch_records_read_the_one_stage_index() {
     );
 
     // The whole dispatch table (the fleet audit) is 5 000 records; the
-    // stage-key lookup over Improve's index reads 1 000 lines — a
-    // subset — and answers far inside the bound.
+    // stage-key lookup over Improve's index reads 1 000 lines - a
+    // subset - and answers far inside the bound.
     let audit_lines = std::fs::read_to_string(home.join("triggers/dispatches.jsonl"))
         .unwrap()
         .lines()
@@ -235,7 +235,7 @@ fn thousands_of_dispatch_records_read_the_one_stage_index() {
         "the indexed lookup must stay well inside the bound, took {elapsed:?}"
     );
     // Release's index holds every merge, and `improve`'s rows name only
-    // closure items — no cross-stage scan happened anywhere.
+    // closure items - no cross-stage scan happened anywhere.
     let release = trigger_state::dispatches_by_stage(&home, Stage::Release).unwrap();
     assert_eq!(release.rows.len(), MERGED);
     assert_eq!(release.rows_read, MERGED);
@@ -293,7 +293,7 @@ fn deleting_every_rule_reverts_to_the_pre_trigger_behaviour() {
         2,
         "the old records stay"
     );
-    // Down takes the artifact whole: the pass turns Absent again —
+    // Down takes the artifact whole: the pass turns Absent again -
     // exactly the pre-trigger behavior of a non-migrated store.
     assert!(migrate_down(&home).unwrap());
     let store = TraceStore::open(&home).unwrap();
@@ -440,7 +440,7 @@ fn spawn(home: &Path) -> u16 {
 
 /// The JSON API's rule CRUD: create (the PR scope filter auto-ships),
 /// read, duplicate, the rejected documents, the patch (re-validated,
-/// unpatched fields kept), delete, and every error path — the live
+/// unpatched fields kept), delete, and every error path - the live
 /// server on an ephemeral loopback port over a real `triggers/` store.
 #[test]
 fn the_json_api_round_trips_the_trigger_rules_crud() {
@@ -456,7 +456,7 @@ fn the_json_api_round_trips_the_trigger_rules_crud() {
 
     // Create: a PR event with no filter configuration of its own. The
     // stored rule carries its PR scope filter, enabled and scoped to
-    // the rule's own repo — the automatic, issue #131's pitfall 2.
+    // the rule's own repo - the automatic, issue #131's pitfall 2.
     let body = serde_json::json!({
         "id": "on-merge",
         "event": "pr_merged",

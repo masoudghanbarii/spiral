@@ -1,7 +1,7 @@
-//! spiral-app::components::dialog — the modal dialog (issue #48): a
+//! spiral-app::components::dialog - the modal dialog (issue #48): a
 //! centered modal over a backdrop, surface1 at the floating elevation,
 //! radius xl (the issue's dialog corner), the title in the display face
-//! at the title size, a body label, and the two closing buttons — a gold
+//! at the title size, a body label, and the two closing buttons - a gold
 //! "Confirm" and a ghost "Cancel". The caller decides visibility
 //! (`open`); every frame while it is open, the modal paints (egui's
 //! [`egui::Modal`], which blocks input to the rest of the UI), and each
