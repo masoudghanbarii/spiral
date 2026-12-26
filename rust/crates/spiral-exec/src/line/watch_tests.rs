@@ -1,0 +1,268 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use spiral_core::connectors::Reach;
+use spiral_core::span::ItemRef;
+use spiral_store::line_runs::About;
+
+use super::*;
+use crate::connect::http::{Http, Response};
+use crate::connect::vault::Memory;
+use crate::connect::Wish;
+use crate::line::tree::git;
+use crate::line::{Hands, Outcome, Trouble, Work};
+
+type Try = Result<(), String>;
+
+/// One hour, at a full minute.
+const AT: u64 = 1_800_000_000;
+
+struct Idle;
+
+impl Hands for Idle {
+    fn work(&self, _: &Work) -> Result<Outcome, Trouble> {
+        Ok(Outcome::default())
+    }
+    fn prove(&self, _: &Work, _: &str) -> Result<Option<(bool, String)>, Trouble> {
+        Ok(None)
+    }
+}
+
+/// A service with a list of issues; `status` is its trouble.
+#[derive(Default)]
+struct Service {
+    issues: Mutex<Vec<Value>>,
+    status: Mutex<u16>,
+    asked: Mutex<Vec<(String, u16)>>,
+}
+
+fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Http for Service {
+    fn send(&self, request: &Request) -> Result<Response, String> {
+        if request.url.ends_with("/user") {
+            return Ok(Response {
+                status: 200,
+                body: json!({ "login": "ada" }).to_string(),
+                ..Response::default()
+            });
+        }
+        let issues = held(&self.issues);
+        let tag = format!("\"{}\"", issues.len());
+        let old = ("If-None-Match".to_string(), tag.clone());
+        let status = match *held(&self.status) {
+            0 if request.headers.contains(&old) => 304,
+            0 => 200,
+            other => other,
+        };
+        held(&self.asked).push((request.url.clone(), status));
+        Ok(Response {
+            status,
+            headers: vec![("etag".into(), tag)],
+            body: Value::from(issues.iter().rev().cloned().collect::<Vec<_>>()).to_string(),
+        })
+    }
+}
+
+struct Desk {
+    _at: tempfile::TempDir,
+    project: String,
+    service: Arc<Service>,
+    watcher: Watcher,
+}
+
+fn desk(triggers: &str) -> Result<Desk, String> {
+    let words = |error: std::io::Error| error.to_string();
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = at.path().join("shop");
+    std::fs::create_dir_all(&dir).map_err(words)?;
+    git(&dir, &["init", "-q", "-b", "main"])?;
+    let origin = "https://github.com/o/r.git";
+    git(&dir, &["remote", "add", "origin", origin])?;
+    let yaml = format!("version: 1\nname: x\ntrigger: [{triggers}]\nsteps:\n  - {{id: wait, block: flow.wait, event: deployed, timeout: 1h}}\n");
+    std::fs::write(dir.join(FILE_NAME), yaml).map_err(words)?;
+    let project = crate::connect::project_of(&dir)?;
+    let home: PathBuf = at.path().join("home");
+    let service = Arc::new(Service::default());
+    let connector = Connector::new(home.clone(), Arc::new(Memory::default()), service.clone());
+    let wish = Wish {
+        id: "github-issues".into(),
+        scopes: intake("github")
+            .into_iter()
+            .map(|need| need.scope)
+            .collect(),
+        reach: Reach::Shared,
+        ..Wish::default()
+    };
+    connector.with_key(&wish, "sesame-key")?;
+    watches::change(&home, |all| {
+        all.entry(project.clone()).or_default().on = true;
+    })
+    .map_err(words)?;
+    let runner = Runner::new(home, Arc::new(Idle));
+    Ok(Desk {
+        _at: at,
+        project,
+        service,
+        watcher: Watcher::new(runner, connector),
+    })
+}
+
+impl Desk {
+    fn runs(&self) -> Vec<About> {
+        let mut all = self.watcher.runner.runs().all();
+        all.sort_by(|a, b| a.delivery.cmp(&b.delivery));
+        all
+    }
+
+    fn health(&self) -> Result<Health, String> {
+        let all = watches::read(self.watcher.home()).map_err(|error| error.to_string())?;
+        let one = all
+            .get(&self.project)
+            .and_then(|one| one.triggers.values().next());
+        one.cloned().ok_or_else(|| "no health".into())
+    }
+
+    fn issue(&self, number: u64, of: &str) {
+        let one = json!({ "number": number, "title": format!("t{number}"), "body": "b", "author_association": of });
+        held(&self.service.issues).push(one);
+    }
+
+    /// Send a message to the watcher's own door and read the status.
+    fn send(&self, head: &str, body: &str) -> Result<String, String> {
+        let words = |error: std::io::Error| error.to_string();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(words)?;
+        let mut stream =
+            TcpStream::connect(listener.local_addr().map_err(words)?).map_err(words)?;
+        let path = hook(&self.project);
+        write!(
+            stream,
+            "POST /hooks/{path} HTTP/1.1\r\nContent-Length: {}\r\n{head}\r\n{body}",
+            body.len()
+        )
+        .map_err(words)?;
+        let (theirs, _) = listener.accept().map_err(words)?;
+        self.watcher.hear(theirs, &|_| {});
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).map_err(words)?;
+        Ok(answer.split(' ').nth(1).unwrap_or_default().to_string())
+    }
+}
+
+#[test]
+fn a_new_issue_starts_one_run_and_an_old_one_none() -> Try {
+    let desk = desk("{type: issue, source: github}")?;
+    desk.issue(1, "OWNER");
+    let look = |at| desk.watcher.look(at, 0);
+    look(AT);
+    assert!(desk.runs().is_empty(), "it was there before");
+    desk.issue(2, "OWNER");
+    desk.issue(3, "NONE");
+    look(AT + 1);
+    assert!(desk.runs().is_empty(), "not its time yet");
+    look(AT + 100);
+    look(AT + 1000);
+    look(AT + 2000);
+    let runs = desk.runs();
+    let seen: Vec<_> = runs
+        .iter()
+        .map(|run| (run.item.as_deref(), run.prompt.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [(Some("o/r#2"), "t2\n\nb")],
+        "a stranger starts nothing"
+    );
+    let asked: Vec<u16> = held(&desk.service.asked).iter().map(|one| one.1).collect();
+    assert_eq!(asked, [200, 200, 304, 304]);
+    let trace = spiral_store::trace::TraceStore::open(desk.watcher.home());
+    let trace = trace.map_err(|error| error.to_string())?;
+    let item = ItemRef::parse("o/r#2").map_err(|error| error.to_string())?;
+    let spans = trace.read_item(&item).spans;
+    assert!(spans.iter().any(|span| {
+        span.attrs.get("connector") == Some(&json!("github-issues"))
+            && span.attrs.contains_key("scope")
+    }));
+    Ok(())
+}
+
+#[test]
+fn trouble_is_said_and_asked_less_often() -> Try {
+    let desk = desk("{type: issue, source: github}")?;
+    desk.watcher.look(AT, 0);
+    *held(&desk.service.status) = 403;
+    let said = desk.watcher.look(AT + 100, 0);
+    assert_eq!(said.len(), 1);
+    let sick = desk.health()?;
+    assert_eq!(sick.why.as_deref(), Some("github answered 403."));
+    assert!(desk.watcher.look(AT + 1000, 0).is_empty(), "said once");
+    assert!(desk.health()?.wait > sick.wait);
+    *held(&desk.service.status) = 0;
+    desk.watcher.look(AT + 5000, 0);
+    assert_eq!(desk.health()?.why, None);
+    Ok(())
+}
+
+#[test]
+fn a_schedule_starts_a_run_for_each_of_its_times() -> Try {
+    let desk = desk("{type: schedule, cron: \"0 * * * *\"}")?;
+    // AT is a full hour; the zone is half an hour off.
+    let half = 1800;
+    desk.watcher.look(AT, half);
+    desk.watcher.look(AT + 1790, half);
+    assert!(desk.runs().is_empty());
+    desk.watcher.look(AT + 1805, half);
+    desk.watcher.look(AT + 1870, half);
+    assert_eq!(desk.runs().len(), 1);
+    // Asleep for five hours: the newest is made up for, not all five.
+    desk.watcher.look(AT + 20_000, half);
+    assert_eq!(desk.runs().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_webhook_counts_only_with_the_projects_own_signature() -> Try {
+    let desk = desk("{type: webhook, event: ping}, {type: issue, source: github}")?;
+    desk.watcher.look(AT, 0);
+    let secret = secret(desk.watcher.connector.vault(), &desk.project)?;
+    let body = "{\"prompt\":\"Do it\"}";
+    let signed = spiral_core::intake::sign(&secret, body.as_bytes());
+    let head = |event: &str, id: &str, signature: &str| {
+        format!("X-Hub-Signature-256: {signature}\r\nX-GitHub-Event: {event}\r\nX-GitHub-Delivery: {id}\r\n")
+    };
+    assert_eq!(desk.send(&head("ping", "d1", "sha256=00"), body)?, "401");
+    assert_eq!(desk.send("X-Spiral-Event: ping\r\n", body)?, "401");
+    assert_eq!(
+        desk.send("X-Gitlab-Token: guess\r\nX-Gitlab-Event: ping\r\n", body)?,
+        "401"
+    );
+    assert!(desk.runs().is_empty());
+    for _ in 0..2 {
+        assert_eq!(desk.send(&head("ping", "d1", &signed), body)?, "202");
+    }
+    let runs = desk.runs();
+    assert_eq!(runs.len(), 1, "one delivery is one run");
+    assert_eq!(runs[0].prompt, "Do it");
+    // An issue's webhook only brings the look forward.
+    desk.issue(7, "OWNER");
+    assert_eq!(desk.send(&head("issues", "d2", &signed), body)?, "202");
+    desk.watcher.look(AT + 1, 0);
+    assert_eq!(desk.runs().len(), 2);
+    // And a run that waits for the event hears it.
+    let id = &runs[0].id;
+    desk.send(&head("deployed", "d3", &signed), body)?;
+    let events = desk
+        .watcher
+        .runner
+        .runs()
+        .events(id)
+        .map_err(|error| error.to_string())?;
+    let heard = |one: &Event| matches!(&one.what, What::Heard { event } if event == "deployed");
+    assert_eq!(events.iter().filter(|one| heard(one)).count(), 1);
+    // Turned off, nobody listens.
+    watches::change(desk.watcher.home(), |all| all.clear()).map_err(|error| error.to_string())?;
+    assert_eq!(desk.send(&head("ping", "d9", &signed), body)?, "401");
+    Ok(())
+}

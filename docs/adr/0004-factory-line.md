@@ -85,6 +85,25 @@ Others add a person's word to its events, and the driver takes it up.
   then gets the names of the failed checks.
 - **Lines that run lines** take them from `.spiral/lines/<name>.yaml`, five deep at most.
 
+## How a line starts by itself
+
+`spiral factory line watch` stays and starts the lines of the projects a person turned on with
+`watch on`. `watches.json` in the Spiral home holds each trigger's mode, health and what it knows.
+
+- **An issue is one run of a line**, however Spiral heard of it. A webhook only makes the next
+  look come at once, so webhook, look and the look after a sleep agree on what is new.
+- **What was there before starts nothing.** The first look only learns what is open.
+- **Only people of the project start work.** An issue needs the trigger's `label`, which only they
+  can give; on GitHub one without a label counts when its author is an owner, member or
+  collaborator. Another source without a `label` is refused, and its health says so.
+- **Looks are rare while nothing changes.** From every minute to every five, with the service's
+  ETag so an unchanged list costs nothing there; up to an hour while it refuses. Where webhooks
+  come, a look every ten minutes finds what they missed.
+- **Webhooks come in on this computer only**, `127.0.0.1:47148`, at an address of the project's own,
+  signed with a secret from the keychain. A public service needs a tunnel or a relay in front.
+- **A schedule goes by this computer's clock.** Of the times it slept through, within a day, only
+  the newest is made up for.
+
 ## How a service is connected
 
 `spiral connect` and the Connectors tab share one way in. A manifest's `[auth]` part names the

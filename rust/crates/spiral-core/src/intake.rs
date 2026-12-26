@@ -420,6 +420,18 @@ pub fn verify_signature(secret: &str, body: &[u8], header: &str) -> bool {
     mac.verify_slice(&digest).is_ok()
 }
 
+/// The header [`verify_signature`] accepts for `body`.
+pub fn sign(secret: &str, body: &[u8]) -> String {
+    let mut out = String::from("sha256=");
+    if let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) {
+        mac.update(body);
+        for byte in mac.finalize().into_bytes() {
+            out.push_str(&format!("{byte:02x}"));
+        }
+    }
+    out
+}
+
 /// Verify a signature over a *relayed* event. The relay re-serialises the
 /// webhook body, so the original bytes are gone (snapshot §1): first the
 /// raw `data` bytes, then the body's four canonical serialisations -

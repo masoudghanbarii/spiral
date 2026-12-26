@@ -119,7 +119,7 @@ fn host_of(auth: &Auth, host: Option<&str>) -> Result<Option<String>, String> {
 }
 
 /// `bytes` letters nobody can guess.
-fn random(bytes: usize) -> Result<String, String> {
+pub(crate) fn random(bytes: usize) -> Result<String, String> {
     let mut found = vec![0u8; bytes];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut found))
@@ -166,7 +166,7 @@ impl Connector {
         Connector::new(home, Arc::new(vault::Keychain), Arc::new(http::Curl))
     }
 
-    pub(crate) fn vault(&self) -> &dyn Vault {
+    pub fn vault(&self) -> &dyn Vault {
         &*self.vault
     }
 

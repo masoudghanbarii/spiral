@@ -305,6 +305,10 @@ impl<'a> Run<'a> {
         turns.rposition(|turn| turn.step == step && turn.round == round)
     }
 
+    pub fn steps(&self) -> &[Step] {
+        &self.line.steps
+    }
+
     /// A step's id.
     pub fn id(&self, step: usize) -> &str {
         &self.line.steps[step].id

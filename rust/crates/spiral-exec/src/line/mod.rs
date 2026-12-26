@@ -4,6 +4,7 @@
 //! run's folder, so a run that was cut off goes on where it was.
 //!
 //!   - [`hands`]: the work of each block.
+//!   - [`watch`]: starts the lines that start by themselves.
 //!   - `code`: pull requests, checks, merges and releases at GitHub and GitLab.
 //!   - `tree`: the run's own worktree.
 //!
@@ -31,6 +32,7 @@ use crate::connect::{now, project_of};
 mod code;
 pub mod hands;
 mod tree;
+pub mod watch;
 
 /// How deep lines may run lines.
 const DEEPEST: u32 = 5;
@@ -173,6 +175,21 @@ impl Runner {
             self.tell(&about, &line, yaml, 0, &began(&about));
         }
         Ok((about.id, fresh))
+    }
+
+    /// Write to the trace with which connector and scope a run's work was
+    /// found.
+    fn found(&self, id: &str, connector: &str, scope: &str) {
+        let (Ok(about), Ok(yaml)) = (self.runs.about(id), self.runs.yaml(id)) else {
+            return;
+        };
+        let mut attrs = attrs(&about, &yaml);
+        attrs.insert("connector".into(), json!(connector));
+        attrs.insert("scope".into(), json!(scope));
+        attrs.insert("action".into(), json!("find the issue"));
+        let span = span_id("line-action", &format!("{id} {connector} {scope} found"));
+        let kind = "line.action".to_string();
+        self.span(&about, about.started, span, Stage::Intake, kind, attrs);
     }
 
     /// Run it until it ends or `stop` says so. `None` when it was stopped.
