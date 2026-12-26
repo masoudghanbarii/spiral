@@ -879,6 +879,7 @@ fn writing_never_leaves_the_text_and_goes_all_the_way_back() {
         SAMPLE.to_string(),
         SAMPLE.replace('\n', "\r\n"),
         "é\r\n\n  ⚡ñ: x".into(),
+        "steps:\r\n  - id: a\r\n    block: gate.ci\r\n".into(),
     ];
     let mut state = 7;
     for start in texts {
@@ -949,6 +950,23 @@ fn the_editors_keys_do_what_they_do_everywhere() {
 }
 
 #[test]
+fn a_file_from_windows_keeps_its_line_endings() {
+    use writing::{Key, Move};
+    let text = "steps:\r\n  - id: a\r\n    block: gate.ci\r\n";
+    let mut draft = draft::Draft::open(Some(text.into()));
+    draft.point(text.len() - 2, false);
+    draft.go(Move::Up(1), false);
+    draft.press(Key::Type("b".into()));
+    assert!(draft.text().contains("- id: ab\r\n"));
+    draft.press(Key::Erase(Move::Left));
+    draft.press(Key::Type("c\nd\r\n".into()));
+    assert!(draft.text().contains("- id: ac\r\nd\r\n\r\n"));
+    assert!(draft.undo());
+    assert_eq!(draft.text(), text);
+    assert!(!draft.undo(), "the letter that was erased left no step");
+}
+
+#[test]
 fn the_caret_and_the_canvas_point_at_the_same_step() {
     let mut draft = draft::Draft::open(None);
     let step = |id: &str| Some(canvas::Place::Step(id.into()));
@@ -1006,6 +1024,15 @@ fn removing_what_a_failure_leads_to_makes_no_other_step_do_its_work() -> Result<
     let place = Place::Step("rescue".into());
     let (out, _) = canvas::add(&text, New::Block("flow.condition"), Some(&place))?;
     assert!(ways(&out)?.contains(&"condition>announce".to_string()));
+    // Nor is it what a loop goes back to.
+    let (out, _) = canvas::add(&text, New::Block("flow.loop"), None)?;
+    assert!(!out.contains("back-to: rescue"));
+    // A drop that left the line failing can be taken out again.
+    let text = format!(
+        "{AFTERS}  - id: s0\n    block: gate.ci\n    undo: s1\n  - id: s1\n    block: gate.ci\n  - id: s2\n    block: gate.ci\n  - id: s3\n    block: flow.join\n    requires: [s0, s1]\n"
+    );
+    assert!(ways(&text).is_err());
+    canvas::remove(&text, "s3")?;
     Ok(())
 }
 
