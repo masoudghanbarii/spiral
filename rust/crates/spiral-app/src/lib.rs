@@ -48,6 +48,48 @@ mod shell;
 // The UI-free modules both shells share live in `spiral-desktop`.
 pub use spiral_desktop::{discover, settings, worker};
 
+/// The version this build carries: the release tag without its `v`, or the
+/// crate version outside a release build (ADR-0001 D16).
+pub const VERSION: &str = match option_env!("SPIRAL_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Whether this build can start: the icon decodes, and the theme and the
+/// first screen paint one frame. No window, GPU, trace store or lock.
+pub fn self_check() -> Result<(), String> {
+    if app_icon::icon().is_none() {
+        return Err("the app icon does not decode".into());
+    }
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let state = spiral_core::app::AppState::default();
+    let output = ctx.run_ui(input, |ui| {
+        ui::paint(&state, ui);
+    });
+    let painted = !output.shapes.is_empty();
+    output.drop_without_applying_deltas();
+    if painted {
+        Ok(())
+    } else {
+        Err("the first screen painted nothing".into())
+    }
+}
+
+/// The app's own window id, in the pane registry's spelling (issue
+/// #1516): the owner the app's opens record and its clicks forward.
+/// Exported for the tests that assert against the registry.
+pub fn shell_main_window() -> &'static str {
+    shell::MAIN_WINDOW
+}
+
 /// Open the Spiral window. The binary calls exactly this; the headless
 /// tests render [`ui::paint`] through `egui_kittest` instead, needing no
 /// GPU and no window.

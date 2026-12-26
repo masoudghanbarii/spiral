@@ -132,7 +132,9 @@ fn header(back: &SharedString, title: &str, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_SOFT))
                 .child(format!("▣ {title}")),
         )
-        .child("⋮")
+        // The frame's ⋮ opens the conversation's own menu; no such menu is
+        // drawn yet, so it waits dimmed (issue #3953).
+        .child(div().opacity(crate::theme::ALPHA_DISABLED).child("⋮"))
 }
 
 /// The conversation so far, as the Terminal blocks frame's cards.
@@ -191,7 +193,12 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(15.0))
                 .text_color(rgb(TEXT_SOFT))
-                .child(
+                // The frame's "› Latest updates" opens them, which the
+                // app holds in the changelog (issue #3953).
+                .child(acts(
+                    "latest-updates",
+                    on,
+                    ShellAction::OpenChangelog,
                     div()
                         .flex()
                         .flex_row()
@@ -206,7 +213,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                         .when_some(view.updates, |line, updates| {
                             line.child(format!("{updates} updates"))
                         }),
-                )
+                ))
                 .child(acts(
                     "changelog",
                     on,
@@ -286,7 +293,13 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
                     ),
             ))
         })
-        .child(mono_chip("A⌃".into()))
+        // The frame's "A⌃" chip picks the model; no model is on offer yet,
+        // so it waits dimmed (issue #3953).
+        .child(
+            div()
+                .opacity(crate::theme::ALPHA_DISABLED)
+                .child(mono_chip("A⌃".into())),
+        )
         .when(view.replying, |chips| {
             chips.child(stop_button("stop-reply", ShellAction::StopReply, on))
         })

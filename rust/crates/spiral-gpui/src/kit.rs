@@ -10,6 +10,8 @@
 use gpui::prelude::*;
 use gpui::{div, px, rgb, App, SharedString, StyledText, TextRun, Window};
 
+use spiral_core::run_log;
+
 use crate::theme::{
     BADGE_FAMILY, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
     CODE_SIZE, CONTROL_HEIGHT_MD, CONTROL_LINE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_MONO,
@@ -352,8 +354,18 @@ pub struct BlockCard {
     pub lines: Vec<BlockLine>,
 }
 
-/// A line of a block, in one or more colors.
-pub type BlockLine = Vec<(SharedString, u32)>;
+/// One line of a block card. The tool's lines are runs of color; the
+/// agent's reply ([`run_log::reply_markdown`]) carries words with an
+/// emphasis, and its fenced lines are read whole.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlockLine {
+    /// The runs of one line, each colored.
+    Plain(Vec<(SharedString, u32)>),
+    /// The runs of one reply line: its words and how they read.
+    Prose(Vec<(SharedString, run_log::Emphasis)>),
+    /// One line of a fenced block, read whole.
+    Code(SharedString),
+}
 
 pub fn block_card(card: BlockCard) -> impl IntoElement {
     let body = !card.lines.is_empty();
@@ -398,22 +410,74 @@ pub fn block_card(card: BlockCard) -> impl IntoElement {
                     .mt(px(10.0))
                     .font_family(FONT_MONO)
                     .line_height(px(19.0))
-                    .children(
-                        card.lines
-                            .into_iter()
-                            .map(|line| div().min_h(px(19.0)).child(colored(FONT_MONO, 400, line))),
-                    ),
+                    .children(card.lines.into_iter().map(block_line)),
             )
         })
 }
 
+/// One line of a block, as it paints. A fenced line is a band of its own;
+/// two beside each other read as one block.
+fn block_line(line: BlockLine) -> gpui::AnyElement {
+    match line {
+        BlockLine::Plain(runs) => div()
+            .min_h(px(19.0))
+            .child(colored(FONT_MONO, 400, runs))
+            .into_any_element(),
+        BlockLine::Prose(runs) => div()
+            .min_h(px(19.0))
+            .child(reply_line(TEXT_SOFT, runs))
+            .into_any_element(),
+        BlockLine::Code(words) => div()
+            .min_h(px(19.0))
+            .w_full()
+            .py(px(2.0))
+            .px(px(10.0))
+            .bg(rgb(SURFACE2))
+            .text_color(rgb(TEXT_SOFT))
+            .child(colored(FONT_MONO, 400, vec![(words, TEXT_SOFT)]))
+            .into_any_element(),
+    }
+}
+
+/// One line of the agent's reply: bold reads at the heading weight, inline
+/// code wears the chip's background, and the words keep the reply's color.
+pub fn reply_line(color: u32, runs: Vec<(SharedString, run_log::Emphasis)>) -> StyledText {
+    let plain = {
+        let mut font = gpui::font(FONT_MONO);
+        font.weight = gpui::FontWeight(400.0);
+        font
+    };
+    let bold = {
+        let mut font = plain.clone();
+        font.weight = gpui::FontWeight(HEADING_WEIGHT as f32);
+        font
+    };
+    let text: String = runs.iter().map(|(words, _)| words.as_ref()).collect();
+    StyledText::new(text).with_runs(
+        runs.iter()
+            .map(|(words, how)| TextRun {
+                len: words.len(),
+                font: match how {
+                    run_log::Emphasis::Bold => bold.clone(),
+                    _ => plain.clone(),
+                },
+                color: rgb(color).into(),
+                background_color: matches!(how, run_log::Emphasis::Code)
+                    .then(|| rgb(SURFACE3).into()),
+                underline: None,
+                strikethrough: None,
+            })
+            .collect(),
+    )
+}
+
 /// One line of text in several colors.
-pub fn colored(family: &'static str, weight: u16, line: BlockLine) -> StyledText {
+pub fn colored(family: &'static str, weight: u16, runs: Vec<(SharedString, u32)>) -> StyledText {
     let mut font = gpui::font(family);
     font.weight = gpui::FontWeight(weight as f32);
-    let text: String = line.iter().map(|(words, _)| words.as_ref()).collect();
+    let text: String = runs.iter().map(|(words, _)| words.as_ref()).collect();
     StyledText::new(text).with_runs(
-        line.iter()
+        runs.iter()
             .map(|(words, color)| TextRun {
                 len: words.len(),
                 font: font.clone(),
@@ -661,8 +725,9 @@ pub fn nav_item(label: SharedString, item: NavItem, selected: bool) -> impl Into
     })
 }
 
-/// One line of a menu: what it does, and its shortcut.
-pub fn menu_item(label: SharedString, hint: SharedString) -> impl IntoElement {
+/// One line of a menu: what it does, and its shortcut. A line without what
+/// it does is drawn dimmed (issue #3953): it does not look clickable.
+pub fn menu_item(label: SharedString, hint: SharedString, enabled: bool) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
@@ -673,7 +738,8 @@ pub fn menu_item(label: SharedString, hint: SharedString) -> impl IntoElement {
         .font_family(FONT_UI)
         .text_size(px(CONTROL_SIZE))
         .line_height(px(CONTROL_LINE))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(if enabled { TEXT } else { TEXT_MUTED }))
+        .when(!enabled, |line| line.opacity(crate::theme::ALPHA_DISABLED))
         .child(label)
         .child(
             div()

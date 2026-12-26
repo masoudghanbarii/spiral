@@ -56,17 +56,24 @@ py() {
 # "unknown — run the scoped steps" (checks fail open, never skip silently).
 touched_paths() {
   if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
-    gh api "repos/$GITHUB_REPOSITORY/compare/${GITHUB_BASE_REF}...${GITHUB_SHA}" --jq '.files[].filename[]' 2>/dev/null
+    # A compare answer lists at most 300 files; a full page may be cut short,
+    # so it counts as unknown.
+    gh api "repos/$GITHUB_REPOSITORY/compare/${GITHUB_BASE_REF}...${GITHUB_SHA}" \
+      --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else empty end'
   fi
 }
+
+# What the GPUI checks depend on: its crate, the crates it builds on, the
+# toolchain, the tokens and the snapshots.
+GPUI_PATHS='^rust/crates/spiral-(gpui|app|core|exec|store)/|^rust/[^/]*$|^scripts/(gen_tokens|ci)|^design/|^docs/design/'
 
 # True when the PR touched any path matching the given extended patterns;
 # runs without a PR context answer yes (the pre-#3411 behavior).
 touched_any() {
-  if [ -z "$(touched_paths)" ]; then
-    return 0
-  fi
-  echo "$(touched_paths)" | grep -qE "$1"
+  local paths
+  paths="$(touched_paths)" || return 0
+  [ -n "$paths" ] || return 0
+  grep -qE "$1" <<<"$paths"
 }
 
 check_factory_files() {
@@ -220,7 +227,7 @@ run_fast() {
     if command -v cargo >/dev/null 2>&1; then
       step "cargo fmt" check_fmt
       step "cargo check" check_cargo_check
-      if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
+      if have_gpui && touched_any "$GPUI_PATHS"; then
         step "design tokens" check_tokens
         step "gpui check" check_gpui
       fi
@@ -239,7 +246,7 @@ run_full() {
     step "cargo clippy" check_clippy
     step "cargo test" check_tests
     step "lockfile committed and current" check_lockfile
-    if have_gpui && touched_any "^rust/crates/(spiral-gpui|spiral-app)/|^rust/packages/|^scripts/gen_tokens"; then
+    if have_gpui && touched_any "$GPUI_PATHS"; then
       step "gpui clippy" check_gpui_clippy
       step "gpui tests" check_gpui_tests
       step "gpui lockfile" check_gpui_lockfile
