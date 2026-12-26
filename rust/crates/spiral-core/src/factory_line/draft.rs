@@ -1,0 +1,241 @@
+//! A factory file being changed: its text, what is on disk, and every step
+//! back. Pure: the app reads and writes the file and tells this about it.
+
+use super::canvas::{self, New, Place};
+use super::check::read;
+use super::edit::Layout;
+use super::{parse, Line, Problem};
+
+/// The lines every project can start from, by what `template` calls them.
+pub const TEMPLATES: &[(&str, &str)] = &[(
+    "shared/standard-ship",
+    include_str!("samples/standard-ship.yaml"),
+)];
+
+/// How many changes can be taken back.
+const KEPT: usize = 200;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Draft {
+    text: String,
+    /// The file as it was last read or written; `None` when there is none.
+    disk: Option<String>,
+    past: Vec<String>,
+    future: Vec<String>,
+    /// The project's own text, kept while its template shows.
+    own: Option<String>,
+    /// What the canvas shows: the last text that could be read.
+    line: Line,
+    problems: Vec<Problem>,
+    pub picked: Option<Place>,
+}
+
+/// The template a line names, or the first one.
+fn template_of(line: &Line) -> (&'static str, &'static str) {
+    let named = TEMPLATES
+        .iter()
+        .find(|(name, _)| line.template() == Some(name));
+    named.or(TEMPLATES.first()).copied().unwrap_or_default()
+}
+
+/// `shared/standard-ship` as people write it: `Standard ship`.
+fn title_of(template: &str) -> String {
+    canvas::words(template.trim_start_matches("shared/"))
+}
+
+impl Draft {
+    /// Start from the file, or from the shared template without one.
+    pub fn open(disk: Option<String>) -> Draft {
+        let mut draft = Draft::default();
+        let text = disk.clone();
+        let text = text.unwrap_or_else(|| template_of(&Line::default()).1.into());
+        draft.disk = disk;
+        draft.put(text);
+        draft
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn line(&self) -> &Line {
+        &self.line
+    }
+
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    /// Whether the text differs from the file.
+    pub fn unsaved(&self) -> bool {
+        match &self.disk {
+            Some(disk) => *disk != self.text,
+            None => !self.shared(),
+        }
+    }
+
+    /// Whether the project follows its template to the letter.
+    pub fn shared(&self) -> bool {
+        self.text == template_of(&self.line).1
+    }
+
+    /// Where the line comes from, in a sentence.
+    pub fn origin(&self) -> String {
+        match (self.shared(), self.line.template()) {
+            (true, Some(name)) => format!("Follows the shared template “{}”.", title_of(name)),
+            (false, Some(name)) => format!(
+                "Started from shared template “{}”. Own line now.",
+                title_of(name)
+            ),
+            (_, None) => "This project's own line.".into(),
+        }
+    }
+
+    fn put(&mut self, text: String) {
+        self.problems = read(&text).err().unwrap_or_default();
+        if let Ok(line) = parse(&text) {
+            self.line = line;
+        }
+        self.text = text;
+        let id = self.picked.as_ref().and_then(Place::step);
+        if id.is_some_and(|id| self.line.step(id).is_none()) {
+            self.picked = None;
+        }
+    }
+
+    /// Put another text in place; [`Draft::undo`] brings the old one back.
+    pub fn change(&mut self, text: String) {
+        if text == self.text {
+            return;
+        }
+        self.past.push(std::mem::take(&mut self.text));
+        if self.past.len() > KEPT {
+            self.past.remove(0);
+        }
+        self.future.clear();
+        self.put(text);
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(text) = self.past.pop() else {
+            return false;
+        };
+        self.future.push(std::mem::take(&mut self.text));
+        self.put(text);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(text) = self.future.pop() else {
+            return false;
+        };
+        self.past.push(std::mem::take(&mut self.text));
+        self.put(text);
+        true
+    }
+
+    /// The file was read again. Unsaved changes stay; without any the text
+    /// follows the file. True when something else shows now.
+    pub fn found(&mut self, disk: Option<String>) -> bool {
+        if self.disk == disk || self.unsaved() {
+            return false;
+        }
+        let picked = self.picked.take();
+        *self = Draft {
+            picked,
+            ..Draft::open(disk)
+        };
+        // Drops a picked step the new file does not have.
+        self.put(self.text.clone());
+        true
+    }
+
+    pub fn add(&mut self, new: New, on: Option<&Place>) -> Result<(), Problem> {
+        let (text, id) = canvas::add(&self.text, new, on)?;
+        self.change(text);
+        if let Some(id) = id {
+            self.picked = Some(Place::Step(id));
+        }
+        Ok(())
+    }
+
+    pub fn carry(&mut self, id: &str, on: Option<&Place>) -> Result<(), Problem> {
+        self.change(canvas::carry(&self.text, id, on)?);
+        self.picked = Some(Place::Step(id.into()));
+        Ok(())
+    }
+
+    /// Take the picked card out. True when there was one to take.
+    pub fn remove(&mut self) -> Result<bool, Problem> {
+        let text = match &self.picked {
+            Some(Place::Step(id)) => canvas::remove(&self.text, id)?,
+            Some(Place::Trigger) => canvas::remove_trigger(&self.text)?,
+            // What a step makes goes with the step; Done is changed in the
+            // file, where its criteria stand.
+            _ => return Ok(false),
+        };
+        self.change(text);
+        Ok(true)
+    }
+
+    /// The file's line, from 0, the picked card stands on.
+    pub fn picked_line(&self) -> Option<usize> {
+        let head = |key: &str| {
+            let opens = |line: &str| {
+                line.strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with(':'))
+            };
+            self.text.lines().position(opens)
+        };
+        match self.picked.as_ref()? {
+            Place::Trigger => head("trigger"),
+            Place::Done => head("done"),
+            place => {
+                let id = place.step()?;
+                let at = self.line.steps.iter().position(|step| step.id == id)?;
+                Layout::of(&self.text).step_line(at)?.checked_sub(1)
+            }
+        }
+    }
+
+    /// Show the shared template in place of the project's own line.
+    pub fn follow(&mut self) {
+        if !self.shared() {
+            self.own = Some(self.text.clone());
+            self.change(template_of(&self.line).1.into());
+        }
+    }
+
+    /// Go back to the project's own line. False when it has none yet.
+    pub fn go_own(&mut self) -> bool {
+        if self.shared() {
+            let Some(own) = self.own.take() else {
+                return false;
+            };
+            self.change(own);
+        }
+        true
+    }
+
+    /// The text to write, `disk` being the file as it is right now. A line
+    /// that would not run is not written. Nor is one over a change made
+    /// elsewhere, unless it is asked for once more.
+    pub fn to_write(&mut self, disk: Option<String>) -> Result<&str, Problem> {
+        if let Some(problem) = self.problems.first() {
+            return Err(problem.clone());
+        }
+        if disk != self.disk && disk.as_ref() != Some(&self.text) {
+            self.disk = disk;
+            return Err(Problem::new(
+                None,
+                "The file changed outside this window. Save once more to put this line in its place.",
+            ));
+        }
+        Ok(&self.text)
+    }
+
+    /// The text was written.
+    pub fn written(&mut self) {
+        self.disk = Some(self.text.clone());
+    }
+}

@@ -10,8 +10,10 @@
 //!
 //!   - [`blocks`]: the blocks a step can be, with the fields each takes. The
 //!     palette, the checks and the JSON Schema all come from this one table.
+//!   - [`canvas`]: the line as cards, and what a drop on them changes.
 //!   - [`check`]: what makes a line safe to run - known blocks, real steps,
 //!     bounded loops, no dead ends, no secret values.
+//!   - [`draft`]: a file being changed, with its way back.
 //!   - [`evidence`]: what a condition may ask. Facts, never an opinion.
 //!   - [`edit`]: the canvas's changes as text changes.
 //!   - [`json_schema`]: the published schema, for editors and CI.
@@ -19,7 +21,9 @@
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
 
 pub mod blocks;
+pub mod canvas;
 pub mod check;
+pub mod draft;
 pub mod edit;
 pub mod evidence;
 pub mod json_schema;

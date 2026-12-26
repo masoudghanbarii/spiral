@@ -329,6 +329,20 @@
       "file": "frames/about.html",
       "page": "Settings",
       "tier": "Tier 2"
+    },
+    {
+      "frame": "Project - Factory blueprint",
+      "id": "34203465-65f1-480f-ac0c-b216d8e52854",
+      "file": "frames/factory-blueprint.html",
+      "page": "Main window",
+      "tier": "Tier 1"
+    },
+    {
+      "frame": "Project - Factory YAML",
+      "id": "0b3cfd01-5b4c-4bb1-80e9-5f461109b6fa",
+      "file": "frames/factory-yaml.html",
+      "page": "Main window",
+      "tier": "Tier 1"
     }
   ]
 }

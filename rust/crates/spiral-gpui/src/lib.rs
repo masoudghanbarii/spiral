@@ -6,6 +6,7 @@ pub mod agent;
 pub mod caret;
 pub mod change;
 pub mod desk;
+pub mod factory_file;
 pub mod fields;
 pub mod folders;
 pub mod fonts;

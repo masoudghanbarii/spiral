@@ -91,7 +91,12 @@ pub fn take_folders(
 ) -> Option<(String, String)> {
     desk.folders = found;
     desk.folders_read = true;
-    let old = std::mem::replace(&mut desk.home, home.clone());
+    // A read that finds no home leaves the last one known, so the next one
+    // can still say what became of it.
+    let old = match &home {
+        Some(home) => desk.home.replace(home.clone()),
+        None => desk.home.clone(),
+    };
     if desk.place.is_none() || desk.place == old {
         desk.place = home.clone().or(old.clone());
     }
@@ -407,6 +412,11 @@ mod tests {
         let moved = take_folders(&mut desk, found("o/eight"), home("o/eight"));
         assert_eq!(moved, Some(("O/Eight".into(), "o/eight".into())));
         assert_eq!(work_folder(&desk, None), Some("/w".into()));
+        assert!(take_folders(&mut desk, BTreeMap::new(), None).is_none());
+        assert_eq!(desk.place, home("o/eight"));
+        let moved = take_folders(&mut desk, found("o/nine"), home("o/nine"));
+        assert_eq!(moved, home("o/eight").zip(home("o/nine")));
+        assert_eq!(desk.place, home("o/nine"), "one empty read loses nothing");
         desk.place = home("o/other");
         assert!(take_folders(&mut desk, found("w"), home("w")).is_some());
         assert_eq!(desk.place, home("o/other"), "entered, so it stays");

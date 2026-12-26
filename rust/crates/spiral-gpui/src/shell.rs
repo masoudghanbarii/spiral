@@ -73,6 +73,10 @@ pub enum ShellAction {
     OpenFleet,
     /// Show one agent's work items.
     OpenAgent(String),
+    /// Show a project's factory line.
+    OpenFactory(String),
+    /// A change on the factory's canvas.
+    Factory(crate::screens::factory::Act),
     StopCommand,
     OpenChangelog,
     CloseNotice,

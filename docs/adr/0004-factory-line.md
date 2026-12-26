@@ -29,8 +29,8 @@
    runs that lead to each wait, with every way out and every failure that has an `on-error`.
    After a failure the line itself stops; only what the failure leads to must go on. A step
    that undoes another may be called as soon as that one is done. The check tries every way out
-   once and then up to 500 mixes for one step, so the engine must still end a wait that nothing
-   can answer.
+   once (of a switch, `otherwise` and its first 61 cases) and then up to 500 mixes for one
+   step. It can miss a rare one, so the engine must still end a wait that nothing can answer.
 
 `factory/factory.toml` stays as it is. It says how this machine runs agents; the line says how
 a project ships.

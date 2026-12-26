@@ -1,0 +1,946 @@
+//! The Kite frame "Project - Factory blueprint"
+//! (`34203465-65f1-480f-ac0c-b216d8e52854`): a project's factory line as
+//! cards, the blocks to drag onto it, and its file. The file is the truth;
+//! what the cards say and where they stand comes from
+//! `spiral_core::factory_line`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use gpui::prelude::*;
+use gpui::{div, px, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window};
+use spiral_core::factory_line::canvas::{
+    palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
+};
+
+use crate::kit::letters::Letters;
+use crate::kit::press::{press, Feel};
+use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
+use crate::theme::{
+    BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
+    FONT_MONO, FONT_UI, GOLD400, GOLD500, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD,
+    RADIUS_CONTROL, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SUCCESS, SURFACE1, SURFACE2,
+    SURFACE3, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
+};
+
+/// The frame's sizes that have no token.
+const DONE_SIZE: f32 = 12.5;
+const NOTE_SIZE: f32 = 11.5;
+const NOTE_LINE: f32 = 15.0;
+const SMALL_SIZE: f32 = 10.5;
+const SMALL_LINE: f32 = 13.0;
+const CARD: f32 = 205.0;
+const ARROW: f32 = 28.0;
+const CARD_RADIUS: f32 = 10.0;
+const CARD_HEIGHT: f32 = 86.0;
+const FLOW_SIDE: f32 = 24.0;
+/// Between two rows, and what every further way in it adds.
+const SPACE: f32 = 28.0;
+const TRACK: f32 = 20.0;
+const PALETTE: f32 = 224.0;
+/// The most of the file the panel shows at once.
+const PANEL_LINES: f32 = 211.0;
+
+/// What a person can do on this screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// Drop a block of the palette, or a step, on a card or beside them all.
+    Drop(Dragged, Option<Place>),
+    Pick(Place),
+    /// Put a palette block at the end, without dragging it.
+    Append(New),
+    FollowTemplate,
+    OwnLine,
+    Save,
+    FoldPanel,
+}
+
+/// What the mouse carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dragged {
+    New(New, SharedString),
+    Step(String, SharedString),
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let (Dragged::New(_, title) | Dragged::Step(_, title)) = &*self;
+        div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .border_1()
+            .border_color(rgb(TEXT_SOFT))
+            .rounded(px(RADIUS_MD))
+            .bg(rgb(SURFACE3))
+            .font_family(FONT_UI)
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT))
+            .child(title.clone())
+    }
+}
+
+/// What the screen shows.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    pub project: SharedString,
+    pub canvas: Canvas,
+    /// How many cards stand side by side.
+    pub columns: usize,
+    /// The project follows its shared template.
+    pub shared: bool,
+    pub origin: SharedString,
+    pub unsaved: bool,
+    pub picked: Option<Place>,
+    /// The file's lines, and the first thing wrong with it.
+    pub text: SharedString,
+    pub problem: Option<SharedString>,
+    pub problems: usize,
+    pub folded: bool,
+    /// What each running step is doing.
+    pub live: BTreeMap<String, SharedString>,
+    /// The criteria a run has proven.
+    pub proven: BTreeSet<String>,
+}
+
+/// How many cards fit beside the sidebar and the palette.
+pub fn columns(window: f32, sidebar: bool) -> usize {
+    let beside = if sidebar { 260.0 } else { 0.0 } + PALETTE + 2.0 * FLOW_SIDE;
+    // The last card needs no arrow after it.
+    (((window - beside + ARROW) / (CARD + ARROW)) as usize).max(1)
+}
+
+pub fn factory(
+    view: &View,
+    flow: &ScrollHandle,
+    file: &ScrollHandle,
+    on: &OnAction,
+) -> impl IntoElement {
+    let rows = view.canvas.rows(view.columns);
+    let to_end = on.clone();
+    let area = div()
+        .id("factory-flow")
+        .flex_1()
+        .min_h(px(0.0))
+        .track_scroll(flow)
+        .overflow_y_scroll()
+        .on_drop(move |dragged: &Dragged, window, cx| {
+            let act = Act::Drop(dragged.clone(), None);
+            to_end(ShellAction::Factory(act), window, cx)
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .py(px(20.0))
+                .px(px(FLOW_SIDE))
+                .children(rows.into_iter().enumerate().map(|(at, row)| {
+                    div()
+                        .child(space(at, &row.above, view.columns))
+                        .child(cards(view, row.cards, on))
+                })),
+        )
+        // The panel lies over the end of the line; this lets it scroll out.
+        .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .font_family(FONT_UI)
+        .child(blocks(on))
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .bg(rgb(GROUND))
+                .child(header(view, on))
+                .child(modes(view))
+                .child(area)
+                .child(panel(view, file, on)),
+        )
+}
+
+fn act(act: Act) -> ShellAction {
+    ShellAction::Factory(act)
+}
+
+fn header(view: &View, on: &OnAction) -> impl IntoElement {
+    let choice = |id: &'static str, words: &'static str, chosen: bool, act: ShellAction| {
+        let part = div()
+            .px(px(12.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_CONTROL))
+            .text_size(px(LABEL_SIZE))
+            .line_height(px(15.0))
+            .map(|part| match chosen {
+                true => part
+                    .bg(rgb(SURFACE3))
+                    .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                    .text_color(rgb(TEXT)),
+                false => part.text_color(rgb(TEXT_MUTED)),
+            })
+            .child(words);
+        acts(id, on, act, Feel::Fitted(RADIUS_CONTROL), part)
+    };
+    let subtitle = format!(
+        "{} · how this project ships software{}",
+        view.project,
+        if view.unsaved { " · not saved" } else { "" }
+    );
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(14.0))
+        .py(px(16.0))
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .font_weight(FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(SECTION_TITLE_SIZE))
+                        .line_height(px(SECTION_TITLE_LINE))
+                        .text_color(rgb(TEXT))
+                        .child("Factory blueprint"),
+                )
+                .child(
+                    div()
+                        .mt(px(3.0))
+                        .truncate()
+                        .text_size(px(LABEL_SIZE))
+                        .line_height(px(15.0))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(subtitle),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .ml_auto()
+                .gap(px(3.0))
+                .p(px(3.0))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(RADIUS_MD))
+                .bg(rgb(SURFACE2))
+                .child(choice(
+                    "factory-template",
+                    "Shared template",
+                    view.shared,
+                    act(Act::FollowTemplate),
+                ))
+                .child(choice(
+                    "factory-own",
+                    "Own line",
+                    !view.shared,
+                    act(Act::OwnLine),
+                )),
+        )
+        .child(acts(
+            "factory-save",
+            on,
+            act(Act::Save),
+            Feel::Gold(RADIUS_MD),
+            div()
+                .px(px(14.0))
+                .py(px(7.0))
+                .rounded(px(RADIUS_MD))
+                .bg(rgb(GOLD400))
+                .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                .text_size(px(LABEL_SIZE))
+                .line_height(px(15.0))
+                .text_color(rgb(ON_GOLD))
+                .child("Save blueprint"),
+        ))
+}
+
+/// Where the line comes from, and the three ways a trigger can work.
+fn modes(view: &View) -> impl IntoElement {
+    let pill = |words: &'static str, height: f32| {
+        pill(words.into(), SMALL_SIZE, height)
+            .px(px(8.0))
+            .ml(px(8.0))
+    };
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(42.0))
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .text_size(px(LABEL_SIZE))
+        .text_color(rgb(TEXT_MUTED))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(view.origin.clone()),
+        )
+        .child(pill("⚡ Event · webhook", 23.0))
+        .child(pill("◷ Polling · 30s fallback", 19.0))
+        .child(pill("◷ Schedule · cron", 19.0))
+}
+
+fn pill(words: SharedString, size: f32, height: f32) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(height))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(height / 2.0))
+        .text_size(px(size))
+        .text_color(rgb(TEXT_SOFT))
+        .child(words)
+}
+
+/// The palette. A block is dragged to its place, or clicked to stand last.
+fn blocks(on: &OnAction) -> impl IntoElement {
+    div()
+        .id("factory-blocks")
+        .flex_shrink_0()
+        .w(px(PALETTE))
+        .h_full()
+        .overflow_y_scroll()
+        .py(px(12.0))
+        .px(px(14.0))
+        .border_r_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .child(
+            div()
+                .px(px(4.0))
+                .font_family(FONT_DISPLAY)
+                .font_weight(FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(BODY_SIZE))
+                .line_height(px(18.0))
+                .text_color(rgb(TEXT))
+                .child("Blocks"),
+        )
+        .child(
+            div()
+                .mt(px(3.0))
+                .px(px(4.0))
+                .text_size(px(CAPTION_SIZE))
+                .line_height(px(CAPTION_LINE))
+                .text_color(rgb(TEXT_MUTED))
+                .child("Drag blocks onto the canvas. Any order, review points anywhere."),
+        )
+        .children(palette().into_iter().map(|shelf| shelf_of(shelf, on)))
+}
+
+fn shelf_of(shelf: Shelf, on: &OnAction) -> impl IntoElement {
+    let flow = shelf.title == "FLOW";
+    let title = shelf.title;
+    let items = shelf
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(at, (new, name))| {
+            let look = match (new, flow) {
+                (New::Done, _) => done_block(),
+                (_, true) => block_chip(name, 96.0, SMALL_SIZE, SMALL_LINE, (6.0, 5.0))
+                    .min_h(px(22.0))
+                    .h_full(),
+                (_, false) => block_chip(name, 195.0, NOTE_SIZE, NOTE_LINE, (9.0, 7.0)).mb(px(2.0)),
+            };
+            let part = div().id((title, at)).flex_shrink_0().child(look).on_drag(
+                Dragged::New(new, name.into()),
+                |dragged, _, _, cx: &mut App| cx.new(|_| dragged.clone()),
+            );
+            pressed(part, RADIUS_CONTROL, act(Act::Append(new)), on)
+        });
+    // In a column the margins add up, as they do in the frame.
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div().mt(px(6.0)).mb(px(2.0)).px(px(4.0)).child(
+                Letters {
+                    family: FONT_UI,
+                    size: SMALL_SIZE,
+                    weight: 400.0,
+                    color: TEXT_MUTED,
+                    line: SMALL_LINE,
+                    spacing: 1.2,
+                    centered: false,
+                }
+                .set(title),
+            ),
+        )
+        .child(
+            div()
+                .when(flow, |shelf| {
+                    shelf.flex().flex_row().flex_wrap().gap(px(3.0))
+                })
+                .children(items),
+        )
+}
+
+fn pressed(part: Stateful<Div>, radius: f32, action: ShellAction, on: &OnAction) -> Stateful<Div> {
+    let on = on.clone();
+    press(part, Feel::Fitted(radius), move |_, window, cx| {
+        on(action.clone(), window, cx)
+    })
+}
+
+fn block_chip(
+    name: &'static str,
+    width: f32,
+    size: f32,
+    line: f32,
+    (side, gap): (f32, f32),
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(gap))
+        .w(px(width))
+        .py(px(3.0))
+        .px(px(side))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(7.0))
+        .bg(rgb(SURFACE2))
+        .text_size(px(size))
+        .line_height(px(line))
+        .text_color(rgb(TEXT_SOFT))
+        .child(grip())
+        .child(div().flex_1().min_w(px(0.0)).child(name))
+}
+
+fn grip() -> Div {
+    div().flex_shrink_0().text_color(rgb(TEXT_MUTED)).child("⠿")
+}
+
+fn done_block() -> Div {
+    div()
+        .py(px(6.0))
+        .px(px(10.0))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .rounded(px(RADIUS_MD))
+        .bg(rgb(SURFACE3))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                .text_size(px(DONE_SIZE))
+                .line_height(px(15.0))
+                .text_color(rgb(TEXT))
+                .child(div().text_color(rgb(SUCCESS)).child("✓"))
+                .child("Done")
+                .child(grip().ml_auto().text_size(px(CAPTION_SIZE))),
+        )
+        .child(
+            div()
+                .mt(px(2.0))
+                .ml(px(19.0))
+                .text_size(px(SMALL_SIZE))
+                .line_height(px(SMALL_LINE))
+                .text_color(rgb(TEXT_MUTED))
+                .child("Definition of done, with evidence"),
+        )
+}
+
+fn cards(view: &View, row: std::ops::Range<usize>, on: &OnAction) -> impl IntoElement {
+    let last = row.end;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .children(row.map(|at| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .child(card(view, at, on))
+                .when(at + 1 < last, |pair| {
+                    pair.child(arrow(&view.canvas.next(at)))
+                })
+        }))
+}
+
+/// The ways from a card to the one beside it; an empty place when none goes.
+fn arrow(ways: &[&Link]) -> impl IntoElement {
+    let names: Vec<&str> = ways
+        .iter()
+        .map(|way| way.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let fails = !ways.is_empty() && ways.iter().all(|way| way.fails);
+    div()
+        .flex_shrink_0()
+        .w(px(ARROW))
+        .text_center()
+        .when(!names.is_empty(), |edge| {
+            edge.child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                    .text_size(px(BADGE_SIZE))
+                    .line_height(px(12.0))
+                    .text_color(rgb(if fails { WARNING } else { TEXT_SOFT }))
+                    .child(names.join(" / ")),
+            )
+        })
+        .when(!ways.is_empty(), |edge| {
+            edge.child(
+                div()
+                    .text_size(px(BODY_SIZE))
+                    .line_height(px(17.0))
+                    .text_color(rgb(if fails { WARNING } else { TEXT_MUTED }))
+                    .child("→"),
+            )
+        })
+}
+
+fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
+    let card: &Card = &view.canvas.cards[at];
+    let live = card.place.step().and_then(|id| view.live.get(id));
+    let live = live.filter(|_| matches!(card.place, Place::Step(_)));
+    let strong = card.kind.starts_with("◆ FLOW · ") || card.place == Place::Done;
+    let picked = view.picked.as_ref() == Some(&card.place);
+    let edge = match (live, picked, strong) {
+        (Some(_), _, _) => GOLD600,
+        (None, true, _) => TEXT_SOFT,
+        (None, false, true) => BORDER_STRONG,
+        (None, false, false) => BORDER,
+    };
+    let look = div()
+        .w(px(CARD))
+        .min_h(px(CARD_HEIGHT))
+        .py(px(12.0))
+        .px(px(14.0))
+        .border_1()
+        .border_color(rgb(edge))
+        .rounded(px(CARD_RADIUS))
+        .bg(rgb(if strong { SURFACE3 } else { SURFACE2 }))
+        .child(kind_line(card, live))
+        .child(
+            div()
+                .mt(px(5.0))
+                .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                .text_size(px(BODY_SIZE))
+                .line_height(px(17.0))
+                .text_color(rgb(TEXT))
+                .child(card.title.clone()),
+        )
+        .when(!card.about.is_empty(), |look| {
+            look.child(
+                div()
+                    .mt(px(3.0))
+                    .text_size(px(NOTE_SIZE))
+                    .line_height(px(NOTE_LINE))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(card.about.clone()),
+            )
+        })
+        .children(card.modes.iter().map(|(mode, words)| {
+            let sign = match mode {
+                Mode::Event => "⚡",
+                Mode::Polling | Mode::Schedule => "◷",
+            };
+            let words = format!("{sign} {words}").into();
+            let badge = pill(words, BADGE_SIZE, 23.0).px(px(7.0)).bg(rgb(SURFACE1));
+            div().flex().flex_row().mt(px(8.0)).child(badge)
+        }))
+        .when(!card.criteria.is_empty(), |look| {
+            look.child(div().h(px(6.0))).children(
+                card.criteria.iter().map(|(name, words)| {
+                    criterion(words.clone().into(), view.proven.contains(name))
+                }),
+            )
+        });
+    let place = card.place.clone();
+    let dropped = on.clone();
+    let mut part = div()
+        .id(("factory-card", at))
+        .relative()
+        .flex_shrink_0()
+        .rounded(px(CARD_RADIUS))
+        .child(look)
+        .drag_over::<Dragged>(|style, _, _, _| style.bg(rgb(TEXT_SOFT)).pl(px(3.0)))
+        .on_drop({
+            let place = place.clone();
+            move |dragged: &Dragged, window, cx| {
+                let what = Act::Drop(dragged.clone(), Some(place.clone()));
+                dropped(act(what), window, cx)
+            }
+        });
+    if let Place::Step(id) = &card.place {
+        let dragged = Dragged::Step(id.clone(), card.title.clone().into());
+        part = part.on_drag(dragged, |dragged, _, _, cx: &mut App| {
+            cx.new(|_| dragged.clone())
+        });
+    }
+    pressed(part, CARD_RADIUS, act(Act::Pick(place)), on)
+}
+
+fn kind_line(card: &Card, live: Option<&SharedString>) -> impl IntoElement {
+    let set = |words: &'static str| {
+        Letters {
+            family: FONT_UI,
+            size: BADGE_SIZE,
+            weight: 400.0,
+            color: TEXT_MUTED,
+            line: 12.0,
+            spacing: 1.2,
+            centered: false,
+        }
+        .set(words)
+    };
+    // The one label that is wider than its card, broken where the frame has it.
+    if card.place == Place::Done {
+        return div()
+            .child(set("✓ DONE · DEFINITION OF"))
+            .child(set("DONE"));
+    }
+    div()
+        .flex()
+        .flex_row()
+        .child(div().flex_1().min_w(px(0.0)).child(set(card.kind)))
+        .when_some(live.cloned(), |line, live| {
+            line.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(BADGE_SIZE))
+                    .line_height(px(12.0))
+                    .text_color(rgb(GOLD500))
+                    .child(format!("● {live}")),
+            )
+        })
+}
+
+fn criterion(words: SharedString, proven: bool) -> impl IntoElement {
+    let (sign, color, state) = match proven {
+        true => ("✓", SUCCESS, "evidence"),
+        false => ("○", TEXT_MUTED, "waiting"),
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0))
+        .h(px(18.0))
+        .text_size(px(NOTE_SIZE))
+        .text_color(rgb(TEXT_SOFT))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(9.0))
+                .text_color(rgb(color))
+                .child(sign),
+        )
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(words))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(BADGE_SIZE))
+                .text_color(rgb(TEXT_MUTED))
+                .child(state),
+        )
+}
+
+/// The space above a row, with the ways that do not go to the next card.
+fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
+    let height = match (row, tracks.len()) {
+        (0, 0) => 0.0,
+        (_, count) => SPACE + TRACK * count.saturating_sub(1) as f32,
+    };
+    let wide = columns as f32 * (CARD + ARROW) - ARROW;
+    div()
+        .relative()
+        .h(px(height))
+        .children(tracks.iter().enumerate().map(|(at, track)| {
+            // Ways that share a column stand side by side.
+            let middle =
+                |column: usize| column as f32 * (CARD + ARROW) + CARD / 2.0 + (at % 5) as f32 * 8.0;
+            let y = 17.0 + TRACK * at as f32;
+            let from = middle(track.from);
+            let (to, words) = match track.to {
+                Some((column, _)) if column != track.from => {
+                    let to = middle(column);
+                    (to, from.min(to) + 50.0)
+                }
+                Some(_) => (from, from + 14.0),
+                None => (from + 44.0, from + 50.0),
+            };
+            let line = |x: f32, top: f32, width: f32, tall: f32| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(top))
+                    .w(px(width.max(1.0)))
+                    .h(px(tall.max(1.0)))
+                    .border_color(rgb(BORDER_STRONG))
+                    .border_dashed()
+            };
+            // Up to the row above, or down to the one below.
+            let down = |x: f32, below: bool| match below {
+                true => line(x, y, 1.0, height - y).border_l_1(),
+                false => line(x, 0.0, 1.0, y).border_l_1(),
+            };
+            // At the last column the words stand left of the line.
+            let label = div()
+                .absolute()
+                .top(px(y - 6.0))
+                .px(px(8.0))
+                .py(px(1.0))
+                .bg(rgb(GROUND))
+                .whitespace_nowrap()
+                .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                .text_size(px(SMALL_SIZE))
+                .line_height(px(SMALL_LINE))
+                .text_color(rgb(TEXT_SOFT))
+                .map(|label| match words + 180.0 > wide && wide > 400.0 {
+                    true => label.right(px(wide - from + 14.0)),
+                    false => label.left(px(words)),
+                })
+                .child(track.words.clone());
+            div()
+                .child(down(from, track.from_below))
+                .when(to != from, |way| {
+                    way.child(line(from.min(to), y, (to - from).abs(), 1.0).border_t_1())
+                })
+                .when_some(track.to, |way, (_, below)| {
+                    let (sign, top) = match below {
+                        true => ("▼", height - 14.0),
+                        false => ("▲", 3.0),
+                    };
+                    way.child(down(to, below)).child(
+                        div()
+                            .absolute()
+                            .left(px(to - 10.0))
+                            .w(px(20.0))
+                            .top(px(top))
+                            .text_center()
+                            .text_size(px(CAPTION_SIZE))
+                            .line_height(px(CAPTION_LINE))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(sign),
+                    )
+                })
+                .child(label)
+        }))
+}
+
+/// The file, over the end of the canvas. Its head folds it away.
+fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
+    let state = match view.problems {
+        0 => ("✓ schema valid · v1".to_string(), SUCCESS),
+        1 => ("⚠ 1 problem".to_string(), WARNING),
+        count => (format!("⚠ {count} problems"), WARNING),
+    };
+    let head = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(33.0))
+        .px(px(14.0))
+        .bg(rgb(SURFACE2))
+        .font_family(FONT_MONO)
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(16.0))
+        .child(
+            div()
+                .text_color(rgb(TEXT))
+                .child(spiral_core::factory_line::FILE_NAME),
+        )
+        .child(div().text_color(rgb(state.1)).child(state.0))
+        .child(
+            div()
+                .ml_auto()
+                .text_color(rgb(TEXT_MUTED))
+                .child("Canvas ⇄ YAML round-trip"),
+        );
+    let foot = match &view.problem {
+        Some(problem) => (problem.clone(), WARNING),
+        None => (
+            "Drag blocks here, the file changes. Edit the file in Git, the canvas changes.".into(),
+            TEXT_MUTED,
+        ),
+    };
+    div()
+        .absolute()
+        .right(px(31.0))
+        .bottom(px(16.0))
+        .w(px(560.0))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(CARD_RADIUS))
+        .overflow_hidden()
+        .bg(rgb(SURFACE1))
+        // What lies under the panel takes no click through it.
+        .occlude()
+        .child(acts(
+            "factory-panel",
+            on,
+            act(Act::FoldPanel),
+            Feel::Fitted(0.0),
+            head,
+        ))
+        .when(!view.folded, |panel| {
+            panel
+                .child(
+                    div()
+                        .id("factory-file")
+                        .track_scroll(file)
+                        .overflow_y_scroll()
+                        .max_h(px(PANEL_LINES))
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .py(px(8.0))
+                        .px(px(16.0))
+                        .font_family(FONT_MONO)
+                        .text_size(px(CAPTION_SIZE))
+                        .line_height(px(FILE_LINE))
+                        .text_color(rgb(TEXT))
+                        .children(view.text.lines().map(|line| {
+                            div()
+                                .h(px(FILE_LINE))
+                                .whitespace_nowrap()
+                                .child(line.to_string())
+                        })),
+                )
+                .child(
+                    div()
+                        .py(px(8.0))
+                        .px(px(14.0))
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .text_size(px(NOTE_SIZE))
+                        .line_height(px(14.0))
+                        .text_color(rgb(foot.1))
+                        .child(foot.0),
+                )
+        })
+}
+
+/// One line of the file in the panel.
+pub const FILE_LINE: f32 = 15.0;
+
+/// The text the frame's panel shows.
+const FRAME_FILE: &str = "template: shared/standard-ship  # or: own
+steps:
+  - id: build        ● running
+    block: agent.coding
+  - id: changes-requested
+    block: flow.condition
+    yes: build       # loop back
+    no: mark-ready
+  - id: announce
+    block: notify.slack
+done:
+  criteria: [tests-green, review-approved,
+    docs-updated, release-published, slack-notified]";
+
+/// A line that does what the frame's does not: ways that cross rows, a
+/// failure's own way, two triggers, and a file with something wrong in it.
+const BUSY: &str = "version: 1
+name: busy
+trigger:
+  - type: issue
+    source: github
+  - type: schedule
+    cron: \"0 9 * * 1-5\"
+limits:
+  rounds: 3
+steps:
+  - id: build
+    block: agent.coding
+  - id: tests
+    block: gate.ci
+  - id: green
+    block: flow.condition
+    when: tests.tests == passed
+    yes: size
+    no: build
+  - id: size
+    block: flow.switch
+    value: build.size
+    cases: {small: merge, large: approve}
+    otherwise: build
+  - id: approve
+    block: flow.approval
+    who: lead
+  - id: merge
+    block: integration.merge
+    requires: [tests]
+  - id: rescue
+    block: flow.error-handler
+    catches: merge
+    then: nowhere
+done:
+  criteria: [tests-green, review-approved]
+";
+
+/// Snapshot subject: a busier line than the frame's, on a narrow window.
+pub struct BusyPreview;
+
+impl Render for BusyPreview {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let draft = spiral_core::factory_line::draft::Draft::open(Some(BUSY.into()));
+        let problem = draft.problems().first();
+        let view = View {
+            project: "website".into(),
+            canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
+            columns: 3,
+            origin: draft.origin().into(),
+            unsaved: true,
+            picked: Some(Place::Step("tests".into())),
+            text: draft.text().to_string().into(),
+            problem: problem.map(|problem| problem.message.clone().into()),
+            problems: draft.problems().len(),
+            folded: true,
+            ..View::default()
+        };
+        let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());
+        framed_screen(None, factory(&view, &flow, &file, &inert()))
+    }
+}
+
+/// Snapshot subject: the frame, drawn from the demo line itself.
+pub struct Preview;
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let draft = spiral_core::factory_line::draft::Draft::open(None);
+        let line = draft.line();
+        let view = View {
+            project: "spiral".into(),
+            canvas: spiral_core::factory_line::canvas::canvas(line),
+            columns: columns(1440.0, true),
+            origin: "Started from shared template “Standard ship”. Own line now.".into(),
+            text: FRAME_FILE.into(),
+            live: BTreeMap::from([("build".into(), "building".into())]),
+            proven: line.criteria().into_iter().map(str::to_string).collect(),
+            ..View::default()
+        };
+        let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());
+        framed_screen(None, factory(&view, &flow, &file, &inert()))
+    }
+}

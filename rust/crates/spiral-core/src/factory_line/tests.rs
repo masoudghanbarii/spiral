@@ -693,3 +693,158 @@ fn what_a_failure_leads_to_never_waits_for_good() {
     let aside = steps.replace("yes: both\n    no: both", "yes: done\n    no: done");
     assert_eq!(said(&with_steps(&aside)), "");
 }
+
+#[test]
+fn the_canvas_has_the_blueprints_cards() -> Result<(), Vec<Problem>> {
+    let seen = canvas::canvas(&read(SAMPLE)?);
+    let cards: Vec<String> = seen
+        .cards
+        .iter()
+        .map(|card| format!("{} | {} | {}", card.kind, card.title, card.about))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            "TRIGGER | Prompt | A prompt starts a run",
+            "AGENT | Coding agent | Writes code, opens a draft PR",
+            "ARTIFACT | Draft PR | GitHub or GitLab, your choice",
+            "AGENT | Review agent | Reviews the draft",
+            "◆ FLOW · CONDITION | Changes requested? | Yes loops back. No continues.",
+            "GATE | Mark ready | Draft becomes ready for review",
+            "AGENT | PR review agent | Final review pass",
+            "GATE | Merge | CI green, then merge",
+            "AGENT | Documentation agent | Documents everything after merge",
+            "ARTIFACT | Release | Versioned release with notes",
+            "NOTIFICATION | Slack notification | “Shipped” to the company Slack",
+            "✓ DONE · DEFINITION OF DONE | Done when | ",
+        ]
+    );
+    let criteria: Vec<&str> = seen.cards[11]
+        .criteria
+        .iter()
+        .map(|(_, words)| words.as_str())
+        .collect();
+    assert_eq!(
+        criteria,
+        [
+            "Tests green",
+            "Review approved",
+            "Docs updated",
+            "Release published",
+            "Slack notified"
+        ]
+    );
+    // One arrow to each next card, and the way back between the rows.
+    for card in 0..11 {
+        assert_eq!(seen.next(card).len(), 1, "after card {card}");
+    }
+    assert_eq!(seen.next(4)[0].name, "No");
+    let rows = seen.rows(4);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].above.is_empty() && rows[2].above.is_empty());
+    let back = canvas::Track {
+        from: 0,
+        from_below: true,
+        to: Some((1, false)),
+        words: "↩ Yes · back to Coding agent".into(),
+    };
+    assert_eq!(rows[1].above, [back]);
+    Ok(())
+}
+
+#[test]
+fn every_block_dropped_anywhere_leaves_a_line_that_reads() -> Result<(), Problem> {
+    let cards = canvas::canvas(&parse(SAMPLE).unwrap_or_default()).cards;
+    let mut places: Vec<Option<canvas::Place>> =
+        cards.into_iter().map(|card| Some(card.place)).collect();
+    places.push(None);
+    let mut unsound = Vec::new();
+    for shelf in canvas::palette() {
+        for (new, title) in shelf.items {
+            for place in &places {
+                let (text, id) = match canvas::add(SAMPLE, new, place.as_ref()) {
+                    Ok(added) => added,
+                    // These two are in the sample already.
+                    Err(_) if ["Prompt", "Done"].contains(&title) => continue,
+                    Err(problem) if problem.message.starts_with("Join waits") => continue,
+                    Err(problem) => return Err(problem),
+                };
+                let problems = said(&text);
+                if !problems.is_empty() {
+                    unsound.push(format!("{title} on {place:?}: {problems}"));
+                }
+                // Taking it out again gives the line it was put in.
+                if let Some(id) = id {
+                    let back = canvas::remove(&text, &id)?;
+                    assert_eq!(said(&back), "", "{title} on {place:?} and out again");
+                }
+            }
+        }
+    }
+    assert_eq!(unsound, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_block_between_a_condition_and_its_way_out_joins_that_way() -> Result<(), Problem> {
+    let on = canvas::Place::Step("mark-ready".into());
+    let (text, id) = canvas::add(SAMPLE, canvas::New::Block("gate.ci"), Some(&on))?;
+    assert_eq!(id.as_deref(), Some("ci"));
+    assert!(text.contains("    no: ci\n  - id: ci\n    block: gate.ci\n  - id: mark-ready"));
+    assert_eq!(said(&text), "");
+    assert_eq!(canvas::remove(&text, "ci")?, SAMPLE);
+    // Every line that was there stays, but the one that names the step.
+    let kept = SAMPLE
+        .lines()
+        .filter(|line| text.lines().any(|other| other == *line));
+    assert_eq!(kept.count(), SAMPLE.lines().count() - 1);
+    Ok(())
+}
+
+#[test]
+fn a_draft_never_writes_over_what_it_has_not_seen() -> Result<(), Problem> {
+    let mut draft = draft::Draft::open(None);
+    assert!(draft.shared() && !draft.unsaved());
+    draft.add(canvas::New::Block("gate.ci"), None)?;
+    assert!(draft.unsaved() && !draft.shared());
+    assert_eq!(draft.picked, Some(canvas::Place::Step("ci".into())));
+    let mine = draft.text().to_string();
+    // Another agent wrote the file in the meantime.
+    assert!(!draft.found(Some(SAMPLE.into())), "unsaved work stays");
+    assert!(draft.to_write(Some(SAMPLE.into())).is_err());
+    assert_eq!(draft.to_write(Some(SAMPLE.into()))?, mine);
+    draft.written();
+    assert!(!draft.unsaved());
+    // Without unsaved work the canvas follows the file.
+    assert!(draft.found(Some(SAMPLE.into())));
+    assert_eq!((draft.text(), &draft.picked), (SAMPLE, &None));
+    Ok(())
+}
+
+#[test]
+fn a_draft_goes_back_step_by_step() -> Result<(), Problem> {
+    let mut draft = draft::Draft::open(None);
+    draft.add(canvas::New::Block("flow.wait"), None)?;
+    let own = draft.text().to_string();
+    assert!(draft.remove()?, "the new step is the picked one");
+    assert!(draft.undo() && draft.text() == own);
+    assert!(draft.undo() && draft.text() == SAMPLE && !draft.undo());
+    assert!(draft.redo() && draft.text() == own);
+    draft.follow();
+    assert!(draft.shared() && draft.go_own() && draft.text() == own);
+    // The panel scrolls to the picked card.
+    draft.picked = Some(canvas::Place::Step("build".into()));
+    let at = draft.picked_line().and_then(|at| own.lines().nth(at));
+    assert_eq!(at, Some("  - id: build"));
+    // A line keeps one trigger, and gives up the last one added.
+    draft.picked = Some(canvas::Place::Trigger);
+    assert!(draft.remove().is_err());
+    draft.add(canvas::New::Trigger("issue"), None)?;
+    draft.picked = Some(canvas::Place::Trigger);
+    assert!(draft.remove()? && draft.line().triggers().len() == 1);
+    // A text that cannot be read leaves the last good line on the canvas.
+    draft.change("steps: [".into());
+    assert!(!draft.problems().is_empty() && draft.to_write(None).is_err());
+    assert!(draft.line().step("wait").is_some());
+    Ok(())
+}

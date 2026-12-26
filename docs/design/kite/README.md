@@ -7,6 +7,7 @@ a frame change is re-exported in a dedicated PR. Do not edit these files by hand
 Each file in `frames/` is one frame's complete markup as drawn: a `div` fragment with inline styles and `data-id` node ids (not a standalone document).
 Drawings are written as `data-copy`, by the id of their node, and pictures by their address in Kite.
 `about.html` is the page as it is now, drawn by hand in the app; `settings-about.html` is the earlier one.
+`factory-blueprint.html` and `factory-yaml.html` are Kite's own HTML export, without the node ids.
 Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping in [`manifest.json`](manifest.json).
 
 ## Tiers
@@ -26,6 +27,8 @@ Tokens are in [`tokens/tokens.md`](tokens/tokens.md); machine-readable mapping i
 | Main window | Fleet - Work items - Inspector | [`frames/fleet-work-items-inspector.html`](frames/fleet-work-items-inspector.html) | Tier 1 |
 | Main window | Fleet | [`frames/fleet.html`](frames/fleet.html) | Tier 1 |
 | Main window | Inspector - detail | [`frames/inspector-detail.html`](frames/inspector-detail.html) | Tier 1 |
+| Main window | Project - Factory blueprint | [`frames/factory-blueprint.html`](frames/factory-blueprint.html) | Tier 1 |
+| Main window | Project - Factory YAML | [`frames/factory-yaml.html`](frames/factory-yaml.html) | Tier 1 |
 | Main window | Design Tokens | [`frames/design-tokens.html`](frames/design-tokens.html) | Tier 1 |
 | Menus | Menu - Spiral | [`frames/menu-spiral.html`](frames/menu-spiral.html) | Tier 1 |
 | Menus | Menu - Edit | [`frames/menu-edit.html`](frames/menu-edit.html) | Tier 1 |
