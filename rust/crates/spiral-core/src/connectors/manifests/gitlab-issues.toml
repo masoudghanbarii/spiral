@@ -1,0 +1,16 @@
+id = "gitlab-issues"
+name = "GitLab Issues"
+
+[[scopes]]
+id = "gitlab-issues-intake"
+name = "Issues · read"
+short = "issues read"
+about = "Start a line when an issue is labeled or assigned"
+use = "intake"
+
+[[scopes]]
+id = "gitlab-issues"
+name = "Issues · write"
+short = "issues write"
+about = "Create and update linked issues"
+use = "work"

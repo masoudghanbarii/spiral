@@ -1,0 +1,16 @@
+id = "jira"
+name = "Jira"
+
+[[scopes]]
+id = "jira-intake"
+name = "Issues · read"
+short = "issues read"
+about = "Start a line when an issue is assigned or moved"
+use = "intake"
+
+[[scopes]]
+id = "jira-issues"
+name = "Issues · write"
+short = "issues write"
+about = "Comment, move, link the pull request"
+use = "work"

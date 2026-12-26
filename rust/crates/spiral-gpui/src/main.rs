@@ -738,7 +738,9 @@ impl Shell {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
             ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
-            ShellAction::OpenSettings | ShellAction::SearchSettings => open_settings(None, cx),
+            ShellAction::OpenSettings
+            | ShellAction::SearchSettings
+            | ShellAction::Connectors(_) => open_settings(None, cx),
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,

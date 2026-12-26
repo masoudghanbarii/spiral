@@ -28,6 +28,7 @@ use crate::theme::{
 };
 
 mod about;
+pub mod connectors;
 #[rustfmt::skip]
 mod pages;
 
@@ -266,6 +267,7 @@ pub struct View {
     pub version: Option<String>,
     pub tab: SettingsTab,
     pub search: SearchText,
+    pub connectors: connectors::View,
 }
 
 /// The whole window: its title bar, and under it the side list and the open
@@ -318,8 +320,10 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                         .min_w(px(0.0))
                         .h_full()
                         .overflow_y_scroll()
-                        .py(px(36.0))
-                        .px(px(56.0))
+                        .map(|page| match view.tab {
+                            SettingsTab::Connectors => page.py(px(16.0)).px(px(28.0)),
+                            _ => page.py(px(36.0)).px(px(56.0)),
+                        })
                         .children(
                             parts
                                 .map(|(top, node)| painter.node(node, top, false))
@@ -329,37 +333,10 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                             page.child(about::about(view.version.as_deref(), on))
                         })
                         .when(view.tab == SettingsTab::Connectors, |page| {
-                            page.child(connectors())
+                            page.child(connectors::connectors(&view.connectors, on))
                         }),
                 ),
         )
-}
-
-/// The Connectors tab until its page is built: what it is for, and that
-/// nothing can be connected yet.
-fn connectors() -> impl IntoElement {
-    let line = |color, words| {
-        div()
-            .mt(px(SPACE_S2))
-            .text_size(px(CONTROL_SIZE))
-            .line_height(px(19.0))
-            .text_color(rgb(color))
-            .child(words)
-    };
-    div()
-        .child(
-            div()
-                .font_family(FONT_DISPLAY)
-                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                .text_size(px(PAGE_TITLE_SIZE))
-                .line_height(px(PAGE_TITLE_LINE))
-                .child("Connectors"),
-        )
-        .child(line(
-            TEXT_SOFT,
-            "Connect once, use in any factory block. Scopes and references only, never secret values.",
-        ))
-        .child(line(TEXT_MUTED, "There are no connectors yet."))
 }
 
 fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
@@ -788,6 +765,7 @@ impl Render for Preview {
             version: None,
             tab,
             search: SearchText::default(),
+            connectors: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
     }
@@ -806,6 +784,7 @@ impl Render for TabPreview {
             version: None,
             tab: self.0,
             search: SearchText::default(),
+            connectors: connectors::drawn(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }

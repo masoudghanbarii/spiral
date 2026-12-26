@@ -1,0 +1,16 @@
+id = "slack"
+name = "Slack"
+
+[[scopes]]
+id = "slack-post"
+name = "Messages · write"
+short = "post"
+about = "Post messages and approval requests"
+use = "work"
+
+[[scopes]]
+id = "slack-read"
+name = "Channels · read"
+short = "read channels"
+about = "Start a line when Spiral is mentioned"
+use = "intake"
