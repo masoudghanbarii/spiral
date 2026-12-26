@@ -10,7 +10,7 @@ use gpui::{
     ListState, MouseButton, SharedString, Task, Window, WindowHandle,
 };
 use gpui_platform::application;
-use spiral_core::agent_conversation::AgentConversation;
+use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::factory_line::{canvas, draft::Draft, writing, Problem};
@@ -20,6 +20,7 @@ use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::SettingsTab;
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
+use spiral_exec::connect::vault::Keychain;
 use spiral_exec::github::{GhCli, GitHub};
 
 use spiral_gpui::agent::{self, Heard, Reply};
@@ -743,6 +744,7 @@ impl Shell {
                 window.focus(&self.work_focus, cx);
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
+            ShellAction::NextAgent => self.next_agent(cx),
             ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
             ShellAction::OpenSettings
             | ShellAction::SearchSettings
@@ -1522,6 +1524,10 @@ impl Shell {
         }
         self.prompt.clear();
         self.conversation_notice = None;
+        if let Some(name) = self.talk.agent().map(str::to_string) {
+            self.ask_chosen(name, dir.to_path_buf(), ask, cx);
+            return self.refresh_talk(cx);
+        }
         match agent::start(program, dir, &ask) {
             Ok(reply) => {
                 self.reply = Some(reply);
@@ -1530,6 +1536,71 @@ impl Shell {
             Err(reason) => self.talk.end(ask.turn, Err(reason)),
         }
         self.refresh_talk(cx);
+    }
+
+    /// Put the chosen agent on the prompt. The keychain may ask the person
+    /// something first, so the window does not wait for it.
+    fn ask_chosen(
+        &mut self,
+        name: String,
+        dir: std::path::PathBuf,
+        ask: Ask,
+        cx: &mut Context<Self>,
+    ) {
+        let turn = ask.turn;
+        let started = cx.background_executor().spawn(async move {
+            agent::start_chosen(&spiral_home(), &Keychain, &name, &dir, &ask)
+        });
+        cx.spawn(async move |this, cx| {
+            let started = started.await;
+            // Letting the reply go stops an agent nobody waits for any more.
+            let _ = this.update(cx, |this, cx| {
+                if !this.talk.waits_for(turn) {
+                    return;
+                }
+                match started {
+                    Ok(reply) => {
+                        this.reply = Some(reply);
+                        this.listen(turn, cx);
+                    }
+                    Err(reason) => this.talk.end(turn, Err(reason)),
+                }
+                this.refresh_talk(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Go on to the next agent on this Mac; after the last comes the Spiral
+    /// Agent again.
+    fn next_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.work_dir() else {
+            return;
+        };
+        let names = match agent::choices(&spiral_home(), &dir) {
+            Ok(names) => names,
+            Err(why) => {
+                self.toast = Some((why, "The agent stays as it was."));
+                return cx.notify();
+            }
+        };
+        let now = names
+            .iter()
+            .position(|(name, _)| Some(name.as_str()) == self.talk.agent());
+        let next = match (now, self.talk.agent()) {
+            (Some(at), _) => names.get(at + 1),
+            (None, None) => names.first(),
+            (None, Some(_)) => None,
+        };
+        if !self.talk.choose(next.cloned()) {
+            return self.say(
+                "The agent is still replying",
+                "Choose another when it is done, or stop it with ⌘. first.",
+                cx,
+            );
+        }
+        self.refresh_talk(cx);
+        cx.notify();
     }
 
     /// Take in what the agent says until its reply ends.
@@ -2468,6 +2539,7 @@ impl Render for Shell {
             updates: None,
             top_up: None,
             talk: self.talk_view.clone(),
+            agent: self.talk.agent().map(|name| name.to_string().into()),
             replying: self.talk.replying(),
             notice: self
                 .conversation_notice
