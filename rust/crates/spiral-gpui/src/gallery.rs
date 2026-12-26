@@ -5,6 +5,7 @@
 use gpui::prelude::*;
 use gpui::{div, px, rgb, Context, Render, Window};
 
+use crate::kit::press::{posed, Feel, State};
 use crate::kit::{
     badge, block_card, button, compact_button, composer_chip, fleet_agent_row, loader, menu_item,
     menu_panel, mono_chip, nav_item, panel, section_label, select, session_tab, settings_row,
@@ -14,9 +15,9 @@ use crate::kit::{
 use crate::shell::assign_button;
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,
-    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT, SPACE_S2,
-    SPACE_S3, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT,
-    WARNING,
+    FONT_DISPLAY, FONT_MONO, FONT_UI, GOLD400, GROUND, INFO, LABEL_SIZE, LABEL_WEIGHT,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED,
+    TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 fn sheet(title: &'static str, about: &'static str) -> gpui::Div {
@@ -435,5 +436,72 @@ impl Render for Loaders {
             "The logo in motion: Flow while a session works, Draw for all other loading.",
         )
         .child(columns(left, right))
+    }
+}
+
+/// What clickable parts answer with: at rest, under the mouse, and pressed.
+pub struct Answers;
+
+impl Render for Answers {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let column = |name: &'static str, state: State| {
+            let fitted = Feel::Fitted;
+            stack().child(section(name)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(SPACE_S4))
+                    .child(posed(
+                        div().w(px(216.0)).child(session_tab(&SessionTab {
+                            glyph: "●".into(),
+                            title: "New agent conversation".into(),
+                            busy: false,
+                            shortcut: "⌘1".into(),
+                            detail: Some("⎇ master".into()),
+                        })),
+                        fitted(RADIUS_MD),
+                        state,
+                    ))
+                    .child(posed(
+                        compact_button("Assign".into(), ButtonKind::Primary, 14.0, 7.0),
+                        Feel::Gold(RADIUS_MD),
+                        state,
+                    ))
+                    .child(posed(
+                        compact_button("View diff".into(), ButtonKind::Secondary, 14.0, 7.0),
+                        fitted(RADIUS_MD),
+                        state,
+                    ))
+                    .child(posed(
+                        mono_chip("Sort: Status ⌄".into()),
+                        fitted(RADIUS_CONTROL),
+                        state,
+                    ))
+                    .child(posed(switch(true), Feel::Gold(RADIUS_LG), state))
+                    .child(posed(select("Dark".into()), fitted(RADIUS_MD), state))
+                    .child(posed(
+                        div()
+                            .text_size(px(LABEL_SIZE))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child("View changelog ↗"),
+                        Feel::Words,
+                        state,
+                    )),
+            )
+        };
+        sheet(
+            "Answers",
+            "A clickable part lights up under the mouse, and more while it is pressed; gold darkens.",
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(SPACE_S4))
+                .child(column("At rest", State::Rest))
+                .child(column("Under the mouse", State::Hovered))
+                .child(column("Pressed", State::Pressed)),
+        )
     }
 }

@@ -138,7 +138,7 @@ check_snapshot() {
   # Every settings page and menu is generated from its frame, which the token
   # check holds in step; a few of them stand here for how they are painted.
   local dir names name rc=0
-  names="gallery frame-parts loaders title-bar title-bar-stream tabs-panel fleet-sidebar
+  names="gallery frame-parts loaders answers title-bar title-bar-stream tabs-panel fleet-sidebar
     three-zone inspector-detail command-palette new-agent-conversation
     main-terminal-blocks fleet settings-account settings-appearance-tabs
     settings-billing-and-usage settings-profiles menu-view"

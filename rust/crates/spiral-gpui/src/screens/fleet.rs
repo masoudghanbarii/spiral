@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 use spiral_core::desk::{Overview, OverviewRow};
 
+use crate::kit::press::Feel;
 use crate::kit::{colored, line_of, loader, mono_chip, stat_card};
 use crate::shell::{
     acts, fleet_sidebar, framed, inert, preview_agents, state_parts, title_bar, Blank, Chrome,
@@ -144,6 +145,7 @@ fn content(overview: &Overview, rows: Vec<Row>, blank: Blank, on: &OnAction) -> 
                 ("fleet-agent", at),
                 on,
                 ShellAction::OpenAgent(row.name.to_string()),
+                Feel::Words,
                 agent_row(row),
             )
         }))
