@@ -201,24 +201,30 @@ pub(crate) fn read_registry(dir: &Path) -> Option<Value> {
     spiral_core::serde_json::from_slice(&std::fs::read(file).ok()?).ok()
 }
 
-/// Run one desk effect to its end. Each effect answers with one
-/// [`DeskMsg::ActionFinished`]; a refusal that belongs to the executor (a run
-/// that ended, an unreadable folder) rides the result like any error.
-pub fn run(gh: &dyn GitHub, effect: DeskEffect) -> DeskMsg {
+/// Run one desk effect to its end, in the issue agent's folder `dir` or,
+/// when `None` is left, the folder the machine names. Each effect answers
+/// with one [`DeskMsg::ActionFinished`]; a refusal that belongs to the
+/// executor (a run that ended, an unreadable folder) rides the result like
+/// any error.
+pub fn run(gh: &dyn GitHub, dir: Option<&Path>, effect: DeskEffect) -> DeskMsg {
+    let agent_home = |dir: Option<&Path>| match dir {
+        Some(dir) => Ok(dir.to_path_buf()),
+        None => require_agent_dir(),
+    };
     let (item, result) = match effect {
         DeskEffect::Assign(item) => {
             let result = assign(gh, &item);
             (item, result)
         }
         DeskEffect::RunNext(item) => {
-            let result = match require_agent_dir() {
+            let result = match agent_home(dir) {
                 Ok(agent_home) => run_next(&agent_home, &item),
                 Err(text) => Err(text),
             };
             (item, result)
         }
         DeskEffect::Stop { item, run } => {
-            let result = match require_agent_dir() {
+            let result = match agent_home(dir) {
                 Ok(agent_home) => stop(gh, &agent_home, &item, run),
                 Err(text) => Err(text),
             };
