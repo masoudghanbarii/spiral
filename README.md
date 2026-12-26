@@ -1,4 +1,4 @@
-# Spiral: Self-improving Software Factory on Your Machine 
+# Spiral: The Local-First Software Factory
 
 
 <p align="center">
@@ -15,18 +15,40 @@
   <a href="https://github.com/masoudghanbarii/spiral/releases/latest"><img src="https://img.shields.io/badge/platform-macOS%20universal-black?style=flat-square&logo=apple" alt="macOS universal"></a>
 </p>
 
-<p align="center"><b>Spiral - the loop engine's mission control</b></p>
+<p align="center"><b>Design it on a canvas. Own it as YAML in Git. Run it with any agent.</b></p>
 
-## Spiral Climbs Higher Every Loop 
+<p align="center"><i>Beyond the frame. The herd is linear. Spiral out.</i></p>
 
-Lifecycle visibility for the agent fleet (the `issue-agent` daemon on this
-machine): which issues have agents **assigned**, where in the lifecycle each
-run sits - `event_seen → queued → run_started → (model retries) → agent_exit →
-run_finished` - plus stream health and a local, loopback-only dashboard.
+## The thesis
 
-Re-scoped out of the issue-agent visibility ship by explicit user decision
-(2026-12-09): *"let's create a new repository named software_factory and
-implement the UI there"* / *"push this new repo to remote"*.
+**Spiral is the local-first software factory you design on a canvas,
+own as YAML in Git, and run with any agent under scoped credentials,
+with proof for every step.**
+
+- **Desktop native, written in Rust.** Your machine is the factory
+  floor. Local runs are free and bring-your-own-key; cloud comes
+  later as a runner location plus a thin control plane, same
+  identity, metered on tokens and compute.
+- **Projects are the hierarchy.** Each project holds its sessions,
+  agents, skills and factory. Sessions are project-bound and never
+  shared across projects; one project can run many sessions, each a
+  different coding agent. Agents and skills can be shared across
+  projects.
+- **The factory line is a canvas and a file.** Drag blocks to design
+  how software ships (prompt, coding agent, draft PR, review, gate,
+  merge, documentation, release, notify), or edit
+  `spiral.factory.yaml` in Git. Canvas and YAML round-trip
+  losslessly. Use a shared blueprint template or your own line.
+- **Safe hands.** Agents get scoped credentials, never master keys.
+  Connectors hook up source systems (GitHub, GitLab, Jira, Linear,
+  Slack, and more) with explicit permission scopes.
+- **Proof for every step.** An append-only trace ledger records what
+  each agent actually did, tied to the step ids in your YAML.
+  Lifecycle visibility for the whole fleet: queued, in flight,
+  finished, plus stream health, all local and loopback-only by
+  default.
+
+Sponsor Spiral: [github.com/sponsors/masoudghanbarii](https://github.com/sponsors/masoudghanbarii)
 
 ## What it can do
 
