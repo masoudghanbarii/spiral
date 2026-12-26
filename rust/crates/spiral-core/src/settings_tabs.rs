@@ -16,6 +16,7 @@ pub enum SettingsTab {
     Editor,
     Environments,
     ApiKeys,
+    Connectors,
     Teams,
     Appearance,
     Features,
@@ -45,7 +46,7 @@ const CODE: &str = "Code";
 const CLOUD: &str = "Cloud platform";
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 21] = [
+    pub const ALL: [SettingsTab; 22] = [
         Self::Account,
         Self::SpiralAgent,
         Self::Profiles,
@@ -57,6 +58,7 @@ impl SettingsTab {
         Self::Editor,
         Self::Environments,
         Self::ApiKeys,
+        Self::Connectors,
         Self::Teams,
         Self::Appearance,
         Self::Features,
@@ -82,6 +84,7 @@ impl SettingsTab {
             Self::Editor => "Editor and Code Review",
             Self::Environments => "Environments",
             Self::ApiKeys => "API keys",
+            Self::Connectors => "Connectors",
             Self::Teams => "Teams",
             Self::Appearance => "Appearance",
             Self::Features => "Features",

@@ -7,7 +7,7 @@
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
-    ListState, MouseButton, SharedString, Task, Window, WindowBounds, WindowOptions,
+    ListState, MouseButton, SharedString, Task, Window, WindowHandle,
 };
 use gpui_platform::application;
 use spiral_core::agent_conversation::AgentConversation;
@@ -16,12 +16,13 @@ use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::projects;
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
-use spiral_core::settings_tabs::{self, SettingsTab};
+use spiral_core::settings_tabs::SettingsTab;
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::github::{GhCli, GitHub};
 
 use spiral_gpui::agent::{self, Heard, Reply};
+use spiral_gpui::caret::{Blink, Typing};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
 use spiral_gpui::fields;
 use spiral_gpui::folders;
@@ -29,12 +30,12 @@ use spiral_gpui::kit::loader;
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
-use spiral_gpui::screens::settings::{self, settings};
 use spiral_gpui::screens::terminal::{self, terminal};
+use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
-    age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu,
-    palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, Blank,
-    DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
+    age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
+    palette_entries, pane_panel, title_bar, toast, window_options, work_items_panel, working_tree,
+    Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
     PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use spiral_gpui::sidebar::{self, projects_sidebar, OwnSession};
@@ -103,7 +104,6 @@ struct Review {
 enum Screen {
     NewConversation,
     Terminal,
-    Settings,
     /// Every agent at a glance.
     Overview,
     /// The work items and their Inspector.
@@ -132,8 +132,6 @@ struct Shell {
     away: std::collections::HashMap<String, Away>,
     /// The projects whose folders were last looked for.
     known: Vec<String>,
-    settings_tab: SettingsTab,
-    settings_query: String,
     blocks: TerminalBlocks,
     /// The Terminal's command under way.
     command: Option<Reply>,
@@ -219,62 +217,17 @@ struct Shell {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
-    /// The caret's blink: what it was started for, whether it is in its
-    /// dark half, and the clock that turns it (issue #3991).
-    blink: Option<(Typing, Task<()>)>,
-    caret_dark: bool,
+    blink: Blink<Field>,
 }
-
-/// What the caret's blink starts over for: any change to where the
-/// keyboard types, so the caret stands lit while a person types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Typing {
-    field: Field,
-    text: String,
-    caret: usize,
-    anchor: usize,
-}
-
-/// How long the caret stays lit, and then dark.
-const BLINK: Duration = Duration::from_millis(530);
 
 impl Shell {
-    /// Keep the caret blinking in the field the keyboard types into. It
-    /// stands still in a window behind others and with Reduce motion on.
+    /// Keep the caret blinking in the field the keyboard types into.
     fn follow_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let field = if self.palette_open {
-            Some(Field::Palette)
-        } else {
-            self.field
-        };
-        let typing = field
-            .filter(|_| window.is_window_active() && !cx.reduce_motion())
-            .map(|field| {
-                let edit = self.edits.get(&field);
-                Typing {
-                    field,
-                    text: self.field_text(field).to_string(),
-                    caret: edit.map_or(0, |edit| edit.caret),
-                    anchor: edit.map_or(0, |edit| edit.anchor),
-                }
-            });
-        if self.blink.as_ref().map(|(typing, _)| typing) == typing.as_ref() {
-            return;
-        }
-        self.caret_dark = false;
-        self.blink = typing.map(|typing| {
-            let clock = cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(BLINK).await;
-                let turned = this.update(cx, |this, cx| {
-                    this.caret_dark = !this.caret_dark;
-                    cx.notify();
-                });
-                if turned.is_err() {
-                    break;
-                }
-            });
-            (typing, clock)
-        });
+        let typing = self
+            .edit_target()
+            .map(|field| Typing::new(field, self.field_text(field), self.edits.get(&field)));
+        self.blink
+            .follow(typing, |this: &mut Self| &mut this.blink, window, cx);
     }
 
     /// The shell the window paints. `payload` is the deep-link the
@@ -485,8 +438,6 @@ impl Shell {
             logo_menu: false,
             away: std::collections::HashMap::new(),
             known: Vec::new(),
-            settings_tab: SettingsTab::default(),
-            settings_query: String::new(),
             blocks: TerminalBlocks::default(),
             command: None,
             command_line: String::new(),
@@ -535,8 +486,7 @@ impl Shell {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
-            blink: None,
-            caret_dark: false,
+            blink: Blink::default(),
         }
     }
 }
@@ -616,11 +566,11 @@ impl Shell {
                     self.narrow(Msg::Desk(core_desk::DeskMsg::ToggleAgent(name)), cx);
                 }
             }
-            ShellAction::OpenTab(tab) => self.settings_tab = tab,
-            ShellAction::OpenSettingsFile => self.open_settings_file(cx),
+            ShellAction::Copy(words) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.to_string()))
+            }
             ShellAction::NotBuilt(what) => {
-                let what = what.trim_start_matches(['✓', '⚙', '◉', '+', '＋', ' ']);
-                self.toast = Some((format!("“{what}” isn't built yet"), "Nothing was changed."));
+                self.toast = Some(not_built(&what));
             }
             ShellAction::StopCommand => self.stop_command(cx),
             ShellAction::Edit(field) => {
@@ -651,7 +601,7 @@ impl Shell {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
             ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
-            ShellAction::OpenSettings => self.show(Screen::Settings, window, cx),
+            ShellAction::OpenSettings | ShellAction::SearchSettings => open_settings(None, cx),
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
@@ -685,15 +635,13 @@ impl Shell {
 
     fn run_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
-            Command::Settings(tab) => {
-                self.settings_tab = tab;
-                self.settings_query.clear();
-                self.show(Screen::Settings, window, cx);
-            }
+            Command::Settings(tab) => open_settings(Some(tab), cx),
             Command::Changelog => cx.open_url(CHANGELOG_URL),
             Command::Documentation => cx.open_url(DOCUMENTATION_URL),
             Command::ReportIssue => cx.open_url(REPORT_ISSUE_URL),
-            Command::SettingsFile => self.open_settings_file(cx),
+            Command::SettingsFile => {
+                self.toast = open_settings_file(cx).map(|(title, body)| (title.into(), body));
+            }
             Command::Hide => cx.hide(),
             Command::HideOthers => cx.hide_other_apps(),
             Command::ShowAll => cx.unhide_other_apps(),
@@ -716,11 +664,12 @@ impl Shell {
             Command::Palette => self.open_palette(window, cx),
             Command::NewConversation => self.new_conversation(window, cx),
             Command::Conversation => self.show(Screen::NewConversation, window, cx),
-            // There are two tabs: the session and Settings.
+            // A project has two sessions of its own.
             Command::NextTab | Command::PreviousTab => {
                 let to = match self.screen {
-                    Screen::Settings => self.session,
-                    _ => Screen::Settings,
+                    Screen::NewConversation => Screen::Terminal,
+                    Screen::Terminal => Screen::NewConversation,
+                    _ => self.session,
                 };
                 self.show(to, window, cx);
             }
@@ -748,18 +697,6 @@ impl Shell {
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
             Command::Front => cx.activate(true),
-        }
-    }
-
-    fn open_settings_file(&mut self, cx: &mut Context<Self>) {
-        let file = spiral_home().join("settings.json");
-        if file.is_file() {
-            cx.open_with_system(&file);
-        } else {
-            self.toast = Some((
-                "There is no settings file yet".into(),
-                "Spiral keeps it in its home folder, as settings.json.",
-            ));
         }
     }
 
@@ -991,32 +928,6 @@ impl Shell {
         true
     }
 
-    /// The keys of Settings and the Fleet overview.
-    fn page_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let step = match event.keystroke.key.as_str() {
-            "escape" if self.field.is_none() => {
-                self.show(self.session, window, cx);
-                return true;
-            }
-            "up" => -1,
-            "down" => 1,
-            _ => return false,
-        };
-        if self.screen != Screen::Settings {
-            return false;
-        }
-        if let Some(tab) = settings_tabs::step(&self.settings_query, self.settings_tab, step) {
-            self.settings_tab = tab;
-            cx.notify();
-        }
-        true
-    }
-
     /// Send the prompt to the agent; `fresh` starts a new conversation with
     /// it. A prompt that cannot be sent keeps its words.
     fn send_prompt(&mut self, fresh: bool, cx: &mut Context<Self>) {
@@ -1237,7 +1148,7 @@ impl Shell {
             }
             PaletteAction::Settings => {
                 self.close_palette();
-                self.show(Screen::Settings, window, cx);
+                open_settings(None, cx);
             }
             PaletteAction::Search => {
                 self.close_palette();
@@ -1272,7 +1183,6 @@ impl Shell {
             Field::Projects => &self.state.desk.project_query,
             Field::Prompt => &self.prompt,
             Field::Command => &self.command_line,
-            Field::Settings => &self.settings_query,
             Field::Palette => &self.palette_query,
         }
     }
@@ -1289,11 +1199,10 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            Field::Prompt | Field::Command | Field::Settings => {
+            Field::Prompt | Field::Command => {
                 match field {
                     Field::Prompt => self.prompt = text,
-                    Field::Command => self.command_line = text,
-                    _ => self.settings_query = text,
+                    _ => self.command_line = text,
                 }
                 cx.notify();
                 return;
@@ -1327,83 +1236,16 @@ impl Shell {
         }
     }
 
-    /// Change a field through one edit and say what it holds again:
-    /// searches reset through the core, the rest repaint in place.
-    fn edit_field(
-        &mut self,
-        field: Field,
-        op: impl FnOnce(&mut String, &mut fields::Edit) -> bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mut text = self.field_text(field).to_string();
-        let changed = (op)(&mut text, self.edit_of(field));
-        if changed {
-            self.set_field(field, text, cx);
-        }
-        changed
-    }
-
-    /// One Edit-menu command (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A) on the field
-    /// they act on: the palette's line while it is open, else the keyed
-    /// field. A command with nothing to do changes nothing.
+    /// One Edit-menu command on the field they act on: the palette's line
+    /// while it is open, else the keyed field. A command with nothing to do
+    /// changes nothing.
     fn edit_command(&mut self, command: Command, cx: &mut Context<Self>) {
         let Some(field) = self.edit_target() else {
             return;
         };
-        match command {
-            Command::Undo => {
-                self.edit_field(field, |text, edit| edit.undo(text), cx);
-            }
-            Command::Redo => {
-                self.edit_field(field, |text, edit| edit.redo(text), cx);
-            }
-            Command::SelectAll => {
-                self.edit_field(field, |text, edit| edit.select_all(text), cx);
-            }
-            Command::Cut => {
-                let mut held = String::new();
-                self.edit_field(
-                    field,
-                    |text, edit| {
-                        held = edit.cut(text);
-                        !held.is_empty()
-                    },
-                    cx,
-                );
-                if !held.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(held));
-                }
-            }
-            Command::Copy => {
-                let held = self.hold_of(field);
-                if !held.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(held));
-                }
-            }
-            Command::Paste => {
-                let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                    return;
-                };
-                let pasted = pasted.replace(['\n', '\r'], " ");
-                self.edit_field(field, |text, edit| edit.insert(text, &pasted), cx);
-            }
-            _ => {}
-        }
-    }
-
-    /// What the field holds selected, for ⌘X and ⌘C.
-    fn hold_of(&self, field: Field) -> String {
-        let text = self.field_text(field);
-        let Some(edit) = self.edits.get(&field) else {
-            return String::new();
-        };
-        let length = text.chars().count();
-        let from = edit.caret.min(edit.anchor).min(length);
-        let to = edit.caret.max(edit.anchor).min(length);
-        if from == to {
-            String::new()
-        } else {
-            text.chars().skip(from).take(to - from).collect()
+        let mut text = self.field_text(field).to_string();
+        if self.edit_of(field).run(command, &mut text, cx) {
+            self.set_field(field, text, cx);
         }
     }
 
@@ -1460,7 +1302,8 @@ impl Shell {
             cx.notify();
             return true;
         }
-        if let Some(typed) = self.taken_key(field, keys, cx) {
+        let mut typed = self.field_text(field).to_string();
+        if self.edit_of(field).take(&mut typed, keys) {
             // What is typed is the caller's own line again; ↓ gives the
             // output back (issue #3955).
             if field == Field::Command {
@@ -1470,41 +1313,6 @@ impl Shell {
             return true;
         }
         false
-    }
-
-    /// ⌘⌫, ⌫, ⌦ and one typed character. `None` when the key is none of
-    /// the field's; `Some(text)` after the edit that changed it.
-    fn taken_key(
-        &mut self,
-        field: Field,
-        keys: &gpui::Keystroke,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let mut text = self.field_text(field).to_string();
-        let taken = {
-            let edit = self.edit_of(field);
-            match keys.key.as_str() {
-                // ⌘⌫ clears the field back, the way it did before the
-                // caret stood in it; ⌥⌫ takes the word before the caret.
-                "backspace" if keys.modifiers.platform => edit.erase_to_edge(&mut text, -1),
-                "backspace" if keys.modifiers.alt => edit.erase_word(&mut text).is_some(),
-                "backspace" => edit.backspace(&mut text),
-                "delete" if keys.modifiers.platform => edit.erase_to_edge(&mut text, 1),
-                "delete" => edit.delete(&mut text),
-                "space" => edit.insert(&mut text, " "),
-                _ => match &keys.key_char {
-                    Some(typed) if !keys.modifiers.platform && !keys.modifiers.control => {
-                        edit.insert(&mut text, typed)
-                    }
-                    _ => return None,
-                },
-            }
-        };
-        if taken {
-            Some(text)
-        } else {
-            None
-        }
     }
 
     /// Move the selection by `step` rows and keep it in view.
@@ -2094,7 +1902,7 @@ impl Render for Shell {
                 anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
                 text,
                 active: self.field == Some(field),
-                caret_dark: self.caret_dark,
+                caret_dark: self.blink.dark(),
             }
         };
         let conversation = conversation::View {
@@ -2258,7 +2066,7 @@ impl Render for Shell {
                             removed: tree.removed,
                         })
                     }
-                    Screen::Terminal | Screen::Settings | Screen::Overview => None,
+                    Screen::Terminal | Screen::Overview => None,
                     Screen::Fleet => self
                         .healthy
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
@@ -2282,15 +2090,6 @@ impl Render for Shell {
                             running: self.blocks.running(),
                         },
                         &self.blocks_scroll,
-                        &on,
-                    )
-                    .into_any_element(),
-                    Screen::Settings => settings(
-                        &settings::View {
-                            version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
-                            tab: self.settings_tab,
-                            search: search(Field::Settings),
-                        },
                         &on,
                     )
                     .into_any_element(),
@@ -2476,7 +2275,7 @@ impl Render for Shell {
                 let command = event.keystroke.modifiers.platform;
                 let taken = match (key, this.screen) {
                     (",", _) if command => {
-                        this.show(Screen::Settings, window, cx);
+                        open_settings(None, cx);
                         true
                     }
                     ("\\", _) if command => {
@@ -2486,11 +2285,11 @@ impl Render for Shell {
                     }
                     // In the work items, these move between its zones.
                     ("1", screen) if command && screen != Screen::Fleet => {
-                        this.show(this.session, window, cx);
+                        this.show(Screen::NewConversation, window, cx);
                         true
                     }
                     ("2", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::Settings, window, cx);
+                        this.show(Screen::Terminal, window, cx);
                         true
                     }
                     ("3", screen) if command && screen != Screen::Fleet => {
@@ -2502,8 +2301,11 @@ impl Render for Shell {
                             && this.conversation_key(event, window, cx)
                     }
                     (_, Screen::Terminal) => this.terminal_key(event, window, cx),
-                    (_, Screen::Settings | Screen::Overview) => this.page_key(event, window, cx),
-                    (_, Screen::Fleet) => false,
+                    ("escape", Screen::Overview) if this.field.is_none() => {
+                        this.show(this.session, window, cx);
+                        true
+                    }
+                    (_, Screen::Overview | Screen::Fleet) => false,
                 };
                 if taken {
                     cx.stop_propagation();
@@ -2603,7 +2405,7 @@ impl Render for Shell {
                         active: true,
                         caret: edit.map_or(0, |edit| edit.caret.min(length)),
                         anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
-                        caret_dark: self.caret_dark,
+                        caret_dark: self.blink.dark(),
                     },
                     self.palette_selected,
                     &entries,
@@ -2628,31 +2430,166 @@ fn focus_ring() -> impl IntoElement {
 /// forwards to the running instance or starts up with it.
 const NOTIFY_ARG: &str = "--notify";
 
-/// Open the shell window (issue #1517, #3945): the launch path and the
+/// The app's windows: the main one, and Settings beside it.
+#[derive(Default)]
+struct Windows {
+    main: Option<WindowHandle<Shell>>,
+    settings: Option<WindowHandle<SettingsWindow>>,
+    /// A window takes a moment to open; these say which is on its way, and
+    /// with which tab.
+    main_opening: bool,
+    settings_opening: Option<SettingsTab>,
+}
+
+impl gpui::Global for Windows {}
+
+/// Open the main window (issue #1517, #3945): the launch path and the
 /// macOS reopen path (a Dock or Finder click on the running app) both
 /// come here, so a window that was closed comes back with the same
 /// bounds and the same shell.
 fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
+    if std::mem::replace(&mut cx.default_global::<Windows>().main_opening, true) {
+        return;
+    }
     let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-        },
-        move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone())),
-    )
-    .detach_and_log_err(cx);
+    let opening = cx.open_window(window_options("Spiral", bounds), |_, cx| {
+        cx.new(|cx| Shell::new(cx, payload))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let windows = cx.default_global::<Windows>();
+            windows.main_opening = false;
+            match opened {
+                Ok(window) => windows.main = Some(window),
+                Err(error) => eprintln!("spiral-gpui: no window: {error:#}"),
+            }
+        });
+    })
+    .detach();
     cx.activate(true);
 }
 
-/// Raise the window that is already up (issue #3944, #3945): a second
-/// launch or a Dock click must land on it, not leave the app running
-/// with nothing in front.
+/// Raise the main window (issue #3944, #3945): a second launch or a Dock
+/// click must land on it, not leave the app running with nothing in front.
 fn raise_main_window(cx: &mut App) {
     cx.activate(true);
-    if let Some(window) = cx.active_window() {
+    if let Some(window) = cx.default_global::<Windows>().main {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
+}
+
+/// Bring the Settings window forward, or open it. `None` keeps the tab it
+/// shows. It waits until the window that asks is done with its own work.
+fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(window) = cx.default_global::<Windows>().settings {
+            let raised = window.update(cx, |settings, window, cx| {
+                if let Some(tab) = tab {
+                    settings.show(tab, cx);
+                }
+                window.activate_window();
+            });
+            if raised.is_ok() {
+                return;
+            }
+        }
+        let windows = cx.default_global::<Windows>();
+        if let Some(opening) = &mut windows.settings_opening {
+            *opening = tab.unwrap_or(*opening);
+            return;
+        }
+        windows.settings_opening = Some(tab.unwrap_or_default());
+        let asked = |cx: &mut App| {
+            let windows = cx.default_global::<Windows>();
+            windows.settings_opening.unwrap_or_default()
+        };
+        let opening = settings_window::open(asked, std::rc::Rc::new(run_in_main), cx);
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            cx.update(|cx| {
+                let windows = cx.default_global::<Windows>();
+                let tab = windows.settings_opening.take();
+                match opened {
+                    Ok(window) => {
+                        windows.settings = Some(window);
+                        let _ = window.update(cx, |settings, _, cx| {
+                            // Asked for while the window was on its way.
+                            if let Some(tab) = tab.filter(|tab| *tab != settings.tab()) {
+                                settings.show(tab, cx);
+                            }
+                        });
+                    }
+                    Err(error) => eprintln!("spiral-gpui: no Settings window: {error:#}"),
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Run a command the Settings window got but does not own.
+fn run_in_main(command: Command, cx: &mut App) {
+    // What the file has to say belongs in the window that was asked.
+    if command == Command::SettingsFile {
+        if let (Some((title, body)), Some(window)) = (
+            open_settings_file(cx),
+            cx.default_global::<Windows>().settings,
+        ) {
+            let _ = window.update(cx, |settings, _, cx| settings.say(title, body, cx));
+        }
+        return;
+    }
+    // These concern the whole app or a page on the web, not the main window.
+    let stays = matches!(
+        command,
+        Command::Hide
+            | Command::HideOthers
+            | Command::ShowAll
+            | Command::Quit
+            | Command::Front
+            | Command::Changelog
+            | Command::Documentation
+            | Command::ReportIssue
+    );
+    if let Some(window) = cx.default_global::<Windows>().main {
+        let _ = window.update(cx, |shell, window, cx| {
+            if !stays {
+                window.activate_window();
+            }
+            shell.run_menu(command, window, cx);
+        });
+    }
+}
+
+/// Settings goes with the main window: alone, it would keep the app running
+/// with no way back to its work.
+fn close_settings_with_main(cx: &mut App) {
+    cx.on_window_closed(|cx, closed| {
+        let windows = cx.default_global::<Windows>();
+        let main = windows.main.map(|window| window.window_id());
+        if main != Some(closed) {
+            return;
+        }
+        windows.main = None;
+        if let Some(settings) = windows.settings.take() {
+            let _ = settings.update(cx, |_, window, _| window.remove_window());
+        }
+    })
+    .detach();
+}
+
+/// Open the settings file, or say why not.
+fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
+    let file = spiral_home().join("settings.json");
+    if file.is_file() {
+        cx.open_with_system(&file);
+        return None;
+    }
+    Some((
+        "There is no settings file yet",
+        "Spiral keeps it in its home folder, as settings.json.",
+    ))
 }
 
 fn main() {
@@ -2700,7 +2637,7 @@ fn main() {
     // last window quits, so this mostly covers an app that is up but
     // has nothing in front.)
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if cx.default_global::<Windows>().main.is_none() {
             open_main_window(cx, None);
         } else {
             raise_main_window(cx);
@@ -2730,27 +2667,8 @@ fn main() {
             t.colors.accent = rgb(GOLD400).into();
             t.colors.accent_foreground = rgb(ON_GOLD).into();
         }
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Our bar is the title bar. macOS keeps its buttons, centered
-                // where the frame draws the dots.
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Spiral".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(15.0), px(15.0))),
-                }),
-                app_owns_titlebar_drag: true,
-                ..Default::default()
-            },
-            {
-                let payload = payload.clone();
-                move |_: &mut Window, cx: &mut App| cx.new(|cx| Shell::new(cx, payload.clone()))
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        close_settings_with_main(cx);
+        open_main_window(cx, payload);
     });
 }
 
@@ -2967,36 +2885,57 @@ mod tests {
         });
     }
 
+    /// The Settings window's tab, if it is open.
+    fn settings_tab(cx: &mut VisualTestContext) -> Option<super::SettingsTab> {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let window = cx.default_global::<super::Windows>().settings?;
+            window.read_with(cx, |settings, _| settings.tab()).ok()
+        })
+    }
+
     #[gpui::test]
-    fn settings_open_search_and_lead_back(cx: &mut TestAppContext) {
-        use spiral_core::settings_tabs::SettingsTab;
+    fn settings_opens_one_window_beside_the_main_one(cx: &mut TestAppContext) {
+        use super::SettingsTab;
         use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("cmd-,");
+        assert_eq!(settings_tab(cx), Some(SettingsTab::Account));
+        assert_eq!(screen(&shell, cx), Screen::Fleet, "the main window stays");
+        assert_eq!(cx.windows().len(), 2);
+        let about = spiral_gpui::menus::Command::Settings(SettingsTab::About);
+        shell.update_in(cx, |shell, window, cx| shell.run_menu(about, window, cx));
+        assert_eq!(settings_tab(cx), Some(SettingsTab::About));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::OpenSettings, window, cx)
+        });
+        assert_eq!(
+            settings_tab(cx),
+            Some(SettingsTab::About),
+            "it keeps its tab"
+        );
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    fn settings_sends_the_main_windows_commands_there_and_closes_with_it(cx: &mut TestAppContext) {
+        use spiral_gpui::menus::Command;
         cx.update(gpui_component::init);
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
-        cx.simulate_keystrokes("cmd-, down");
-        assert_eq!(screen(&shell, cx), Screen::Settings);
-        let tab = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.settings_tab);
-        assert_eq!(tab(cx), SettingsTab::SpiralAgent);
-        shell.update_in(cx, |shell, window, cx| {
-            shell.act(ShellAction::Edit(Field::Settings), window, cx)
+        cx.update(super::close_settings_with_main);
+        let main = cx.add_window(|_, cx| Shell::idle(cx));
+        cx.update(|cx| {
+            cx.default_global::<super::Windows>().main = Some(main);
+            super::open_settings(None, cx);
         });
-        cx.simulate_input("priv");
-        cx.simulate_keystrokes("down");
-        assert_eq!(tab(cx), SettingsTab::Privacy);
-        shell.update_in(cx, |shell, window, cx| {
-            // The privacy switch has nothing behind it yet (issue #3952):
-            // a click says so and changes nothing.
-            shell.act(
-                ShellAction::NotBuilt("Send crash reports".into()),
-                window,
-                cx,
-            );
-        });
-        shell.read_with(cx, |shell, _| {
-            assert!(shell.toast.is_some(), "it says what is not built");
-        });
-        cx.simulate_keystrokes("escape escape escape");
-        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        cx.update(|cx| super::run_in_main(Command::FocusTerminal, cx));
+        let shown = main.read_with(cx, |shell, _| shell.screen).ok();
+        assert_eq!(shown, Some(Screen::Terminal));
+        let closed = main.update(cx, |_, window, _| window.remove_window());
+        assert!(closed.is_ok());
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
     }
 
     #[gpui::test]
@@ -3008,10 +2947,7 @@ mod tests {
         cx.dispatch_action(MenuCommand(Command::TogglePanel));
         shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
         cx.dispatch_action(MenuCommand(Command::Settings(SettingsTab::Shortcuts)));
-        assert_eq!(screen(&shell, cx), Screen::Settings);
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.settings_tab, SettingsTab::Shortcuts)
-        });
+        assert_eq!(settings_tab(cx), Some(SettingsTab::Shortcuts));
         cx.dispatch_action(MenuCommand(Command::Documentation));
         assert_eq!(cx.opened_url().as_deref(), Some(super::DOCUMENTATION_URL));
         cx.dispatch_action(MenuCommand(Command::ReportIssue));
@@ -3297,9 +3233,9 @@ mod tests {
     #[gpui::test]
     fn the_caret_blinks_and_stands_lit_while_a_person_types(cx: &mut TestAppContext) {
         let (shell, cx) = window(cx);
-        let dark = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.caret_dark);
+        let dark = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.blink.dark());
         let wait = |cx: &mut VisualTestContext| {
-            cx.executor().advance_clock(super::BLINK);
+            cx.executor().advance_clock(spiral_gpui::caret::BLINK);
             cx.run_until_parked();
         };
         wait(cx);

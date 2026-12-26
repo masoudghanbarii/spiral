@@ -29,7 +29,6 @@ use crate::theme::{
     SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
     TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
-use spiral_core::settings_tabs::SettingsTab;
 
 /// The menus' names, as the macOS menu bar stacks them. File and Help have no
 /// frame.
@@ -53,8 +52,10 @@ pub enum ShellAction {
     /// Leave the New agent conversation screen (← ESC).
     LeaveConversation,
     OpenSettings,
-    OpenTab(SettingsTab),
-    OpenSettingsFile,
+    /// Type into the Settings side list's search.
+    SearchSettings,
+    /// Put words on the clipboard.
+    Copy(SharedString),
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
     Menu(menus::Command),
@@ -90,8 +91,6 @@ pub enum Field {
     Prompt,
     /// The Terminal's command line.
     Command,
-    /// The Settings side list's search.
-    Settings,
     /// The command palette's query line.
     Palette,
 }
@@ -278,14 +277,9 @@ pub enum Chrome {
 /// The frame's three 12px dots with their 8px gaps.
 const WINDOW_BUTTONS_WIDTH: f32 = 52.0;
 
-/// Window title bar: traffic lights, centered global search, status, and the
-/// logo that opens the menu.
-pub fn title_bar(
-    chrome: Chrome,
-    status: Option<TitleBarStatus>,
-    search: &SearchText,
-    on: &OnAction,
-) -> impl IntoElement {
+/// A window's title bar up to its content: its line, its buttons, and the
+/// drag that moves the window.
+pub(crate) fn window_bar(chrome: Chrome) -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -317,6 +311,35 @@ pub fn title_bar(
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_MINIMIZE)))
                 .child(div().size(px(12.0)).rounded_full().bg(rgb(CHROME_ZOOM))),
         })
+}
+
+/// The options of a window whose title bar is ours. macOS keeps its buttons,
+/// centered where the frame draws the dots.
+pub fn window_options(
+    title: &'static str,
+    bounds: gpui::Bounds<gpui::Pixels>,
+) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(gpui::point(px(15.0), px(15.0))),
+        }),
+        app_owns_titlebar_drag: true,
+        ..Default::default()
+    }
+}
+
+/// The main window's title bar: traffic lights, centered global search,
+/// status, and the logo that opens the menu.
+pub fn title_bar(
+    chrome: Chrome,
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    on: &OnAction,
+) -> impl IntoElement {
+    window_bar(chrome)
         .child(
             div()
                 .ml_auto()
@@ -432,6 +455,12 @@ pub fn logo_menu(on: &OnAction) -> impl IntoElement {
                     ),
             ),
     )
+}
+
+/// What a click on something without anything behind it says.
+pub fn not_built(what: &str) -> (String, &'static str) {
+    let what = what.trim_start_matches(['✓', '⚙', '◉', '+', '＋', ' ']);
+    (format!("“{what}” isn't built yet"), "Nothing was changed.")
 }
 
 /// What the last click has to say, over the lower right of any screen.

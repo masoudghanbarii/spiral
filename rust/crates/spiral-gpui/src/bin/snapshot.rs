@@ -16,6 +16,7 @@ use gpui::{
     MouseMoveEvent, Pixels, PlatformInput, Point, Render,
 };
 use gpui_platform::current_headless_renderer;
+use spiral_core::settings_tabs::SettingsTab;
 use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
@@ -95,6 +96,9 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "main-terminal-blocks" => open(cx, terminal::Preview),
         "fleet" => open(cx, fleet::Preview),
         _ => {
+            if subject == "settings-about" {
+                return open(cx, settings::TabPreview(SettingsTab::About));
+            }
             if let Some(page) = subject
                 .strip_prefix("settings-")
                 .and_then(|name| PAGES.iter().find(|page| page.name == name))

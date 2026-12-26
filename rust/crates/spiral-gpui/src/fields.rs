@@ -6,6 +6,10 @@
 //! bytes, so a field holds any text the keyboard can type; one edit
 //! covers one key.
 
+use gpui::{App, ClipboardItem, Keystroke};
+
+use crate::menus::Command;
+
 /// Where the caret stands and what a field's edits can undo.
 #[derive(Default, Clone)]
 pub struct Edit {
@@ -143,6 +147,52 @@ impl Step {
 }
 
 impl Edit {
+    /// ⌘⌫, ⌥⌫, ⌫, ⌦ and one typed character, over the selection or at the
+    /// caret. `false` when the key changes nothing.
+    pub fn take(&mut self, text: &mut String, keys: &Keystroke) -> bool {
+        match keys.key.as_str() {
+            "backspace" if keys.modifiers.platform => self.erase_to_edge(text, -1),
+            "backspace" if keys.modifiers.alt => self.erase_word(text).is_some(),
+            "backspace" => self.backspace(text),
+            "delete" if keys.modifiers.platform => self.erase_to_edge(text, 1),
+            "delete" => self.delete(text),
+            "space" => self.insert(text, " "),
+            _ => match &keys.key_char {
+                Some(typed) if !keys.modifiers.platform && !keys.modifiers.control => {
+                    self.insert(text, typed)
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// One Edit-menu command (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A). `false` when the
+    /// text and its selection stay as they were.
+    pub fn run(&mut self, command: Command, text: &mut String, cx: &mut App) -> bool {
+        let hold = |held: String| {
+            let any = !held.is_empty();
+            if any {
+                cx.write_to_clipboard(ClipboardItem::new_string(held));
+            }
+            any
+        };
+        match command {
+            Command::Undo => self.undo(text),
+            Command::Redo => self.redo(text),
+            Command::SelectAll => self.select_all(text),
+            Command::Cut => hold(self.cut(text)),
+            Command::Copy => {
+                hold(self.selection_in(text));
+                false
+            }
+            Command::Paste => match cx.read_from_clipboard().and_then(|item| item.text()) {
+                Some(pasted) => self.insert(text, &pasted.replace(['\n', '\r'], " ")),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Move the caret by a step, stretching the selection with `extend`.
     pub fn move_by(&mut self, step: Step, extend: bool, text: &str) {
         let chars = chars_of(text);

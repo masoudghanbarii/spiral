@@ -7,6 +7,7 @@
 //! Gold marks the primary action, the selection and live state, exactly
 //! where the named frame draws it; nothing decorative.
 
+pub mod letters;
 pub mod loader;
 pub mod logo;
 pub mod press;
@@ -734,7 +735,7 @@ pub fn nav_item(label: SharedString, item: NavItem, selected: bool) -> impl Into
         .font_family(FONT_UI);
     match item {
         NavItem::Top { heading } => row
-            .py(px(6.0))
+            .py(px(5.0))
             .pl(px(10.0))
             .text_size(px(CONTROL_SIZE))
             .line_height(px(CONTROL_LINE))
@@ -742,7 +743,7 @@ pub fn nav_item(label: SharedString, item: NavItem, selected: bool) -> impl Into
             .child(label)
             .when(heading, |row| row.child("⌄")),
         NavItem::Sub => row
-            .py(px(5.0))
+            .py(px(4.0))
             .pl(px(SPACE_S5))
             .text_size(px(LABEL_SIZE))
             .line_height(px(15.0))

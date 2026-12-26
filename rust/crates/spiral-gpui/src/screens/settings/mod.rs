@@ -1,5 +1,5 @@
-//! The Settings screen: the side list and the tab beside it, as the Kite
-//! frames "Settings - …" draw them.
+//! What the Settings window shows: its title bar, the side list and the tab
+//! beside it, as the Kite frames "Settings - …" draw them.
 //!
 //! What each tab says is [`pages`], generated from the frames. The frames
 //! draw a long tab in parts; the window shows the parts as one page.
@@ -16,14 +16,18 @@ use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem,
 };
-use crate::shell::{acts, framed_screen, inert, Field, OnAction, SearchText, ShellAction};
+use crate::menus::Command;
+use crate::screens::new_agent_conversation::framed_preview;
+use crate::shell::{acts, inert, window_bar, Chrome, OnAction, SearchText, ShellAction};
 use crate::theme::{
-    BADGE_SIZE, BODY_SIZE, BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY,
-    FONT_MONO, FONT_UI, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
-    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S3,
-    SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
+    BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE,
+    FONT_DISPLAY, FONT_MONO, FONT_UI, GROUND, HEADING_WEIGHT, INFO, LABEL_SIZE, LABEL_WEIGHT,
+    PAGE_TITLE_LINE, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE,
+    SECTION_TITLE_SIZE, SPACE_S2, SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED,
+    TEXT_SOFT, TITLE_WEIGHT,
 };
 
+mod about;
 #[rustfmt::skip]
 mod pages;
 
@@ -80,7 +84,6 @@ struct Run(Face, Ink, &'static str);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Face {
-    Logo,
     PageTitle,
     SectionTitle,
     Tag,
@@ -143,7 +146,6 @@ enum Width {
 impl Face {
     fn size(self) -> f32 {
         match self {
-            Self::Logo => 56.0,
             Self::Icon => 44.0,
             Self::PageTitle => PAGE_TITLE_SIZE,
             Self::Count => 20.0,
@@ -160,7 +162,6 @@ impl Face {
     /// The line height the frames leave to the font.
     fn line(self) -> f32 {
         match self {
-            Self::Logo => 71.0,
             Self::Icon => 54.0,
             Self::PageTitle => PAGE_TITLE_LINE,
             Self::Count => 24.0,
@@ -177,7 +178,7 @@ impl Face {
 
     fn family(self) -> &'static str {
         match self {
-            Self::Logo | Self::PageTitle | Self::SectionTitle | Self::Tag => FONT_DISPLAY,
+            Self::PageTitle | Self::SectionTitle | Self::Tag => FONT_DISPLAY,
             Self::Code | Self::Chip => FONT_MONO,
             _ => FONT_UI,
         }
@@ -186,8 +187,7 @@ impl Face {
     fn weight(self) -> f32 {
         match self {
             Self::Name => LABEL_WEIGHT as f32,
-            Self::Logo
-            | Self::PageTitle
+            Self::PageTitle
             | Self::SectionTitle
             | Self::Tag
             | Self::Strong
@@ -254,7 +254,8 @@ fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
         SettingsTab::SharedBlocks => &[&pages::SHARED_BLOCKS],
         SettingsTab::Drive => &[&pages::SPIRAL_DRIVE],
         SettingsTab::Privacy => &[&pages::PRIVACY],
-        SettingsTab::About => &[&pages::ABOUT],
+        // Drawn by hand: [`about`] and [`connectors`].
+        SettingsTab::About | SettingsTab::Connectors => &[],
     }
 }
 
@@ -267,12 +268,13 @@ pub struct View {
     pub search: SearchText,
 }
 
-/// The side list and the open tab, beside the Projects sidebar.
-pub fn settings(view: &View, on: &OnAction) -> impl IntoElement {
-    layout(view, pages_of(view.tab), on)
+/// The whole window: its title bar, and under it the side list and the open
+/// tab.
+pub fn settings(chrome: Chrome, view: &View, on: &OnAction) -> impl IntoElement {
+    layout(chrome, view, pages_of(view.tab), on)
 }
 
-fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
+fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
     let painter = Painter {
         version: view.version.as_deref(),
         on,
@@ -288,29 +290,76 @@ fn layout(view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoEleme
     });
     div()
         .flex()
-        .flex_row()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
+        .flex_col()
+        .size_full()
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(side_list(view, on))
+        .child(
+            window_bar(chrome).child(
+                div()
+                    .text_size(px(CONTROL_SIZE))
+                    .line_height(px(CONTROL_LINE))
+                    .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
+                    .child("Settings"),
+            ),
+        )
         .child(
             div()
-                // A tab keeps its own place.
-                .id(("settings-tab-page", view.tab as usize))
+                .flex()
+                .flex_row()
                 .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .overflow_y_scroll()
-                .py(px(36.0))
-                .px(px(56.0))
-                .children(
-                    parts
-                        .map(|(top, node)| painter.node(node, top, false))
-                        .collect::<Vec<_>>(),
+                .min_h(px(0.0))
+                .child(side_list(view, on))
+                .child(
+                    div()
+                        // A tab keeps its own place.
+                        .id(("settings-tab-page", view.tab as usize))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .overflow_y_scroll()
+                        .py(px(36.0))
+                        .px(px(56.0))
+                        .children(
+                            parts
+                                .map(|(top, node)| painter.node(node, top, false))
+                                .collect::<Vec<_>>(),
+                        )
+                        .when(view.tab == SettingsTab::About, |page| {
+                            page.child(about::about(view.version.as_deref(), on))
+                        })
+                        .when(view.tab == SettingsTab::Connectors, |page| {
+                            page.child(connectors())
+                        }),
                 ),
         )
+}
+
+/// The Connectors tab until its page is built: what it is for, and that
+/// nothing can be connected yet.
+fn connectors() -> impl IntoElement {
+    let line = |color, words| {
+        div()
+            .mt(px(SPACE_S2))
+            .text_size(px(CONTROL_SIZE))
+            .line_height(px(19.0))
+            .text_color(rgb(color))
+            .child(words)
+    };
+    div()
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                .text_size(px(PAGE_TITLE_SIZE))
+                .line_height(px(PAGE_TITLE_LINE))
+                .child("Connectors"),
+        )
+        .child(line(
+            TEXT_SOFT,
+            "Connect once, use in any factory block. Scopes and references only, never secret values.",
+        ))
+        .child(line(TEXT_MUTED, "There are no connectors yet."))
 }
 
 fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
@@ -319,10 +368,10 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .gap(px(2.0))
+        .gap(px(1.0))
         .w(px(230.0))
         .h_full()
-        .py(px(SPACE_S4))
+        .py(px(SPACE_S2))
         .px(px(SPACE_S3))
         .border_r_1()
         .border_color(rgb(BORDER))
@@ -330,7 +379,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .child(acts(
             "settings-search",
             on,
-            ShellAction::Edit(Field::Settings),
+            ShellAction::SearchSettings,
             Feel::Field,
             div()
                 .pt(px(4.0))
@@ -349,7 +398,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .overflow_y_scroll()
                 .when(entries.is_empty(), |list| {
                     list.child(
@@ -369,7 +418,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                         Entry::Tab { tab, grouped } => acts(
                             ("settings-tab", tab as usize),
                             on,
-                            ShellAction::OpenTab(tab),
+                            ShellAction::Menu(Command::Settings(tab)),
                             if tab == view.tab {
                                 Feel::Gold(RADIUS_CONTROL)
                             } else {
@@ -392,7 +441,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .child(acts(
             "settings-file",
             on,
-            ShellAction::OpenSettingsFile,
+            ShellAction::Menu(Command::SettingsFile),
             Feel::Fitted(RADIUS_MD),
             compact_button(
                 "⌘ Open settings file".into(),
@@ -689,13 +738,33 @@ pub struct Preview(pub &'static Page);
 /// Every frame, for the snapshots.
 pub static PAGES: &[Page] = &pages::ALL;
 
-impl Preview {
-    fn tab(&self) -> SettingsTab {
-        SettingsTab::ALL
-            .into_iter()
-            .find(|tab| pages_of(*tab).iter().any(|page| page.name == self.0.name))
-            .unwrap_or_default()
-    }
+/// Where the frame has the window, over the main one.
+const PLACE: (f32, f32) = (380.0, 80.0);
+
+/// The window over the main one, with its edge and shadow, which are macOS's
+/// own in the app.
+fn over_the_main_window(window: impl IntoElement) -> impl IntoElement {
+    framed_preview(None).relative().child(
+        div()
+            .absolute()
+            .left(px(PLACE.0))
+            .top(px(PLACE.1))
+            .w(crate::settings_window::SIZE.width)
+            .h(crate::settings_window::SIZE.height)
+            .rounded(px(RADIUS_LG))
+            .border_1()
+            .border_color(rgb(BORDER_STRONG))
+            .bg(rgb(GROUND))
+            .overflow_hidden()
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.55),
+                offset: gpui::point(px(0.0), px(24.0)),
+                blur_radius: px(64.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .child(window),
+    )
 }
 
 impl Render for Preview {
@@ -704,12 +773,34 @@ impl Render for Preview {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
+        let tab = SettingsTab::ALL
+            .into_iter()
+            .find(|tab| pages_of(*tab).iter().any(|page| page.name == self.0.name))
+            .unwrap_or_default();
         let view = View {
             version: None,
-            tab: self.tab(),
+            tab,
             search: SearchText::default(),
         };
-        framed_screen(None, layout(&view, &[self.0], &inert()))
+        over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
+    }
+}
+
+/// Snapshot subject: a tab drawn by hand, as its frame shows it.
+pub struct TabPreview(pub SettingsTab);
+
+impl Render for TabPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let view = View {
+            version: None,
+            tab: self.0,
+            search: SearchText::default(),
+        };
+        over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }
 }
 
