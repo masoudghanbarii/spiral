@@ -23,6 +23,8 @@
 
 **Improvement is identity, the differentiator. Others ship software, Spiral ships software and improves how it ships.**
 
+**Spiral is built for humans and agents as co-authors.**
+
 **Spiral is the local-first software factory you design on a canvas,
 own as YAML in Git, and run with any agent under scoped credentials,
 with proof for every step.**
