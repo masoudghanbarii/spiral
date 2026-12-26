@@ -383,7 +383,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
             Feel::Field,
             div()
                 .pt(px(4.0))
-                .pb(px(12.0))
+                .pb(px(6.0))
                 .px(px(10.0))
                 .text_size(px(CONTROL_SIZE))
                 .line_height(px(CONTROL_LINE))

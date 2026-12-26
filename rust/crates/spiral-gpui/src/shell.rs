@@ -369,7 +369,8 @@ pub fn title_bar(
                         .child(search.element("Search sessions, agents, files…", true)),
                 )),
         )
-        .children(status.map(status_slot))
+        // The frames keep the slot when it is empty, and with it its gap.
+        .child(div().flex_shrink_0().children(status.map(status_slot)))
         .child(
             // Like the search: a press here never drags the window.
             div()

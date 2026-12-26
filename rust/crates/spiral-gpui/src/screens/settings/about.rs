@@ -90,9 +90,10 @@ pub(super) fn about(version: Option<&str>, on: &OnAction) -> impl IntoElement {
         )
         .child(
             div()
-                .mt(px(10.0))
+                // The heart makes the frame's line taller than its words.
+                .mt(px(12.0))
                 .text_size(px(BODY_SIZE))
-                .line_height(px(17.0))
+                .line_height(px(21.0))
                 .text_color(rgb(TEXT_SOFT))
                 .child("Built with Rust and Love 🤍"),
         )
