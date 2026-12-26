@@ -1,17 +1,17 @@
-//! spiral-core::assignment — agent assignment and rotation (issue #107).
+//! spiral-core::assignment - agent assignment and rotation (issue #107).
 //!
 //! The intake queues jobs; the runner used to run every one of them on a
 //! single coding agent. This module is the rotation-aware assignment
 //! layer between the two: an ordered, operator-maintained list of
 //! eligible agents (each carrying the credential id of its connected
-//! subscription), handed out round-robin as jobs are dequeued — the
+//! subscription), handed out round-robin as jobs are dequeued - the
 //! dequeued run pins to the selected agent for its whole duration, so
 //! cost attribution and credential ownership follow the member, not a
 //! single shared login.
 //!
 //! The module is pure domain logic (ADR-0001 D2): state in, state out,
-//! no I/O and no clock. The durable half — the `assignment/` store with
-//! its mkdir row lock, schema stamp and atomic 0600 writes — lives in
+//! no I/O and no clock. The durable half - the `assignment/` store with
+//! its mkdir row lock, schema stamp and atomic 0600 writes - lives in
 //! `spiral_store::assignment_store`; the runner-side pin in
 //! `spiral_exec::runner`. Nothing here files, timestamps or spawns.
 //!
@@ -23,7 +23,7 @@
 //! - **Round-robin.** [`RotationState::next_task_agent`] scans from the
 //!   pointer for the first *eligible* member (still a member, still
 //!   connected), selects it, and parks the pointer just past it. An
-//!   eligible agent is handed out once per full sweep — a fleet shares
+//!   eligible agent is handed out once per full sweep - a fleet shares
 //!   workload evenly without a shared login's stalls.
 //! - **Re-validation at dispatch.** The pointer scan never returns a
 //!   member that has been removed or disconnected meanwhile: membership
@@ -36,7 +36,7 @@
 //!   The seen set is bounded ([`SEEN_CAPACITY`], oldest evicted) and
 //!   persisted with the state.
 //! - **Taskless runs share the next turn.** A run with no real task
-//!   (warm-up, health check) reserves — never consumes — the agent the
+//!   (warm-up, health check) reserves - never consumes - the agent the
 //!   next real task would have had ([`RotationState::taskless_agent`]);
 //!   the first real task then rides that same reservation
 //!   ([`RotationState::next_task_agent`]), so taskless work costs zero
@@ -49,7 +49,7 @@
 //!   the alternation is visible instead of guessed. Duplicates consume
 //!   nothing and move the counter never; a taskless reservation names
 //!   the turn it will become and the consuming task's number matches.
-//!   Dispatches never advance the revision — the counter is the
+//!   Dispatches never advance the revision - the counter is the
 //!   dispatch's own, the revision stays the mutations'.
 //!
 //! # Mutations
@@ -70,7 +70,7 @@ use serde::{Deserialize, Serialize};
 pub const SEEN_CAPACITY: usize = 4096;
 
 /// The rotation's schema, stamped by the durable layer (the pure state
-/// itself carries no version — the store's envelope decides whether a
+/// itself carries no version - the store's envelope decides whether a
 /// file this build may read).
 pub const SCHEMA: u64 = 1;
 
@@ -82,7 +82,7 @@ pub const SCHEMA: u64 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMember {
     /// The agent's identifier (the fleet member's name, unique in the
-    /// list) — what the run carries and what mutation verbs name.
+    /// list) - what the run carries and what mutation verbs name.
     pub agent_id: String,
     /// The credential identifier that owns the run: the lease the run
     /// requests rides this credential, and every cost row of the run
@@ -107,9 +107,9 @@ impl AgentMember {
 
 /// The run-to-agent pin a dispatch hands back (issue #107): the agent
 /// the run is assigned to, the credential the run's lease and cost
-/// rows ride, and the rotation turn the pin rode (issue #210) — the
+/// rows ride, and the rotation turn the pin rode (issue #210) - the
 /// record surfaces as `agent`/`turn` wherever the trail names the run.
-/// A clone — the pure state keeps only the pointer's move.
+/// A clone - the pure state keeps only the pointer's move.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     /// The selected agent's identifier.
@@ -117,15 +117,15 @@ pub struct Assignment {
     /// The selected agent's credential identifier.
     pub credential: String,
     /// The rotation turn the pin rode (issue #210): one past every
-    /// earlier real task's turn, exactly — the number the run's
+    /// earlier real task's turn, exactly - the number the run's
     /// attribution surfaces.
     pub turn: u64,
 }
 
 /// The taskless run's reservation (issue #107): the agent the next real
 /// task would have had, kept aside while the taskless run borrows the
-/// turn. The first real task consumes it — same agent, one pointer
-/// advance — so the warm-up never costs a turn of its own. A reservation
+/// turn. The first real task consumes it - same agent, one pointer
+/// advance - so the warm-up never costs a turn of its own. A reservation
 /// dies with its agent (removed or disconnected meanwhile): the
 /// consuming task falls back to the plain round-robin scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +143,7 @@ pub struct ReservedTurn {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RotationState {
     /// The members in round-robin order (never empty in a working
-    /// rotation — the mutations refuse the list ever emptying out).
+    /// rotation - the mutations refuse the list ever emptying out).
     pub members: Vec<AgentMember>,
     /// The point the next dispatch scan starts from: the index of the
     /// member the next turn (absent a reservation) selects modulo the
@@ -153,14 +153,14 @@ pub struct RotationState {
     /// exactly once per accepted mutation, never by dispatches.
     pub revision: u64,
     /// The pending taskless reservation, if any (issue #107: the first
-    /// real task consumes it — same agent, one pointer advance).
+    /// real task consumes it - same agent, one pointer advance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<ReservedTurn>,
     /// The turn counter (issue #210): how many real tasks have taken a
     /// rotation turn so far. It advances exactly once per
     /// [`RotationState::next_task_agent`] selection (the taskless
     /// reservation shares the first task's turn and never advances
-    /// it) — the number every [`Assignment`] hands back. Serde
+    /// it) - the number every [`Assignment`] hands back. Serde
     /// default: a pre-#210 document loads with the counter at zero and
     /// the next turn is numbered `1`, exactly as if the history before
     /// it had been counted.
@@ -177,12 +177,12 @@ pub struct RotationState {
 /// documented refusal: nothing here silently succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignmentError {
-    /// An empty selection was submitted — an empty reorder, or a
+    /// An empty selection was submitted - an empty reorder, or a
     /// mutation that would leave the rotation without members. The
     /// state is untouched.
     EmptySelection,
     /// A member was named that the list does not carry (or an order
-    /// missed a member, or named one twice — the doc text says which).
+    /// missed a member, or named one twice - the doc text says which).
     UnknownMember(String),
     /// The agent was added without a connected subscription.
     NotConnected(String),
@@ -225,7 +225,7 @@ impl std::fmt::Display for AssignmentError {
                 write!(
                     f,
                     "member `{agent}` refused: the subscription is not connected \
-                     — only connected members may join the rotation"
+                     - only connected members may join the rotation"
                 )
             }
             AssignmentError::InvalidMember(agent) => {
@@ -241,7 +241,7 @@ impl std::fmt::Display for AssignmentError {
                 write!(
                     f,
                     "stale rotation snapshot refused: the mutation names revision {expected} \
-                     but the state is at revision {actual} — reread and resubmit"
+                     but the state is at revision {actual} - reread and resubmit"
                 )
             }
             AssignmentError::EmptyRotation => {
@@ -262,7 +262,7 @@ impl std::fmt::Display for AssignmentError {
 
 impl RotationState {
     /// An empty rotation: no members, no turns taken, revision 0. The
-    /// default state of an uninitialized store — the runner treats it
+    /// default state of an uninitialized store - the runner treats it
     /// as "no rotation configured" and dispatches unpinned.
     pub fn empty() -> Self {
         Self::default()
@@ -289,7 +289,7 @@ impl RotationState {
 
     /// Add a member to the end of the rotation (issue #107). Validates
     /// at mutation time: non-empty id and credential, a connected
-    /// subscription, no duplicate — then checks the snapshot's revision
+    /// subscription, no duplicate - then checks the snapshot's revision
     /// and bumps it. An unconnected member is refused outright: the
     /// layer maintains *eligible* agents, not a wish list.
     pub fn add_member(
@@ -313,7 +313,7 @@ impl RotationState {
     }
 
     /// Remove a member (issue #107). The resulting list must not be
-    /// empty — a rotation that has no members selects no runs — so the
+    /// empty - a rotation that has no members selects no runs - so the
     /// last member is removed only ever by clearing the whole rotation
     /// (the operator rewrites the list, not an emptying remove). A
     /// pending reservation of the removed agent dies with it: the next
@@ -351,7 +351,7 @@ impl RotationState {
     }
 
     /// Reorder the members (issue #107): the submitted order names
-    /// every current member exactly once — an empty order, an order that
+    /// every current member exactly once - an empty order, an order that
     /// misses a member, names an outsider or repeats one is refused with
     /// the list untouched. A reorder restarts the sweep at the new
     /// order's head (deterministic: operators see the pointer's move)
@@ -380,7 +380,7 @@ impl RotationState {
         for name in order {
             if !seen.insert(name.clone()) {
                 return Err(AssignmentError::UnknownMember(format!(
-                    "`{name}` is named twice — the order must name every member exactly once"
+                    "`{name}` is named twice - the order must name every member exactly once"
                 )));
             }
         }
@@ -413,13 +413,13 @@ impl RotationState {
 
     /// The next real task's agent (issue #107). The duplicate guard
     /// runs first: a delivery already processed returns `Ok(None)` and
-    /// nothing moves — a redelivered event never spends a second turn.
+    /// nothing moves - a redelivered event never spends a second turn.
     /// Otherwise the first eligible member from the pointer is selected
     /// (a pending taskless reservation takes that one turn: the real
     /// task shares it with the warm-up), the pointer parks just past
     /// the selection, the turn counter advances once (issue #210), and
-    /// the delivery is recorded. Dispatches never bump the revision —
-    /// only operator mutations do — but the pointer and the turn still
+    /// the delivery is recorded. Dispatches never bump the revision -
+    /// only operator mutations do - but the pointer and the turn still
     /// persist: the durable layer rewrites the state every advance, so
     /// a restart picks the sweep up where it stopped.
     pub fn next_task_agent(
@@ -431,13 +431,13 @@ impl RotationState {
         }
         if self.seen.iter().any(|id| id == delivery) {
             // The duplicate guard (issue #107): the delivery was
-            // processed once already — skip entirely, no second turn,
+            // processed once already - skip entirely, no second turn,
             // no second number. The counter stays exactly where it
             // was.
             return Ok(None);
         }
         // The reserved turn (taskless share, issue #107): the first
-        // real task after a warm-up rides the warm-up's reservation —
+        // real task after a warm-up rides the warm-up's reservation -
         // the consume below advances the turn once, so the taskless
         // pair's turn number is exactly the one the reservation named.
         if let Some(assignment) = self.consume_reservation() {
@@ -445,7 +445,7 @@ impl RotationState {
             return Ok(Some(assignment));
         }
         let Some((index, agent)) = self.select_from_pointer() else {
-            // Nothing eligible: refuse whole — nothing selected, no
+            // Nothing eligible: refuse whole - nothing selected, no
             // turn numbered, and the delivery is NOT recorded, so a
             // retry after a member reconnects assigns normally.
             return Err(AssignmentError::EmptyRotation);
@@ -464,7 +464,7 @@ impl RotationState {
     }
 
     /// The taskless run's agent (issue #107): warm-up and health-check
-    /// runs claim no turn — they reserve the agent the next real task
+    /// runs claim no turn - they reserve the agent the next real task
     /// would have had. The first taskless run creates the reservation;
     /// later taskless runs share it. A duplicate delivery again returns
     /// `Ok(None)`, and an unassignable state again refuses without
@@ -479,7 +479,7 @@ impl RotationState {
         if self.seen.iter().any(|id| id == delivery) {
             return Ok(None);
         }
-        // Join an existing reservation — the warm-up shares the reserved
+        // Join an existing reservation - the warm-up shares the reserved
         // turn the first taskless run created (the real task still gets
         // exactly one turn for the pair).
         if let Some(reserved) = &self.reserved {
@@ -495,7 +495,7 @@ impl RotationState {
                     agent_id: member.agent_id,
                     credential: member.credential,
                     // The reserved turn's number (issue #210): the one
-                    // the first real task will confirm — shared, never
+                    // the first real task will confirm - shared, never
                     // spent twice by the pair's taskless lead-in.
                     turn: self.turn + 1,
                 }));
@@ -504,7 +504,7 @@ impl RotationState {
             // reservation dies and this taskless run re-reserves below.
             self.reserved = None;
         }
-        // Reserve — never consume — the next real task's turn: the scan
+        // Reserve - never consume - the next real task's turn: the scan
         // runs, the pointer stays exactly where it was and the turn
         // counter stays unadvanced (the number below is the one the
         // consuming task will find).
@@ -542,7 +542,7 @@ impl RotationState {
     }
 
     /// The pointer parked just past the selected member (issue #107:
-    /// one turn per real task — the next sweep starts at the member
+    /// one turn per real task - the next sweep starts at the member
     /// after the one just handed out).
     fn park_pointer_past(&mut self, index: usize) {
         self.pointer = (index + 1) % self.members.len();
@@ -552,7 +552,7 @@ impl RotationState {
     /// consumed here (cleared, pointer advanced past it once, the turn
     /// counted exactly once) so the warm-up and the first real task
     /// together cost exactly one turn. A dead reservation (removed or
-    /// disconnected agent) falls back to the plain scan —
+    /// disconnected agent) falls back to the plain scan -
     /// re-validation, never a hand-off to a member that no longer
     /// exists.
     fn consume_reservation(&mut self) -> Option<Assignment> {
@@ -577,7 +577,7 @@ impl RotationState {
 
     /// Whether the agent is still a member with a connected
     /// subscription: the dispatch-time re-validation the issue asks
-    /// for — removal and disconnection are re-checked every selection.
+    /// for - removal and disconnection are re-checked every selection.
     fn is_eligible(&self, agent_id: &str) -> bool {
         self.members
             .iter()

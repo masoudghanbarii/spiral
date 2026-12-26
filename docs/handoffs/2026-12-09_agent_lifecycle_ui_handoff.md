@@ -1,6 +1,6 @@
-# Agent lifecycle UI — loopback dashboard for the issue-agent fleet, shipped in a new dedicated repo (2026-12-09)
+# Agent lifecycle UI - loopback dashboard for the issue-agent fleet, shipped in a new dedicated repo (2026-12-09)
 
-Status: **SHIPPED** — 15096bedc0773e543ac4420ad01567ac3162823e (2026-12-09). PR #1 merged after green CI (run 48419172769 + post-merge run 48419490768); released as `v0.1.0` (no-CD: release = tagged artifact; deployment = local run per README).
+Status: **SHIPPED** - 15096bedc0773e543ac4420ad01567ac3162823e (2026-12-09). PR #1 merged after green CI (run 48419172769 + post-merge run 48419490768); released as `v0.1.0` (no-CD: release = tagged artifact; deployment = local run per README).
 
 Scope: the NEW repo `software_factory` only (`edea10f` seed: stdlib server + pure core, ubuntu-latest CI). Non-goals: any change to the `issue-agent` daemon (`<issue-agent repo>/agent_daemon.py`, read-only source of truth), any production/cloud deployment, any non-stdlib dependency.
 
@@ -15,7 +15,7 @@ The visibility UI was originally prototyped inside the issue-agent visibility wo
 
 **2026-12-11 (issue #56):** the Python dashboard files this handoff first shipped were removed once the Rust port took over; the dashboard now runs as **`spiral serve`** (pure logic in `spiral-core::lifecycle`), and the Rust suites (`spiral-core/tests/core_tests.rs`, `spiral-cli/tests/server_contract.rs`) are the single copy of every test named below. The commands and seams in this handoff are shown at their current Rust entry points.
 
-**No CD target exists for this repo and none is created.** In `software_factory`, "release" = a **tagged artifact** (`v0.1.0` on `master` after a green CI gate). "Deployment" = **running the dashboard locally on hmac** (`spiral serve`, loopback-only). Deployment gate report line: `n/a — local tool, no deploy target; live verification = orchestrator post-restart probes`. Nobody should ever say "deployed"; the correct phrasing is "released + locally runnable".
+**No CD target exists for this repo and none is created.** In `software_factory`, "release" = a **tagged artifact** (`v0.1.0` on `master` after a green CI gate). "Deployment" = **running the dashboard locally on hmac** (`spiral serve`, loopback-only). Deployment gate report line: `n/a - local tool, no deploy target; live verification = orchestrator post-restart probes`. Nobody should ever say "deployed"; the correct phrasing is "released + locally runnable".
 
 ## Incident (#38 silent-queue case)
 
@@ -29,7 +29,7 @@ On 2026-12-09 21:49–21:55 UTC, parent-project issue **#38** produced zero visi
 …no agent_exit / run_finished for run 6 until after the snapshot
 ```
 
-Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders it**: to explain "why did #38 do nothing for 3 minutes?" the user would have to hand-grep a JSONL log and mentally pair `event_seen → queued → run_started → agent_exit → run_finished` (including `skipped`/`notify_only`/`cooldown` branches, none of which ever reach the issue). Additionally, production logs already contain the cases this UI must tolerate: `run_id=1` was **reused 4×** on 2026-12-08 (two starts crashed with `runner_crash`, one finished 766s later), `agent_exit` lines carry **no run_id** (only repo+issue), and the smee stream had a multi-hour `gaierror` reconnect stretch (`smee_reconnect` every 60s) with *no* `smerecovered`-style marker in the daemon — the gap must be derived from open/error timestamps only.
+Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders it**: to explain "why did #38 do nothing for 3 minutes?" the user would have to hand-grep a JSONL log and mentally pair `event_seen → queued → run_started → agent_exit → run_finished` (including `skipped`/`notify_only`/`cooldown` branches, none of which ever reach the issue). Additionally, production logs already contain the cases this UI must tolerate: `run_id=1` was **reused 4×** on 2026-12-08 (two starts crashed with `runner_crash`, one finished 766s later), `agent_exit` lines carry **no run_id** (only repo+issue), and the smee stream had a multi-hour `gaierror` reconnect stretch (`smee_reconnect` every 60s) with *no* `smerecovered`-style marker in the daemon - the gap must be derived from open/error timestamps only.
 
 ## Required items and coverage matrix
 
@@ -48,17 +48,17 @@ Every hop is recorded in `issue-agent/logs/daemon.jsonl`, but **nothing renders 
 
 ## NO-DEPLOY gate (repeat of contract, for the report)
 
-- Gate = green CI (`pytest` on ubuntu-latest). Delivery gate report line = `n/a — local tool, no deploy target; live verification = orchestrator post-restart probes`.
+- Gate = green CI (`pytest` on ubuntu-latest). Delivery gate report line = `n/a - local tool, no deploy target; live verification = orchestrator post-restart probes`.
 - Verification after ship = run locally per README; the orchestrator's post-daemon-restart probes own "is the live view correct".
 
 ## Pitfalls
 
-- **Never bind anything but 127.0.0.1** — the daemon log contains repo contents and HMAC delivery ids; the dashboard must be loopback-only.
-- **Do not trust `run_id` uniqueness** — `next_run_id()` = `len(runs)+1`, ids repeat after ledger pruning/restarts; pairing must key collisions by recency + repo/issue, and `agent_exit` has no run_id at all.
-- **Do not invent a `smee_recovered` kind** — the daemon emits none (verified in source). Derive health purely from open/error timestamps; *tolerate* the kind if it appears later.
-- **Pure core, I/O only in the server layer** — every function in `spiral-core::lifecycle` takes data, never paths (except the explicitly-allowed discovery helpers in the server).
-- **No pytest on this Mac** (hardware rule) — tests run in CI only; local gates = `py_compile` + stdlib smoke fixtures.
-- **Do not say "deployed"** — see NO-DEPLOY contract above.
+- **Never bind anything but 127.0.0.1** - the daemon log contains repo contents and HMAC delivery ids; the dashboard must be loopback-only.
+- **Do not trust `run_id` uniqueness** - `next_run_id()` = `len(runs)+1`, ids repeat after ledger pruning/restarts; pairing must key collisions by recency + repo/issue, and `agent_exit` has no run_id at all.
+- **Do not invent a `smee_recovered` kind** - the daemon emits none (verified in source). Derive health purely from open/error timestamps; *tolerate* the kind if it appears later.
+- **Pure core, I/O only in the server layer** - every function in `spiral-core::lifecycle` takes data, never paths (except the explicitly-allowed discovery helpers in the server).
+- **No pytest on this Mac** (hardware rule) - tests run in CI only; local gates = `py_compile` + stdlib smoke fixtures.
+- **Do not say "deployed"** - see NO-DEPLOY contract above.
 
 ## Runtime verification checklist (post-ship, local run)
 

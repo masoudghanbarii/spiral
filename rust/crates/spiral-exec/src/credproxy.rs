@@ -1,24 +1,24 @@
-//! spiral-exec::credproxy — the credential proxy service (issue #102).
+//! spiral-exec::credproxy - the credential proxy service (issue #102).
 //! The layer between an agent run and the provider API: the run leases
 //! a short-lived credential from the [`spiral_store::credentials`]
 //! store before it starts, the proxy injects that leased credential
 //! into every proxied request, and the raw token never reaches the
-//! agent's process — not its environment, not its output, not the
+//! agent's process - not its environment, not its output, not the
 //! proxy's own errors.
 //!
 //! The traps the issue names are handled here, each one contract-first:
 //!
 //! - request bodies are streamed against a hard cap
-//!   ([`read_capped`]) — an oversized body is rejected, never
+//!   ([`read_capped`]) - an oversized body is rejected, never
 //!   buffered whole;
-//! - redirects are never followed — a provider `30x` is a typed
+//! - redirects are never followed - a provider `30x` is a typed
 //!   rejection, so the injected credential cannot travel to a
 //!   destination the request never asked for;
 //! - provider tokens are redacted from response bodies, response
 //!   headers, transport errors and any terminal output the proxy
 //!   returns ([`redact`], [`redact_json`]);
 //! - lease checks go through the store's published-snapshot
-//!   [`LeaseGate`] — no per-message shared lock, concurrent checkers
+//!   [`LeaseGate`] - no per-message shared lock, concurrent checkers
 //!   stay available;
 //! - version bumps never invalidate reserved leases (the lease pins
 //!   its version at reservation; [`CredentialStore::lease_token`]
@@ -30,12 +30,12 @@
 //!   on the receipt, and a run that fails before it is released with
 //!   nothing orphaned;
 //! - a usage row is recorded for every proxied request that reaches a
-//!   terminal state — delivered or rejected — so the cost and usage
+//!   terminal state - delivered or rejected - so the cost and usage
 //!   tracking can never sit empty.
 //!
 //! External effects sit behind [`ProviderTransport`] (ADR-0001 D2):
 //! the shipped [`HttpTransport`] speaks plain HTTP/1.1 over a
-//! loopback/local relay authority; the tests' fakes script responses —
+//! loopback/local relay authority; the tests' fakes script responses -
 //! no process is spawned, no URL is reached.
 
 use spiral_store::credentials::{CredError, CredentialStore, KeySource, LeaseCheck, LeaseGate};
@@ -45,7 +45,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// The default request-body cap: 4 MiB. A proxied request larger than
-/// this is rejected while streaming — the excess bytes are never
+/// this is rejected while streaming - the excess bytes are never
 /// pulled, never buffered.
 pub const DEFAULT_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -56,7 +56,7 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub enum BodyError {
     /// The body crossed the cap. `read` counts the bytes that were
     /// actually pulled before the rejection (at most `cap` + one
-    /// chunk) — the proof the reader did not buffer the payload.
+    /// chunk) - the proof the reader did not buffer the payload.
     TooLarge { cap: usize, read: usize },
     /// The stream itself broke.
     Io(String),
@@ -79,7 +79,7 @@ impl std::fmt::Display for BodyError {
 const CHUNK: usize = 64 * 1024;
 
 /// Stream a body under a hard cap: read `CHUNK` at a time into the
-/// returned buffer, and the moment the cap is crossed, stop — reject
+/// returned buffer, and the moment the cap is crossed, stop - reject
 /// without pulling or buffering the remainder. The reader is left at
 /// the rejection point (the caller may drain or close it; the proxy
 /// closes).
@@ -122,7 +122,7 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     out
 }
 
-/// Redact a JSON document in place of its string values — the shape of
+/// Redact a JSON document in place of its string values - the shape of
 /// provider error bodies and response headers.
 pub fn redact_json(value: &serde_json::Value, secrets: &[String]) -> serde_json::Value {
     match value {
@@ -142,7 +142,7 @@ pub fn redact_json(value: &serde_json::Value, secrets: &[String]) -> serde_json:
 }
 
 /// Redact everything sensitive from an upstream response pair (body,
-/// headers) before the proxy lets either reach a caller or a log — the
+/// headers) before the proxy lets either reach a caller or a log - the
 /// issue's "provider error responses containing tokens are passed
 /// through without redaction" trap.
 pub fn redact_response(
@@ -179,7 +179,7 @@ pub struct UpstreamResponse {
     pub body: Vec<u8>,
 }
 
-/// A transport failure. The message is the proxy's own words — a safe
+/// A transport failure. The message is the proxy's own words - a safe
 /// class; the proxy redacts it again before use (never the token).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamError(pub String);
@@ -197,7 +197,7 @@ pub trait ProviderTransport {
 }
 
 /// The shipped transport: plain HTTP/1.1 over TCP to a local relay
-/// authority (`host:port`) — the loopback/local-provider shape the
+/// authority (`host:port`) - the loopback/local-provider shape the
 /// loop's dependency list allows (ADR-0001 D13). TLS termination is
 /// the relay's job, upstream of this proxy.
 pub struct HttpTransport {
@@ -312,7 +312,7 @@ impl Rejection {
 }
 
 /// One terminal state of a proxied request. Every variant carries
-/// `usage_recorded` — the contract that the production path recorded
+/// `usage_recorded` - the contract that the production path recorded
 /// the row before returning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyOutcome {
@@ -359,7 +359,7 @@ impl ProxyOutcome {
 }
 
 /// The credential proxy over one shared store. Handle one proxied
-/// request at a time — the request body is the caller's stream.
+/// request at a time - the request body is the caller's stream.
 pub struct ProxyService {
     /// The credential store (shared with the runner under one mutex).
     pub store: Arc<Mutex<CredentialStore>>,
@@ -394,7 +394,7 @@ impl ProxyService {
     /// endpoint): check the lease, stream the body under the cap,
     /// inject the leased credential, forward, keep the token out of
     /// everything that comes back, record the usage row. Never panics
-    /// on a bad request — every failure is a `Rejected` outcome.
+    /// on a bad request - every failure is a `Rejected` outcome.
     pub fn handle(
         &mut self,
         lease_id: &str,
@@ -404,7 +404,7 @@ impl ProxyService {
         body: &mut dyn Read,
         now: f64,
     ) -> ProxyOutcome {
-        // 1. The lease gate — the cached snapshot, no per-message lock.
+        // 1. The lease gate - the cached snapshot, no per-message lock.
         let check = self.gate.check(lease_id, now);
         if let LeaseCheck::Denied(why) = check {
             let recorded = self
@@ -484,7 +484,7 @@ impl ProxyService {
                     return Rejection::Redirect(response.status).into_outcome(recorded);
                 }
                 // 7. Everything that goes back is redacted first. The
-                // proxy's answer carries the JSON body only — upstream
+                // proxy's answer carries the JSON body only - upstream
                 // headers (Location, Set-Cookie, the provider's own
                 // Authorization echoes) are dropped wholesale, redacted
                 // by omission; [`redact_response`] covers the channel
@@ -526,7 +526,7 @@ impl ProxyService {
     /// The delivered request's usage record (issue #283): one store
     /// lock resolves the lease's provider, parses the provider's raw
     /// usage report off the response body and normalizes it at the
-    /// adapter boundary into the four disjoint buckets — the point
+    /// adapter boundary into the four disjoint buckets - the point
     /// where provider semantics diverge is this boundary, so the store
     /// receives buckets that never double count. A body that parses to
     /// no usage object records the row without a `tokens` field; a
@@ -606,7 +606,7 @@ pub struct ProxyConfig {
 /// Why a run could not get or keep its lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseFail {
-    /// The store refused (revoked credential, expired, bad state) —
+    /// The store refused (revoked credential, expired, bad state) -
     /// nothing was created or the lease was already reclaimed.
     Store(CredError),
     /// The runner could not confirm start; the receipt was never
@@ -626,16 +626,16 @@ impl LeaseFail {
 
 /// The runner's lease ticket (issue #102's receipt handshake): the
 /// runner acquires before it starts, sends the receipt when it has
-/// started (only then is the lease active — the state the server
+/// started (only then is the lease active - the state the server
 /// calls "the run is live"), and releases when the run finishes or is
 /// cancelled. Dropping the ticket without releasing releases it
-/// best-effort — an orphaned lease is a bug, never a state.
+/// best-effort - an orphaned lease is a bug, never a state.
 pub struct LeaseTicket {
     store: CredHandle,
     lease_id: Option<String>,
     credential_id: String,
     key: KeySource,
-    /// The plaintext token, opened at receipt time — the redaction
+    /// The plaintext token, opened at receipt time - the redaction
     /// secret for anything the run records while leased.
     secrets: Vec<String>,
     released: bool,
@@ -643,7 +643,7 @@ pub struct LeaseTicket {
 
 impl LeaseTicket {
     /// Acquire a lease for `run_id` (issue #102: each agent run
-    /// requests a lease before starting) — the config's default
+    /// requests a lease before starting) - the config's default
     /// credential.
     pub fn acquire(config: &ProxyConfig, run_id: u64, now: f64) -> Result<LeaseTicket, LeaseFail> {
         Self::acquire_credential(config, &config.credential_id, run_id, now)
@@ -674,7 +674,7 @@ impl LeaseTicket {
     }
 
     /// Acquire over an already-open store (the tests' and the
-    /// daemon's mode — one store, many runs).
+    /// daemon's mode - one store, many runs).
     pub fn acquire_over(
         store: CredHandle,
         credential_id: &str,
@@ -704,7 +704,7 @@ impl LeaseTicket {
         self.lease_id.as_deref()
     }
 
-    /// The receipt handshake: the runner confirms it has started —
+    /// The receipt handshake: the runner confirms it has started -
     /// the server's mark of "run active" follows only this. On
     /// success the credential's token is opened for the proxy's
     /// redaction secrets (and never for the agent's environment).
@@ -766,7 +766,7 @@ impl LeaseTicket {
 
 impl Drop for LeaseTicket {
     /// The orphan rule (issue #102): an unconsumed ticket releases
-    /// best-effort, quietly — a dropped ticket never strands a lease.
+    /// best-effort, quietly - a dropped ticket never strands a lease.
     fn drop(&mut self) {
         self.release(0.0);
     }
@@ -797,7 +797,7 @@ const SAFE_ENV_ALLOW: [&str; 8] = [
 /// Whether an env var name is credential-shaped (issue #102: OAuth
 /// tokens never appear in the agent's environment, and parent-process
 /// variables contaminate the CLI's authentication context). SPIRAL_*
-/// are the runner's identity vars — kept; the master-key variable is
+/// are the runner's identity vars - kept; the master-key variable is
 /// NOT (its name carries KEY).
 pub fn looks_credential_var(name: &str) -> bool {
     let upper = name.to_uppercase();
@@ -842,7 +842,7 @@ pub fn strip_credential_env(cmd: &mut Command) {
 }
 
 /// The lease handles a leased run's child carries (the only
-/// credential-adjacent variables it ever sees — an id and the loopback
+/// credential-adjacent variables it ever sees - an id and the loopback
 /// endpoint, never a token).
 pub fn lease_child_env(lease_id: &str, proxy_port: u16) -> Vec<(String, String)> {
     vec![

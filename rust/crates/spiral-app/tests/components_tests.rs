@@ -17,7 +17,7 @@ use spiral_core::state::ItemState;
 
 /// Paint the gallery exactly the way `--gallery` does, on a canvas tall
 /// enough for the whole page (the page scrolls nothing, so everything
-/// must fit — anything below the fold would be culled from the tree).
+/// must fit - anything below the fold would be culled from the tree).
 fn gallery(state: GalleryState) -> Harness<'static, GalleryState> {
     Harness::builder()
         .with_size(egui::vec2(1100.0, 2400.0))
@@ -152,7 +152,7 @@ fn keyboard_focus_lands_and_space_clicks() {
 }
 
 /// The focused button paints its own 3px gold focus ring just outside
-/// its rect — the control's own ring, not the shell's. The gallery also
+/// its rect - the control's own ring, not the shell's. The gallery also
 /// paints static focus previews (which ring their own, different rects),
 /// so the check keeps to a neighborhood of the focused control.
 #[test]
@@ -180,7 +180,7 @@ fn focus_paints_the_ring_on_the_control() {
     assert_eq!(
         rings.len(),
         1,
-        "exactly one gold focus ring around the focused button (issue #48) — got {rings:?}"
+        "exactly one gold focus ring around the focused button (issue #48) - got {rings:?}"
     );
     // The ring hugs the button from the outside: it hangs at least
     // FOCUS_OUTLINE_WIDTH (1.5px) off every edge and no more than the
@@ -192,7 +192,7 @@ fn focus_paints_the_ring_on_the_control() {
 }
 
 /// Every component is reachable by its label (the issue's acceptance:
-/// "kittest tests find each component by label") — one sweep.
+/// "kittest tests find each component by label") - one sweep.
 #[test]
 fn every_component_is_reachable_by_label() {
     let harness = gallery(GalleryState::default());
@@ -324,7 +324,7 @@ fn contrast(foreground: Color32, background: Color32) -> f64 {
 
 /// What the kit paints for `color` at `alpha` over `back`: a flat 0..1
 /// blend of the channels (an approximation of egui's premultiplied
-/// alpha on uniform backgrounds — documented, and exact for the solids
+/// alpha on uniform backgrounds - documented, and exact for the solids
 /// the kit actually sits on).
 fn composite(front: Color32, alpha: f64, back: Color32) -> Color32 {
     let blend = |front_channel: u8, back_channel: u8| {
@@ -340,7 +340,7 @@ fn composite(front: Color32, alpha: f64, back: Color32) -> Color32 {
 /// The issue's acceptance: every text/background pair the kit paints
 /// clears 4.5:1. The pairs the kit's colors produce are listed by
 /// surface (the kit has no layout), and the chips are checked per state
-/// over a surface1 panel — the dimmest surface a chip lands on.
+/// over a surface1 panel - the dimmest surface a chip lands on.
 #[test]
 fn every_text_and_background_pair_clears_45() {
     let pairs: Vec<(&str, Color32, Color32)> = vec![
@@ -398,7 +398,7 @@ fn every_text_and_background_pair_clears_45() {
     }
     // The chips: the state's color as text over its own 14% fill, which
     // lands on surface1 in every screen the kit paints (a chip on
-    // surface2 would dip under 4.5 — they don't).
+    // surface2 would dip under 4.5 - they don't).
     let states = [
         ItemState::Seen,
         ItemState::Queued,

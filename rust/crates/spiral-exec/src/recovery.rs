@@ -1,12 +1,12 @@
-//! spiral-exec::recovery — the credential-refresh recovery policy on
+//! spiral-exec::recovery - the credential-refresh recovery policy on
 //! top of [`crate::rotation`] (issue #114, the additional pitfalls).
 //! The rotation issues and renews tokens; this layer decides *when*
-//! recovery may fire and *what it may do* — four contracts, each one a
+//! recovery may fire and *what it may do* - four contracts, each one a
 //! regression test in `tests/recovery_tests.rs`:
 //!
 //! - only a genuine tool-execution event arms credential recovery
 //!   ([`RunEvent`], [`recover_on_event`]): reasoning, progress and
-//!   status events never trigger a renewal — a recovery path silently
+//!   status events never trigger a renewal - a recovery path silently
 //!   skipped on those is exactly the point, because none of them is a
 //!   tool call the credentials protect;
 //! - the three distinct recovery failure modes classify separately
@@ -17,7 +17,7 @@
 //!   re-authorizing;
 //! - a transient tool failure after which the credential was refreshed
 //!   is recovered *without re-invoking the tool* ([`resume_after_transient`]):
-//!   the refreshed credential is in place for the caller to resume with —
+//!   the refreshed credential is in place for the caller to resume with -
 //!   never a blind second execution that could double a side effect;
 //! - a secret never prints or echoes ([`scrub`], and the redacted
 //!   `Debug` impls on `ScopedToken`/`Issued`): not in a log line, not
@@ -34,7 +34,7 @@ use crate::rotation::{AuthorityError, RotationFail, RotationTicket, ToolError};
 /// A run event, as the recovery gate reads it (issue #114, the
 /// additional pitfalls, pitfall 1): the events a run environment
 /// streams past while it works, typed by what they actually are. Only
-/// [`RunEvent::ToolExecution`] is a tool call — the credential's whole
+/// [`RunEvent::ToolExecution`] is a tool call - the credential's whole
 /// territory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
@@ -53,7 +53,7 @@ pub enum RunEvent {
 }
 
 impl RunEvent {
-    /// Whether this event is a genuine tool execution — the only event
+    /// Whether this event is a genuine tool execution - the only event
     /// kind that arms credential recovery.
     pub fn is_tool_execution(&self) -> bool {
         matches!(self, RunEvent::ToolExecution { .. })
@@ -64,17 +64,17 @@ impl RunEvent {
 
 /// How a credential refresh failed (issue #114, the additional
 /// pitfalls, pitfall 2). Three modes a consumer must be able to tell
-/// apart, each with its own code and its own guidance — never one
+/// apart, each with its own code and its own guidance - never one
 /// opaque error for all three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshClass {
-    /// The authority rejected the grant permanently — `invalid_grant`.
+    /// The authority rejected the grant permanently - `invalid_grant`.
     /// Re-authorizing is the only way out; no retry ever succeeds.
     GrantRejected,
-    /// The refresh could not be served right now — an unavailable
+    /// The refresh could not be served right now - an unavailable
     /// authority. Waiting and retrying is the guidance.
     RefreshUnavailable,
-    /// The refresh lost the connection race — contention. Backing off
+    /// The refresh lost the connection race - contention. Backing off
     /// and retrying is the guidance.
     ConnectionContended,
 }
@@ -94,17 +94,17 @@ impl RefreshClass {
     pub fn message(&self) -> String {
         match self {
             RefreshClass::GrantRejected => {
-                "the credential grant was permanently rejected (invalid_grant) — \
+                "the credential grant was permanently rejected (invalid_grant) - \
                  re-authorize this runner with the authority"
                     .to_string()
             }
             RefreshClass::RefreshUnavailable => {
-                "the credential refresh is temporarily unavailable — \
+                "the credential refresh is temporarily unavailable - \
                  wait and let the next renewal retry"
                     .to_string()
             }
             RefreshClass::ConnectionContended => {
-                "the credential refresh lost the connection race (contended) — \
+                "the credential refresh lost the connection race (contended) - \
                  back off and retry"
                     .to_string()
             }
@@ -131,7 +131,7 @@ pub fn classify(error: &AuthorityError) -> RefreshClass {
 
 /// Classify a rotation failure's refresh side: the authority refusals
 /// route through [`classify`]; everything else is a refresh the
-/// environment could not serve — [`RefreshClass::RefreshUnavailable`].
+/// environment could not serve - [`RefreshClass::RefreshUnavailable`].
 pub fn classify_fail(fail: &RotationFail) -> RefreshClass {
     match fail {
         RotationFail::Authority(error) => classify(error),
@@ -148,7 +148,7 @@ pub enum Recovery {
     Gated,
     /// The tool call succeeded with the presented credential.
     Completed,
-    /// The credential was refreshed and the call retried once — the
+    /// The credential was refreshed and the call retried once - the
     /// 401 path's contract (issue #114, pitfall 3): a refusal that
     /// happened *before* the tool executed may safely retry.
     Retried,
@@ -158,8 +158,8 @@ pub enum Recovery {
 
 /// The event-gated credential recovery (issue #114, the additional
 /// pitfalls, pitfall 1): present the current token to the tool
-/// endpoint on a genuine tool-execution event — 401 renews and retries
-/// once (the rotation's [`RotationTicket::with_401_retry`] contract) —
+/// endpoint on a genuine tool-execution event - 401 renews and retries
+/// once (the rotation's [`RotationTicket::with_401_retry`] contract) -
 /// and refuse the other event kinds the whole path: reasoning,
 /// progress and status events are not tool calls, so none of them may
 /// trigger a renewal or any other recovery step, silently or otherwise.
@@ -194,10 +194,10 @@ pub fn recover_on_event<T>(
 
 /// Recover a transient tool failure (issue #114, the additional
 /// pitfalls, pitfall 4): the tool answered with something other than a
-/// pre-execution 401 — it may already have executed. The recovery
+/// pre-execution 401 - it may already have executed. The recovery
 /// refreshes the credential so the caller's next attempt is not doomed
 /// to fail on a stale token, and returns; it never re-invokes the
-/// tool. The refreshed credential is in place — file and ticket — for
+/// tool. The refreshed credential is in place - file and ticket - for
 /// the caller to resume with; the duplicate-side-effect class of bug
 /// (double commits, duplicate publications) has no path here.
 pub fn recover_transient(
@@ -214,7 +214,7 @@ pub fn recover_transient(
 
 /// Scrub a secret out of a line (issue #114, the additional pitfalls,
 /// pitfall 5): every occurrence of `secret` is replaced by its digest
-/// prefix — enough to correlate the line with the credential, never
+/// prefix - enough to correlate the line with the credential, never
 /// enough to replay it. What the runner logs about a token never
 /// carries the token.
 pub fn scrub(line: &str, secret: &str) -> String {

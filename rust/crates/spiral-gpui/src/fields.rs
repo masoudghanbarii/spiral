@@ -1,6 +1,6 @@
 //! The text fields' caret, selection and edits (issue #3947).
 //!
-//! Every keyed field — the searches, the prompt and the command line —
+//! Every keyed field - the searches, the prompt and the command line -
 //! carries one [`Edit`]: where the caret stands, what span it selects,
 //! and the edits ⌘Z can put back. The positions count characters, not
 //! bytes, so a field holds any text the keyboard can type; one edit
@@ -51,7 +51,7 @@ impl Edit {
     }
 
     /// The caret, kept inside a text of `length` characters: a field's
-    /// text can also change from elsewhere — a command that ran, a
+    /// text can also change from elsewhere - a command that ran, a
     /// search the core reset.
     pub fn clamp_to(&mut self, length: usize) {
         self.caret = self.caret.min(length);

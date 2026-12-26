@@ -1,5 +1,5 @@
 //! Chat-session contract tests (issue #149): the behaviors the issue calls
-//! out, end to end — a session opens on a completed run only, the
+//! out, end to end - a session opens on a completed run only, the
 //! conversation flows open → turn → close over the JSON API on its trace
 //! spans, a session's activity never moves the work item's folded state,
 //! a second open on the same (item, run) is refused while the first stands
@@ -347,7 +347,7 @@ fn the_api_gates_opens_in_flight_unknown_and_duplicate() {
 }
 
 /// The spans the API appends survive the trace store and rebuild to the
-/// same conversation the tests above assert — and the pure layer reads
+/// same conversation the tests above assert - and the pure layer reads
 /// them off `read_item`'s spans directly (the store round-trip of the
 /// session record).
 #[test]
@@ -411,7 +411,7 @@ fn the_session_spans_survive_the_store_and_rebuild() {
         1
     );
     // After the close, a fresh open on the same run is a new session
-    // with a distinct id — the dedupe only holds while one stands.
+    // with a distinct id - the dedupe only holds while one stands.
     let trace = store.read_item(&item_ref);
     let fresh = open_session(
         &trace.spans,

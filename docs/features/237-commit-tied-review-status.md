@@ -16,9 +16,9 @@ One cycle verifies one commit.
 - The merge gate refuses a head commit that differs from the SHA the newest
   `verdict` span judged (`merge_blocked`, `merge_commit_diverged`); the pass
   re-verifies the new head, and a later verdict of it lets the merge land.
-- A status write GitHub refuses (HTTP 403/404) parks the item — no futile
+- A status write GitHub refuses (HTTP 403/404) parks the item - no futile
   retries, no merge from an unpublished verdict; a later, published verdict
   clears the hold (`merge_blocked`, `verify_status_unpublished`).
 - The run pass warns once per process, with in-flight work, when branch
-  protection does not require `spiral/verify` — the operator duty
+  protection does not require `spiral/verify` - the operator duty
   documented in `factory/factory.toml`.

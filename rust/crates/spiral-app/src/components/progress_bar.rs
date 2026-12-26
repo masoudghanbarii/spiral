@@ -1,8 +1,8 @@
-//! spiral-app::components::progress_bar — the 6px progress track
+//! spiral-app::components::progress_bar - the 6px progress track
 //! (issue #48): a surface3 track, the fill a `gold500`→`gold300`
 //! gradient painted through a [`egui::Mesh`] (the issue asks for the
 //! mesh, not a flat fill), `Some(fraction)` determinate, `None`
-//! indeterminate — a 30%-wide shuttle sweeping the track over 1.5s.
+//! indeterminate - a 30%-wide shuttle sweeping the track over 1.5s.
 //!
 //! The only clock is `ctx.input(|i| i.time)` (ADR-0001 D15): no timer,
 //! no thread. The 1.5s ride and the 30% shuttle have no motion token
@@ -23,7 +23,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) -> egui::Response {
     // into a 1.5s out-and-back (0..2, folded to 0..1).
     let (from_x, to_x) = match fraction {
         Some(fraction) => {
-            // Not-a-number would poison the mesh — a NaN fraction
+            // Not-a-number would poison the mesh - a NaN fraction
             // paints nothing (a zero-width fill) instead.
             let fraction = fraction.clamp(0.0, 1.0);
             let fill = if fraction.is_finite() { fraction } else { 0.0 };
@@ -38,7 +38,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) -> egui::Response {
             (from, from + shuttle)
         }
     };
-    // The gradient: four vertices, two triangles — gold500 at the left
+    // The gradient: four vertices, two triangles - gold500 at the left
     // edge to gold300 at the right edge, the issue's fill painted
     // through the Mesh (so hosts can read the gradient off the shapes).
     let mut mesh = egui::Mesh::default();

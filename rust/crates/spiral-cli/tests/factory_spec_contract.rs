@@ -3,7 +3,7 @@
 //! the apply's confirmation gate (409 `confirmation_required`, never a
 //! silent rejection), the no-op and changed apply answering the same
 //! JSON shape, the member guard's conditional refusals, the outcome
-//! streams' append and read, the delete preserving every stream — and
+//! streams' append and read, the delete preserving every stream - and
 //! the authz scoping of the new routes plus the CLI verb sharing the
 //! one dispatcher with the API (the live-server pattern of
 //! `trigger_contract.rs`).
@@ -243,7 +243,7 @@ fn the_json_api_round_trips_the_spec_lifecycle() {
     assert_eq!(created["spec"]["member_protected"], true);
     assert_eq!(created["spec"]["stream"], "qa-spec-v1");
 
-    // A duplicate install is a 409 — never an upsert; an update is the
+    // A duplicate install is a 409 - never an upsert; an update is the
     // preview-then-apply pair.
     let (status, dup) = post(
         port,
@@ -253,7 +253,7 @@ fn the_json_api_round_trips_the_spec_lifecycle() {
     assert_eq!(status, 409, "{dup}");
 
     // A body without a `spec` object, and a spec without a TOML body,
-    // are the 400 documents — the field names spelled.
+    // are the 400 documents - the field names spelled.
     let (status, bad) = post(
         port,
         "/api/factory/specs",
@@ -270,7 +270,7 @@ fn the_json_api_round_trips_the_spec_lifecycle() {
     assert_eq!(status, 400, "{bad}");
 
     // Preview of a destructive update: 200 for the valid spec, every
-    // time — and when destructive, the confirmation token armed.
+    // time - and when destructive, the confirmation token armed.
     let shrunken = spec_json("qa-spec", 10, "qa/qa-spec");
     let (status, preview) = post(port, "/api/factory/specs", &op_body("preview", &shrunken));
     assert_eq!(status, 200, "{preview}");
@@ -293,7 +293,7 @@ fn the_json_api_round_trips_the_spec_lifecycle() {
     );
 
     // The token-armed update's apply without the token: the named
-    // 409 — the destructive apply is never silently rejected, and the
+    // 409 - the destructive apply is never silently rejected, and the
     // answer carries the fresh token the preview's apply accepts.
     let (status, refused) = post(port, "/api/factory/specs", &op_body("apply", &shrunken));
     assert_eq!(status, 409, "{refused}");
@@ -501,7 +501,7 @@ fn the_outcome_endpoint_appends_once_and_every_read_sees_it() {
     let home = temp_home("outcomes");
     let port = spawn(&home);
     // An append outside any install (the stream name's shape still
-    // governs): one entry, one write — there is no update or delete op.
+    // governs): one entry, one write - there is no update or delete op.
     let (status, appended) = post(
         port,
         "/api/factory/outcomes",
@@ -598,7 +598,7 @@ fn report_of(output: &Output) -> (i32, Value) {
     assert_eq!(lines.len(), 1, "one JSON line expected, got {stdout:?}");
     let report = match serde_json::from_str(lines[0]) {
         Ok(value) => value,
-        Err(e) => panic!("the line is a JSON object: {e} — {stdout:?}"),
+        Err(e) => panic!("the line is a JSON object: {e} - {stdout:?}"),
     };
     (output.status.code().unwrap_or(-1), report)
 }
@@ -638,7 +638,7 @@ fn the_cli_verb_answers_the_same_contract_as_the_api() {
     assert_eq!(report["spec"]["id"], "qa-cli");
 
     // The destructive preview names the token; the apply without it is
-    // the 409 refusal, the CLI's exit-code for a named refusal (1) —
+    // the 409 refusal, the CLI's exit-code for a named refusal (1) -
     // and the same JSON shape the POST answers (`error`, the message,
     // the fresh token).
     let preview_body = write_body(
@@ -747,7 +747,7 @@ fn the_hidden_qa_verb_runs_the_whole_lifecycle_green_and_stays_hidden() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let report = match serde_json::from_str::<Value>(stdout.trim()) {
         Ok(value) => value,
-        Err(e) => panic!("the QA line is a JSON object: {e} — {stdout:?}"),
+        Err(e) => panic!("the QA line is a JSON object: {e} - {stdout:?}"),
     };
     assert_eq!(report["ok"], true);
     let checks = report["checks"]

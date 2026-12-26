@@ -1,7 +1,7 @@
 # plan-feature (issue #153): the skill a feature request routes to.
 #
-# Every skill file carries the four required fields — a name, a
-# description, selection criteria and stop rules — plus its version and
+# Every skill file carries the four required fields - a name, a
+# description, selection criteria and stop rules - plus its version and
 # the router's priority (the lower number is evaluated first). The
 # schema in spiral-core::skills validates this file at startup; the
 # router records every selection as a `skill_decision` span.

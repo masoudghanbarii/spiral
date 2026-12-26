@@ -1,5 +1,5 @@
 //! spiral_core::action_class acceptance tests (issue #255): the pure
-//! policy's contracts, fakes only — no I/O, no clock (ADR-0001 D2).
+//! policy's contracts, fakes only - no I/O, no clock (ADR-0001 D2).
 //!
 //! The regressions the issue's action-class layer names:
 //!
@@ -12,8 +12,8 @@
 //!    `execute` dispatch refuses until a live confirmation for the
 //!    tool stands, at a class at least its effective class.
 //! 4. **The gate expires.** A confirmation placed at `T` is released
-//!    after its `expires_ts` — the held answer never deadlocks the
-//!    session against its class — and a dispatch past expiry refuses.
+//!    after its `expires_ts` - the held answer never deadlocks the
+//!    session against its class - and a dispatch past expiry refuses.
 //! 5. **The gate is single-use.** The dispatch records the token it
 //!    consumed; a second dispatch of the same tool needs a fresh
 //!    confirmation, not the first one's ghost.
@@ -138,7 +138,7 @@ fn the_classification_is_vocabulary_bound() {
     for tool in ["write_file", "run_command", "git_commit", "git_push"] {
         assert_eq!(tool_class(tool), Some(ActionClass::Execute), "{tool}");
     }
-    // An unknown name names no class — every gate refuses it.
+    // An unknown name names no class - every gate refuses it.
     assert_eq!(tool_class("deploy_to_production"), None);
     assert_eq!(tool_class(""), None);
 }
@@ -180,7 +180,7 @@ fn the_backend_only_raises_never_lowers() {
         effective(Some(ActionClass::Propose), ActionClass::Execute),
         ActionClass::Execute
     );
-    // A claim above the backend's classification is honoured — the
+    // A claim above the backend's classification is honoured - the
     // stricter reading stands.
     assert_eq!(
         effective(Some(ActionClass::Execute), ActionClass::ReadOnly),
@@ -212,7 +212,7 @@ fn a_read_only_tool_dispatches_without_a_gate() {
     assert_eq!(span.attrs.get("class"), Some(&json!("read_only")));
     assert_eq!(span.attrs.get("tool"), Some(&json!("search")));
     assert_eq!(span.attrs.get("request_id"), Some(&json!("r1")));
-    // A read-only receipt carries no gate token — there was none.
+    // A read-only receipt carries no gate token - there was none.
     assert!(span.attrs.get("token").is_none());
 }
 
@@ -357,7 +357,7 @@ fn a_claimed_class_is_only_ever_a_floor() {
     let (mut spans, session) = opened_session();
     // The escalation attempt claims the quietest class on a mutating
     // tool: the backend raises it back to the tool's real class and
-    // the gate refuses until that class is confirmed — the claimed
+    // the gate refuses until that class is confirmed - the claimed
     // read-only never waves the gate off.
     let claimed_read_only = request(&session, "write_file", "r1");
     let escalated = ActionRequest {
@@ -391,7 +391,7 @@ fn a_claimed_class_is_only_ever_a_floor() {
 #[test]
 fn an_unclassifiable_tool_is_refused_everywhere() {
     let (spans, session) = opened_session();
-    // An unclassifiable name names no class — both edges refuse it,
+    // An unclassifiable name names no class - both edges refuse it,
     // whatever else the request carries.
     let refused = confirm_action(
         &spans,
@@ -496,7 +496,7 @@ fn the_same_request_replays_and_the_reused_id_conflicts() {
         Dispatched::Replayed { .. } => panic!("the first dispatch is a fresh receipt"),
     };
 
-    // The identical request replays with the original receipt — the
+    // The identical request replays with the original receipt - the
     // idempotency contract: no second span, the same answer.
     let replay = dispatch(&mut spans, &body, T1);
     match replay {
@@ -519,7 +519,7 @@ fn the_same_request_replays_and_the_reused_id_conflicts() {
     );
 
     // A different id is a different request: dispatching (gates aside)
-    // is a fresh attempt — here it needs its own confirmation, which
+    // is a fresh attempt - here it needs its own confirmation, which
     // is the single-use contract, not the idempotency one.
     let fresh = ActionRequest {
         request_id: "req-2",

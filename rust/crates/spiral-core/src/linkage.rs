@@ -1,9 +1,9 @@
-//! spiral-core::linkage — the pull-request-to-issue closing-reference
+//! spiral-core::linkage - the pull-request-to-issue closing-reference
 //! enforcement (issue #172).
 //!
 //! The daemon's publish path must guarantee that every pull request it
 //! folds into the pipeline carries a closing reference (`Closes #N`) back
-//! to the work item's source issue — otherwise a merged PR leaves the
+//! to the work item's source issue - otherwise a merged PR leaves the
 //! issue open, the state fold never reaches a terminal state, and the
 //! fleet metrics count an orphaned item forever. The agent's prompt is
 //! not an enforcement mechanism: prompt drift, model fallback and
@@ -15,7 +15,7 @@
 //! reference is guaranteed to name that issue, plus what it had to do:
 //!
 //!   - a valid (`Closes|Fixes|Resolves … #N`) reference already naming
-//!     the source issue leaves the body byte-for-byte unchanged — the
+//!     the source issue leaves the body byte-for-byte unchanged - the
 //!     step never duplicates a reference the agent included (pitfall 2);
 //!   - a reference naming a different issue `was` is rewritten in place
 //!     to the source issue (pitfall 3), the keyword text kept;
@@ -26,21 +26,21 @@
 //! same line, with whitespace, a colon or a comma between them, and
 //! trailing punctuation tolerated (`fixes #99, closes #7.`). Malformed
 //! tails (`Closes #abc`, a lone `Closes`, a bare `#N`) are never counted
-//! as references — the step appends a fresh, correct one instead of
+//! as references - the step appends a fresh, correct one instead of
 //! guessing. The first detected reference is the one a correction
 //! rewrites; every later one stays (a body may legitimately close other
-//! issues too). The source issue is always the work item's own — read
+//! issues too). The source issue is always the work item's own - read
 //! from the item reference, never from a record that could go stale.
 //!
 //! `sha_before`/`sha_after` are hex SHA-256 digests of the original and
-//! final bodies — what an audit span stamps instead of full bodies.
+//! final bodies - what an audit span stamps instead of full bodies.
 //!
 //! Pure: strings in, data out. No I/O, no clock, no process spawning.
 
 use sha2::{Digest, Sha256};
 
 /// The lowercased closing keywords GitHub folds into auto-close links
-/// (issue #172). Everything else — including a bare `#N` — is not a
+/// (issue #172). Everything else - including a bare `#N` - is not a
 /// closing reference.
 const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -48,7 +48,7 @@ const KEYWORDS: [&str; 9] = [
 
 /// How many attempts a linked-body write goes through before the work
 /// item parks (issue #172): the same bounded-shape as the workspace PR
-/// creation's retry ceiling — bounded retries, never a silent proceed.
+/// creation's retry ceiling - bounded retries, never a silent proceed.
 pub const LINKAGE_EDIT_ATTEMPTS: u32 = 3;
 
 /// What [`enforce_pr_linkage`] did to the body.
@@ -94,7 +94,7 @@ pub struct Linkage {
 }
 
 /// Enforce the closing reference: `body` is the pull request body as it
-/// stands, `issue` the work item's source issue — the one a merged PR
+/// stands, `issue` the work item's source issue - the one a merged PR
 /// must close. See the module docs for the rule set.
 pub fn enforce_pr_linkage(body: &str, issue: u64) -> Linkage {
     let sha_before = body_sha(body);
@@ -123,7 +123,7 @@ pub fn enforce_pr_linkage(body: &str, issue: u64) -> Linkage {
     }
 }
 
-/// The hex SHA-256 digest of one body — what the audit span stamps
+/// The hex SHA-256 digest of one body - what the audit span stamps
 /// (issue #172: digests, never full bodies).
 pub fn body_sha(body: &str) -> String {
     hex(&Sha256::digest(body.as_bytes()))
@@ -202,7 +202,7 @@ fn number_after_hash(word: &str) -> Option<u64> {
 
 /// Rewrite one reference in place: the digits after the `#` at `offset`
 /// become `issue`'s decimal form, so `Closes #99` reads `Closes #172`
-/// with every other byte — keyword, spacing, punctuation — kept.
+/// with every other byte - keyword, spacing, punctuation - kept.
 fn replace_number(body: &str, offset: usize, issue: u64) -> String {
     let digits_start = offset + 1;
     let bytes = body.as_bytes();
@@ -287,7 +287,7 @@ mod tests {
     }
 
     /// The correction touches only the rewritten digits: the rest of
-    /// the body — spacing and trailing punctuation included — is
+    /// the body - spacing and trailing punctuation included - is
     /// unchanged.
     #[test]
     fn a_correction_keeps_the_surrounding_text() {

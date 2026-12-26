@@ -1,8 +1,8 @@
-//! `spiral outbox` — owner notification delivery (issue #1594).
+//! `spiral outbox` - owner notification delivery (issue #1594).
 //!
 //! One verb, five sub-verbs, all printing one JSON line on stdout:
 //!
-//! - `spiral outbox dispatch [--root <dir>] [--home <dir>]` — the
+//! - `spiral outbox dispatch [--root <dir>] [--home <dir>]` - the
 //!   delivery loop: fold every trace item, enqueue the ones parked or
 //!   failed, then (mode `on` only) deliver the pending backlog through
 //!   the connector their pairing record chose. Mode `off` is a no-op;
@@ -10,38 +10,38 @@
 //!   sending; a later `on` pass delivers the shadowed backlog, and the
 //!   post-id dedup keeps that safe.
 //! - `spiral outbox notify --item <item> --event <event> [--body <text>]
-//!   [--home <dir>]` — enqueue one message explicitly (mode-independent;
+//!   [--home <dir>]` - enqueue one message explicitly (mode-independent;
 //!   delivery still waits for `dispatch`).
-//! - `spiral outbox status [--home <dir>]` — the pending/sent/
+//! - `spiral outbox status [--home <dir>]` - the pending/sent/
 //!   dead-letter counts and the per-item delivery history, in the same
 //!   shape as `GET /api/outbox`.
 //! - `spiral outbox pair --owner <email> --channel <channel>
-//!   --destination <dest> [--home <dir>]` — record one owner's
+//!   --destination <dest> [--home <dir>]` - record one owner's
 //!   connection on one channel; re-pairing the same owner on the same
 //!   channel replaces the record.
-//! - `spiral outbox pairings [--home <dir>]` — list every pairing record.
+//! - `spiral outbox pairings [--home <dir>]` - list every pairing record.
 //!
 //! The transports are real: Feishu posts JSON to the webhook URL from
 //! `SPIRAL_FEISHU_WEBHOOK_URL`, Telegram posts a form to the Bot API with
 //! the token from `SPIRAL_TELEGRAM_BOT_TOKEN` (both through `curl`, the
-//! workspace's established HTTP pattern — ADR-0001 D13 carries no HTTP
+//! workspace's established HTTP pattern - ADR-0001 D13 carries no HTTP
 //! client dependency), and iMessage is stubbed behind the same `Transport`
 //! seam. No secret and no webhook URL is ever written to a span, a log or
 //! an error message.
 //!
 //! Idempotency is layered: the store dedups appends by the deterministic
-//! per-post id (derived only from stable inputs — never a timestamp or a
+//! per-post id (derived only from stable inputs - never a timestamp or a
 //! random value), the dispatcher skips messages whose status is not
 //! `Pending`, and the test transport suppresses a retry of a post id it
 //! has already accepted. The real channels carry no idempotency key, so a
 //! crash between a successful send and its mark is the one window where a
-//! duplicate can slip through — the documented residual gap of the design,
+//! duplicate can slip through - the documented residual gap of the design,
 //! not a bug to paper over.
 //!
 //! The pure logic (message shape, owner resolution, per-post ids, the
 //! connector trait) lives in `spiral-core::outbox`; the durable JSONL
 //! store in `spiral-store::outbox`. This module is the CLI and the real
-//! transports — the only place that spawns `curl` or `osascript`.
+//! transports - the only place that spawns `curl` or `osascript`.
 
 use spiral_core::factory::{Factory, Mode};
 use spiral_core::outbox::{
@@ -64,7 +64,7 @@ const MAX_ATTEMPTS: u64 = 5;
 /// The usage block, printed for `spiral outbox` with no sub-verb or an
 /// unknown one.
 const USAGE: &str = "\
-spiral outbox — owner notification delivery (issue #1594)
+spiral outbox - owner notification delivery (issue #1594)
 
   spiral outbox dispatch [--root <dir>] [--home <dir>]
   spiral outbox notify --item <item> --event <event> [--body <text>] [--home <dir>]
@@ -77,7 +77,7 @@ folds the trace, enqueues the parked/failed items whose owner has a
 pairing record, and delivers the pending messages through the connector
 the factory's [outbox] table chose (mode from [modes].outbox: off
 records nothing, shadow records without sending, on sends). `notify`
-enqueues one message explicitly — mode-independent. `status` prints the
+enqueues one message explicitly - mode-independent. `status` prints the
 counts and the per-item delivery history. `pair` records one owner's
 connection on one channel (feishu/telegram/imessage); re-pairing the
 same owner on the same channel replaces the record. The per-post id is
@@ -111,7 +111,7 @@ pub fn run(argv: &[String]) -> i32 {
 
 /// The shared `--home` / `--root` flag extraction, from anywhere in the
 /// flag list. Returns the home override, the repo root, and the flags
-/// the sub-verb still has to parse — `notify` and `pair` carry their own
+/// the sub-verb still has to parse - `notify` and `pair` carry their own
 /// flags, which this must not reject. A flag missing its value is a
 /// usage error (exit 2).
 fn shared_flags(flags: &[String]) -> Result<(Option<String>, String, Vec<String>), i32> {
@@ -172,10 +172,10 @@ fn load_factory(root: &str) -> Result<Factory, Vec<String>> {
         .map_err(|error| error.errors)
 }
 
-/// `spiral outbox dispatch` — the delivery loop.
+/// `spiral outbox dispatch` - the delivery loop.
 ///
 /// Enqueue: fold every trace item; the ones whose state is `Parked` or
-/// `Failed` get a message built from their owner's pairing record —
+/// `Failed` get a message built from their owner's pairing record -
 /// deterministic tie-break (owner id, then channel id), the chosen
 /// record's channel and destination recorded on the message so retries
 /// re-derive identically. Mode `off` records nothing; `shadow` records
@@ -227,7 +227,7 @@ fn dispatch(flags: &[String]) -> i32 {
 
     // The account directory is the resolution's only fact source
     // (issue #126): an owner absent from it, or not active, human and
-    // connected, never gets a notification. Built once — the directory
+    // connected, never gets a notification. Built once - the directory
     // is the same for every item of the pass.
     let accounts = match OwnerDirectory::open(&home) {
         Ok(directory) => directory.accounts(),
@@ -289,7 +289,7 @@ fn dispatch(flags: &[String]) -> i32 {
                 continue;
             }
         };
-        // The chosen record's channel name — the message records it so
+        // The chosen record's channel name - the message records it so
         // delivery and retries re-derive identically.
         let Some(channel) = eligible
             .iter()
@@ -389,14 +389,14 @@ fn dispatch(flags: &[String]) -> i32 {
     }))
 }
 
-/// `spiral outbox notify --item … --event … [--body …]` — enqueue one
+/// `spiral outbox notify --item … --event … [--body …]` - enqueue one
 /// message explicitly. Mode-independent: the mode gates the background
 /// pass, not an operator's explicit request. Delivery still waits for
 /// `dispatch` (mode `on`), or for the mode flip that delivers the
 /// shadowed backlog.
 ///
 /// The owner must exist and be active, human and connected in the
-/// account directory — an explicit enqueue fails loudly where dispatch
+/// account directory - an explicit enqueue fails loudly where dispatch
 /// skips quietly, because the operator is asking for a specific post.
 fn notify(flags: &[String]) -> i32 {
     let (home_override, _root, rest) = match shared_flags(flags) {
@@ -477,7 +477,7 @@ fn notify(flags: &[String]) -> i32 {
     }
 }
 
-/// `spiral outbox status` — the pending/sent/dead-letter counts and the
+/// `spiral outbox status` - the pending/sent/dead-letter counts and the
 /// per-item delivery history, in the same shape as `GET /api/outbox`.
 fn status(flags: &[String]) -> i32 {
     let (home_override, _root, rest) = match shared_flags(flags) {
@@ -507,12 +507,12 @@ fn status(flags: &[String]) -> i32 {
     }))
 }
 
-/// `spiral outbox pair --owner … --channel … --destination …` — record
+/// `spiral outbox pair --owner … --channel … --destination …` - record
 /// one owner's connection on one channel. Re-pairing the same owner on
 /// the same channel replaces the record: one connection per owner per
 /// channel, so a moved destination never leaves a stale competitor for
 /// the deterministic tie-break. The channel id is derived only from
-/// stable inputs (owner, channel, destination) — never a timestamp or a
+/// stable inputs (owner, channel, destination) - never a timestamp or a
 /// random value.
 fn pair(flags: &[String]) -> i32 {
     let (home_override, _root, rest) = match shared_flags(flags) {
@@ -586,7 +586,7 @@ fn pair(flags: &[String]) -> i32 {
     }
 }
 
-/// `spiral outbox pairings` — every pairing record, one JSON line.
+/// `spiral outbox pairings` - every pairing record, one JSON line.
 fn pairings(flags: &[String]) -> i32 {
     let (home_override, _root, rest) = match shared_flags(flags) {
         Ok(values) => values,
@@ -616,7 +616,7 @@ fn pairings(flags: &[String]) -> i32 {
     emit(&serde_json::json!({"ok": true, "pairings": rows}))
 }
 
-/// The connector for a channel name — [`spiral_core::outbox`]'s
+/// The connector for a channel name - [`spiral_core::outbox`]'s
 /// connectors wrapped in the CLI's real transports. `None` for a name
 /// no connector knows (the pairing gate already rejected it).
 fn connector_for(channel: &str) -> Option<Box<dyn Connector>> {
@@ -629,7 +629,7 @@ fn connector_for(channel: &str) -> Option<Box<dyn Connector>> {
 }
 
 // ---------------------------------------------------------------------------
-// The real transports — the process edge (ADR-0001 D13: no HTTP client
+// The real transports - the process edge (ADR-0001 D13: no HTTP client
 // dependency; `curl` is the workspace's established subprocess pattern,
 // as in spiral-app's force-start). Secrets live in the environment only;
 // no error message ever carries a URL or a token.
@@ -637,8 +637,8 @@ fn connector_for(channel: &str) -> Option<Box<dyn Connector>> {
 
 /// The Feishu custom-bot webhook transport: `curl` POSTs the connector's
 /// JSON to `$SPIRAL_FEISHU_WEBHOOK_URL`. A Feishu answer is
-/// `{"code":0,…}` on success; anything else — including a body that
-/// cannot parse — keeps the message pending for the next attempt.
+/// `{"code":0,…}` on success; anything else - including a body that
+/// cannot parse - keeps the message pending for the next attempt.
 struct FeishuWebhookTransport;
 
 impl Transport for FeishuWebhookTransport {
@@ -673,7 +673,7 @@ impl Transport for FeishuWebhookTransport {
             .wait_with_output()
             .map_err(|error| format!("feishu: curl_run_failed: {error}"))?;
         if !output.status.success() {
-            // The exit code only — never the URL, the body or stderr.
+            // The exit code only - never the URL, the body or stderr.
             return Err(format!(
                 "feishu: curl_exit_{}",
                 output.status.code().unwrap_or(-1)
@@ -729,7 +729,7 @@ impl Transport for TelegramApiTransport {
     }
 }
 
-/// The macOS Messages bridge — **stubbed** (issue #1594 ships the seam,
+/// The macOS Messages bridge - **stubbed** (issue #1594 ships the seam,
 /// not the bridge). Every send reports the platform condition as an
 /// error, so a message on this channel stays pending and retries instead
 /// of silently vanishing.

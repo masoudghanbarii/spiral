@@ -1,4 +1,4 @@
-//! spiral_cli::factory_spec — the API half of the factory-spec lifecycle
+//! spiral_cli::factory_spec - the API half of the factory-spec lifecycle
 //! (issue #299). One operation dispatcher shared by the JSON API routes
 //! (`POST /api/factory/specs`, `POST /api/factory/outcomes`, their GET
 //! reads wired in `serve.rs`), the `spiral factory spec` CLI verbs and
@@ -8,26 +8,26 @@
 //!
 //! The five lifecycle operations (issue #299):
 //!
-//! - `install` — preflight, then persist the spec, register its owned
+//! - `install` - preflight, then persist the spec, register its owned
 //!   resources and install member-protected (the guard's flag).
-//! - `preflight` — the pure preflight report, over an install or (when
+//! - `preflight` - the pure preflight report, over an install or (when
 //!   the id is already installed) an update, without mutating anything.
-//! - `preview` — the update preflight, never mutating: the impact
+//! - `preview` - the update preflight, never mutating: the impact
 //!   assessment, with the confirmation token when the update is
 //!   destructive.
-//! - `apply` — the update's apply phase: a destructive update requires
+//! - `apply` - the update's apply phase: a destructive update requires
 //!   the preview's confirmation token (absent or stale is never a
-//!   silent rejection — the answer is `confirmation_required` and names
+//!   silent rejection - the answer is `confirmation_required` and names
 //!   the fresh token); no-op and changed updates carry one response
 //!   shape (issue #299's pitfall 2).
-//! - `delete` — explicit confirmation only; removes only the spec's own
+//! - `delete` - explicit confirmation only; removes only the spec's own
 //!   record and owned spec resources; automations, runs and spans are
 //!   untouched, and the outcome streams stay queryable under their
 //!   original ids (the pitfalls 4 and 5).
 //!
 //! Plus the member-protection guard exercised by the generic `rename`
 //! and `patch` operations (pitfall 1) and the outcome stream's
-//! append/read endpoints (immutable entries, version-scoped streams —
+//! append/read endpoints (immutable entries, version-scoped streams -
 //! pitfall 4).
 
 use serde_json::{json, Map, Value};
@@ -41,7 +41,7 @@ use spiral_store::factory_specs::{
 };
 use std::path::Path;
 
-/// One API operation's answer: the HTTP status and the JSON body — the
+/// One API operation's answer: the HTTP status and the JSON body - the
 /// callers (the server routes, the CLI verbs, the QA runner) share.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiResult {
@@ -243,7 +243,7 @@ fn spec_summary(record: &SpecRecord) -> Value {
     })
 }
 
-/// `POST /api/factory/specs` (`op` names the operation) — and the same
+/// `POST /api/factory/specs` (`op` names the operation) - and the same
 /// dispatcher the CLI verbs hand their parsed bodies to. Every mutating
 /// operation runs the member guard first (issue #299 step 6: the guard
 /// applies to generic rename, bulk patch and admin-override paths), the
@@ -310,7 +310,7 @@ fn op_install(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
                 },
             );
             // The owned resources the record names (beyond its own spec
-            // and stream), registered by tagging the install entry — the
+            // and stream), registered by tagging the install entry - the
             // record itself carries the list, so delete can remove
             // exactly the spec-owned files and nothing else.
             ApiResult::ok(201, json!({ "spec": spec_summary(&record) }))
@@ -374,7 +374,7 @@ fn update_report(
 }
 
 /// The lifecycle update's member guard (issue #299 step 4): renaming a
-/// spec-managed factory is the generic path's move — even the lifecycle
+/// spec-managed factory is the generic path's move - even the lifecycle
 /// apply refuses it; a rename goes through `rename` and only on a
 /// non-protected spec.
 fn guard_lifecycle_rename(document: &SpecDocument, current: &SpecRecord) -> Result<(), ApiResult> {
@@ -437,7 +437,7 @@ fn op_preflight(home: &Path, fields: &Map<String, Value>) -> ApiResult {
 }
 
 /// `preview` (issue #299 step 4): the impact assessment, never
-/// mutating. Always succeeds for a valid spec — `200` with the
+/// mutating. Always succeeds for a valid spec - `200` with the
 /// destructive list and, when destructive, the confirmation token of
 /// the (id, version, content) transition. An invalid spec is the other
 /// class: `400` with the errors, exactly what its apply would answer.
@@ -482,7 +482,7 @@ fn op_preview(home: &Path, fields: &Map<String, Value>) -> ApiResult {
 /// and same response shape for a no-op and a changed update (pitfall
 /// 2): `200` with `applied`, `changed`, `version` and `stream`. A
 /// destructive update without its preview's token is never silently
-/// rejected — `409` `confirmation_required`, naming the fresh token
+/// rejected - `409` `confirmation_required`, naming the fresh token
 /// (pitfall 3).
 fn op_apply(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     let (document, current) = match resolve_update(home, fields, "spec") {
@@ -518,7 +518,7 @@ fn op_apply(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     {
         // Destructive updates are never silently rejected (issue #299
         // pitfall 3): the answer asks for the confirmation and names the
-        // fresh token — the preview's answer, still arms the same apply.
+        // fresh token - the preview's answer, still arms the same apply.
         return ApiResult::ok(
             409,
             json!({
@@ -600,7 +600,7 @@ fn op_apply(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     )
 }
 
-/// `delete` (issue #299 step 5): explicit confirmation only — without
+/// `delete` (issue #299 step 5): explicit confirmation only - without
 /// the flag the answer is the same `confirmation_required` contract,
 /// never a silent rejection or a silent success. Removes only the
 /// spec's own record; the automations, runs and spans that reference
@@ -633,7 +633,7 @@ fn op_delete(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
         Ok(deleted) => {
             if deleted {
                 // The delete's outcome lands in the record's last stream
-                // — which stays, like every other stream the spec wrote.
+                // - which stays, like every other stream the spec wrote.
                 let stream = outcome_stream(&record.id, record.version);
                 let _ = append_outcome(
                     home,
@@ -670,7 +670,7 @@ fn op_delete(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
 /// The generic `rename` op (issue #299 step 6, the pitfall-1 probe): a
 /// factory's rename through a generic path. A member-protected spec
 /// refuses with a clear error; anything else renames (the record's
-/// name only — the lifecycle apply never renames).
+/// name only - the lifecycle apply never renames).
 fn op_rename(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     let id = match fields.get("id").and_then(Value::as_str) {
         Some(id) if !id.is_empty() => id.to_string(),
@@ -717,7 +717,7 @@ fn op_rename(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
 
 /// The generic `patch` op (issue #299 step 6, the bulk-update probe):
 /// structural properties through a generic path. A member-protected
-/// spec refuses; anything else applies the named fields — the guard is
+/// spec refuses; anything else applies the named fields - the guard is
 /// the one entry every generic mutation runs.
 fn op_patch(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     let id = match fields.get("id").and_then(Value::as_str) {
@@ -731,13 +731,13 @@ fn op_patch(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
         }
         Err(error) => return store_error_result(&error),
     };
-    // The guard is the one entry every generic mutation runs — and
+    // The guard is the one entry every generic mutation runs - and
     // patch is refused for a protected spec whatever the fields
     // (issue #299 pitfall 1): even a same-named patch (no `name` in the
     // body) is the structural move the generic path may not make. The
     // requested name is the record's own name plus a suffix, so the
-    // rename guard's same-name exemption — the rename op's no-op
-    // semantics — can never apply to a patch.
+    // rename guard's same-name exemption - the rename op's no-op
+    // semantics - can never apply to a patch.
     if let Err(protected) = guard_member_mutation(
         Some(&view_of(&record)),
         "patch",
@@ -784,7 +784,7 @@ fn op_patch(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
 }
 
 /// The `POST /api/factory/outcomes` dispatcher: `append` (and the
-/// create-stream spelling, which is the first append) — entries are
+/// create-stream spelling, which is the first append) - entries are
 /// immutable once written, so there is no update or delete op for them.
 pub fn op_outcome(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResult {
     match fields.get("op").and_then(Value::as_str).unwrap_or("append") {
@@ -829,7 +829,7 @@ pub fn op_outcome(home: &Path, now: f64, fields: &Map<String, Value>) -> ApiResu
     }
 }
 
-/// `GET /api/factory/specs` — the installed specs, sorted by id.
+/// `GET /api/factory/specs` - the installed specs, sorted by id.
 pub fn list_specs_payload(home: &Path) -> (u16, Value) {
     match list_specs(home) {
         Ok(specs) => {
@@ -843,7 +843,7 @@ pub fn list_specs_payload(home: &Path) -> (u16, Value) {
     }
 }
 
-/// `GET /api/factory/outcomes?stream=<id>` — one stream's entries in
+/// `GET /api/factory/outcomes?stream=<id>` - one stream's entries in
 /// write order; without a stream, every stream with its entry count.
 pub fn outcomes_payload(home: &Path, query: &str) -> (u16, Value) {
     let stream = query
@@ -1082,7 +1082,7 @@ fn spec_body(document: &SpecDocument) -> Value {
 }
 
 /// The hidden QA-only interface (issue #299 step 8): the whole lifecycle
-/// in one isolated store home — install, preflight, preview, apply
+/// in one isolated store home - install, preflight, preview, apply
 /// (token-armed destructive first), the no-op contract, the member
 /// guard, the outcome-stream history, the delete and its preservation
 /// guarantees. Prints one JSON line `{ok, checks}`; every check names
@@ -1158,7 +1158,7 @@ pub fn qa(home: &Path) -> Value {
         format!("token {} destructive {destructive}", token),
     ));
     // 4. Apply without the token: confirmation_required (409), the
-    // fresh token named — never a silent rejection (pitfall 3).
+    // fresh token named - never a silent rejection (pitfall 3).
     let mut bare = field("apply");
     bare.insert("id".into(), json!("qa-spec"));
     bare.insert("spec".into(), spec_body(&changed));
@@ -1310,7 +1310,7 @@ pub fn qa(home: &Path) -> Value {
         format!("v1 {v1} entries, v2 {v2} entries"),
     ));
     // 13. The unrelated bystander spec outlives the delete (pitfall 5):
-    // the same name, and a non-protected rename still goes through —
+    // the same name, and a non-protected rename still goes through -
     // the guard is conditional, not a blanket refusal.
     let bystander_after = load_spec(home, &bystander.id).ok().flatten();
     let bystander_kept = bystander_after.as_ref().is_some_and(|after| {
@@ -1354,7 +1354,7 @@ fn keys_of(value: &Value) -> Vec<String> {
 
 /// The QA runner's flag: `spiral factory qa-spec [--home <dir>]`. Not in
 /// USAGE; not routed on the dashboard (its POST routes are ops only).
-/// Without `--home` the runner isolates itself in a fresh temp home —
+/// Without `--home` the runner isolates itself in a fresh temp home -
 /// the QA-only flow never touches the operator's store.
 pub fn qa_cli(args: &[String]) -> i32 {
     let mut home = spiral_store::trace::spiral_home();

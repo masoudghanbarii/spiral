@@ -1,4 +1,4 @@
-//! spiral_core::backend — the agent-backend integration layer's pure half
+//! spiral_core::backend - the agent-backend integration layer's pure half
 //! (issue #284). A backend is the layer that carries one work item's
 //! session with the agent across runs: it starts, resumes and cancels the
 //! session, and it accumulates the item's token usage while the wrapped
@@ -17,7 +17,7 @@
 //!     what it has over the session's last seen total, so replaying or
 //!     re-reporting the same figure adds zero.
 //!
-//! All pure: takes data and returns data — no I/O, no clock (ADR-0001
+//! All pure: takes data and returns data - no I/O, no clock (ADR-0001
 //! D2); time always rides in as a parameter. The spans are written by
 //! spiral-exec (the layer owns the trace store); their ids are drawn
 //! here ([`span_id`]) so the store's append-once dedup makes every
@@ -46,7 +46,7 @@ pub fn parse_backend_name(name: &str) -> Option<&'static str> {
 }
 
 /// The delta a cumulative usage report adds (issue #284): the report is
-/// **not** trusted as an absolute add — a resumed session re-answers
+/// **not** trusted as an absolute add - a resumed session re-answers
 /// with the total so far, so the add is only what the total grew over
 /// the session's last seen figure. `None` (the session's first report)
 /// adds the whole total; a total that shrank (a session reset or
@@ -58,13 +58,13 @@ pub fn usage_delta(cumulative: u64, last_seen: Option<u64>) -> u64 {
     }
 }
 
-/// The `owner/repo#issue` an item displays as — the span-id key form,
+/// The `owner/repo#issue` an item displays as - the span-id key form,
 /// the runner's own (the item file's two writer families agree).
 pub fn backend_item_key(item: &ItemRef) -> String {
     item_key(item)
 }
 
-/// The stage of the backend's session spans — the build side, where the
+/// The stage of the backend's session spans - the build side, where the
 /// runs they wrap live.
 fn backend_span(
     key: String,
@@ -95,7 +95,7 @@ fn backend_span(
 }
 
 /// `session_started` (issue #284): one backend session opened for the
-/// item — the session id and the backend that owns it in `attrs`, the
+/// item - the session id and the backend that owns it in `attrs`, the
 /// item routed to its file. One write, one file append: the identity and
 /// its item land together, so a crash afterwards still finds the session
 /// (the orphan-trap's atomic root).
@@ -123,7 +123,7 @@ pub fn session_started_span(
 
 /// `session_resumed` (issue #284): the item's still-open session was
 /// picked up again by a run that arrived after the last one lost its
-/// memory — the crash-recovery step, one span per resume so the trail
+/// memory - the crash-recovery step, one span per resume so the trail
 /// shows exactly where the session outlived a process.
 pub fn session_resumed_span(
     item: &ItemRef,
@@ -150,7 +150,7 @@ pub fn session_resumed_span(
     )
 }
 
-/// `session_ended` (issue #284): the session closed — cancel, or the
+/// `session_ended` (issue #284): the session closed - cancel, or the
 /// run that owned it finishing with everything the agent did landed.
 /// The id carries the session only, so a session ends once ever; ending
 /// twice deduplicates to the same span (the store's append-once rule).
@@ -175,7 +175,7 @@ pub fn session_ended_span(
     )
 }
 
-/// `session_usage` (issue #284): one usage report applied — the **delta**
+/// `session_usage` (issue #284): one usage report applied - the **delta**
 /// the report added over the session's last seen total, plus the total it
 /// was read from. The id rides on `(session, cumulative)`, so the same
 /// report replayed (the double-count trap) is the store's duplicate: the
@@ -204,7 +204,7 @@ pub fn session_usage_span(
 }
 
 /// The budget refusal's `parked` note (issue #284): the dispatch-level
-/// budget said no and the run went nowhere — the item parks (the fold's
+/// budget said no and the run went nowhere - the item parks (the fold's
 /// [`crate::state::ItemState::Parked`]), it never waits on the budget to
 /// free (park, not deadlock). Its id is the budget's own, apart from the
 /// executor's park ids: two parks on one item are two honest notes.

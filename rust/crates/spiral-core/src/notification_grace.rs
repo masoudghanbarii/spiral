@@ -1,4 +1,4 @@
-//! spiral_core::notification_grace — grace-period gating for desktop
+//! spiral_core::notification_grace - grace-period gating for desktop
 //! completion notifications (issue #1967). Pure, like every decision
 //! here (ADR-0001 D2): given the folded transitions into completion-family
 //! states (Merged, Released, Closed) and the current time, this module
@@ -15,7 +15,7 @@
 //!
 //! The I/O (the desktop popup, the fallback log, the API) lives beside
 //! the server (`spiral_cli::notify`, `spiral_cli::serve`) and in the
-//! store (`spiral_store::notifications`) — nothing here touches the disk
+//! store (`spiral_store::notifications`) - nothing here touches the disk
 //! or a process.
 
 use serde::{Deserialize, Serialize};
@@ -135,7 +135,7 @@ impl Scheduler {
     /// the toasts that are due to fire.
     ///
     /// `now` is the current epoch seconds (the caller's clock, not a
-    /// parallel timer — the scheduler queries the config table).
+    /// parallel timer - the scheduler queries the config table).
     pub fn observe(&mut self, spans: &[Span], now: i64) -> DueToasts {
         // The transitions the fold made, attributed to their spans.
         let mut trace: Vec<crate::state::Transition> = Vec::new();

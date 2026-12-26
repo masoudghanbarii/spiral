@@ -1,4 +1,4 @@
-//! spiral-activity — the live activity model for in-flight runs (issue #1857).
+//! spiral-activity - the live activity model for in-flight runs (issue #1857).
 //!
 //! This crate parses streaming events from the agent process and maintains
 //! a per-run activity model, including tool calls whose arguments are
@@ -10,7 +10,7 @@
 //! - Tool-call argument deltas (input JSON fragments streaming in)
 //! - Tool-call completion (the call finished)
 //!
-//! **Crucially, the adapter handles tool-use events, not just content deltas** —
+//! **Crucially, the adapter handles tool-use events, not just content deltas** -
 //! a porting mistake limited to text/thinking would leave tool calls invisible.
 //!
 //! The crate also handles:

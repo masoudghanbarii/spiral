@@ -1,4 +1,4 @@
-//! spiral_store::liveness — the liveness heartbeat tracking for mobile
+//! spiral_store::liveness - the liveness heartbeat tracking for mobile
 //! companion sync (issue #1582). Tracks when a desktop workspace was last seen
 //! alive (heartbeat timestamp) and marks records as asleep when the heartbeat
 //! is stale.
@@ -7,7 +7,7 @@
 //! its last heartbeat is within the grace window (default 300 seconds), otherwise
 //! it's asleep. This is checked at read time, not stored in the record.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning.
+//! Pure: takes data and returns data - no I/O, no clock, no spawning.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

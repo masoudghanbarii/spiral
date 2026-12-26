@@ -15,8 +15,8 @@ backoff window (jittered per run, configurable in the `[fleet]` table), and
 every pull waiting inside the window is answered from it without touching the
 fleet again.
 
-The serve loop parks throttled jobs in arrival order — loudly, once per run,
-run ids kept — and re-dispatches everything the moment the fleet becomes
+The serve loop parks throttled jobs in arrival order - loudly, once per run,
+run ids kept - and re-dispatches everything the moment the fleet becomes
 answerable, so no item is lost or reordered. One `sandbox_burst` summary span
 records each burst: the parks, the stable `sandbox_rate_limited` reason and
 the seconds the line waited out. Any other pull failure keeps today's

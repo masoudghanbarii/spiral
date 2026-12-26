@@ -1,5 +1,5 @@
 //! Acceptance tests for the batch query layer (issue #179): the all-items
-//! bulk fetch and the chunked explicit-identifier fetch — constant store
+//! bulk fetch and the chunked explicit-identifier fetch - constant store
 //! operation counts, complete results, per-item parity with `read_item`,
 //! and the never-fail read semantics on absent items.
 
@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 /// A temporary store home, unique per construction (process id + counter),
-/// removed on drop — the trace_tests pattern.
+/// removed on drop - the trace_tests pattern.
 struct TempHome {
     path: PathBuf,
 }
@@ -149,7 +149,7 @@ fn read_items_parity_with_read_item_on_duplicates_and_absent() {
             "parity for {want}: parse errors"
         );
     }
-    // The absent item reads empty — never a failure.
+    // The absent item reads empty - never a failure.
     assert!(batch.traces[&absent].spans.is_empty());
 }
 
@@ -250,7 +250,7 @@ fn read_all_items_skips_the_fleet_directory() {
     assert_eq!(batch.stats.files_read, 1);
 }
 
-/// A map-shaped sanity check that the consumed form groups by item — the
+/// A map-shaped sanity check that the consumed form groups by item - the
 /// shape every rewire reads.
 #[test]
 fn into_spans_groups_spans_by_item() {
@@ -265,7 +265,7 @@ fn into_spans_groups_spans_by_item() {
     assert_eq!(map[&item(2)], 2);
 }
 
-/// Operational benchmark evidence (issue #179, non-deterministic —
+/// Operational benchmark evidence (issue #179, non-deterministic -
 /// asserted is only the query count): a 100-item listing's wall time,
 /// the per-item loop against the bulk fetch on the same store, both
 /// warmed once before timing. CI records the printed factor; the
@@ -305,7 +305,7 @@ fn benchmark_hundred_item_listing_wall_time_prints_the_factor() {
     assert_eq!(batch.stats.store_ops, 1);
     let factor = old_elapsed.as_secs_f64().max(1e-9) / new_elapsed.as_secs_f64().max(1e-9);
     println!(
-        "issue #179 benchmark: 100-item listing per-item {:>8.2?} vs bulk {:>8.2?} — {:>5.1}x",
+        "issue #179 benchmark: 100-item listing per-item {:>8.2?} vs bulk {:>8.2?} - {:>5.1}x",
         old_elapsed, new_elapsed, factor
     );
 }

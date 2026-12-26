@@ -1,4 +1,4 @@
-//! spiral_core::credential_scopes — scoped credential isolation for
+//! spiral_core::credential_scopes - scoped credential isolation for
 //! agent runs (issue #288).
 //!
 //! The factory definition maps a run type to the named credential set
@@ -12,9 +12,9 @@
 //! forwards credentials across a host boundary, and the audit record
 //! every grant or denial renders as a trace span.
 //!
-//! The enforcement half's I/O — the spawn that applies the sanitized
+//! The enforcement half's I/O - the spawn that applies the sanitized
 //! environment, the process that pipes the helper protocol, the HTTP
-//! client that applies the redirect guard — lives at the runtime edge
+//! client that applies the redirect guard - lives at the runtime edge
 //! (ADR-0001 D1: the definition declares, the runtime enforces). Like
 //! every module here there is no clock: every window and audit record
 //! takes its RFC 3339 UTC instant as a parameter, compared with the
@@ -23,13 +23,13 @@
 //! Three failure modes the issue names are first-class by
 //! construction:
 //!
-//! - **no global fallback** — a run's scope is exactly the credentials
+//! - **no global fallback** - a run's scope is exactly the credentials
 //!   its declared set carries; an empty or absent set grants nothing,
 //!   and the broker never substitutes another value;
-//! - **no secret in a message** — [`DoorError`] and the audit records
+//! - **no secret in a message** - [`DoorError`] and the audit records
 //!   carry names and reasons only; the secret values ride the
 //!   dispensing calls, in memory, and nowhere else;
-//! - **fail closed** — every use a window does not cover (never opened,
+//! - **fail closed** - every use a window does not cover (never opened,
 //!   revoked, or past its end) is an explicit typed denial, never an
 //!   empty or default value.
 
@@ -43,7 +43,7 @@ use crate::span::{span_id, validate_ts, Span, Stage};
 // ------------------------------------------------------- vocabulary
 
 /// The credential identifiers a set may name (issue #288 step 1): a
-/// closed vocabulary — a config naming anything else is refused at
+/// closed vocabulary - a config naming anything else is refused at
 /// parse time (serde knows the variants), and every runtime decision
 /// keys on the same three words. Growing the vocabulary is a code
 /// change, never a config edit, so a typo can never mint a credential.
@@ -88,7 +88,7 @@ impl CredentialId {
 
     /// The environment variable name the granted value is injected
     /// under. Namespaced `SPIRAL_CRED_*`, which no marker of
-    /// [`CREDENTIAL_MARKERS`] matches — a granted variable survives the
+    /// [`CREDENTIAL_MARKERS`] matches - a granted variable survives the
     /// sanitizer (which strips the parent's legacy secrets first, then
     /// injects this set), and a child can only ever see the doors its
     /// run declared.
@@ -118,7 +118,7 @@ pub fn is_credential_env_name(name: &str) -> bool {
 // ---------------------------------------------------- config tables
 
 /// One named credential set: the identifiers it holds and the hosts it
-/// authorizes (issue #288 steps 1 and 5 — the host allowlist the
+/// authorizes (issue #288 steps 1 and 5 - the host allowlist the
 /// redirect guard refuses cross-host credential forwarding at).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -135,7 +135,7 @@ pub struct CredentialSet {
 
 /// The `[credential_scopes]` table of `factory.toml` (issue #288 step
 /// 1): the run type → set mapping plus the set definitions. The table
-/// is optional — a factory that declares none has no credential door,
+/// is optional - a factory that declares none has no credential door,
 /// and the sanitizer still strips every credential-bearing variable
 /// from every child it would have run.
 ///
@@ -148,10 +148,10 @@ pub struct CredentialSet {
 #[serde(deny_unknown_fields)]
 pub struct CredentialScopes {
     /// The run type → set name (`build`, `verify`, `release`,
-    /// `analyze`, … — the key is the run's declared capability mode,
+    /// `analyze`, … - the key is the run's declared capability mode,
     /// not a fixed enum). A run type absent here holds no credentials:
     /// the broker refuses the grant. A value naming an absent set is a
-    /// configuration error [`crate::factory::validate`] refuses — the
+    /// configuration error [`crate::factory::validate`] refuses - the
     /// parser rejects a factory that references a credential set not
     /// defined in the section (issue #288 step 9).
     #[serde(default)]
@@ -164,21 +164,21 @@ pub struct CredentialScopes {
 
 impl CredentialScopes {
     /// Whether the table names anything at all: `false` when both maps
-    /// are empty — an absent table, which serialises nothing on export
+    /// are empty - an absent table, which serialises nothing on export
     /// and leaves an existing factory untouched.
     pub fn is_absent(&self) -> bool {
         self.runs.is_empty() && self.sets.is_empty()
     }
 
     /// The set name `run_type` declares; `None` when the run type is
-    /// not mapped — a run of that type scopes to nothing.
+    /// not mapped - a run of that type scopes to nothing.
     pub fn declared_set(&self, run_type: &str) -> Option<&str> {
         self.runs.get(run_type).map(String::as_str)
     }
 
     /// The table's configuration errors (wired from
     /// [`crate::factory::validate`]): the closed-vocabulary, non-empty
-    /// and defined-set rules — and the host hygiene. Pure.
+    /// and defined-set rules - and the host hygiene. Pure.
     pub fn validation_errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
         for (name, set) in &self.sets {
@@ -189,12 +189,12 @@ impl CredentialScopes {
             if set.credentials.is_empty() {
                 errors.push(format!(
                     "factory.toml: credential_scopes.sets.{name} holds no credential \
-                     identifiers — a set that grants nothing is a configuration error"
+                     identifiers - a set that grants nothing is a configuration error"
                 ));
             }
             if set.hosts.is_empty() {
                 errors.push(format!(
-                    "factory.toml: credential_scopes.sets.{name}.hosts is empty — a set \
+                    "factory.toml: credential_scopes.sets.{name}.hosts is empty - a set \
                      whose credentials may travel to no host grants nothing; name the hosts"
                 ));
             }
@@ -232,12 +232,12 @@ impl CredentialScopes {
 
 // ----------------------------------------------------------- grants
 
-/// The chronological key a window comparison rides — the spans' own
+/// The chronological key a window comparison rides - the spans' own
 /// `ts_key` shape, seven integers.
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
 /// `now` as the chronological sort key; `None` when an instant does
-/// not parse, which every use below treats as *outside the window* —
+/// not parse, which every use below treats as *outside the window* -
 /// fail closed, never fail open.
 fn key(ts: &str) -> Option<TsKey> {
     crate::span::ts_key(ts)
@@ -245,7 +245,7 @@ fn key(ts: &str) -> Option<TsKey> {
 
 /// The fail-closed scope window (issue #288 step 7): a grant lives
 /// only between two explicit instants. Outside the window the
-/// credential does not exist — a use is an explicit denial, never an
+/// credential does not exist - a use is an explicit denial, never an
 /// empty or default value. Both ends are caller-supplied RFC 3339 UTC
 /// stamps (the broker validates them at the grant); the module keeps
 /// no clock.
@@ -253,7 +253,7 @@ fn key(ts: &str) -> Option<TsKey> {
 pub struct ScopeWindow {
     /// The window opens here (inclusive).
     pub start: String,
-    /// The window closes here (exclusive) — the instant a revoke or a
+    /// The window closes here (exclusive) - the instant a revoke or a
     /// transition pins, so a narrowing takes effect immediately.
     pub end: String,
 }
@@ -270,7 +270,7 @@ impl ScopeWindow {
     }
 
     /// The verdict a use outside the window falls on: `None` when the
-    /// instant is covered. Unparseable inputs are outside — the closed
+    /// instant is covered. Unparseable inputs are outside - the closed
     /// side of the door.
     pub fn exclusion(&self, now: &str) -> Option<WindowVerdict> {
         if self.contains(now) {
@@ -304,7 +304,7 @@ impl WindowVerdict {
 
 /// One dispensed grant (issue #288 step 2): the values, in memory, for
 /// exactly one run's declared scope. The debug form never prints a
-/// value — a log line can carry a grant, never a secret.
+/// value - a log line can carry a grant, never a secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Grant {
     /// The run the grant belongs to.
@@ -351,8 +351,8 @@ impl Grant {
 // ----------------------------------------------------------- errors
 
 /// Why the door refused (issue #288 steps 2, 4 and 7). Every variant
-/// is a typed, explicit denial — never an empty credential or a
-/// default value — and none carries secret material: a host name, a
+/// is a typed, explicit denial - never an empty credential or a
+/// default value - and none carries secret material: a host name, a
 /// set name, a credential identifier or a reason word, and nothing
 /// else that was ever a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,25 +361,25 @@ pub enum DoorError {
     UnknownSet(String),
     /// The begin or transition named a run type the factory never mapped.
     UnknownRunType(String),
-    /// The run holds no scope window at all — a grant, use or revoke
+    /// The run holds no scope window at all - a grant, use or revoke
     /// for a run that never began (or whose window ended earlier; see
     /// [`DoorError::ScopeEnded`] for the ended case).
     NotGranted(u64),
     /// The requested set is not the run's declared scope.
     NotDeclared { run: u64, set: String },
     /// The run's window has ended (revoked, transitioned over or
-    /// expired) and the use arrived anyway — the late-child denial.
+    /// expired) and the use arrived anyway - the late-child denial.
     ScopeEnded { run: u64, why: &'static str },
     /// The use arrived before the window opened.
     NotOpen(u64),
     /// The credential is not in the run's current scope.
     NotInScope { run: u64, credential: String },
-    /// The transition would broaden the run's scope — redeclare the
+    /// The transition would broaden the run's scope - redeclare the
     /// run instead.
     Broadened { run: u64, credential: String },
     /// The credential's use was aimed at a host its set does not allow.
     HostNotAllowed { host: String, credential: String },
-    /// The vault holds no value for a credential the set names — the
+    /// The vault holds no value for a credential the set names - the
     /// hold refused, so the grant refuses rather than dispense a hole.
     MissingValue { set: String, credential: String },
     /// A malformed helper request: the protocol's lines carried no
@@ -420,7 +420,7 @@ impl fmt::Display for DoorError {
             DoorError::Broadened { run, credential } => write!(
                 f,
                 "run {run}'s transition to read-only or narrower scope may not regain \
-                 credential {credential:?} — redeclare the run instead"
+                 credential {credential:?} - redeclare the run instead"
             ),
             DoorError::HostNotAllowed { host, credential } => write!(
                 f,
@@ -446,12 +446,12 @@ impl std::error::Error for DoorError {}
 // ----------------------------------------------------------- broker
 
 /// The vault keys a broker's held secrets: (`set`, identifier) →
-/// value. Values live in memory only — the broker writes nothing to
+/// value. Values live in memory only - the broker writes nothing to
 /// disk and nothing to a child process beyond the dispensing calls.
 type Vault = BTreeMap<String, BTreeMap<CredentialId, String>>;
 
 /// One run's live scope: the declared run type, its set, the window and
-/// the credentials dispensed for it — the broker's state per run.
+/// the credentials dispensed for it - the broker's state per run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunScope {
     run_type: String,
@@ -472,11 +472,11 @@ struct RunScope {
 /// The fail-closed rules are structural:
 ///
 /// - a `grant`/`use` for a run whose window ended returns the explicit
-///   [`DoorError::ScopeEnded`] — a late child can never see an empty
+///   [`DoorError::ScopeEnded`] - a late child can never see an empty
 ///   or default credential;
 /// - a `grant` for a set the run's declared scope does not include is
-///   refused — there is no global token to fall back to;
-/// - a `transition` may only narrow (issue #288 step 6) — the old
+///   refused - there is no global token to fall back to;
+/// - a `transition` may only narrow (issue #288 step 6) - the old
 ///   scope's credentials are dropped in the same call, so a push
 ///   credential vanishes the instant the run moves to verifying.
 pub struct CredentialBroker {
@@ -531,7 +531,7 @@ impl CredentialBroker {
     /// Open run `run`'s first scope window (issue #288 step 2): the run
     /// type's declared set is dispensed for `[start, until)`. When the
     /// run already holds a live window the same narrowing rule a
-    /// transition applies — re-declaring may never broaden.
+    /// transition applies - re-declaring may never broaden.
     pub fn begin(
         &mut self,
         run: u64,
@@ -579,8 +579,8 @@ impl CredentialBroker {
 
     /// Re-declare the run's scope as its next phase (issue #288 step 6):
     /// the old window ends at `now` (its credentials are unavailable
-    /// immediately — the same call), the new phase's declared scope is
-    /// evaluated, and a scope that would broaden anything is refused —
+    /// immediately - the same call), the new phase's declared scope is
+    /// evaluated, and a scope that would broaden anything is refused -
     /// explicit re-declaration of a broader run type, never a widening
     /// grant through the transition.
     pub fn transition(
@@ -600,7 +600,7 @@ impl CredentialBroker {
             }
         };
         // The narrowing rule: every credential the next scope carries
-        // must be one the current scope already carries — the door
+        // must be one the current scope already carries - the door
         // never re-widens mid-run.
         let next_creds = match self.vault.get(&next_set) {
             Some(values) => values,
@@ -678,7 +678,7 @@ impl CredentialBroker {
     }
 
     /// Look up one credential's value for a current use (issue #288
-    /// step 7): the fail-closed read edge — outside the window the
+    /// step 7): the fail-closed read edge - outside the window the
     /// answer is an explicit denial, never a value or a default.
     pub fn lookup(
         &mut self,
@@ -700,7 +700,7 @@ impl CredentialBroker {
 
     /// The git credential protocol helper's fill (issue #288 step 4):
     /// answer `username`/`password` lines from the run's scope for the
-    /// credential the request's `door` attribute names — never through
+    /// credential the request's `door` attribute names - never through
     /// `.git/config`, argv or anything on disk. Refusals: the scope
     /// window is closed ([`DoorError::ScopeEnded`]), the request names
     /// a credential outside the scope (#4's push-credential refusal), or
@@ -754,7 +754,7 @@ impl CredentialBroker {
     }
 
     /// The redirect guard's decision (issue #288 step 5): may the
-    /// credential ride to `to_host`? `false` — with a denial recorded —
+    /// credential ride to `to_host`? `false` - with a denial recorded -
     /// when the host is outside the credential's set allowlist: the
     /// caller drops the authorization headers and follows the redirect
     /// anonymous. The window still governs: a use after its close is
@@ -789,7 +789,7 @@ impl CredentialBroker {
     }
 
     /// The audit trail (issue #288 step 8): one record per grant,
-    /// revoke and denial, in order — the caller renders each as a trace
+    /// revoke and denial, in order - the caller renders each as a trace
     /// span with [`credential_span`].
     pub fn audit(&self) -> &[CredentialAudit] {
         &self.audit
@@ -819,7 +819,7 @@ impl CredentialBroker {
         }
     }
 
-    /// Open (or re-open over a live window — the caller only) a run's
+    /// Open (or re-open over a live window - the caller only) a run's
     /// window from `run_type`'s declared set.
     fn open_window(
         &mut self,
@@ -960,7 +960,7 @@ fn real_stamp(stamp: &str) -> String {
 /// credential-bearing variable from the base environment (the parent's
 /// `GH_TOKEN`, `GITHUB_TOKEN`, `API_SECRET`, …), then inject exactly
 /// the granted set. When a scoped grant is empty there is no
-/// fallback — the child runs credential-free, never with the parent's
+/// fallback - the child runs credential-free, never with the parent's
 /// global token.
 pub fn sanitize_environment(
     base: &BTreeMap<String, String>,
@@ -979,7 +979,7 @@ pub fn sanitize_environment(
 
 // ------------------------------------------- git credential helper
 
-/// The username the git credential helper answers with — git needs the
+/// The username the git credential helper answers with - git needs the
 /// pair; the door's identity rides the password field (the token), so
 /// the username is a constant, never the credential's value and never
 /// a secret.
@@ -987,7 +987,7 @@ pub const GIT_CREDENTIAL_USERNAME: &str = "spiral";
 
 /// A parsed git credential protocol request (issue #288 step 4): the
 /// `key=value` lines the caller pipes on stdin, plus Spiral's `door`
-/// attribute — the credential identifier the wrapping invocation
+/// attribute - the credential identifier the wrapping invocation
 /// selects (`door=repo_push`), which rides stdin too, never argv.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitCredentialRequest {
@@ -1027,7 +1027,7 @@ impl GitCredentialRequest {
 }
 
 /// The helper's answer: the credential pair git asked for. The debug
-/// form never prints the password — a log line can carry that a fill
+/// form never prints the password - a log line can carry that a fill
 /// happened, never its token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GitCredentialAnswer {
@@ -1048,7 +1048,7 @@ impl fmt::Debug for GitCredentialAnswer {
 /// Render the answer in the git credential protocol's stdout shape
 /// (one `key=value` per line, then the blank line that ends the
 /// message). Nothing is ever passed on a command line or written to
-/// `.git/config` — the value exists here, in the pipe, and only here.
+/// `.git/config` - the value exists here, in the pipe, and only here.
 pub fn render_git_credential_answer(answer: &GitCredentialAnswer) -> String {
     format!(
         "username={}\npassword={}\n\n",
@@ -1066,7 +1066,7 @@ const CREDENTIAL_HEADERS: [&str; 2] = ["authorization", "cookie"];
 /// Apply one redirect to a request's headers: when `allowed` the
 /// headers ride unchanged; when not, the credential headers are
 /// dropped so a bearer token is never forwarded across the host
-/// boundary — the request continues authenticated to nothing.
+/// boundary - the request continues authenticated to nothing.
 pub fn headers_after_redirect(
     headers: &[(String, String)],
     allowed: bool,
@@ -1104,7 +1104,7 @@ pub enum CredentialAction {
 }
 
 impl CredentialAction {
-    /// The span `kind` and the record's stable action label — the
+    /// The span `kind` and the record's stable action label - the
     /// `credential_granted`/`credential_denied` vocabulary the issue
     /// names, in the `permission_granted` style the layer already
     /// speaks.
@@ -1118,7 +1118,7 @@ impl CredentialAction {
 }
 
 /// One credential-scope audit record: the run, the set, the action and
-/// — for denials — the reason word (`window_closed`, `revoked`,
+/// for denials - the reason word (`window_closed`, `revoked`,
 /// `set_not_declared`, `credential_not_in_scope`, `host_not_allowed`,
 /// `scope_would_broaden`, …). No record ever carries a secret value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1137,7 +1137,7 @@ pub struct CredentialAudit {
 
 /// Render an audit record as a trace span (issue #288 step 8): kind is
 /// the action label, `run` carries the run id, `attrs` the credential
-/// set, the action word and — when refusal — the denial reason. The id
+/// set, the action word and - when refusal - the denial reason. The id
 /// is deterministic in the record's decision (run, set, action,
 /// reason), so a replayed decision logs the same span and the trace
 /// store's dedup drops the copy, never a duplicate.

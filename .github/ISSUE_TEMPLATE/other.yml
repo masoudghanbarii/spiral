@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Catch-all for topics that are not a bug, feature request, docs issue, or question — e.g. process proposals, retrospectives, data requests.
+        Catch-all for topics that are not a bug, feature request, docs issue, or question - e.g. process proposals, retrospectives, data requests.
   - type: textarea
     id: what
     attributes:

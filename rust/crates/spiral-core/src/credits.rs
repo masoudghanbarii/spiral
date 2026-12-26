@@ -1,4 +1,4 @@
-//! spiral_core::credits — usage-credit accounting with expiry tracking (issue #1913) and scoped per-window redemption (issue #1866).
+//! spiral_core::credits - usage-credit accounting with expiry tracking (issue #1913) and scoped per-window redemption (issue #1866).
 //!
 //! Usage credits are time-bound allowances that can be spent on runs. Each
 //! credit has an expiry timestamp, a state (active, expired, redeemed), and scope metadata
@@ -14,7 +14,7 @@
 //! - Redemption validates state and scope at action time, not at dialog-open time
 //! - Ambiguous scope normalization: unknown or malformed scope → all-scope + warning span
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
 

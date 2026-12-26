@@ -8,8 +8,8 @@ date: 2026-12-16
 # User-defined stage pipelines on production lines
 
 A line can now declare its own ordered stages in `factory.toml` under
-`[[pipeline.stages]]` — each stage names its steps, its own admission
-capacity and whether finished dispatches hand off automatically — and
+`[[pipeline.stages]]` - each stage names its steps, its own admission
+capacity and whether finished dispatches hand off automatically - and
 queued items enter at stage 0 with their stage visible in the queue
 snapshot. Stages admit on their own capacity (live definitions win over
 per-item snapshots), retries re-open exactly the failed step while

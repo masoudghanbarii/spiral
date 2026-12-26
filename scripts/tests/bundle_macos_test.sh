@@ -69,7 +69,7 @@ perm_of() {
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # The dummy app binary: a real executable (a copy of /bin/echo works on
-# macOS and Linux — codesign needs a Mach-O to sign the bundle with).
+# macOS and Linux - codesign needs a Mach-O to sign the bundle with).
 app_bin="$work/spiral-app-dummy"
 cp /bin/echo "$app_bin"
 chmod 0755 "$app_bin"

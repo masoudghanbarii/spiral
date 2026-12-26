@@ -9,7 +9,7 @@ date: 2026-12-17
 
 Spiral's factory definition can now map each run type to the one named
 credential set its agent may hold, and the runtime hands out exactly that
-set — every other credential, including the parent's global tokens, is
+set - every other credential, including the parent's global tokens, is
 stripped from the child environment first. Grants live inside explicit
 windows that fail closed: a use outside its window, a revoked run, a
 late child, or a request outside the set's host allowlist is refused

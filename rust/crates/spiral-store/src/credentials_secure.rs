@@ -1,4 +1,4 @@
-//! The sealed secure credential store (issue #296) — the issue's store
+//! The sealed secure credential store (issue #296) - the issue's store
 //! contract implemented over the credproxy seal primitives.
 //!
 //! Where the credproxy store (`crate::credentials`) seals provider
@@ -10,13 +10,13 @@
 //! is the sealed JSON credential document.
 //!
 //! The store implements [`spiral_core::credential_session::CredentialStore`]
-//! — the pure contract of issue #296 — and answers it with the same
+//! the pure contract of issue #296 - and answers it with the same
 //! discipline the trace store uses: files under the spiral home, owner
 //! permissions (`0700` directory, `0600` file, atomic replace), and JSON
 //! documents with a schema version.
 //!
 //! Every sealed write and every delete bumps the document's generation
-//! counter — the stale-process gate ([`CredentialStore::generation_current`]):
+//! counter - the stale-process gate ([`CredentialStore::generation_current`]):
 //! a caller holding an old generation re-reads before it trusts its
 //! cached answer.
 //!
@@ -27,7 +27,7 @@
 //! ever share a keystream.
 //!
 //! Legacy migration ([`migrate_legacy_registry`]): the pre-#296 registry
-//! file holds every credential's key **in plaintext** — the acceptance
+//! file holds every credential's key **in plaintext** - the acceptance
 //! criterion "no plaintext credentials on disk after migration" is this
 //! module's job. It reads the registry, seals each entry into this
 //! store (bumping the generation), and deletes the plaintext file, then
@@ -68,7 +68,7 @@ pub struct SecureCredentialStore {
 impl SecureCredentialStore {
     /// A store over `<home>/credproxy/`[`SECURE_CREDENTIALS_FILE`],
     /// sealed under `key`. The key source is read (`key()`) on every
-    /// seal or open — an env-held key stays env-held.
+    /// seal or open - an env-held key stays env-held.
     pub fn new(home: &Path, key: KeySource) -> Self {
         Self {
             path: home.join("credproxy").join(SECURE_CREDENTIALS_FILE),
@@ -130,7 +130,7 @@ impl SecureCredentialStore {
 }
 
 /// The store document's shape: schema version, the generation counter,
-/// and one sealed record per credential — key digest, hex nonce,
+/// and one sealed record per credential - key digest, hex nonce,
 /// ciphertext and tag.
 fn secure_document(generation: u64) -> Value {
     json!({
@@ -218,7 +218,7 @@ impl SecureCredentialStore {
         let key_digest = hex_lower(&sha256(key.as_bytes()));
         let current = doc.get("generation").and_then(Value::as_u64).unwrap_or(0) + 1;
         // A generation movement for every write: the nonce identities
-        // the seal (one generation per write — no keystream reuse, no
+        // the seal (one generation per write - no keystream reuse, no
         // equality leaks past an identical rewrite), and callers
         // holding the previous generation re-read (issue #296).
         let nonce = derive_nonce(&master, &key_digest, current as f64);
@@ -443,7 +443,7 @@ impl LegacyMigrationReport {
 /// the credential's id/scopes/resources. The store's document grows a
 /// generation with every sealed entry.
 ///
-/// Errors: an unreadable or malformed registry is an `Err` — the caller
+/// Errors: an unreadable or malformed registry is an `Err` - the caller
 /// keeps the file and the plaintext status quo rather than a half-read
 /// migration; a missing file is `Ok` with `missing: true`.
 pub fn migrate_legacy_registry(
@@ -482,7 +482,7 @@ pub fn migrate_legacy_registry(
         if key_value.is_empty() {
             return Err(format!("{}: a credential's key is empty", source.display()));
         }
-        // The payload drops the plaintext `key` field — the store
+        // The payload drops the plaintext `key` field - the store
         // indexes the entry by the key digest; the key bytes never
         // reach the disk in any form.
         let mut payload = entry.clone();
@@ -512,7 +512,7 @@ pub fn migrate_legacy_registry(
             }
         }
     }
-    // Delete the plaintext file only when every entry sealed — a
+    // Delete the plaintext file only when every entry sealed - a
     // partial seal keeps the file so the caller can retry; deleting on
     // a partial run would silently drop credentials from every reader.
     let deleted = if entries_out.is_empty() || failed == 0 {

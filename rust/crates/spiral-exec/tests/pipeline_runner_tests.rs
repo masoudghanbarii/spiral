@@ -1,5 +1,5 @@
 //! Tests for `spiral_exec::pipeline_runner` (issue #206): the runner's
-//! half of the pipeline loop steps — the catalog-checked bridge and
+//! half of the pipeline loop steps - the catalog-checked bridge and
 //! the span appends. The store is a real temp-dir [`TraceStore`]; the
 //! actions are fakes; no process, no network (ADR-0001 D2).
 
@@ -26,7 +26,7 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 /// The runner's action seam over a script: which actions pass, which
-/// checks hold, which files exist — and what was called, in order.
+/// checks hold, which files exist - and what was called, in order.
 struct ScriptActions {
     passes: Vec<(&'static str, bool)>,
     checks: std::collections::BTreeMap<String, bool>,
@@ -149,7 +149,7 @@ fn catalog_actions_dispatch_through_the_bridge() {
 }
 
 /// The pitfall (issue #206): a pipeline step naming an action outside
-/// the catalog is an explicit unsupported outcome — never an empty
+/// the catalog is an explicit unsupported outcome - never an empty
 /// success and never the seam's script silently skipped.
 #[test]
 fn unsupported_action_is_an_explicit_outcome() {
@@ -195,7 +195,7 @@ fn retry_step_with(action: &str) -> PipelineStep {
 }
 
 /// `run_pipeline_def` appends every span the run produced to the trace
-/// store — the iterations stamped with `attrs.iteration` — and reads
+/// store - the iterations stamped with `attrs.iteration` - and reads
 /// back through `read_item`.
 #[test]
 fn spans_are_appended_to_the_trace_store() {
@@ -243,7 +243,7 @@ fn spans_are_appended_to_the_trace_store() {
 }
 
 /// A replay of the same iteration deduplicates in the store (the id
-/// derives from the pipeline, loop, iteration and status — the same
+/// derives from the pipeline, loop, iteration and status - the same
 /// iteration appended twice is one trace line).
 #[test]
 fn the_same_iteration_appends_once() {
@@ -431,7 +431,7 @@ fn span_identity_matches_the_store_scanner() {
     );
     let span = result.spans.last().expect("the broken iteration");
     // The store accepted it as Appended the first time (not the engine
-    // run's own append — this one's a fresh replay into a fresh file,
+    // run's own append - this one's a fresh replay into a fresh file,
     // so a fresh id is wrong; instead: the engine's id format).
     let same = Span::new(
         span_id(
@@ -628,7 +628,7 @@ fn script_span_of(store: &TraceStore, kind: &str) -> Span {
 
 /// The ladder off refuses the script step loudly: the store holds the
 /// refused ending, the SDK never answered, the run stops with the
-/// promotion message — never a silent no-op.
+/// promotion message - never a silent no-op.
 #[test]
 fn off_ladder_refuses_script_steps_loudly() {
     let dir = temp_dir("script-off");
@@ -666,7 +666,7 @@ fn off_ladder_refuses_script_steps_loudly() {
 }
 
 /// The shadow ladder performs the reads (observing harms nothing) and
-/// rehearses the mutations — no effect leaves the seam; the trace
+/// rehearses the mutations - no effect leaves the seam; the trace
 /// records the rehearsal and the run passes.
 #[test]
 fn shadow_ladder_reads_for_real_and_rehearses_mutations() {
@@ -729,7 +729,7 @@ fn shadow_ladder_reads_for_real_and_rehearses_mutations() {
     );
 }
 
-/// The resolved input literal reaches the SDK op as data — the
+/// The resolved input literal reaches the SDK op as data - the
 /// escaping matrix end to end: a hostile text value moves through the
 /// quoted placeholder and arrives intact and inert, not re-scanned
 /// and not re-opened.
@@ -765,7 +765,7 @@ fn resolved_input_literals_reach_the_sdk_as_data() {
         "the metrics call is a read and goes through: {:?}",
         result.message
     );
-    // The value arrived intact — the escapes dissolved into literal
+    // The value arrived intact - the escapes dissolved into literal
     // text, all four classes inert.
     let payload = backend.payload("metrics").expect("the metrics payload");
     assert_eq!(
@@ -774,7 +774,7 @@ fn resolved_input_literals_reach_the_sdk_as_data() {
     );
 }
 
-/// The on ladder forwards everything — reads and mutations — under the
+/// The on ladder forwards everything - reads and mutations - under the
 /// run's permission checks: parked and retried work items reach the
 /// backend, and the op counter tallies every call.
 #[test]

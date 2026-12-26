@@ -1,6 +1,6 @@
 //! `spiral verify quality` end-to-end (issue #116): the real binary
 //! drives capture / check / propose against a fixture checkout, and
-//! `spiral factory check` enforces the captured budget — the CI gate.
+//! `spiral factory check` enforces the captured budget - the CI gate.
 //! One consistent measurement method serves capture and check
 //! ([`spiral_cli::quality::measure`]), so locally-captured baselines and
 //! CI enforcement compare like against like; the pure half is
@@ -83,7 +83,7 @@ paths = ["scripts/ci.sh"]
 "#;
 
 /// The fixture code: one of every counter pattern except `#[expect(`
-/// and `unimplemented!(` — lint 1, panicking 3, unsafe 2, todo 1.
+/// and `unimplemented!(` - lint 1, panicking 3, unsafe 2, todo 1.
 const FIXTURE_RS: &str = r#"fn main() {
     #[allow(dead_code)]
     let one = Some(1).unwrap();
@@ -420,7 +420,7 @@ fn the_check_passes_the_baseline_and_fails_a_regression() {
         .expect("proposals")
         .is_empty());
 
-    // A regression: one more panicking call breaks exactly that metric —
+    // A regression: one more panicking call breaks exactly that metric -
     // exit 1, `ok` false, the value, the budget and the delta +1.
     write_source(
         &root,
@@ -450,7 +450,7 @@ fn the_check_passes_the_baseline_and_fails_a_regression() {
     assert_eq!(panicking["delta"], serde_json::json!(1));
 
     // The regression is also a proposal: strip the marks below the fresh
-    // baseline's limits and the drift guard names every lowering — here
+    // baseline's limits and the drift guard names every lowering - here
     // the whole fixture reduced to one panicking call.
     write_source(&root, "fn main() {\n    let one = Some(1).unwrap();\n}\n");
     let (code, improved) = json_of(&spiral(

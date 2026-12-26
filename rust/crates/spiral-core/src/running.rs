@@ -1,12 +1,12 @@
 //! The live active-agent source of truth (issue #1709).
 //!
-//! One canonical snapshot — [`RunningAgentSource`] — folds the work-item
+//! One canonical snapshot - [`RunningAgentSource`] - folds the work-item
 //! state fold (`ItemState::Building` / `ItemState::Verifying` carry an
 //! agent actively working) plus the lifecycle stream health into the set of
 //! agents that are running right now, each identified by
 //! `(agent_id, run_id, started_at, phase)` and stamped with a monotonically
-//! increasing revision. Every surface — the egui fleet indicator, the agent
-//! sheet, the CLI in-flight tables, the JSON API — reads this one snapshot,
+//! increasing revision. Every surface - the egui fleet indicator, the agent
+//! sheet, the CLI in-flight tables, the JSON API - reads this one snapshot,
 //! so the inline count and the detail view can never disagree (pitfall 1 of
 //! #1709): they are the same `revision`.
 
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 /// The lifecycle payload keys the running-agent fold reads: `in_flight`
 /// (the runs whose agent process is still open) and `stream.health` (the
-/// liveness of the ingestion stream — a dead stream means the fold's view
+/// liveness of the ingestion stream - a dead stream means the fold's view
 /// of "running" is stale and is flagged as such, never silently trusted).
 const KEY_IN_FLIGHT: &str = "in_flight";
 const KEY_STREAM: &str = "stream";
@@ -24,7 +24,7 @@ const KEY_HEALTH: &str = "health";
 /// One running agent: the identity tuple every surface renders.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RunningAgent {
-    /// The work item's reference (`owner/repo#issue`) — the agent's id.
+    /// The work item's reference (`owner/repo#issue`) - the agent's id.
     pub agent_id: String,
     /// The run number the agent is working on.
     pub run_id: u64,
@@ -47,7 +47,7 @@ pub struct RunningSnapshot {
     /// The running agents, ordered by `agent_id` then `run_id` for a
     /// stable rendering.
     pub agents: Vec<RunningAgent>,
-    /// The stream's health string (`ok` / `stale` / `down`) — a snapshot
+    /// The stream's health string (`ok` / `stale` / `down`) - a snapshot
     /// taken while the stream is not `ok` says so, so no surface can
     /// present a dead fleet as a quiet one.
     pub stream_health: String,
@@ -68,7 +68,7 @@ impl Default for RunningSnapshot {
 }
 
 impl RunningSnapshot {
-    /// The number of running agents — the one number the count indicator
+    /// The number of running agents - the one number the count indicator
     /// shows and the sheet header repeats.
     pub fn count(&self) -> usize {
         self.agents.len()
@@ -226,7 +226,7 @@ impl RunningAgentSource {
     }
 
     /// Fold like [`Self::snapshot`] but with an externally supplied
-    /// revision — the server keeps one process-wide counter so the
+    /// revision - the server keeps one process-wide counter so the
     /// endpoint's revision sequence is monotonic across requests even
     /// though each request folds a fresh source.
     pub fn snapshot_with_revision(
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn count_and_snapshot_come_from_one_revision() {
         // Pitfall 1 regression: the count (len of agents) and the detail
-        // set are the same snapshot — one revision, one fold.
+        // set are the same snapshot - one revision, one fold.
         let mut src = RunningAgentSource::new();
         let lc = lifecycle(vec![
             json!({"item": "o/r#1", "run": 7, "started_iso": "2026-01-01T00:00:00Z"}),
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(snap.agents[1].run_id, 8);
         assert_eq!(snap.revision, 1);
         // A mid-fold mutation: a third agent starts; the next snapshot
-        // carries revision 2 and the new agent — count and set never
+        // carries revision 2 and the new agent - count and set never
         // disagree because they are the same object.
         let states2 = vec![
             ("o/r#1".to_string(), "building".to_string()),
@@ -326,7 +326,7 @@ mod tests {
         let snap2 = src.snapshot(101.0, &lc, &states2);
         assert_eq!(snap2.revision, 2);
         // #3 is in the state fold (running per the fold) but has no
-        // in-flight run row yet: it still appears — an agent the fold says
+        // in-flight run row yet: it still appears - an agent the fold says
         // is working counts even before its process spawned.
         assert_eq!(snap2.count(), 3);
         assert!(snap2

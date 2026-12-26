@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# runner_image_test.sh — the runner-image build path and hosted-fleet
+# runner_image_test.sh - the runner-image build path and hosted-fleet
 # qualification gate (issue #197), end to end with no docker and no
 # network:
 #
@@ -28,7 +28,7 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 IMAGES="$ROOT/scripts/images"
 DIGEST="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-# A fixture SDK: the loader contract the image enforces — load, task,
+# A fixture SDK: the loader contract the image enforces - load, task,
 # fetch attempts logged instead of performed (SPIRAL_SDK_OFFLINE).
 fixture_sdk() { # fixture_sdk <dir>
   mkdir -p "$1/bin" "$1/deps"
@@ -53,7 +53,7 @@ fixture_sdk "$work/sdk"
 
 build_err="$work/build.err"
 
-# build_ok <out> [extra build args...] — the host-side (no-docker)
+# build_ok <out> [extra build args...] - the host-side (no-docker)
 # build; its stderr lands in $build_err for the caller's greps.
 build_ok() { # build_ok <out> [args...]
   bash "$IMAGES/build_runner_image.sh" --out "$1" --arch amd64 --no-docker \
@@ -82,7 +82,7 @@ grep -q "checked_in_image=false" "$out/amd64.smoke" \
   || fail "a host-side smoke report is not labelled host-side"
 
 # 2. Pitfall 2: the floating minor tag resolves to the newest offered
-#    patch, and the resolution moves when a security patch lands —
+#    patch, and the resolution moves when a security patch lands -
 #    while the floating pin and the SDK version stay exactly put.
 build_ok "$work/r1" --base-tags "1.9.16,1.9.17" \
   || fail "the build refused a resolvable floating tag: $(cat "$build_err")"

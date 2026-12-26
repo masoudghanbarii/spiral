@@ -1,11 +1,11 @@
-//! spiral_core::cmd_safety — the command execution safety layer (issue
+//! spiral_core::cmd_safety - the command execution safety layer (issue
 //! #285). A run has hung on its own poll: an agent that waits for a
 //! background job by searching the process table for a name matches the
 //! search text in its own command line, finds itself, and waits forever.
 //! This module is the guard's contract, in pure logic (ADR-0001 D2: no
-//! I/O, no clock, no process spawning — the shell lives elsewhere):
+//! I/O, no clock, no process spawning - the shell lives elsewhere):
 //!
-//!   * **[CommandVerdict]/[inspect]** — one command, one verdict: allow,
+//!   * **[CommandVerdict]/[inspect]** - one command, one verdict: allow,
 //!     reject (with the reason and the safe alternatives) or rewrite (to
 //!     a provably self-match-free form, or wrapped in the finite command
 //!     deadline). A self-match is *proved*, never guessed: a plain-literal
@@ -14,22 +14,22 @@
 //!     match the poller's own argv; a token that occurs more than once
 //!     (or still matches after the rewrite) cannot be fixed mechanically
 //!     and is rejected, pointing at the completion handles instead.
-//!   * **[wrap_deadline]/[DEFAULT_COMMAND_DEADLINE_SECS]** — the finite
+//!   * **[wrap_deadline]/[DEFAULT_COMMAND_DEADLINE_SECS]** - the finite
 //!     wall-clock bound every blocking command carries (`timeout <n> sh
 //!     -c '…'`), so even a safe pattern that hangs for another reason
 //!     still ends.
-//!   * **completion handles are the safe alternative** — `wait $!`, PID
+//!   * **completion handles are the safe alternative** - `wait $!`, PID
 //!     files + `kill -0`, sentinel files: commands the guard never flags
 //!     (the recognition tests pin this), the signal that completed work
 //!     need not run again.
-//!   * **[scan_transcript]/[guard_spans_for_attempt]** — the run
+//!   * **[scan_transcript]/[guard_spans_for_attempt]** - the run
 //!     transcript's shell commands, scanned verdict by verdict, and the
 //!     `command_safety_intervention` spans the trace store gets for every
 //!     intervention (issue #285's trace requirement), so a safety rule a
 //!     run met is evidence, not folklore.
-//!   * **[contract_block]** — the prompt-side half of the layer: the
+//!   * **[contract_block]** - the prompt-side half of the layer: the
 //!     rules the agent reads before it issues a single command, with the
-//!     run's configured deadline spelt in. Prevention and recording —
+//!     run's configured deadline spelt in. Prevention and recording -
 //!     one module, one deadline source.
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -55,7 +55,7 @@ pub const COMMAND_SAFETY_SOURCE: &str = "cmd_guard";
 const COMMAND_TOOLS: &[&str] = &["bash"];
 
 /// The most findings one attempt's scan may yield (issue #285's bounded
-/// record): a transcript gone pathological cannot flood the trace store —
+/// record): a transcript gone pathological cannot flood the trace store -
 /// the rest is dropped, count first.
 pub const MAX_FINDINGS_PER_ATTEMPT: usize = 25;
 
@@ -66,7 +66,7 @@ pub const MAX_FINDINGS_PER_ATTEMPT: usize = 25;
 const MAX_REWRITE_PASSES: usize = 8;
 
 /// One command's fate under the guard (issue #285). `Allow` means no
-/// rule fired — including every recognized completion-handle wait. The
+/// rule fired - including every recognized completion-handle wait. The
 /// other two carry the human-readable reason the span records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandVerdict {
@@ -117,8 +117,8 @@ impl CommandVerdict {
 // --------------------------------------------------------------- verdict
 
 /// Judge one shell command the way the layer judges every one (issue
-/// #285). One command may trip both rules at once — a self-matching poll
-/// inside a deadline-less loop — so the checks compose: the self-match
+/// #285). One command may trip both rules at once - a self-matching poll
+/// inside a deadline-less loop - so the checks compose: the self-match
 /// pass runs to its fixpoint first (each pass guards one more search
 /// occurrence), and the deadline pass judges the (possibly rewritten)
 /// result. Every intervening reason joined lands on the one verdict.
@@ -174,7 +174,7 @@ fn with_deadline(command: &str, deadline_secs: u64, reason: Option<String>) -> C
     let wrapped = wrap_deadline(command, deadline_secs);
     let deadline_reason = format!(
         "unbounded poll loop wrapped with the {deadline_secs}s command deadline \
-         — waiting must end on its own: use `wait $!`, a PID file with \
+         - waiting must end on its own: use `wait $!`, a PID file with \
          `kill -0`, or a sentinel file"
     );
     let reason = match reason {
@@ -191,12 +191,12 @@ fn with_deadline(command: &str, deadline_secs: u64, reason: Option<String>) -> C
 
 /// One process-table search the guard found in a command line (issue
 /// #285): the verbatim pattern token and where it sits, plus whether the
-/// search reads full command lines (`pgrep`/`pkill -f` — the only mode
+/// search reads full command lines (`pgrep`/`pkill -f` - the only mode
 /// where the poller's own argv is in scope; a plain `pgrep name` matches
 /// process *names*, and the poller's name is `pgrep` or the shell's,
 /// never the pattern).
 struct SearchOccurrence {
-    /// The verbatim pattern token as written, quotes included — what a
+    /// The verbatim pattern token as written, quotes included - what a
     /// rewrite splices out.
     raw: String,
     /// The token's byte range in the command line.
@@ -206,7 +206,7 @@ struct SearchOccurrence {
 }
 
 impl SearchOccurrence {
-    /// The pattern the tool matches — the token with its quotes stripped.
+    /// The pattern the tool matches - the token with its quotes stripped.
     fn pattern(&self) -> &str {
         strip_quotes(&self.raw)
     }
@@ -215,7 +215,7 @@ impl SearchOccurrence {
     /// provable self-match is rewritten when the bracket guard provably
     /// ends it, refused when it cannot, and allowed when the pattern was
     /// already self-safe or too unproven (a regex, a variable, a pattern
-    /// file — nothing to prove anything against) to judge.
+    /// file - nothing to prove anything against) to judge.
     fn verdict_for(&self, command: &str) -> CommandVerdict {
         let pattern = self.pattern();
         // An already-guarded pattern (`'[f]oo'`) carries its own defence;
@@ -237,7 +237,7 @@ impl SearchOccurrence {
         }
         let count = literal_count(pattern, command);
         if count <= 1 {
-            // One occurrence — the search token itself — or none (the
+            // One occurrence - the search token itself - or none (the
             // written form carries escapes the shell strips before the
             // tool ever sees them): judged by the bracket-guard rewrite
             // below, or already unmatched.
@@ -248,7 +248,7 @@ impl SearchOccurrence {
         }
     }
 
-    /// The verdict for a plain-literal pattern that occurs at most once —
+    /// The verdict for a plain-literal pattern that occurs at most once -
     /// the search token itself: bracket-guard it and prove the guarded
     /// form no longer matches the command line; if the proof fails the
     /// command is a reject, not a guess.
@@ -284,7 +284,7 @@ impl SearchOccurrence {
         CommandVerdict::Rewrite {
             reason: format!(
                 "self-matching {} search rewritten to the bracket guard \
-                 `'{guarded}'` — the guarded form cannot match its own command \
+                 `'{guarded}'` - the guarded form cannot match its own command \
                  line; prefer a completion handle (job `wait $!`, PID file with \
                  `kill -0`, sentinel file)",
                 family(self.full_cmdline)
@@ -311,7 +311,7 @@ impl SearchOccurrence {
     /// Whether the occurrence's pattern can be *proven* against the
     /// command line: a search glued to a pipe or alternation
     /// (`grep foo|xargs`, `pgrep foo|bar`) has a pattern the tokenizer
-    /// cannot pin — it passes unjudged; the deadline pass still bounds
+    /// cannot pin - it passes unjudged; the deadline pass still bounds
     /// whatever it waits on. (Inverted greps never reach here: [`grep_after`]
     /// drops them before an occurrence exists.)
     fn provable_scope(&self, command: &str) -> bool {
@@ -340,7 +340,7 @@ fn family(full_cmdline: bool) -> &'static str {
     }
 }
 
-/// Is this pattern a plain literal — the only form the guard can prove
+/// Is this pattern a plain literal - the only form the guard can prove
 /// anything about? Anything with regex metacharacters (`foo.*`), shell
 /// expansion (`$PAT`) or whitespace is unproven and passes. The single
 /// character class the guard itself writes is recognized separately by
@@ -406,7 +406,7 @@ fn single_char_class_guard(pattern: &str) -> Option<(char, &str)> {
 
 /// Does the `[c]rest` pattern match `text` anywhere? Exactly the proof
 /// the guard lives on: some `c` in text with `rest` directly after. The
-/// guarded pattern's own written form (`[c]rest`) never qualifies — the
+/// guarded pattern's own written form (`[c]rest`) never qualifies - the
 /// `c` there is followed by `]`, not the rest's first character.
 fn class_matches(class_char: char, rest: &str, text: &str) -> bool {
     let text_chars: Vec<char> = text.chars().collect();
@@ -425,7 +425,7 @@ fn class_matches(class_char: char, rest: &str, text: &str) -> bool {
 
 /// The bracket guard for a plain literal: `foo` → `[f]oo`. The guarded
 /// regex matches the same text the literal matched and cannot match its
-/// own written form — the classic self-match fix. `None` for an empty
+/// own written form - the classic self-match fix. `None` for an empty
 /// pattern (nothing to bracket).
 fn bracket_guard(pattern: &str) -> Option<String> {
     let mut chars = pattern.chars();
@@ -456,11 +456,11 @@ fn literal_count(needle: &str, text: &str) -> usize {
 
 /// One whitespace/pipe token of a command line: the verbatim text with
 /// its byte range (a rewrite splices the range exactly), words split on
-/// whitespace and on unquoted pipe, semicolon, parens and ampersand —
+/// whitespace and on unquoted pipe, semicolon, parens and ampersand -
 /// the glue shell grammar needs no space around (`ps aux|grep foo`).
 /// Quoted spans stay whole: a quoted pattern's pipes are *its* content,
 /// never the shell's glue. `segment` is the pipeline stage the token
-/// belongs to: an unquoted `|` advances it — one stage's arguments can
+/// belongs to: an unquoted `|` advances it - one stage's arguments can
 /// never cross a pipe, so a `grep -v grep | grep name`'s second stage
 /// never adopts the first stage's `-v` argument as its own pattern.
 struct Token {
@@ -532,17 +532,17 @@ fn strip_quotes(token: &str) -> &str {
 
 /// Every process-table search occurrence in a command line the guard's
 /// grammar knows: `pgrep`/`pkill` in the argv-reading `-f` mode, and the
-/// `grep` fed by a `ps` pipe — the two shapes an agent actually polls
+/// `grep` fed by a `ps` pipe - the two shapes an agent actually polls
 /// with (issue #285's evidence). Patterns the grammar cannot pin
 /// (variables, globs, pattern files, regexes, inverted greps) pass
-/// through unjudged — the deadline pass still bounds whatever they wait
+/// through unjudged - the deadline pass still bounds whatever they wait
 /// on.
 fn search_occurrences(command: &str) -> Vec<SearchOccurrence> {
     let tokens = tokens_of(command);
     // A `ps` feeding a grep: only an *earlier* pipeline stage's `ps`
     // pipes its rows into this stage's grep (`ps aux | grep name`). A
     // same-segment `ps` (`ps aux; grep name`) is shell sequencing, not
-    // a pipe — the grep reads the terminal there, and stays unjudged.
+    // a pipe - the grep reads the terminal there, and stays unjudged.
     let ps_before = |segment: usize| tokens.iter().any(|t| t.word == "ps" && t.segment < segment);
     let mut occurrences = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -550,7 +550,7 @@ fn search_occurrences(command: &str) -> Vec<SearchOccurrence> {
             "pgrep" | "pkill" => {
                 // The flags between the tool and its pattern decide the
                 // mode: any `-f` (cluster included) or `--full` reads
-                // full command lines — the poller's own argv included.
+                // full command lines - the poller's own argv included.
                 let mut full = false;
                 let mut pattern_at: Option<usize> = None;
                 for (offset, flag) in tokens[index + 1..].iter().enumerate() {
@@ -599,7 +599,7 @@ fn search_occurrences(command: &str) -> Vec<SearchOccurrence> {
 /// consumes its value as the pattern; the pattern-file flags make the
 /// whole search unproven; `-v`/`--invert-match` marks the search
 /// inverted (and therefore self-excluding); the first value-free
-/// non-flag token is the pattern. `None` when nothing to judge — an
+/// non-flag token is the pattern. `None` when nothing to judge - an
 /// inverted search, a pattern file, or no pattern at all.
 fn grep_after(tokens: &[Token], index: usize) -> Option<SearchOccurrence> {
     let segment = tokens[index].segment;
@@ -632,7 +632,7 @@ fn grep_after(tokens: &[Token], index: usize) -> Option<SearchOccurrence> {
         match word {
             "-v" | "--invert-match" => inverted = true,
             // A value flag consumes its argument; `-f`'s value is a
-            // pattern file — unproven either way, so the value is dropped.
+            // pattern file - unproven either way, so the value is dropped.
             "-e" | "--regexp" | "--pattern" => {
                 return tokens
                     .get(index + 2 + offset)
@@ -662,7 +662,7 @@ fn occurrence_of(raw: &str, range: (usize, usize)) -> Option<SearchOccurrence> {
 // --------------------------------------------------------------- deadline
 
 /// Wrap one command in the finite deadline the layer enforces (issue
-/// #285): `timeout <n> sh -c '<command>'`, single quotes escaped — the
+/// #285): `timeout <n> sh -c '<command>'`, single quotes escaped - the
 /// child's exit code and the deadline's 124 both still reach the caller.
 /// A command already carried under a `timeout` prefix passes through
 /// unchanged: two deadlines would only fight over the kill.
@@ -675,7 +675,7 @@ pub fn wrap_deadline(command: &str, deadline_secs: u64) -> String {
     format!("timeout {deadline_secs} sh -c '{escaped}'")
 }
 
-/// Whether the command already runs under a leading `timeout` — the one
+/// Whether the command already runs under a leading `timeout` - the one
 /// prefix the layer treats as an existing finite bound.
 fn starts_with_timeout(command: &str) -> bool {
     command
@@ -684,7 +684,7 @@ fn starts_with_timeout(command: &str) -> bool {
         .is_some_and(|word| word == "timeout")
 }
 
-/// Whether the command is a `while`/`until` loop that sleeps — the shape
+/// Whether the command is a `while`/`until` loop that sleeps - the shape
 /// any unbounded poll takes (issue #285's pitfall), however safe each
 /// individual pass looks. The leading-`timeout` check is the guard's
 /// already-bounded answer; the loop test alone says no.
@@ -709,7 +709,7 @@ fn is_unbounded_poll_loop(command: &str) -> bool {
 
 /// Whether a command waits on a recognized completion handle (issue
 /// #285's safe alternative): a shell `wait` on a job, a `kill -0` health
-/// check, or the `$!` job handle itself. Recognition, not enforcement —
+/// check, or the `$!` job handle itself. Recognition, not enforcement -
 /// the handle is the proof of completion an agent must consult before
 /// re-running work; the recognition tests pin that none of these shapes
 /// is ever flagged as a self-match.
@@ -802,7 +802,7 @@ pub fn guard_spans_for_attempt(
 /// [`INTERVENTION_KIND`], stage Build, source [`COMMAND_SAFETY_SOURCE`],
 /// routed to the item and run like the run's other Build spans. The
 /// attrs name the original command, the reason, the replacement (a
-/// rewrite only — a refusal has none), the action, the intervention's
+/// rewrite only - a refusal has none), the action, the intervention's
 /// index within the attempt and the transcript line the command was
 /// seen on.
 pub fn intervention_span(
@@ -853,7 +853,7 @@ pub fn intervention_span(
 /// builder prompt, with the run's configured deadline spelt in: the
 /// rules the agent must obey *before* it issues a command, the handles
 /// the guard recognizes as safe, and the spans violations become. A
-/// contract the agent reads and a guard the transcript proves — one
+/// contract the agent reads and a guard the transcript proves - one
 /// deadline source.
 pub fn contract_block(deadline_secs: u64) -> String {
     [
@@ -931,7 +931,7 @@ mod tests {
         assert!(reason.contains("bracket guard"), "{reason}");
         assert!(reason.contains("pgrep -f"), "{reason}");
         assert!(fixed.contains("'[m]y-worker'"), "{fixed}");
-        // The rewritten form's poll cannot match its own invocation —
+        // The rewritten form's poll cannot match its own invocation -
         // the deadline wrap's own text carries no plain `my-worker`.
         let (class_char, rest) = match single_char_class_guard("[m]y-worker") {
             Some(parts) => parts,
@@ -944,7 +944,7 @@ mod tests {
     }
 
     /// A search text occurring more than once cannot be fixed
-    /// mechanically (the poller's own argv keeps a plain occurrence) —
+    /// mechanically (the poller's own argv keeps a plain occurrence) -
     /// refused, with the completion handles named.
     #[test]
     fn a_search_text_with_two_occurrences_is_rejected() {
@@ -982,7 +982,7 @@ mod tests {
     }
 
     /// But a guarded pattern whose text matches a plain occurrence
-    /// elsewhere in the same line still self-matches — refused.
+    /// elsewhere in the same line still self-matches - refused.
     #[test]
     fn a_guarded_pattern_matching_a_plain_occurrence_is_rejected() {
         let verdict = inspect("pgrep -f '[m]y-worker' && echo my-worker ready");
@@ -992,7 +992,7 @@ mod tests {
         );
     }
 
-    /// `grep -v grep` — the self-exclusion idiom — is left alone; only
+    /// `grep -v grep` - the self-exclusion idiom - is left alone; only
     /// the plain search beside it is guarded.
     #[test]
     fn the_inverted_grep_idiom_is_not_flagged() {
@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     /// A `grep` on a file (no `ps` in the line) is a file search, not a
-    /// process poll — never flagged.
+    /// process poll - never flagged.
     #[test]
     fn a_file_grep_is_not_a_process_poll() {
         assert_eq!(
@@ -1014,7 +1014,7 @@ mod tests {
     }
 
     /// A `pgrep` by process *name* (no `-f`) cannot match its own
-    /// invocation — the poller's argv is the pattern-free `pgrep` name —
+    /// invocation - the poller's argv is the pattern-free `pgrep` name -
     /// so it passes as it stands.
     #[test]
     fn a_name_pgrep_cannot_self_match() {
@@ -1023,7 +1023,7 @@ mod tests {
     }
 
     /// Patterns the guard cannot prove anything about (variables,
-    /// regexes, pattern files) pass unjudged — a false positive would be
+    /// regexes, pattern files) pass unjudged - a false positive would be
     /// a worse guard than none. The deadline pass still bounds loops.
     #[test]
     fn unprovable_patterns_pass_without_a_verdict() {
@@ -1043,7 +1043,7 @@ mod tests {
     }
 
     /// A search glued to a pipe (`grep foo|head`) has a pattern the
-    /// tokenizer cannot pin — it passes; nothing proves it safe, so the
+    /// tokenizer cannot pin - it passes; nothing proves it safe, so the
     /// guard stays out of an argument it would lose.
     #[test]
     fn a_search_glued_to_a_pipe_passes_unjudged() {
@@ -1051,7 +1051,7 @@ mod tests {
         assert!(matches!(verdict, CommandVerdict::Allow), "{verdict:?}");
     }
 
-    /// A quoted pattern whose interior carries pipes is one argument —
+    /// A quoted pattern whose interior carries pipes is one argument -
     /// judged as a whole, not shredded by the tokenizer.
     #[test]
     fn a_quoted_pattern_with_pipes_stays_whole() {
@@ -1086,7 +1086,7 @@ mod tests {
         );
     }
 
-    /// A command already under a leading `timeout` is bounded — never
+    /// A command already under a leading `timeout` is bounded - never
     /// double-wrapped, never flagged for the loop.
     #[test]
     fn a_leading_timeout_is_an_existing_bound() {
@@ -1100,7 +1100,7 @@ mod tests {
     // ---------------------------------------------------- completion handles
 
     /// The safe alternatives the issue names stay unflagged: a job
-    /// handle wait, a `kill -0` health check — and the recognition
+    /// handle wait, a `kill -0` health check - and the recognition
     /// helper answers for the contract's shapes.
     #[test]
     fn completion_handle_waits_are_recognized_and_never_flagged() {
@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     /// But a handle wait that *also* searches the process table by name
-    /// is still judged — the handle is the wait's shape, the search is
+    /// is still judged - the handle is the wait's shape, the search is
     /// its own rule.
     #[test]
     fn a_handle_wait_with_a_name_search_still_gets_guarded() {
@@ -1125,7 +1125,7 @@ mod tests {
 
     /// An intervention span carries the original, the reason and the
     /// replacement, of the right kind, source and stage, routed to the
-    /// item and run — the fields the run trail answers to.
+    /// item and run - the fields the run trail answers to.
     #[test]
     fn the_intervention_span_records_the_fields() {
         let finding = GuardFinding {
@@ -1187,7 +1187,7 @@ mod tests {
         assert_eq!(attr(&span, "replacement"), None);
     }
 
-    /// The transcript scan judges every shell step and nothing else —
+    /// The transcript scan judges every shell step and nothing else -
     /// and the attempt's spans surface exactly the interventions, the
     /// intervention index counted over them alone.
     #[test]
@@ -1227,7 +1227,7 @@ mod tests {
         assert_eq!(attr(&spans[1], "action").as_deref(), Some("rejected"));
     }
 
-    /// An all-clean transcript spans nothing — the trail stays quiet
+    /// An all-clean transcript spans nothing - the trail stays quiet
     /// when the agent obeyed the contract. (An unreadable transcript
     /// reads as empty upstream; the scan of nothing finds nothing.)
     #[test]
@@ -1249,7 +1249,7 @@ mod tests {
     }
 
     /// The findings cap: a pathological transcript cannot flood the
-    /// trace store — count first, drop the rest. The cap is on findings,
+    /// trace store - count first, drop the rest. The cap is on findings,
     /// not interventions: a clean stream still scans to its cap.
     #[test]
     fn the_findings_cap_bounds_the_scan() {
@@ -1266,7 +1266,7 @@ mod tests {
 
     // -------------------------------------------------------- the contract
 
-    /// The prompt contract names the run's deadline and the handles —
+    /// The prompt contract names the run's deadline and the handles -
     /// the text the runner appends before any command is issued.
     #[test]
     fn the_contract_names_the_deadline_and_the_handles() {

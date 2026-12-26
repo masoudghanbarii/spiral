@@ -1,4 +1,4 @@
-//! spiral_script::eval — the interpreter's evaluator (issue #201).
+//! spiral_script::eval - the interpreter's evaluator (issue #201).
 //!
 //! A tree-walking evaluator over the parsed statements: block
 //! scopes, the `for`/`while` loops with `break`/`continue`, ternaries
@@ -9,7 +9,7 @@
 //!
 //! Budget discipline: the wall clock is consulted at every statement
 //! boundary and every loop turn, the operation counter before every
-//! SDK call — a script that misbehaves hits its ceiling and the run
+//! SDK call - a script that misbehaves hits its ceiling and the run
 //! ends `Budget` (never a hang, never a silent half-effect).
 
 use crate::parser::{Binop, Expr, Logic, Stmt, Unop};
@@ -23,13 +23,13 @@ mod tests;
 /// The SDK seam the interpreter's `spiral.*` calls forward to. The
 /// host implements it over the factory's real abilities (the trace
 /// store, the action catalog's permission checks); tests implement
-/// it over fakes. One method per op the dialect names — the host is
+/// it over fakes. One method per op the dialect names - the host is
 /// where every permission check happens (issue #201).
 pub trait ScriptHost {
     /// The queue's item list, oldest first: every work item's key
     /// and the state each one folded to.
     fn queue(&mut self) -> Result<JsValue, OpError>;
-    /// One work item's full view by key (`null` for an unknown key —
+    /// One work item's full view by key (`null` for an unknown key -
     /// the script reads what it needs to react).
     fn item(&mut self, key: &str) -> Result<JsValue, OpError>;
     /// Append one note span to the run's trace: the script's
@@ -48,7 +48,7 @@ pub trait ScriptHost {
 
 /// One op's failure, with whether a permission check denied it (the
 /// trace holds the host's `action_denied` span) or the op itself
-/// failed. Either ends the script with an error — never a silently
+/// failed. Either ends the script with an error - never a silently
 /// skipped side effect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpError {
@@ -102,7 +102,7 @@ pub enum BudgetReason {
 pub struct RunResult {
     /// How the run ended.
     pub outcome: Outcome,
-    /// The SDK operations the script attempted (denied or not — a
+    /// The SDK operations the script attempted (denied or not - a
     /// denied call counts: it consumed the attempt).
     pub ops_used: u32,
 }
@@ -506,7 +506,7 @@ impl<'h, 'c> Driver<'h, 'c> {
     }
 
     /// One call: the SDK (`spiral.*`), the Math helpers, the JSON
-    /// helpers, the conversions — or the error a non-name.
+    /// helpers, the conversions - or the error a non-name.
     fn call(
         &mut self,
         world: &mut World,
@@ -857,7 +857,7 @@ impl World {
 
     /// Write through a path: the root's binding from the scope that
     /// holds it, then the segments. A missing root or a mid-path
-    /// miss is the write error a loud dialect reports — a write
+    /// miss is the write error a loud dialect reports - a write
     /// through a missing property or array hole is refused (the
     /// read that would follow would only surface `undefined`).
     fn assign(&mut self, root: &str, segs: Vec<Seg>, value: JsValue) -> Result<(), String> {

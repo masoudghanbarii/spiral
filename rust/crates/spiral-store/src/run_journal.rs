@@ -1,13 +1,13 @@
-//! spiral-store::run_journal — the versioned run journal (issue #2031).
+//! spiral-store::run_journal - the versioned run journal (issue #2031).
 //!
 //! The store layer's only append-style abstraction today is the JSONL
 //! trace; every other run-state record has been a rewritten document
-//! re-read in full each pass — snapshot mode. Run state that the
+//! re-read in full each pass - snapshot mode. Run state that the
 //! fleet's metrics, failure signatures and release policy will lean on
 //! needs durable ordered appends: a journal a caller can negotiate a
 //! VERSION for up front (V1 appends; V2 adds guarded, fence-gated
-//! writes), get either a clean capability answer or a typed error —
-//! never a silently different mode — and read incrementally through a
+//! writes), get either a clean capability answer or a typed error -
+//! never a silently different mode - and read incrementally through a
 //! byte cursor that only append-only storage may advertise.
 //!
 //! - [`RunJournal`] is the trait: capability declaration, negotiation,
@@ -20,7 +20,7 @@
 //! - [`SnapshotFallbackJournal`] is the graceful fallback: it writes
 //!   snapshot documents, advertises no journal versions and no byte
 //!   cursor, and records the fallback reason the serve layer surfaces
-//!   (stream health / JSON API) — the pitfall "silent mode
+//!   (stream health / JSON API) - the pitfall "silent mode
 //!   degradation" is answered by a visible warning, and an explicit
 //!   version request it cannot serve errors loudly.
 //!
@@ -73,7 +73,7 @@ pub struct JournalCapability {
 pub enum Negotiated {
     /// The store serves the requested journal version.
     Journal(JournalVersion),
-    /// The store cannot journal: it falls back to snapshot mode — the
+    /// The store cannot journal: it falls back to snapshot mode - the
     /// caller surfaces `reason` as a visible warning (stream health /
     /// JSON API), never silently.
     Fallback { reason: String },
@@ -146,7 +146,7 @@ impl JournalVersion {
     }
 }
 
-/// One journal entry: durable, ordered run state — never a whole
+/// One journal entry: durable, ordered run state - never a whole
 /// document snapshot. `seq` is allocated by the store, atomically.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JournalEntry {
@@ -314,7 +314,7 @@ pub fn negotiated_span(
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunJournalFold {
     /// The last terminal (or current) state spelling the entries fold
-    /// to — the same names the lifecycle fold speaks.
+    /// to - the same names the lifecycle fold speaks.
     pub state: Option<String>,
     /// The span count folded (the volume check's read side).
     pub folded: usize,
@@ -324,7 +324,7 @@ pub struct RunJournalFold {
 
 /// The single-entry fold rule: a journal entry's `event` object may
 /// name a `state` explicitly (the state ticks the runner emits) or not
-/// at all (activity only) — the state is otherwise left unchanged, the
+/// at all (activity only) - the state is otherwise left unchanged, the
 /// same "kinds the fold does not know are open" posture the lifecycle
 /// fold has (ADR-0001 D4).
 pub fn fold_advance(state: &mut RunJournalFold, entry: &JournalEntry) {
@@ -382,7 +382,7 @@ impl FileRunJournal {
             String::new()
         };
         // The crash-restart discipline (issue #2031): a file whose tail
-        // is torn (a writer died mid-line) loses that partial line —
+        // is torn (a writer died mid-line) loses that partial line -
         // the journal truncates to the last whole line before its first
         // scan, so a restart's appends can never merge with the torn
         // bytes and the fold never sees a phantom entry.
@@ -482,7 +482,7 @@ impl RunJournal for FileRunJournal {
         }) {
             let offset = append;
             // Atomic allocation: the sequence comes from the lock, and
-            // the key (run id, sequence) is the dedupe contract — a
+            // the key (run id, sequence) is the dedupe contract - a
             // retried append with the SAME sequence folds once.
             let seq = match entry.seq {
                 0 => {
@@ -503,7 +503,7 @@ impl RunJournal for FileRunJournal {
             }
             // The cross-instance dedupe: an in-flight duplicate from
             // ANOTHER journal instance (the restart, the takeover) has
-            // the same durable key — the file decides, the memory set
+            // the same durable key - the file decides, the memory set
             // only caches.
             if file_contains(&self.path, &entry.run_id, seq).unwrap_or(false) {
                 inner.seen.insert((entry.run_id.clone(), seq));
@@ -589,7 +589,7 @@ fn file_len(path: &Path) -> std::io::Result<u64> {
 }
 
 /// Whether the journal's durable lines already carry this (run id,
-/// sequence) key — the idempotent overlap's authority across
+/// sequence) key - the idempotent overlap's authority across
 /// instances.
 fn file_contains(path: &Path, run_id: &str, seq: u64) -> std::io::Result<bool> {
     if !path.exists() {
@@ -619,7 +619,7 @@ fn item_path_of(item: &ItemRef) -> PathBuf {
 /// non-journal-capable backend offers. It writes whole documents per
 /// tick (the amplification the journal exists to replace), never
 /// advertises a journal version or a byte cursor, and its warning is
-/// what the serve layer surfaces — a caller that mistakes it for a
+/// what the serve layer surfaces - a caller that mistakes it for a
 /// journal is told by type.
 pub struct SnapshotFallbackJournal;
 
@@ -721,7 +721,7 @@ mod tests {
     }
 
     /// Write volume scales with entries appended (one whole line per
-    /// entry), never with run length — and a retried append with the
+    /// entry), never with run length - and a retried append with the
     /// same (run id, sequence) folds once (idempotent overlap).
     #[test]
     fn appends_are_linear_and_dedupe_on_run_seq() {
@@ -861,7 +861,7 @@ mod tests {
 
     /// A crash mid-append (a torn last line on disk) plus a restart:
     /// the reopened journal skips the torn line, folds what landed, and
-    /// the next allocations continue past the durable tail — the
+    /// the next allocations continue past the durable tail - the
     /// folded work-item states are identical to the pre-crash fold.
     #[test]
     fn crash_mid_append_restarts_from_the_durable_tail() {

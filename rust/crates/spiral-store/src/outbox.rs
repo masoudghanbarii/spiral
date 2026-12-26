@@ -1,4 +1,4 @@
-//! spiral_store::outbox — the durable half of the owner-notification
+//! spiral_store::outbox - the durable half of the owner-notification
 //! outbox (issue #1594), under the store home:
 //!
 //! ```text
@@ -9,9 +9,9 @@
 //!
 //! The log is append-only JSONL, one [`OutboxMessage`] per line, with
 //! reader-side tolerance for malformed lines (the same contract the trace
-//! store holds — ADR-0001 D4). Appends dedup on the per-post id: a
-//! message whose id is already in the log — in **any** state, pending or
-//! sent — is not written again, so a retried dispatch, a replay or a
+//! store holds - ADR-0001 D4). Appends dedup on the per-post id: a
+//! message whose id is already in the log - in **any** state, pending or
+//! sent - is not written again, so a retried dispatch, a replay or a
 //! restart never posts twice (issue #1594, pitfall 1). The id is
 //! deterministic ([`spiral_core::outbox::post_id`]), never timestamp- or
 //! random-derived, so the dedup survives restarts by construction.
@@ -19,7 +19,7 @@
 //! The pairings are the owner's channel connections (issue #126's
 //! channel system): one JSON document, schema-stamped, written
 //! atomically through a temp file + rename, read tolerantly (a missing
-//! document is an empty pairing set — the first-run state).
+//! document is an empty pairing set - the first-run state).
 //!
 //! Directories are created `0700`, files `0600` (ADR-0001 D12): the log
 //! carries message bodies and owner emails, and stays owner-only.
@@ -41,7 +41,7 @@ const PAIRINGS: &str = "pairings.json";
 const PAIRINGS_SCHEMA: u64 = 1;
 
 /// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
-/// (and non-empty), otherwise the platform's app-support folder — on macOS
+/// (and non-empty), otherwise the platform's app-support folder - on macOS
 /// `~/Library/Application Support/spiral`, elsewhere `~/.spiral`.
 pub fn spiral_home() -> PathBuf {
     if let Ok(home) = env::var("SPIRAL_HOME") {
@@ -120,7 +120,7 @@ impl OutboxStore {
     }
 
     /// Append one message, deduped on its per-post id: a message whose
-    /// id is already in the log — **pending or sent** — is not written
+    /// id is already in the log - **pending or sent** - is not written
     /// again (issue #1594, pitfall 1). Returns [`AppendStatus::Duplicate`]
     /// for the skip, [`AppendStatus::Appended`] for the write. A full
     /// scan is the dedup (the log is small; ADR-0001 D4).
@@ -155,8 +155,8 @@ impl OutboxStore {
 
     /// Mark one message's state transition (pending → sent / dead-letter,
     /// attempt counters, last error) by **rewriting the log** with the
-    /// updated line for that id. The log stays append-only in spirit —
-    /// every rewrite preserves every other line byte-for-byte — but the
+    /// updated line for that id. The log stays append-only in spirit -
+    /// every rewrite preserves every other line byte-for-byte - but the
     /// state of one message is mutable by design: the dispatcher records
     /// what happened to it.
     pub fn update(&self, id: &str, updated: &OutboxMessage) -> io::Result<bool> {
@@ -207,7 +207,7 @@ impl OutboxStore {
 
     /// The pairing records, in document order. A missing document is an
     /// empty set (the first-run state); a malformed one is an empty set
-    /// too — the resolver then reports "no pairing records" instead of
+    /// too - the resolver then reports "no pairing records" instead of
     /// crashing the dispatcher.
     pub fn read_pairings(&self) -> Vec<PairingRecord> {
         let content = match fs::read_to_string(self.pairings_path()) {
@@ -217,7 +217,7 @@ impl OutboxStore {
         match serde_json::from_str::<PairingsDoc>(&content) {
             Ok(doc) if doc.schema == PAIRINGS_SCHEMA => doc.records,
             // An unknown schema: opaque, skipped (issue #1594, pitfall 2
-            // at the document level) — the store reads as empty rather
+            // at the document level) - the store reads as empty rather
             // than failing.
             _ => Vec::new(),
         }
@@ -276,7 +276,7 @@ fn read_log(path: &Path) -> io::Result<OutboxLog> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
         // A never-written log is empty; any other read failure is treated
-        // the same way — the log reader cannot fail on one file without
+        // the same way - the log reader cannot fail on one file without
         // stalling the dispatcher (ADR-0001 D4). Appends surface real
         // I/O errors.
         Err(_) => return Ok(log),
@@ -318,7 +318,7 @@ pub fn mark_sent(message: &OutboxMessage, ts: &str) -> OutboxMessage {
 }
 
 /// Mark one failed attempt: the counter goes up, the error is recorded,
-/// and the message stays pending unless `attempts` has hit `max` — then
+/// and the message stays pending unless `attempts` has hit `max` - then
 /// it is dead-lettered (the dispatcher stops retrying it).
 pub fn mark_failed(
     message: &OutboxMessage,
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn append_dedups_on_the_post_id_in_any_state() {
-        // Pitfall 1: the same per-post id — pending or sent — is never
+        // Pitfall 1: the same per-post id - pending or sent - is never
         // written twice, so a retried dispatch or a restart never posts
         // twice.
         let home = tmp_home("dedup");
@@ -469,7 +469,7 @@ mod tests {
         assert!(store.read_pairings().is_empty());
         fs::write(store.pairings_path(), "not json").unwrap();
         assert!(store.read_pairings().is_empty());
-        // An unknown schema is opaque, skipped — not a crash (pitfall 2).
+        // An unknown schema is opaque, skipped - not a crash (pitfall 2).
         fs::write(store.pairings_path(), r#"{"schema":99,"records":[]}"#).unwrap();
         assert!(store.read_pairings().is_empty());
         let _ = fs::remove_dir_all(&home);

@@ -1,5 +1,5 @@
 //! The Settings screen: the side list and the tab beside it, as the Kite
-//! frames "Settings — …" draw them.
+//! frames "Settings - …" draw them.
 //!
 //! What each tab says is [`pages`], generated from the frames. The frames
 //! draw a long tab in parts; the window shows the parts as one page.
@@ -412,7 +412,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
 const FRAME_VERSION: &str = "v0.2026.12.16.08.18.stable_00";
 
 /// The words a toggle's id stands for: `privacy/send-crash-reports`
-/// reads "Send crash reports" — the words the frame prints beside it.
+/// reads "Send crash reports" - the words the frame prints beside it.
 fn toggle_name(id: &'static str) -> String {
     let name = id.rsplit('/').next().unwrap_or(id);
     let mut said = String::new();

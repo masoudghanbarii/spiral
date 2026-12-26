@@ -1,4 +1,4 @@
-//! The attention-event channel (issue #298) — contract tests for the
+//! The attention-event channel (issue #298) - contract tests for the
 //! edge: the watcher's tick against a seeded trace store, the notifications
 //! log it always writes, the opt-in's gating of the native send, and the
 //! `/api/notifications` endpoint over live loopback HTTP on an ephemeral
@@ -157,7 +157,7 @@ fn the_tick_logs_every_attention_event_and_gates_the_popup() {
     assert_eq!(report.logged, 2, "the log is the durable answer");
     assert_eq!(
         report.notified, 0,
-        "no opt-in, no popup — even with the yes spy"
+        "no opt-in, no popup - even with the yes spy"
     );
 
     // The log holds them, newest first on read; the events carry the
@@ -183,7 +183,7 @@ fn the_opt_in_only_lets_the_popup_through() {
     // The watcher's own unit tests pin the fail-closed reading (the
     // app namespace's key under the console credential); here the
     // contract pins the gate's end-to-end effect: with the store
-    // absent — off — even an always-yes backend sends nothing, while
+    // absent - off - even an always-yes backend sends nothing, while
     // the log channel keeps its events.
     let home = temp_dir("optin");
     let store = TraceStore::open(home.to_path_buf()).unwrap();
@@ -242,7 +242,7 @@ fn the_endpoint_serves_the_log_tail_newest_first() {
     let (status, _, _) = get(port, "/api/notifications?limit=banana");
     assert_eq!(status, 200);
 
-    // Nothing names secret material, ever — the events are the fleet's
+    // Nothing names secret material, ever - the events are the fleet's
     // snapshots only. (The log path and its mode stay out of the
     // payload too.)
     let text = String::from_utf8_lossy(&body).to_string();
@@ -301,7 +301,7 @@ fn the_endpoint_is_an_empty_list_for_a_fresh_home() {
 
 #[test]
 fn the_log_file_lives_where_the_contract_says() {
-    // The log's own path: `notifications/events.jsonl` under the home —
+    // The log's own path: `notifications/events.jsonl` under the home -
     // the observable record, one line per event, a file the operator
     // can `tail`, and a read that answers empty for a home without it.
     let home = temp_dir("path");

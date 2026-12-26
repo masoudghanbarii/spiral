@@ -1,6 +1,6 @@
-//! spiral_core::archive — the operator's archive and restore of a work
-//! item (issue #189). An archived item is put away — out of the active
-//! boards — but never out of the record: the trace store is append-only,
+//! spiral_core::archive - the operator's archive and restore of a work
+//! item (issue #189). An archived item is put away - out of the active
+//! boards - but never out of the record: the trace store is append-only,
 //! so the archive is one new span linked to the same work item and the
 //! restore is one more. The module holds the pure half the server and
 //! the fold agree on:
@@ -9,15 +9,15 @@
 //!     right now, and why not when it may not (already archived);
 //!   - [`plan_restore`], the same shape for the restore: only an archived
 //!     item may be restored, and a refusal on a live item is an explicit
-//!     named error the server turns into a 409 — never a silent no-op;
+//!     named error the server turns into a 409 - never a silent no-op;
 //!   - [`restore_view`], the fold's own answer to the restore: the state
-//!     the item takes when one [`RESTORE_KIND`] span rides at `ts` — the
+//!     the item takes when one [`RESTORE_KIND`] span rides at `ts` - the
 //!     pre-archive state, or `Queued` for a never-started one;
-//!   - [`archive_span`] and [`restore_span`], the span constructors —
+//!   - [`archive_span`] and [`restore_span`], the span constructors -
 //!     the words the state fold (ADR-0001 D5) and the store (F4) read
 //!     back, so every surface speaks the same dialect.
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2);
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2);
 //! the time rides in as a parameter. The server (`spiral_cli::serve`)
 //! owns the endpoints, the confirmation gate and the store writes.
 
@@ -30,7 +30,7 @@ pub const ARCHIVE_KIND: &str = "archived";
 /// The span kind the server appends when a restore is accepted
 /// (issue #189): the state fold's own word for the un-archive.
 pub const RESTORE_KIND: &str = "restored";
-/// The body field the archive requires — a literal `true`, or no span
+/// The body field the archive requires - a literal `true`, or no span
 /// is ever appended (the server's confirmation gate, issue #189).
 pub const CONFIRM_ATTR: &str = "confirm";
 /// The optional operator identity riding both spans' attrs, spelled the
@@ -41,7 +41,7 @@ pub const OPERATOR_ATTR: &str = "operator";
 /// `reason` spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveRejection {
-    /// The item is already archived and unrestored — archiving again
+    /// The item is already archived and unrestored - archiving again
     /// would be a duplicate of what the board already shows. The
     /// explicit answer; the server turns it into a 409.
     AlreadyArchived,
@@ -59,7 +59,7 @@ impl ArchiveRejection {
     pub fn message(&self) -> String {
         match self {
             ArchiveRejection::AlreadyArchived => {
-                "the work item is already archived — restore it first to change it".to_string()
+                "the work item is already archived - restore it first to change it".to_string()
             }
         }
     }
@@ -69,7 +69,7 @@ impl ArchiveRejection {
 /// `reason` spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreRejection {
-    /// The item is not archived — only an archived item can be
+    /// The item is not archived - only an archived item can be
     /// restored. The explicit answer; the server turns it into a 409,
     /// never a silent success.
     NotArchived { state: Option<ItemState> },
@@ -87,10 +87,10 @@ impl RestoreRejection {
     pub fn message(&self) -> String {
         match self {
             RestoreRejection::NotArchived { state } => match state {
-                None => "the work item is not archived — only an archived item can be restored"
+                None => "the work item is not archived - only an archived item can be restored"
                     .to_string(),
                 Some(state) => format!(
-                    "the work item is {}, not archived — only an archived item can be restored",
+                    "the work item is {}, not archived - only an archived item can be restored",
                     state.event_name()
                 ),
             },
@@ -99,7 +99,7 @@ impl RestoreRejection {
 }
 
 /// The pure archive check (issue #189): the item's spans say whether the
-/// archive may be appended right now. One refusal — the item is already
+/// archive may be appended right now. One refusal - the item is already
 /// archived (and not restored), so a second archive span would duplicate
 /// what the board shows.
 pub fn plan_archive(spans: &[Span]) -> Result<(), ArchiveRejection> {
@@ -111,7 +111,7 @@ pub fn plan_archive(spans: &[Span]) -> Result<(), ArchiveRejection> {
 }
 
 /// The pure restore check (issue #189): the item's spans say whether the
-/// restore may be appended right now. One refusal — the item is not on
+/// restore may be appended right now. One refusal - the item is not on
 /// the archived board, and restoring a live item must be an explicit
 /// named error, never a no-op the caller cannot tell from success.
 pub fn plan_restore(spans: &[Span]) -> Result<(), RestoreRejection> {
@@ -123,7 +123,7 @@ pub fn plan_restore(spans: &[Span]) -> Result<(), RestoreRejection> {
 }
 
 /// The fold's own answer to the restore (issue #189): the view the item
-/// takes when one [`RESTORE_KIND`] span rides at `ts` — the fold reads
+/// takes when one [`RESTORE_KIND`] span rides at `ts` - the fold reads
 /// the appended span last, so the returned view is exactly what the
 /// store folds after the append. The endpoint's response reads this
 /// instead of guessing. Pure but for the time parameter (ADR-0001 D2).
@@ -142,7 +142,7 @@ pub fn restore_view(
 /// The timestamp the next appended span of one item's trace rides
 /// (issue #189). `iso()` truncates to whole seconds, so an action taken
 /// in the same second as the item's newest span would share its `ts`
-/// — and the trace readers sort same-key spans by their random hash
+/// and the trace readers sort same-key spans by their random hash
 /// ids, which for an `archived`/`restored` pair can read the restore
 /// before the archive and leave the fold archived (pitfall: same-second
 /// double action). The helper answers the smallest whole second that
@@ -162,7 +162,7 @@ pub fn ts_after(spans: &[Span], now: f64) -> f64 {
     if proposed_key > newest_key {
         return proposed;
     }
-    // The newest span's own whole second + one — every reader sorts it
+    // The newest span's own whole second + one - every reader sorts it
     // strictly after that span, whatever the ids do. The wall clock
     // still bounds the answer from below.
     let base = spans
@@ -177,9 +177,9 @@ pub fn ts_after(spans: &[Span], now: f64) -> f64 {
 }
 
 /// The archive span (issue #189): one new record linked to the work
-/// item — source `spiral`, factory `unknown`, the run stage. The state
+/// item - source `spiral`, factory `unknown`, the run stage. The state
 /// fold reads the kind as the archive; the operator identity, when
-/// given, rides the attrs (trimmed, capped at 200 characters — an empty
+/// given, rides the attrs (trimmed, capped at 200 characters - an empty
 /// one rides nothing).
 #[must_use]
 pub fn archive_span(item: &ItemRef, ts: f64, operator: Option<&str>) -> Span {
@@ -193,7 +193,7 @@ pub fn archive_span(item: &ItemRef, ts: f64, operator: Option<&str>) -> Span {
 }
 
 /// The restore span (issue #189): one new record linked to the work
-/// item — the un-archive the fold reads as the return to the archive
+/// item - the un-archive the fold reads as the return to the archive
 /// moment's state. The same shape as the archive span's.
 #[must_use]
 pub fn restore_span(item: &ItemRef, ts: f64, operator: Option<&str>) -> Span {

@@ -1,4 +1,4 @@
-//! The operations contract (issue #1599): the operation-handle flow —
+//! The operations contract (issue #1599): the operation-handle flow -
 //! enqueue answers with the handle and never the work, the worker
 //! settles off-request so a cold scan outlives the short read timeout,
 //! the handle retrieves the settled record, and every failure (unknown
@@ -163,7 +163,7 @@ fn test_enqueue_returns_the_handle_not_the_work() {
 
     let payload = enqueue(port, "queue");
     // The answer is the handle: id, the initial state, the class's
-    // timeout budget — never the work itself.
+    // timeout budget - never the work itself.
     assert_eq!(payload["ok"], serde_json::json!(true));
     let id = payload["id"].as_str().unwrap();
     assert!(id.starts_with("op") && id.len() > 2, "handle id '{id}'");
@@ -186,7 +186,7 @@ fn test_every_class_enqueues_with_its_timeout_class() {
 
     // The documented table: the view reads share the short budget, the
     // assignment map and scorecards double it, the cold scan carries
-    // the long one — the class the issue's acceptance criterion names.
+    // the long one - the class the issue's acceptance criterion names.
     let expected: &[(&str, f64)] = &[
         ("queue", 5.0),
         ("in_flight", 5.0),
@@ -219,7 +219,7 @@ fn test_unknown_class_is_a_visible_error_at_the_edge() {
     std::fs::create_dir_all(&home).unwrap();
     let port = serve_home(&home);
 
-    // An unknown class is refused at the edge with the typed error —
+    // An unknown class is refused at the edge with the typed error -
     // never a silent default to some other class.
     let (status, payload) = post_json(
         port,
@@ -274,7 +274,7 @@ fn test_unknown_operation_id_is_a_visible_404() {
     std::fs::create_dir_all(&home).unwrap();
     let port = serve_home(&home);
 
-    // An id that names no record is a visible 404 naming the id —
+    // An id that names no record is a visible 404 naming the id -
     // never an empty success.
     let (status, payload) = get_json(port, "/api/operations/op-does-not-exist");
     assert_eq!(status, 404);
@@ -290,7 +290,7 @@ fn test_unknown_operation_id_is_a_visible_404() {
 fn test_missing_adapter_is_a_visible_typed_error() {
     // The serve edge registers an adapter for every class, so the
     // missing-adapter branch is the defensive one: it fires when a
-    // class has no adapter, and it is a typed error — never a silent
+    // class has no adapter, and it is a typed error - never a silent
     // empty result. The contract is pinned here at the typed layer the
     // serve edge maps onto its 400.
     let table = AdapterTable::new();
@@ -321,7 +321,7 @@ fn test_cold_operation_outlives_the_request_and_the_handle_retrieves_it() {
     std::fs::create_dir_all(&home).unwrap();
     let port = serve_home(&home);
 
-    // The enqueue answers immediately with the handle — the request
+    // The enqueue answers immediately with the handle - the request
     // thread never waits for the work.
     let payload = enqueue(port, "cold_scan");
     let id = payload["id"].as_str().unwrap().to_string();
@@ -336,7 +336,7 @@ fn test_cold_operation_outlives_the_request_and_the_handle_retrieves_it() {
 
     // The worker settles off-request: a cold scan that outlives the
     // short read timeout still completes, and the handle retrieves the
-    // settled record — the issue's acceptance criterion.
+    // settled record - the issue's acceptance criterion.
     let settled = poll_until_terminal(port, &id);
     assert_eq!(
         settled["state"],
@@ -409,7 +409,7 @@ fn test_state_vocabulary_parity_with_item_states() {
             "state word '{word}' must be snake_case"
         );
         // Where the item vocabulary has the same word, the spellings
-        // are identical — one source of truth for shared states.
+        // are identical - one source of truth for shared states.
         if let Some(item_state) = ItemState::parse_event(word) {
             assert_eq!(
                 item_state.event_name(),
@@ -427,7 +427,7 @@ fn test_state_vocabulary_parity_with_item_states() {
         ItemState::parse_event("failed").map(|s| s.event_name()),
         Some("failed")
     );
-    // The operation-only words are not item states — they are the
+    // The operation-only words are not item states - they are the
     // operation lifecycle's own additions.
     for word in ["running", "completed", "timed_out"] {
         assert!(ItemState::parse_event(word).is_none());

@@ -1,7 +1,7 @@
-//! spiral-app::components::loading::reveal — the app-launch reveal (issue
+//! spiral-app::components::loading::reveal - the app-launch reveal (issue
 //! #49): the mark sweeps in around its core over `motion.revealMs`
-//! (1800 ms) — an angular wipe, the drawn spiral growing from the core to
-//! the tip with a smooth ease-in-out — holds complete, then fades out
+//! (1800 ms) - an angular wipe, the drawn spiral growing from the core to
+//! the tip with a smooth ease-in-out - holds complete, then fades out
 //! within the 2800 ms total. After the fade the cycle begins again, so the
 //! gallery shows it in an endless loop and launch hosts hold it to their
 //! own single run.
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(reveal_angle(0.0), 0.0);
         assert!((reveal_angle(1.8) - THETA_MAX).abs() < 1e-3);
         assert!((reveal_angle(2.2) - THETA_MAX).abs() < 1e-3);
-        // Midpoint at rest — an ease-in-out, not a linear wipe.
+        // Midpoint at rest - an ease-in-out, not a linear wipe.
         assert!(reveal_angle(0.9) > 0.45 * THETA_MAX);
     }
 

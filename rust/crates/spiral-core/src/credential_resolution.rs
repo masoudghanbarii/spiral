@@ -1,11 +1,11 @@
-//! spiral_core::credential_resolution — the credential resolution
+//! spiral_core::credential_resolution - the credential resolution
 //! contract (issue #357): a run's credential resolves through one
 //! ordered source list, and the resolved source kind is recorded on the
 //! run's trace so a credential is always visible even when the run
 //! never names it.
 //!
 //! The gap it closes: the runner's lease path already picks the first
-//! candidate that answers, but the choice was never recorded — a run
+//! candidate that answers, but the choice was never recorded - a run
 //! that resolved through the ambient environment default looked exactly
 //! like a run that resolved through a saved secret, and the gating path
 //! that checks "is a credential available" consulted the store
@@ -13,26 +13,26 @@
 //! invisible to the run's own record.
 //!
 //! The resolution walks the candidates in a fixed priority order and
-//! the first match wins — a later source never overrides an earlier
+//! the first match wins - a later source never overrides an earlier
 //! match:
 //!
-//!   1. `run_override` — the run's own named credential binding;
-//!   2. `saved_secret` — a credential the daemon's store holds for the
+//!   1. `run_override` - the run's own named credential binding;
+//!   2. `saved_secret` - a credential the daemon's store holds for the
 //!      run (the lease path's pinned credential);
-//!   3. `connected_account` — a credential the connected-account
+//!   3. `connected_account` - a credential the connected-account
 //!      integration vouches for;
-//!   4. `environment_default` — the ambient default the machine holds.
+//!   4. `environment_default` - the ambient default the machine holds.
 //!
 //! The resolved source kind and its non-sensitive identifier ride the
 //! run's `credential_resolved` span (`credential_source`,
 //! `credential_source_kind`), so the dashboard and the JSON API can show
-//! where a run's credential came from — including the implicit default,
+//! where a run's credential came from - including the implicit default,
 //! which is the case a run most needs to see spelled out.
 //!
 //! The module is pure policy: `resolve` walks the candidates it is given
 //! and never touches the store, the environment, or the clock. The
 //! caller passes the resolution instant (the runner's `now`, like
-//! `git_identity`'s), and the store/environment reads are the caller's —
+//! `git_identity`'s), and the store/environment reads are the caller's -
 //! the same discipline `credential_session` and `git_identity` follow.
 
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ pub enum CredentialCandidate {
     /// The run's own named binding: a credential the run's definition
     /// pins, spelled by the factory's `credential_binding` field.
     RunOverride { identifier: String },
-    /// A credential the daemon's store holds for this run — the lease
+    /// A credential the daemon's store holds for this run - the lease
     /// path's pinned credential.
     SavedSecret { identifier: String },
     /// A credential the connected-account integration vouches for.
@@ -65,7 +65,7 @@ pub enum CredentialSourceKind {
     SavedSecret,
     /// The connected-account integration won.
     ConnectedAccount,
-    /// The ambient default won — the pre-#357 invisible case.
+    /// The ambient default won - the pre-#357 invisible case.
     EnvironmentDefault,
 }
 
@@ -99,7 +99,7 @@ impl CredentialSourceKind {
 pub struct CredentialResolution {
     /// Which source kind won.
     pub source_kind: CredentialSourceKind,
-    /// The non-sensitive identifier of the winning source — the
+    /// The non-sensitive identifier of the winning source - the
     /// candidate's name, never its value.
     pub identifier: String,
     /// The RFC 3339 UTC instant of the resolution. The caller passes
@@ -120,11 +120,11 @@ impl CredentialResolution {
 /// Resolve a run's credential through the candidates in the contract's
 /// priority order: the first candidate that matches wins, and no later
 /// source overrides an earlier match. The candidates arrive in the
-/// caller's order — the caller builds them from the run's definition,
+/// caller's order - the caller builds them from the run's definition,
 /// the store, and the environment, and the contract decides which
 /// candidate's source kind the run records.
 ///
-/// Returns `None` when no candidate matches — the run has no credential
+/// Returns `None` when no candidate matches - the run has no credential
 /// at all, which is itself a recordable state (the gating path refuses
 /// it before a run starts).
 pub fn resolve(

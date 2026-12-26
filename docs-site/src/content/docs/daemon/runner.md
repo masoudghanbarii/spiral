@@ -1,6 +1,6 @@
 ---
 title: The Rust runner
-description: \`spiral run\` — the reactor loop that consumed the Python daemon at Phase 5.
+description: \`spiral run\` - the reactor loop that consumed the Python daemon at Phase 5.
 ---
 
 `spiral run` is the reactor loop (issue #26): it drains the intake queue, spawns one headless agent at a time through the model chain, applies the bounded run timeout, and reports progress onto the issue.

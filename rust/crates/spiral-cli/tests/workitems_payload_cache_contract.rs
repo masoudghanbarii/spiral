@@ -1,4 +1,4 @@
-//! The work-items fold cache (issue #1809) — the serve-edge half of the
+//! The work-items fold cache (issue #1809) - the serve-edge half of the
 //! payload fast path, covered end to end:
 //!
 //!   - a poll whose items are unchanged re-uses the encoded rows (the
@@ -84,11 +84,11 @@ fn the_payload_cache_contract_end_to_end() {
         serde_json::json!({}),
     );
 
-    // ---- Poll 1: the cache is cold — both items fold and encode.
+    // ---- Poll 1: the cache is cold - both items fold and encode.
     let first = strip(&workitems_payload(&home));
     assert_eq!(hits(), 0, "the first poll has nothing cached");
 
-    // ---- Poll 2: the items are unchanged — every item takes the fast
+    // ---- Poll 2: the items are unchanged - every item takes the fast
     // path and the JSON renders identically (the per-call attempt id
     // aside).
     let second = strip(&workitems_payload(&home));
@@ -96,12 +96,12 @@ fn the_payload_cache_contract_end_to_end() {
     assert_eq!(
         strip(&workitems_payload(&home)),
         first,
-        "wait — a third poll of the same store renders identically"
+        "wait - a third poll of the same store renders identically"
     );
     assert_eq!(hits(), 4, "three polls, two cache hits per unchanged item");
     assert_eq!(second, first, "the second poll's JSON matches the first");
 
-    // ---- Poll 3: one span lands on #1806 only — that item folds and
+    // ---- Poll 3: one span lands on #1806 only - that item folds and
     // re-encodes; #1805 stays on the fast path with one cached row.
     span(
         &home,
@@ -125,7 +125,7 @@ fn the_payload_cache_contract_end_to_end() {
     );
     let _ = manual_a;
 
-    // ---- Poll 4: the rules change — the armed rule joins the item's
+    // ---- Poll 4: the rules change - the armed rule joins the item's
     // payload signature (the manual_run fold reads it), so the item
     // folds fresh even with the spans unchanged, and the served
     // manual-run state flips with the rule.
@@ -159,7 +159,7 @@ fn the_payload_cache_contract_end_to_end() {
     );
     assert_eq!(manual_fourth["visible"], serde_json::json!(true));
 
-    // ---- Poll 5: the gone item — the rules test's own item disappears
+    // ---- Poll 5: the gone item - the rules test's own item disappears
     // from this store's view, so its cache entry is dropped with it ---
     // wait: the store here only ever held #1805/#1806; both still
     // exist. The gone-item drop is covered by the rules test's own

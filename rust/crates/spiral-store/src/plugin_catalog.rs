@@ -1,4 +1,4 @@
-//! spiral_store::plugin_catalog — the server-side plugin state the
+//! spiral_store::plugin_catalog - the server-side plugin state the
 //! validation layer resolves against (issue #293), under the store
 //! home:
 //!
@@ -8,10 +8,10 @@
 //!                     0600, written by atomic replace)
 //! ```
 //!
-//! One row per known source — the identifier exactly as the factory's
+//! One row per known source - the identifier exactly as the factory's
 //! `[[target]]` references write it, the revisions its resolved state
 //! carries, the cached identifier its cache holds, and its auth and
-//! transport records — plus the secret-expansion table, keyed by
+//! transport records - plus the secret-expansion table, keyed by
 //! reference name: whether the server can expand each reference, never
 //! the material itself. An operator (or the tooling around the
 //! resolution) maintains the document; the validation layer only reads,
@@ -41,7 +41,7 @@ const STATE_FILE: &str = "catalog.json";
 const SCHEMA: u64 = 1;
 
 /// The catalog store's errors (issue #293): a document of another
-/// schema is [`CatalogError::Schema`] — the file is never
+/// schema is [`CatalogError::Schema`] - the file is never
 /// reinterpreted; anything else is [`CatalogError::Io`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
@@ -59,7 +59,7 @@ impl std::fmt::Display for CatalogError {
             CatalogError::Schema(found) => {
                 write!(
                     f,
-                    "unknown plugin-catalog schema {found} — the document is not read"
+                    "unknown plugin-catalog schema {found} - the document is not read"
                 )
             }
             CatalogError::Io(message) => write!(f, "{message}"),
@@ -119,7 +119,7 @@ pub struct CatalogDocument {
     /// The known sources, one row per source identifier.
     #[serde(default)]
     pub sources: Vec<CatalogSource>,
-    /// The secret-expansion table, keyed by reference name — the
+    /// The secret-expansion table, keyed by reference name - the
     /// server's resolvability verdicts, never the material.
     #[serde(default)]
     pub secrets: BTreeMap<String, CatalogSecret>,
@@ -149,7 +149,7 @@ pub struct CatalogSource {
     #[serde(default)]
     pub transport: CatalogTransport,
     /// The source's free detail (the last failure's message, when one
-    /// was recorded) — carried whole onto the span.
+    /// was recorded) - carried whole onto the span.
     #[serde(default)]
     pub detail: String,
 }
@@ -228,7 +228,7 @@ impl PluginCatalog {
         Self::open(&spiral_home())
     }
 
-    /// The store under `home` — `home/plugins/`, the directory made
+    /// The store under `home` - `home/plugins/`, the directory made
     /// owner-only (ADR-0001 D12).
     pub fn open(home: &Path) -> io::Result<Self> {
         Self::open_dir(&home.join(DIR))
@@ -271,7 +271,7 @@ impl PluginCatalog {
         Ok(document)
     }
 
-    /// The document's pure snapshot — the shape the core's validation
+    /// The document's pure snapshot - the shape the core's validation
     /// reads ([`spiral_core::plugins`]).
     pub fn snapshot(&self) -> Result<spiral_core::plugins::CatalogSnapshot, CatalogError> {
         self.document().map(|document| document.snapshot())
@@ -281,7 +281,7 @@ impl PluginCatalog {
     /// directory keeps): the body staged to a `0600` temp file in the
     /// same directory, renamed over the path, through no world-readable
     /// instant. The caller's document is stamped [`SCHEMA`] on the way
-    /// out; a call with no schema stamp does not fail — it stamps.
+    /// out; a call with no schema stamp does not fail - it stamps.
     pub fn put(&self, mut document: CatalogDocument) -> Result<(), CatalogError> {
         document.schema_version = SCHEMA;
         let body =
@@ -292,7 +292,7 @@ impl PluginCatalog {
 
     /// Whether nothing is recorded: the document is absent (or an
     /// empty one), so every declared reference fails closed as
-    /// source-not-found — the first-run posture the validation layer
+    /// source-not-found - the first-run posture the validation layer
     /// never escapes silently.
     pub fn record_nothing(&self) -> Result<bool, CatalogError> {
         Ok(self.snapshot()?.is_absent())
@@ -404,7 +404,7 @@ mod tests {
         let store = PluginCatalog::open_dir(&temp_dir("schema")).expect("dir opens");
         // A `put` stamps the schema on the way out, so the foreign
         // stamp only exists when the bytes land outside the store's
-        // writer — the operator's hand-edit or a newer build's write.
+        // writer - the operator's hand-edit or a newer build's write.
         std::fs::write(&store.path, r#"{"schema_version":99,"sources":[]}"#).expect("writes");
         match store.document() {
             Err(CatalogError::Schema(99)) => {}

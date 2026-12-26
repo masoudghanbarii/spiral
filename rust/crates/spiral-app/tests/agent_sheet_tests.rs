@@ -1,7 +1,7 @@
 //! Headless UI tests for the live active-agent sheet (issue #1709): an
-//! `egui_kittest` harness paints `spiral_app::ui::paint` — the top bar's
+//! `egui_kittest` harness paints `spiral_app::ui::paint` - the top bar's
 //! always-visible count indicator, the two-phase agent sheet overlay and
-//! its close paths — against a literal state seeded through the pure
+//! its close paths - against a literal state seeded through the pure
 //! `spiral_core::app::update`, exactly like the window. Every click,
 //! keystroke and sheet state asserts the fold's view of the fleet's
 //! running agents; no GPU, no window, no reader thread, and nothing at all
@@ -20,7 +20,7 @@ use spiral_core::running::{RunningAgent, RunningSnapshot};
 /// the fold.
 const SIZE: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
 
-/// Two running agents — one building, one verifying — the fixture the
+/// Two running agents - one building, one verifying - the fixture the
 /// sheet lists and the count indicator names.
 fn snapshot() -> RunningSnapshot {
     RunningSnapshot {
@@ -79,7 +79,7 @@ fn paint_harness(state: AppState) -> Harness<'static, AppState> {
 // ------------------------------------------------------------- pitfall 1 ---
 
 /// The count indicator and the sheet header read the same snapshot
-/// (pitfall 1): both show "2 running" from the one fixture — the number
+/// (pitfall 1): both show "2 running" from the one fixture - the number
 /// is `state.running.count()`, the header is the boxed sheet's count, and
 /// they were folded from the same `Msg::RunningLoaded`.
 #[test]
@@ -93,7 +93,7 @@ fn the_count_and_the_sheet_agree() {
         header >= 1,
         "the sheet header names the running agents' count"
     );
-    // The indicator shows the same number — one snapshot, one number.
+    // The indicator shows the same number - one snapshot, one number.
     let indicator = harness
         .query_all_by_role_and_label(Role::Button, "2 running")
         .count();
@@ -115,7 +115,7 @@ fn the_count_and_the_sheet_agree() {
 
 /// Opening the sheet paints the loading frame first (pitfall 2): the
 /// fold flips the sheet to `Loading` on `Msg::OpenAgentSheet`, and the
-/// paint's next frame shows "loading…" with no list — the placeholder
+/// paint's next frame shows "loading…" with no list - the placeholder
 /// is bounded frame work, never blocked on the fold.
 #[test]
 fn the_loading_frame_paints_before_the_list() {
@@ -150,7 +150,7 @@ fn the_loading_frame_paints_before_the_list() {
 // ------------------------------------------------------------- pitfall 3 ---
 
 /// The count indicator is always visible (pitfall 3): before the first
-/// snapshot it shows `… running` — the slot never disappears — and after
+/// snapshot it shows `… running` - the slot never disappears - and after
 /// a quiet fold it shows "0 running", never hidden.
 #[test]
 fn the_indicator_is_never_hidden() {
@@ -180,7 +180,7 @@ fn the_indicator_is_never_hidden() {
 
 /// The sheet's open/close lifecycle is race-free (pitfall 4): the ✕ and
 /// Escape both close it, and a late `Msg::RunningLoaded` after the close
-/// never mounts the sheet again — the operator's teardown holds.
+/// never mounts the sheet again - the operator's teardown holds.
 #[test]
 fn closing_is_final_and_escape_closes() {
     // The ✕ button closes the sheet through the fold.
@@ -190,7 +190,7 @@ fn closing_is_final_and_escape_closes() {
     assert_eq!(harness.state().agent_sheet, AgentSheetState::Closed);
 
     // A late answer to the closed sheet: the indicator's count lands,
-    // the sheet stays shut — the fold drops the answer.
+    // the sheet stays shut - the fold drops the answer.
     update(harness.state_mut(), Msg::RunningLoaded(snapshot()));
     harness.run();
     assert_eq!(
@@ -217,7 +217,7 @@ fn closing_is_final_and_escape_closes() {
 
 /// Clicking the count indicator opens the sheet (the two-phase open):
 /// the click emits `Msg::OpenAgentSheet`, the fold flips to Loading, and
-/// the answer populates — the whole path through the pure fold.
+/// the answer populates - the whole path through the pure fold.
 #[test]
 fn clicking_the_indicator_opens_the_sheet() {
     let mut harness = paint_harness(AppState::default());
@@ -250,7 +250,7 @@ fn clicking_the_indicator_opens_the_sheet() {
 }
 
 /// The effects the sheet's paint asked for are answered the way the
-/// real reader thread answers them — the fixture answers, never the
+/// real reader thread answers them - the fixture answers, never the
 /// disk. (The sheet's re-read `Effect::LoadRunning` must not hang the
 /// paint loop.)
 #[test]

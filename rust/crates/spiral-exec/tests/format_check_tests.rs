@@ -1,4 +1,4 @@
-//! spiral_exec::format_check's tests (issue #231): fakes only — no
+//! spiral_exec::format_check's tests (issue #231): fakes only - no
 //! test spawns a process (ADR-0001 D2). The format-check step's shape,
 //! one pitfall at a time: the walk includes the untracked file
 //! (pitfall 3's runtime half), the `.rs` filter keeps the walk's noise
@@ -33,7 +33,7 @@ fn touch(root: &Path, relative: &str, contents: &str) {
 }
 
 /// The recording fake: the real walk runs (the real part of the step),
-/// the fake answers with the check's verdicts — and carries what it
+/// the fake answers with the check's verdicts - and carries what it
 /// was handed for the assertions.
 #[derive(Clone, Default)]
 struct FakeFormatter {
@@ -71,7 +71,7 @@ impl Formatter for FakeFormatter {
 #[test]
 fn the_step_hands_the_untracked_file_to_the_formatter() {
     // Pitfall 3 of issue #231, at the step: the walk names the file
-    // git has never seen, and the step checks it — untracked is on
+    // git has never seen, and the step checks it - untracked is on
     // disk, and an unformatted untracked file is a failing step.
     let root = temp_root("untracked-step");
     touch(&root, "Cargo.toml", "[package]\nname = \"demo\"\n");
@@ -96,7 +96,7 @@ fn the_step_hands_the_untracked_file_to_the_formatter() {
             PathBuf::from("src/invented/untracked.rs"),
             PathBuf::from("src/main.rs"),
         ],
-        "the step hands every walked .rs file over — the untracked one included\n{checked:?}"
+        "the step hands every walked .rs file over - the untracked one included\n{checked:?}"
     );
 }
 

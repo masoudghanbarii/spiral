@@ -1,8 +1,8 @@
-//! spiral-exec::checkrun's tests (issue #253): fakes only — no test
+//! spiral-exec::checkrun's tests (issue #253): fakes only - no test
 //! touches the network (ADR-0001 D2). The publisher runs against
 //! [`FakeGitHub`], the executor's wiring against the executor harness:
 //! one pitfall at a time, the contracts of the module doc each a test
-//! here — the stable external id, the recovery without duplication,
+//! here - the stable external id, the recovery without duplication,
 //! the never-reopen and never-downgrade guards, the supersede, the
 //! bounded permission retries and the immediate surfacing of
 //! everything else.
@@ -77,7 +77,7 @@ fn not_found() -> GhError {
 
 #[test]
 fn external_id_is_stable_and_attempt_scoped() {
-    // Deterministic: the same work item and attempt, twice, agree —
+    // Deterministic: the same work item and attempt, twice, agree -
     // that is what makes the recovery search land on the same id.
     let first = external_id(ITEM, 2);
     let again = external_id(ITEM, 2);
@@ -138,7 +138,7 @@ fn interrupted_creation_recovers_without_duplicating() {
     // A prior create half-landed (the process died between GitHub
     // accepting and the answer coming back): the run stands
     // in_progress under the very external id. The retry must find it
-    // and update by id — never a second create.
+    // and update by id - never a second create.
     let id = external_id(ITEM, 1);
     let gh =
         FakeGitHub::new().with_check_runs(REPO, SHA, vec![CheckRun::pending(7001, NAME, &id, SHA)]);
@@ -326,7 +326,7 @@ fn supersede_completes_a_pending_older_cycle() {
 
 #[test]
 fn supersede_leaves_a_terminal_older_cycle_alone() {
-    // An earlier cycle already at its verdict is finished work — the
+    // An earlier cycle already at its verdict is finished work - the
     // supersede must not rewrite it.
     let old_id = verification_external_id(ITEM, SHA);
     let stale = [Stale {
@@ -424,7 +424,7 @@ fn terminal_result_delivers_to_the_verified_commit() {
 #[test]
 fn permission_failure_retries_within_the_bound() {
     // Two scripted 403s under a three-attempt bound: the retries ride
-    // the same bound — the list once, the create once — and land. The
+    // the same bound - the list once, the create once - and land. The
     // failed attempts left no trace on GitHub; the successful ones are
     // what the record shows.
     let gh = FakeGitHub::new().with_check_run_failures(vec![forbidden(), forbidden()]);
@@ -441,7 +441,7 @@ fn permission_failure_retries_within_the_bound() {
 #[test]
 fn permission_exhaustion_surfaces_the_bound() {
     // Three scripted 403s against the same bound: nothing is written,
-    // the typed error carries the bound — the write is dropped
+    // the typed error carries the bound - the write is dropped
     // loudly, never silently.
     let gh = FakeGitHub::new().with_check_run_failures(vec![forbidden(), forbidden(), forbidden()]);
     let error = publish(&gh, &started_request(&external_id(ITEM, 1))).expect_err("the bound trips");
@@ -470,7 +470,7 @@ fn anything_beyond_permission_surfaces_immediately() {
     }
     assert!(
         gh.check_run_calls().is_empty(),
-        "the refused attempt reached nothing — no trace, no run"
+        "the refused attempt reached nothing - no trace, no run"
     );
     assert!(gh.check_runs_of(REPO, SHA).is_empty());
 }
@@ -478,7 +478,7 @@ fn anything_beyond_permission_surfaces_immediately() {
 #[test]
 fn a_transient_refusal_retries_the_supersede_too() {
     // One scripted 403 under the three-attempt bound: the supersede's
-    // recovery read retries, lands, and closes the stale spinner — the
+    // recovery read retries, lands, and closes the stale spinner - the
     // bound guards every check-run call, supersede included.
     let old_id = verification_external_id(ITEM, SHA);
     let stale = [Stale {
@@ -510,7 +510,7 @@ fn a_transient_refusal_retries_the_supersede_too() {
 #[test]
 fn an_exhausted_supersede_fails_the_publish() {
     // The supersede's read exhausts the whole bound: the publish
-    // surfaces the failure (never a silent drop) — and nothing was
+    // surfaces the failure (never a silent drop) - and nothing was
     // written anywhere, the stale spinner included.
     let old_id = verification_external_id(ITEM, SHA);
     let stale = [Stale {
@@ -660,7 +660,7 @@ fn a_failing_twin_fails_the_action_and_records_the_error() {
     let key = action.key();
     let gh = FakeGitHub::new().with_check_run_failures(vec![forbidden(), forbidden(), forbidden()]);
     assert_eq!(exec(&store, &gh, &action), Outcome::Failed);
-    // The commit status went through first — the twin alone failed.
+    // The commit status went through first - the twin alone failed.
     assert_eq!(gh.statuses().len(), 1);
     // The failure span: the attempt id, the typed error in attrs.error.
     let spans = store.read_item(&item()).spans;
@@ -688,8 +688,8 @@ fn a_failing_twin_fails_the_action_and_records_the_error() {
 #[test]
 fn a_twin_failure_retries_on_a_later_pass() {
     // The first pass exhausts its permission bound; the executor marks
-    // the key failed. The next pass — the executor's own bounded retry
-    // machinery — lands the twin under the same stable external id.
+    // the key failed. The next pass - the executor's own bounded retry
+    // machinery - lands the twin under the same stable external id.
     let store = store("retry");
     let action = pending_action(SHA);
     let gh = FakeGitHub::new().with_check_run_failures(vec![forbidden(), forbidden(), forbidden()]);

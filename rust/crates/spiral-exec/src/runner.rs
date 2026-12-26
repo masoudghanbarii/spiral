@@ -1,10 +1,10 @@
-//! spiral-exec::runner — the builder runner's acting half (ADR-0001
+//! spiral-exec::runner - the builder runner's acting half (ADR-0001
 //! Phase 5, issue #41). The intake queues work items; this module runs
 //! them: one job at a time, the labels and assignee on while the run is
 //! in flight, the chain walked model by model with the fallback comment
 //! and `model_retry` after every non-zero attempt, the run's transcript
-//! under `<spiral home>/runs`, and the trail — the five build-stage
-//! spans of [`spiral_core::runner`] — appended to the trace store as it
+//! under `<spiral home>/runs`, and the trail - the five build-stage
+//! spans of [`spiral_core::runner`] - appended to the trace store as it
 //! happens.
 //!
 //! The shapes the outside world sees (the start comment, the queue-ack
@@ -17,7 +17,7 @@
 //!
 //! External effects sit behind the [`GitHub`] and [`AgentRunner`] traits
 //! (ADR-0001 D2); the store is the trace store. The clock is passed in
-//! (`now`), so the whole loop is deterministic under tests — no test
+//! (`now`), so the whole loop is deterministic under tests - no test
 //! spawns a process or touches the network.
 
 use crate::agent::AgentRunner;
@@ -67,11 +67,11 @@ pub use crate::sandbox_manager::{
 const WARN_MINUTES_STEP: u64 = 10;
 
 /// The rotation's in-line wait bound, in seconds (issue #114): the
-/// run's own backoff sleeper caps every single wait — bounded retries
+/// run's own backoff sleeper caps every single wait - bounded retries
 /// never park the runner thread forever.
 const MAX_SLEEP_SECONDS: f64 = 60.0;
 
-/// The runner's effort posture (issue #105): the downgrade policy — a
+/// The runner's effort posture (issue #105): the downgrade policy - a
 /// level the catalog cannot prove is run with the greatest provable
 /// one (or none) and the warning logged, never a silent degradation
 /// and never an unproved level sent to the provider.
@@ -88,7 +88,7 @@ pub struct RunnerConfig {
     /// label and the marker.
     pub home: RunnerHome,
     /// The model chain (the factory's `models.chain`); entries may be
-    /// `""` — the builder's default model. An empty chain runs nothing:
+    /// `""` - the builder's default model. An empty chain runs nothing:
     /// the run fails its chain with no attempt.
     pub chain: Vec<String>,
     /// `factory.budgets.run_minutes`: each attempt's enforced limit, in
@@ -96,7 +96,7 @@ pub struct RunnerConfig {
     pub run_minutes: u64,
     /// `factory.budgets.command_deadline_seconds` (issue #285): the
     /// one-command wall-clock deadline, in seconds, the guard enforces
-    /// around a builder's shell commands — the prompt contract names
+    /// around a builder's shell commands - the prompt contract names
     /// it, the builder environment carries it, the transcript scan
     /// judges against it. Every use clamps it to the attempt ceiling.
     pub command_deadline_seconds: u64,
@@ -112,7 +112,7 @@ pub struct RunnerConfig {
     pub proxy: Option<crate::credproxy::ProxyConfig>,
     /// The operator's permission manifest (issue #157): the factory's
     /// `[permissions]` table, the authorization every run's required
-    /// elevated capabilities resolve against. Absent is the default —
+    /// elevated capabilities resolve against. Absent is the default -
     /// the gate resolves inert and every run is provisioned with
     /// nothing: the runs behave exactly as before the manifest
     /// existed.
@@ -120,12 +120,12 @@ pub struct RunnerConfig {
     /// The merge step's required-scope manifest (issue #246): the
     /// factory's `[merge]` table, the token permissions the merge
     /// mutation needs, as the operator's GitHub App installation
-    /// provides them. `None` (the table absent) is the default — the
+    /// provides them. `None` (the table absent) is the default - the
     /// gate runs nowhere and every run behaves exactly as before a
     /// manifest existed; `Some` arms the pre-merge gate.
     pub merge_manifest: Option<spiral_core::merge_permissions::MergeManifest>,
     /// The capability catalog the run validates against (issue #105):
-    /// `None` is a cold cache — a configured level then reads unknown
+    /// `None` is a cold cache - a configured level then reads unknown
     /// and, under the runner's downgrade posture, runs effortless.
     pub catalog: Option<ModelCatalog>,
     /// The operator's saved effort per model (issue #105), keyed by the
@@ -133,7 +133,7 @@ pub struct RunnerConfig {
     pub efforts: BTreeMap<String, EffortLevel>,
     /// The pipeline-level default reasoning effort (issue #213): the
     /// level every step runs at when its chain entry names no override
-    /// in `efforts`. `None` is the pre-#213 shape — the harness's own
+    /// in `efforts`. `None` is the pre-#213 shape - the harness's own
     /// default governs.
     pub effort: Option<EffortLevel>,
     /// The pipeline-level default advisor model (issue #213): the
@@ -147,22 +147,22 @@ pub struct RunnerConfig {
     /// one means no advisor.
     pub advisors: BTreeMap<String, String>,
     /// The agent-assignment rotation (issue #107): when set, every
-    /// dequeued run pins to the rotation's next eligible agent — the
+    /// dequeued run pins to the rotation's next eligible agent - the
     /// run's credential lease rides the agent's credential and the
     /// run-started span records the assignment. The rotation's home is
     /// the spiral home's `assignment/` directory; an unconfigured
-    /// (member-less) rotation dispatches exactly as before — unpinned.
+    /// (member-less) rotation dispatches exactly as before - unpinned.
     pub assignment: Option<AssignmentConfig>,
     /// The scoped token rotation (issue #114): when set, every run is
     /// issued a short-lived, scope-bound token for its tool
-    /// credentials before it goes active — five-minute TTL, renewed at
+    /// credentials before it goes active - five-minute TTL, renewed at
     /// 60% of the TTL, delivered atomically, confirmed by receipt, and
     /// rejected the moment the run's execution state no longer
     /// matches. An unconfirmed delivery releases the task reservation;
     /// a failed renewal halts the run. `None` runs exactly as before.
     pub rotation: Option<crate::rotation::RotationConfig>,
     /// The context propagation (issue #136): how each attempt's agent
-    /// invocation receives the work item's context envelope — the
+    /// invocation receives the work item's context envelope - the
     /// frozen paths and capability modes the factory declares, and the
     /// optional caller override. The default is the full default
     /// envelope, zero configuration.
@@ -170,7 +170,7 @@ pub struct RunnerConfig {
     /// The image variant this run uses (issue #341): when set, every
     /// `run_started` span is stamped with the variant's name and its
     /// compressed size (when known). `None` means no variant is
-    /// configured — spans carry no image metadata.
+    /// configured - spans carry no image metadata.
     pub image_variant_name: Option<String>,
     /// The compressed size of the image variant, in bytes (issue #341):
     /// stamped onto `run_started` spans when present. `None` means the
@@ -189,13 +189,13 @@ pub struct RunnerConfig {
     /// exactly the default posture.
     pub diff_guard: GuardConfig,
     /// The fleet scheduler's configuration (issue #242): the factory's
-    /// `[scheduling]` table — priority weights, dependency
+    /// `[scheduling]` table - priority weights, dependency
     /// declarations, per-group caps, retry limits. The default (every
     /// table empty) schedules exactly as before: arrival order, no
     /// deferrals, no caps, no parks.
     pub scheduling: spiral_core::scheduler::SchedulingConfig,
     /// The `[runbook.delivery]` playbook (issue #231): the ordered
-    /// steps a successful build records outcomes for — the format
+    /// steps a successful build records outcomes for - the format
     /// check runs over the run's worktree (untracked files included)
     /// and its outcome lands as a `runbook_step` span stamped with the
     /// branch's head SHA. `None` (the table absent) runs exactly as
@@ -205,78 +205,78 @@ pub struct RunnerConfig {
     /// re-reads (issue #208): the spiral home's `owner_directory/`
     /// path, wired from the intake's own spiral home. `None` (an
     /// unwired directory, and every test before the feature) checks
-    /// nothing — exactly the pre-#208 behavior: an owner the intake
+    /// nothing - exactly the pre-#208 behavior: an owner the intake
     /// resolved rides the job un-validated at the dequeue.
     pub owner_directory: Option<PathBuf>,
     /// The plugin catalog the dequeue-time plugin re-validation
     /// re-reads (issue #293): the spiral home's `plugins/` path,
     /// wired from the intake's own spiral home. `None` (an unwired
     /// catalog) reads as one that resolves nothing for a target
-    /// carrying references — the dispatch fails closed, never past
+    /// carrying references - the dispatch fails closed, never past
     /// the gate.
     pub plugin_catalog: Option<PathBuf>,
     /// The targets' plugin and extension references (issue #293),
     /// keyed by the target's `owner/repo` the same map
     /// [`RunnerConfig::identity_targets`] keys by. A target with no
-    /// entry (or an empty one) runs exactly as before — no gate, no
+    /// entry (or an empty one) runs exactly as before - no gate, no
     /// spans, no read.
     pub plugin_refs: BTreeMap<String, Vec<spiral_core::plugins::PluginRef>>,
     /// The quota pause's retry budget (issue #158): the factory's
     /// `[budgets] retries_per_item`, the hard maximum of quota waits
-    /// one work item's lineage may take — a lineage past it fails
+    /// one work item's lineage may take - a lineage past it fails
     /// clean (the `quota_budget_exhausted` refusal), never looping.
     /// The pre-#158 intake wiring sets it from the factory's own
     /// budget; tests before the feature carry the count they name.
     pub quota_retries: u64,
     /// The factory half of the runner resolution (issue #208): the
     /// targets' explicit selections, their owners and the declared
-    /// fleets — what `reconcile_manual_runs` (the manual-run enqueue
+    /// fleets - what `reconcile_manual_runs` (the manual-run enqueue
     /// path) resolves through, with the workspace half read off
     /// `self.home`. `None` (and every test before the feature) queues
-    /// manual runs without a runner label — the dispatch-side denial
+    /// manual runs without a runner label - the dispatch-side denial
     /// then checks only the owner's authority.
     pub runner_selection: Option<RunnerSelection>,
     /// The commit authorship policy (issue #203): the factory's
     /// `[commit_attribution]` table, resolved per run against the
-    /// account directory — the builder's identity env and the post-run
+    /// account directory - the builder's identity env and the post-run
     /// verification of the worktree commits' authors. `None` (the
     /// table absent, and every run before the feature) is the feature
     /// off: no identity env, no verification, no spans, exactly the
     /// pre-#203 behavior.
     pub commit_attribution: Option<spiral_core::commit_attribution::Policy>,
     /// The worker delivery's bounds (issue #175): the factory's
-    /// `[delivery_limits]` table resolved — the serialized payload's
+    /// `[delivery_limits]` table resolved - the serialized payload's
     /// ceiling the intake judged at admission and the runner re-reads
     /// at the agent's context delivery, and the consecutive delivery
     /// failures a run's item parks behind. The default (1 MiB, 3
     /// failures) arms every run with exactly the default posture.
     pub delivery: spiral_core::delivery_limits::DeliveryLimits,
     /// The agent backend (issue #284): the factory's `[backend]` table
-    /// wired — the selection and the dispatch gate's shared handles.
+    /// wired - the selection and the dispatch gate's shared handles.
     /// `None` (the table absent) is the plain single backend: every
     /// dispatch is exactly the pre-#284 one-shot invocation, no gate,
     /// no session spans, no behavior change.
     pub backend: Option<crate::backend::BackendOptions>,
     /// The dependency-vulnerability scanner's mode (issue #287): the
     /// factory's `[modes] scan`. `Mode::Off` (the default) scans
-    /// nothing — every run is exactly the pre-#287 shape; `Mode::On`
+    /// nothing - every run is exactly the pre-#287 shape; `Mode::On`
     /// scans each successful run's worktree for lockfile advisories
     /// and records one `security_finding` span per advisory on the
     /// work item's trail.
     pub scan_mode: spiral_core::factory::Mode,
     /// The run's git identity, the factory half (issue #291): the
     /// definition's `[identity]` table as the operator wrote it.
-    /// `None` is no factory block — the settings store's entry (and
+    /// `None` is no factory block - the settings store's entry (and
     /// then the ambient global config) decides.
     pub identity_factory: Option<spiral_core::git_identity::IdentityConfig>,
     /// The run's git identity, the per-repo half (issue #291): each
     /// target's own `identity` override, keyed by the target's
-    /// `owner/repo` — the fields that fill the definition-wide table's
+    /// `owner/repo` - the fields that fill the definition-wide table's
     /// for that repository's runs.
     pub identity_targets: BTreeMap<String, spiral_core::git_identity::IdentityConfig>,
     /// The run's git identity, the settings half (issue #291): the
     /// app settings store's `identity` entry, read off
-    /// `$SPIRAL_HOME`/`settings.json` by the daemon's wiring — the same
+    /// `$SPIRAL_HOME`/`settings.json` by the daemon's wiring - the same
     /// [`spiral_core::git_identity::GitIdentity`] struct the settings
     /// layer wrote. `None` is no entry (and the resolution's ambient
     /// fallback, unless the factory table demands error).
@@ -285,13 +285,13 @@ pub struct RunnerConfig {
     /// `credential_binding` from the factory definition, keyed by the
     /// target's `owner/repo` the same map [`RunnerConfig::identity_targets`]
     /// keys by. A target with no entry (or an empty one) carries no
-    /// binding — the credential resolution runs without a `RunOverride`
+    /// binding - the credential resolution runs without a `RunOverride`
     /// candidate, exactly as before the field existed; a binding present
     /// arms the `RunOverride` candidate and the divergence warning.
     pub credential_binding: BTreeMap<String, String>,
     /// The credit ledger's home directory (issue #1866): the spiral home's
     /// `credits/` path, where usage-credit records live. `None` (an unwired
-    /// ledger) means no credit gating — every run dispatches exactly as
+    /// ledger) means no credit gating - every run dispatches exactly as
     /// before the feature existed. When set, the runner gates dequeued jobs
     /// on window-valid credits before they start.
     pub credit_ledger_home: Option<std::path::PathBuf>,
@@ -321,7 +321,7 @@ pub enum RunOutcome {
         /// The span status the run recorded.
         status: String,
     },
-    /// The repo has no checkout under `[repos]` — nothing was labelled,
+    /// The repo has no checkout under `[repos]` - nothing was labelled,
     /// commented or spanned; the run never started.
     NoCheckout {
         /// The repo full name that had no checkout.
@@ -353,7 +353,7 @@ pub enum RunOutcome {
     /// authorize. The run's own record exists (the `run_started`, the
     /// `permission_denied` verdict and the failed `run_finished`, all
     /// attributable) and the capability named; nothing was attempted
-    /// — no agent, no worktree work, no push — and the run's lease,
+    /// no agent, no worktree work, no push - and the run's lease,
     /// sandbox lease and in-flight slot are all gone again.
     PermissionDenied {
         /// The repo full name the run was for.
@@ -372,8 +372,8 @@ pub enum RunOutcome {
     /// (`unverified`) before the chain walk. The run's own record
     /// exists (the `run_started`, the `permission_check` verdict and
     /// the failed `run_finished`, all attributable); nothing was
-    /// attempted — no agent, no worktree work, no push, no merge
-    /// mutation — and the run's lease, sandbox lease and in-flight
+    /// attempted - no agent, no worktree work, no push, no merge
+    /// mutation - and the run's lease, sandbox lease and in-flight
     /// slot are all gone again.
     MergePermissionDenied {
         /// The repo full name the run was for.
@@ -389,10 +389,10 @@ pub enum RunOutcome {
     /// The dispatch was refused (issue #208) before anything ran: the
     /// mid-queue owner re-validation found the queued owner's authority
     /// lapsed (the account left the directory, went inactive, non-human
-    /// or disconnected — or the directory could not be read, fail
+    /// or disconnected - or the directory could not be read, fail
     /// closed), or the fleet access check said no. One `run_denied`
     /// span is on the trail, signed on its stable `reason`; no
-    /// credential was leased for the refused run — never a fallback to
+    /// credential was leased for the refused run - never a fallback to
     /// a sibling's credential, and never a silent rerun onto another
     /// fleet.
     Denied {
@@ -402,17 +402,17 @@ pub enum RunOutcome {
         reason: String,
     },
     /// The fleet sandbox pull is throttled (issue #205): the run's
-    /// begin named a rate-limited window — the fleet told the burst to
+    /// begin named a rate-limited window - the fleet told the burst to
     /// ease off. Nothing of the run started (no run span, no label, no
     /// comment; the credential lease and any rotation reservation
     /// released on the way out) and the serve loop parks the job with
     /// its run id, re-dispatching it when the window has passed. The
-    /// park's own `parked` span is on the trail — never a second
+    /// park's own `parked` span is on the trail - never a second
     /// record.
     SandboxThrottled {
         /// The repo full name the run was for.
         repo: String,
-        /// The run's id — the park keeps it, the re-dispatch rides it.
+        /// The run's id - the park keeps it, the re-dispatch rides it.
         run: u64,
         /// The stable throttle reason (`sandbox_rate_limited`).
         reason: String,
@@ -423,7 +423,7 @@ pub enum RunOutcome {
     },
     /// The quota-aware retry's pause (issue #158): the run walked its
     /// chain's end with nothing started and the attempts' own words
-    /// named a provider quota — the run paused on a durable record
+    /// named a provider quota - the run paused on a durable record
     /// (the `quota_wait` span and `qr-` token are on the trail, the
     /// public finish status is the checkpoint pause's), the slot
     /// released exactly as a human-input pause's does, and the serve
@@ -434,28 +434,28 @@ pub enum RunOutcome {
         repo: String,
         /// The run that paused.
         run: u64,
-        /// The retry checkpoint's token — the record key the resume
+        /// The retry checkpoint's token - the record key the resume
         /// and the cancel speak.
         token: String,
         /// The seconds the pause waits out.
         wait_seconds: u64,
-        /// The pause's lineage number — the `[budgets]` cap reads it
+        /// The pause's lineage number - the `[budgets]` cap reads it
         /// at the next pause.
         attempt: u64,
     },
     /// The worker delivery's bound refused the run (issue #175): the
     /// context envelope the attempt would hand the agent serialized
-    /// over `[delivery_limits]`'s ceiling — the delivery happened not
+    /// over `[delivery_limits]`'s ceiling - the delivery happened not
     /// (never a clipped file), the agent never ran, and the run's own
     /// record exists (the `run_started`, the `delivery_decode_failure`
     /// span and the failed `run_finished`). The serve loop counts the
     /// item's refusals: a retry as a fresh run (this id is spent) at
-    /// the line's front inside the threshold, a park at it — an
+    /// the line's front inside the threshold, a park at it - an
     /// over-bound delivery, retried, only grows.
     DeliveryRefused {
         /// The repo full name the run was for.
         repo: String,
-        /// The id of the refused run — spent; the retry mints fresh.
+        /// The id of the refused run - spent; the retry mints fresh.
         run: u64,
         /// The bytes the refused envelope measured.
         payload_bytes: u64,
@@ -463,15 +463,15 @@ pub enum RunOutcome {
         limit: u64,
     },
     /// The dispatch budget refused the run's dispatch (issue #284): the
-    /// backend's slot cap was met or the item's usage ceiling was —
+    /// backend's slot cap was met or the item's usage ceiling was -
     /// nothing ran, and the item parks (the `parked` span on the trail,
-    /// the one Warn comment) rather than waiting on the budget to free —
+    /// the one Warn comment) rather than waiting on the budget to free -
     /// park, not deadlock. The budget's words name the re-arm: raise
     /// `[backend]`'s numbers, or requeue the item when the moment clears.
     BudgetRefused {
         /// The repo full name the run was for.
         repo: String,
-        /// The run's id — spent; a requeue mints fresh.
+        /// The run's id - spent; a requeue mints fresh.
         run: u64,
         /// The first line of the human diagnostic (the full one is on
         /// the item's trail).
@@ -482,7 +482,7 @@ pub enum RunOutcome {
 impl RunOutcome {
     /// The one-line summary of a run that left the daemon with no
     /// evidence of itself: `NoCheckout`, `LeaseRefused` and
-    /// `TokenRefused` append no span, set no label, write no comment —
+    /// `TokenRefused` append no span, set no label, write no comment -
     /// the loop's `let _ = run_one(...)` dropped them entirely, so a
     /// refused lease or a missing checkout was invisible everywhere
     /// but a running terminal. `Finished`, `PermissionDenied` and
@@ -498,17 +498,17 @@ impl RunOutcome {
             RunOutcome::MergePermissionDenied { .. } => None,
             // The delivery refusal (issue #175): the run's own record
             // exists (the `run_started`, the `delivery_decode_failure`
-            // span and the failed `run_finished`) — the never-started
+            // span and the failed `run_finished`) - the never-started
             // line would lie twice.
             RunOutcome::DeliveryRefused { .. } => None,
             // The quota pause (issue #158): the run's own record
             // exists (the `run_finished` its checkpoint status, the
-            // `quota_wait` span, the record in the store) — the
+            // `quota_wait` span, the record in the store) - the
             // never-started line would lie twice, exactly as a
             // delivery refusal's does.
             RunOutcome::QuotaPaused { .. } => None,
             // The dispatch budget's refusal (issue #284): the park's
-            // own `parked` span is the trail's record — the run is
+            // own `parked` span is the trail's record - the run is
             // loud already; the line would read a lie into it (the
             // budget never ran anything, but the trail says exactly
             // that).
@@ -527,12 +527,12 @@ impl RunOutcome {
             )),
             // The dispatch-time denial (issue #208) refuses before any
             // lease or label as well, and its own `run_denied` span is
-            // already on the trail — never a second record.
+            // already on the trail - never a second record.
             RunOutcome::Denied { repo, reason } => Some(format!(
                 "{repo}: the run was denied ({reason}), it never started"
             )),
             // The throttled pull (issue #205): the fleet named a
-            // rate-limited window, the run parked behind it — its own
+            // rate-limited window, the run parked behind it - its own
             // `parked` span is on the trail, the run id kept for the
             // re-dispatch when the window has passed.
             RunOutcome::SandboxThrottled {
@@ -542,7 +542,7 @@ impl RunOutcome {
                 retry_after_seconds,
                 ..
             } => Some(format!(
-                "{repo}: run {run}'s sandbox pull is throttled ({reason}), it never started — retry after {retry_after_seconds}s"
+                "{repo}: run {run}'s sandbox pull is throttled ({reason}), it never started - retry after {retry_after_seconds}s"
             )),
         }
     }
@@ -552,7 +552,7 @@ impl RunOutcome {
 
 /// The runner's job queue, shared between the intake (the producer) and
 /// the runner thread (the consumer) (issue #41). A job's run id is
-/// assigned at enqueue time — the daemon's id fix: ids must be unique
+/// assigned at enqueue time - the daemon's id fix: ids must be unique
 /// the moment a job is queued, not when it later records a run.
 #[derive(Debug, Clone, Default)]
 pub struct JobQueue {
@@ -568,19 +568,19 @@ struct QueueInner {
     /// The job being run, for the queue-ack's "current" line.
     current: Mutex<Option<Current>>,
     /// The drain flag (issue #155): set once per hot-reload cycle, it
-    /// stops every dequeue — the runner thread's loop sees it between
+    /// stops every dequeue - the runner thread's loop sees it between
     /// runs (an in-flight run always completes first), and the parked
     /// empty-queue wait is woken by [`JobQueue::begin_drain`].
     draining: Mutex<bool>,
     /// The push flag (issue #242): set by every enqueue and requeue,
-    /// taken by the runner loop's scheduling pass gate — a push
+    /// taken by the runner loop's scheduling pass gate - a push
     /// re-plans the waiting line at once, without waiting out the
     /// scheduler's interval.
     pushed: Mutex<bool>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
-/// line and nothing more — the runner keeps no other shared state.
+/// line and nothing more - the runner keeps no other shared state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Current {
     /// The in-flight run's id.
@@ -602,7 +602,7 @@ impl JobQueue {
         Self::default()
     }
 
-    /// Enqueue one job and take its run id — assigned now, whatever
+    /// Enqueue one job and take its run id - assigned now, whatever
     /// happens later (the daemon's id fix). The position the ack
     /// comment reports is the queue's length after the push.
     pub fn push(&self, job: IntakeJob) -> (u64, usize) {
@@ -617,7 +617,7 @@ impl JobQueue {
         (run, jobs.len())
     }
 
-    /// Enqueue one job at the head of the queue — the manual
+    /// Enqueue one job at the head of the queue - the manual
     /// force-start's elevated priority (issue #141): the runner takes
     /// it with the next dequeue, ahead of every automatically queued
     /// job (a run already in flight still finishes first; the queue is
@@ -637,7 +637,7 @@ impl JobQueue {
     }
 
     /// Whether one work item waits in the queue (issue #141): the
-    /// force-start reconcile's dedupe — a manual run whose job is
+    /// force-start reconcile's dedupe - a manual run whose job is
     /// already in this waiting line never enqueues twice. The item
     /// being run right now reads through [`JobQueue::current`], not
     /// here: the queue is the waiting jobs, nothing else.
@@ -651,7 +651,7 @@ impl JobQueue {
     }
 
     /// The run id of the oldest waiting job for one item (issue #224):
-    /// the contention guard's read — the span names the contender's
+    /// the contention guard's read - the span names the contender's
     /// run, and a `replace` retires it by id. `None` when the item
     /// waits not (the in-flight slot is the `current`'s, again not
     /// here).
@@ -667,7 +667,7 @@ impl JobQueue {
     }
 
     /// Retire one item's oldest waiting job (issue #224): the
-    /// `replace` resolution — a rerun event arrives while the item's
+    /// `replace` resolution - a rerun event arrives while the item's
     /// previous run still waits, the previous wait dies and the new
     /// event takes the queue. The retired job's run id comes back (its
     /// queue-ack promised a run; the contention span names what became
@@ -685,7 +685,7 @@ impl JobQueue {
     }
 
     /// The run id of `current`, the queue's length, and whether the
-    /// runner is busy — the queue-ack comment's facts.
+    /// runner is busy - the queue-ack comment's facts.
     pub fn current(&self) -> Option<Current> {
         self.inner
             .current
@@ -696,7 +696,7 @@ impl JobQueue {
 
     /// Put a run in the in-flight slot (and take it out with `None`):
     /// the runner thread's own bookkeeping while one job runs, exposed
-    /// for the process that hosts the queue — the intake's task-creation
+    /// for the process that hosts the queue - the intake's task-creation
     /// stamp answers "which run is in flight?" from this slot alone
     /// (issue #113).
     pub fn set_current(&self, current: Option<Current>) {
@@ -744,7 +744,7 @@ impl JobQueue {
 
     /// Release a reserved run (issue #114): a dequeued job whose token
     /// delivery was never confirmed goes back to the front of the queue
-    /// with its run id — nothing orphaned, the next pop serves it
+    /// with its run id - nothing orphaned, the next pop serves it
     /// again. No new id is taken: the reservation is released, not
     /// re-issued.
     pub fn requeue_front(&self, job: IntakeJob, run: u64) -> usize {
@@ -760,7 +760,7 @@ impl JobQueue {
     }
 
     /// Wait for the next job (the shipped loop's park): blocks until a
-    /// push or `timeout_s`. `None` after the timeout — the caller
+    /// push or `timeout_s`. `None` after the timeout - the caller
     /// re-checks its stop condition.
     pub fn pop_wait(&self, timeout: std::time::Duration) -> Option<(IntakeJob, u64)> {
         let mut jobs = self
@@ -786,12 +786,12 @@ impl JobQueue {
     }
 
     // The drain side (issue #155): a hot-reload cycle stops the
-    // dequeues without touching a healthy in-flight run — the flag
+    // dequeues without touching a healthy in-flight run - the flag
     // says stop, the jobs stay in the queue for the requeue.
 
     /// Stop the dequeues (issue #155): every later `serve` pass sees
-    /// the flag at its loop top — after the in-flight run, never
-    /// during one — and an empty-queue park wakes up instead of
+    /// the flag at its loop top - after the in-flight run, never
+    /// during one - and an empty-queue park wakes up instead of
     /// waiting out its timeout. Returns how many jobs waited.
     pub fn begin_drain(&self) -> usize {
         {
@@ -820,7 +820,7 @@ impl JobQueue {
 
     /// Hand back every waiting job (issue #155): the drained queue's
     /// rest, in order, each with the run id it was assigned at enqueue
-    /// time. The requeue never reuses those ids — the fresh queue
+    /// time. The requeue never reuses those ids - the fresh queue
     /// assigns its own, the per-process counter keeps rising.
     pub fn drain_pending(&self) -> Vec<(IntakeJob, u64)> {
         let mut jobs = self
@@ -838,7 +838,7 @@ impl JobQueue {
     // lock every existing method holds.
 
     /// Take the push flag: `true` once when an enqueue or requeue
-    /// happened since the last take — the loop's re-plan trigger.
+    /// happened since the last take - the loop's re-plan trigger.
     pub fn take_pushed(&self) -> bool {
         let mut pushed = self
             .inner
@@ -849,7 +849,7 @@ impl JobQueue {
     }
 
     /// The waiting line's item references, in queue order, deduplicated
-    /// (one item may wait in several admission rounds — the planner
+    /// (one item may wait in several admission rounds - the planner
     /// plans the item once).
     pub fn waiting_items(&self) -> Vec<String> {
         let jobs = self
@@ -867,10 +867,10 @@ impl JobQueue {
         items
     }
 
-    /// Remove every waiting job whose item is in `parked` — the plan's
+    /// Remove every waiting job whose item is in `parked` - the plan's
     /// spent-budget verdicts leave the line. Returns the references
-    /// actually removed (a parked item with no waiting job — its park
-    /// is already recorded — is simply not named).
+    /// actually removed (a parked item with no waiting job - its park
+    /// is already recorded - is simply not named).
     pub fn remove_parked(&self, parked: &BTreeSet<String>) -> Vec<String> {
         let mut jobs = self
             .inner
@@ -891,8 +891,8 @@ impl JobQueue {
     }
 
     /// Reorder the waiting line into the plan's dispatch order: the
-    /// scheduled items first in rank order, everything else — the
-    /// deferred and the unplanned — keeping its relative order behind
+    /// scheduled items first in rank order, everything else - the
+    /// deferred and the unplanned - keeping its relative order behind
     /// them. Rust's stable sort keeps equal ranks (every
     /// `usize::MAX`) in arrival order.
     pub fn reorder_by_rank(&self, rank: &BTreeMap<String, usize>) {
@@ -913,7 +913,7 @@ impl JobQueue {
         jobs.extend(indexed.into_iter().map(|(_, job)| job));
     }
 
-    /// Pop the first job the plan dispatches — the waiting line's front
+    /// Pop the first job the plan dispatches - the waiting line's front
     /// not named in `deferred` (issue #242). A deferred job stays in
     /// place: its blocker may resolve by the next pass, and popping it
     /// would either run it anyway or lose it. `None` when the line is
@@ -959,8 +959,8 @@ pub fn next_run_id() -> u64 {
 }
 
 /// The run's finish, stamped for the RSI runbook (issue #231): a run on
-/// an improvement item — its labels carry the engine's
-/// `factory-improvement` label — is an RSI run, and its `run_finished`
+/// an improvement item - its labels carry the engine's
+/// `factory-improvement` label - is an RSI run, and its `run_finished`
 /// span carries `runbook = "rsi"`, so the runbook's budget breaker
 /// measures the loop's consumed minutes straight off the trace without
 /// any other bookkeeping (see `spiral_core::runbook::rsi_state_from_spans`).
@@ -999,15 +999,15 @@ fn run_finished_for(
 
 /// The delivery playbook's build-time check steps (issue #231): a
 /// successful build executes the playbook's format check over the run's
-/// worktree — the full tree, git's untracked files included, the
-/// pitfall the walker exists for — and records one `runbook_step` span
+/// worktree - the full tree, git's untracked files included, the
+/// pitfall the walker exists for - and records one `runbook_step` span
 /// per step, stamped with the worktree branch's head SHA, so the
 /// verify stage's delivery gate reads a real outcome for this cycle's
-/// SHA. A failed check records its failure honestly — the gate, not
+/// SHA. A failed check records its failure honestly - the gate, not
 /// the run's exit code, holds the transition.
 ///
 /// Fail-open everywhere the gates fail open: a worktree or branch the
-/// reader cannot see, or an unreadable walk, records nothing — a
+/// reader cannot see, or an unreadable walk, records nothing - a
 /// recorded step is one that was actually judged.
 #[allow(clippy::too_many_arguments)]
 fn record_playbook_checks(
@@ -1106,7 +1106,7 @@ pub fn queue_ack_message(
 }
 
 /// The queue-ack comment's body (issue #41): a [`Phase::Queued`]
-/// reporter comment — `spiral report`'s shape, the marker last. The
+/// reporter comment - `spiral report`'s shape, the marker last. The
 /// model field shows the chain's first entry (the model this run will
 /// try first), the daemon's `opencode-default` shape for an empty one.
 pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &str) -> String {
@@ -1118,7 +1118,7 @@ pub fn queued_ack_comment(run: u64, chain: &[String], message: &str, marker: &st
 }
 
 /// The fast-path response comment (issue #169): the one comment an
-/// intake-resolved item gets — the intent, the resolution's own words
+/// intake-resolved item gets - the intent, the resolution's own words
 /// ([`spiral_core::intent::TaskIntent::response`]) and the daemon
 /// marker last. The marker in the comment body is what the intake's
 /// loop guard reads: a fast-path answer must never be mistaken for
@@ -1135,9 +1135,9 @@ pub fn fast_path_ack_comment(intent: spiral_core::intent::TaskIntent, marker: &s
 // ------------------------------------------------------------ the loop
 
 /// The checkout's current branch (issue #224): `git -C <dir> rev-parse
-/// --abbrev-ref HEAD`, trimmed. `None` on any failure — a missing
+/// --abbrev-ref HEAD`, trimmed. `None` on any failure - a missing
 /// checkout, a git that reads not, a detached oddity that answers
-/// nothing — so the run's start span and the branch watch both degrade
+/// nothing - so the run's start span and the branch watch both degrade
 /// to branchless rather than to noise. Fail-soft, never a run blocker:
 /// the branch is reported context, not the run's requirement.
 pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
@@ -1160,12 +1160,12 @@ pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
 /// Run one queued job end to end (issue #41): the run-started span, the
 /// label and assignee on, the start comment, the model chain with its
 /// fallbacks, the run-finished span, the done or fail comment, the
-/// label and assignee off — in every outcome. `now` is the injected
+/// label and assignee off - in every outcome. `now` is the injected
 /// clock (epoch seconds); `job.queued_epoch` is the queue's enqueue
 /// stamp, the `duration_s` the run-finished span counts from.
 ///
 /// A repo without a checkout under `[repos]` never starts: no span, no
-/// label, no comment — the outcome says so. Every GitHub failure on the
+/// label, no comment - the outcome says so. Every GitHub failure on the
 /// way is swallowed (the daemon's warn-only posture): the run's trail
 /// is the store's, never the comments'.
 #[allow(clippy::too_many_arguments)]
@@ -1189,7 +1189,7 @@ pub fn run_one(
         return RunOutcome::NoCheckout { repo: repo_full };
     };
     // The run's base branch (issue #224): the checkout's current branch
-    // at dispatch — the start span reports it and the branch watch
+    // at dispatch - the start span reports it and the branch watch
     // compares against it. A check that reads not runs branchless (the
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
@@ -1197,8 +1197,8 @@ pub fn run_one(
     // The subscription-runner flag gate (issue #162): the dispatch
     // layer resolves the canonical flag itself. When the job's resolved
     // fleet dispatches through the owner's subscription and the flag is
-    // off, the run is denied here — before any credential lease, label
-    // or comment — with the one named `flag_off` denial every layer
+    // off, the run is denied here - before any credential lease, label
+    // or comment - with the one named `flag_off` denial every layer
     // returns. A job whose fleet is not a subscription fleet (the
     // pre-#162 posture) walks on unchanged.
     let subscription_fleet = match (job.runner.as_deref(), config.runner_selection.as_ref()) {
@@ -1233,18 +1233,18 @@ pub fn run_one(
     // policy resolved once per run, against the account directory the
     // owner re-validation reads. The resolved env rides every builder
     // attempt below; the post-run step verifies what the commits
-    // actually carried. A policy-less factory resolves inert — the
+    // actually carried. A policy-less factory resolves inert - the
     // pre-#203 run, exactly.
     let attribution = resolve_attribution(config, job);
 
     // The mid-queue owner re-validation (issue #208): the owner the
     // job queued under must still carry its authority when the run is
     // dequeued, re-read from the account directory at the dispatch
-    // itself — the same five conditions the intake resolved under
+    // itself - the same five conditions the intake resolved under
     // (a revoked account, an inactive or non-human or disconnected
     // member, an unreadable directory). Fail closed, deterministic:
     // the denial carries the stable `owner_unresolved` reason, one
-    // `run_denied` span, and crucially NOTHING ELSE — no credential
+    // `run_denied` span, and crucially NOTHING ELSE - no credential
     // lease (a sibling's never stands in), no labels, no comments, no
     // rerun onto another fleet. The span signs on the reason alone, so
     // the same refusal always carries the same signature.
@@ -1284,14 +1284,14 @@ pub fn run_one(
 
     // The dequeue-time plugin re-validation (issue #293): the target's
     // plugin and extension references must still resolve at the
-    // dispatch itself, re-read from the plugin catalog — a revision
+    // dispatch itself, re-read from the plugin catalog - a revision
     // that moved off the resolved state, a cache gone, a secret that
     // stopped expanding, a source that vanished or its transport down.
     // Nothing is fetched here and nothing falls back: the run is
     // denied with the stable `plugin_unresolved` reason, one
     // `run_denied` span per failed reference (the failing reference's
     // every field, the classified error and the whole detail on the
-    // attrs), no credential lease, no labels, no comments — the same
+    // attrs), no credential lease, no labels, no comments - the same
     // nothing-else shape the owner gate above keeps. A target with no
     // references reads nothing: exactly the pre-#293 runs.
     let denied: Option<Vec<spiral_core::plugins::PluginError>> = config
@@ -1309,7 +1309,7 @@ pub fn run_one(
                 }),
                 Some(Err(_)) | None => Err(spiral_core::plugins::CatalogSnapshot::unresolved(
                     refs,
-                    "the plugin catalog reads not — no store wired or the store cannot open",
+                    "the plugin catalog reads not - no store wired or the store cannot open",
                 )),
             };
             match attempted {
@@ -1338,11 +1338,11 @@ pub fn run_one(
     }
 
     // The run's git identity (issue #291): resolved once per run, in
-    // the fixed precedence — the factory's `[identity]` tables (the
+    // the fixed precedence - the factory's `[identity]` tables (the
     // target's own fields fill the definition-wide ones), then the
     // settings store's entry, then the fallback. The resolution and
     // the applied identity's worktree write both fail closed before
-    // anything runs: no credential lease, no labels, no comments — a
+    // anything runs: no credential lease, no labels, no comments - a
     // run whose identity the configuration demanded and could not
     // produce or write never commits under an ambient stranger.
     let identity = spiral_core::git_identity::resolve(
@@ -1377,7 +1377,7 @@ pub fn run_one(
     };
     // The committer variant (issue #291): a committer pair distinct
     // from the author pair cannot ride the worktree config's `user.*`
-    // keys — it rides the builder child's `GIT_COMMITTER_*` env, set
+    // keys - it rides the builder child's `GIT_COMMITTER_*` env, set
     // ahead of the attribution's env so the run's explicit authorship
     // policy (issue #203) wins where both name the variable.
     let identity_committer = match &identity {
@@ -1415,7 +1415,7 @@ pub fn run_one(
     }
 
     // The pause's cancel (issue #160): a job whose payload names a
-    // token (`{"cancel_checkpoint": "cp-…"}`) ends the pause instead —
+    // token (`{"cancel_checkpoint": "cp-…"}`) ends the pause instead -
     // the record closes `cancelled` (no resume ever speaks that token
     // again), the item fails in place (`checkpoint_cancelled`, the
     // fold's one-gate move) and one comment says so. A token with no
@@ -1458,7 +1458,7 @@ pub fn run_one(
                             "none",
                             &format!(
                                 "The checkpoint was cancelled (issue #160): \
-                                 the pause `{token}` ended with no answer — \
+                                 the pause `{token}` ended with no answer - \
                                  the run failed and nothing resumes. The \
                                  issue can be reopened for a fresh queueing."
                             ),
@@ -1494,7 +1494,7 @@ pub fn run_one(
 
     // The pause's answer (issue #160): a job whose payload carries a
     // resume request (`{"resume": {"token", "answer"}}`) resumes the
-    // recorded checkpoint — the record loads off the store's home,
+    // recorded checkpoint - the record loads off the store's home,
     // and every refusal is decided BEFORE anything runs: no lease, no
     // span beyond the denial's own, no labels, and one comment that
     // tells the human what happened to their answer. An open, fresh
@@ -1510,7 +1510,7 @@ pub fn run_one(
         match spiral_core::checkpoint::resume_refusal(record.as_ref(), t_now) {
             Some(refusal) => {
                 // The deadline's expiry also closes the record and
-                // fails the item — the paused item past its pause
+                // fails the item - the paused item past its pause
                 // window is the anti-forever-pause contract's failure
                 // shape, recorded here (the sweep's own move, on the
                 // resume's evidence).
@@ -1564,7 +1564,7 @@ pub fn run_one(
                         &format!(
                             "The checkpoint answer was refused \
                              (`{}`): the pause the answer arrives for is \
-                             unknown, or it no longer waits — resumed, \
+                             unknown, or it no longer waits - resumed, \
                              cancelled or expired. Nothing resumed.",
                             refusal.as_str(),
                         ),
@@ -1586,7 +1586,7 @@ pub fn run_one(
 
     // The quota wait's cancel (issue #158): a job whose payload names
     // a retry token (`{"cancel_quota": "qr-…"}`) ends the quota pause
-    // instead — the mirror of the checkpoint cancel above: the record
+    // instead - the mirror of the checkpoint cancel above: the record
     // closes `cancelled` (no resume ever speaks that token again),
     // one `quota_cancelled` span fails the item in place, one comment
     // says so. A token with no record, or a pause no longer open, is a
@@ -1624,7 +1624,7 @@ pub fn run_one(
                             "none",
                             &format!(
                                 "The quota wait was cancelled (issue #158): \
-                                 the pause `{token}` ended with no retry — \
+                                 the pause `{token}` ended with no retry - \
                                  the run failed. Reopening the issue queues \
                                  it fresh."
                             ),
@@ -1660,10 +1660,10 @@ pub fn run_one(
 
     // The quota wait's resume (issue #158): a job whose payload
     // carries the requeue's request (`{"quota_resume": {"token"}}`)
-    // resumes the recorded quota pause — the record loads off the
+    // resumes the recorded quota pause - the record loads off the
     // store's home, and every refusal is decided BEFORE anything
     // runs: no lease, no span beyond the denial's own, no labels, no
-    // comment needed — a machine contract, never a human's answer. An
+    // comment needed - a machine contract, never a human's answer. An
     // open, fresh record carries: the resume's spans, worktree and
     // prompt read it below.
     let mut quota_resume: Option<spiral_core::quota::RetryCheckpoint> = None;
@@ -1677,7 +1677,7 @@ pub fn run_one(
         match spiral_core::quota::resume_refusal(record.as_ref(), t_now) {
             Some(refusal) => {
                 // The deadline's expiry also closes the record and
-                // fails the item — the wait past its deadline is the
+                // fails the item - the wait past its deadline is the
                 // anti-forever-wait contract's failure shape, recorded
                 // here (the sweep's own move, on the retry's evidence).
                 if refusal == spiral_core::quota::Refusal::Expired {
@@ -1733,7 +1733,7 @@ pub fn run_one(
     }
 
     // The credential lease (issue #102): each agent run requests a
-    // lease before starting. A refused lease never starts the run —
+    // lease before starting. A refused lease never starts the run -
     // no span, no label, no comment, and nothing orphaned (the
     // acquiring ticket releases on the way out). The leased credential
     // rides the pinned agent's (issue #107): the dequeued run's
@@ -1761,7 +1761,7 @@ pub fn run_one(
     let ts0 = iso(Some(t0)).unwrap_or_default();
     let log_name = run_log_name(item, run, &ts0);
     // The resume's worktree (issue #160; the quota wait's, issue
-    // #158): the paused record's own worktree, not a fresh name — the
+    // #158): the paused record's own worktree, not a fresh name - the
     // run resumes standing where it paused, the committed work still
     // in the tree. Absent or unset (or never a record), the fresh
     // worktree name as always.
@@ -1780,7 +1780,7 @@ pub fn run_one(
     let transcript = format!("spiral/runs/{log_name}");
 
     // The receipt handshake: the run confirms it is about to go live
-    // before the run-started span records it — the store's state is
+    // before the run-started span records it - the store's state is
     // ahead of the trail, never behind. A refused receipt releases the
     // lease and never starts the span.
     if let Some(ticket) = lease.as_mut() {
@@ -1794,13 +1794,13 @@ pub fn run_one(
     }
 
     // The scoped token rotation (issue #114): the run's tool
-    // credentials arrive as a short-lived, scope-bound token — a
-    // five-minute TTL bound to this runner and the task assignment —
+    // credentials arrive as a short-lived, scope-bound token - a
+    // five-minute TTL bound to this runner and the task assignment -
     // before the run goes active. The token rides an atomic file write
     // confirmed by the runner's receipt: a delivery the receipt never
     // confirms is refused here and the task reservation is released
     // (the job is requeued with its run id, nothing orphaned). A
-    // refused issuance — a 403 above all, which never retries — is a
+    // refused issuance - a 403 above all, which never retries - is a
     // refused run: no span, no labels, no comment.
     let rotation = match &config.rotation {
         Some(rot_config) => {
@@ -1819,7 +1819,7 @@ pub fn run_one(
                 Ok(ticket) => Some(ticket),
                 Err(fail @ crate::rotation::RotationFail::Receipt(_)) => {
                     // Unconfirmed delivery: release the reservation. The
-                    // run never went active — no span, nothing to roll
+                    // run never went active - no span, nothing to roll
                     // back or take away.
                     if let Some(queue) = queue {
                         queue.requeue_front(job.clone(), run);
@@ -1846,24 +1846,24 @@ pub fn run_one(
     };
 
     // The credential resolution (issue #357): which source funded the
-    // run, computed once the lease is held and the receipt confirmed —
+    // run, computed once the lease is held and the receipt confirmed -
     // after both, so a refused lease or receipt leaves the item's trail
     // empty, exactly as before. The candidates walk the contract's
     // priority order: the factory's `credential_binding` (the run's own
     // named binding, `run_override`) first, the leased credential
     // (the daemon's store's answer, `saved_secret`) second, the ambient
-    // default (`environment_default`) last — the first that matches
+    // default (`environment_default`) last - the first that matches
     // wins and no later source overrides it. The spans record the
     // winning kind and the non-sensitive identifier only: never the
     // secret value, by construction. A binding that names one
     // credential and the resolution picks another spells a
-    // `credential_divergence_warning` — the visible record of the
+    // `credential_divergence_warning` - the visible record of the
     // divergence, the two names and nothing else. The spans are
-    // stamped with `ts0` — the same instant the `run_started` span
-    // carries — plus a fixed half-second fraction, so the trace's
+    // stamped with `ts0` - the same instant the `run_started` span
+    // carries - plus a fixed half-second fraction, so the trace's
     // chronological sort (by `ts`, then `id`) orders them after the
     // start regardless of the hash tiebreak: the trail's order is the
-    // append order — the start leads, the resolution rides behind it.
+    // append order - the start leads, the resolution rides behind it.
     let binding = config
         .credential_binding
         .get(&repo_full)
@@ -1893,15 +1893,15 @@ pub fn run_one(
     }
     let resolution = resolve_credential(&candidates, &ts0);
     // The spans' stamp: `ts0` with a half-second fraction. Same
-    // second, later nanos — the store's sort is by `ts` then `id`, and
+    // second, later nanos - the store's sort is by `ts` then `id`, and
     // the span ids are FNV hashes, so without the fraction the
     // credential span could hash below the start and sort ahead of it
     // (issue #357). `.5` is valid RFC 3339 (validate_ts takes the
     // fraction) and orders after any whole-second `ts`.
     let credential_ts = format!("{}.5+00:00", &ts0[..ts0.len() - 6]);
     // The started span's `credential_source` attr (issue #357): the
-    // winning source kind, so the run's own record — and the fold that
-    // reads it — answers "where did this run's credential come from"
+    // winning source kind, so the run's own record - and the fold that
+    // reads it - answers "where did this run's credential come from"
     // without reading the trace. The ambient default is the pre-#357
     // invisible case, spelled out here.
     let credential_source = resolution
@@ -1917,7 +1917,7 @@ pub fn run_one(
     // The fleet sandbox (issue #122): requested before the run goes
     // live, its TTL sized to the expected run (`run_minutes`, the
     // manager adds the margin and caps it). A refused provision
-    // records its own `sandbox_error` span and hands back `None` — the
+    // records its own `sandbox_error` span and hands back `None` - the
     // run proceeds on the local worktree; the pool is a benefit, never
     // a prerequisite. All sandbox failures degrade exactly this way.
     let mut sandbox_lease = match sandbox {
@@ -1931,14 +1931,14 @@ pub fn run_one(
                 SandboxAcquire::Ready(lease) => lease.map(|boxed| *boxed),
                 SandboxAcquire::Throttled(wait) => {
                     // The throttle (issue #205): the fleet's rate
-                    // limit — a 429 or its `rate_limited` class —
+                    // limit - a 429 or its `rate_limited` class -
                     // parks this run instead of degrading it (only
                     // that class; every other failure stays the
                     // gracious local-worktree run). Nothing started:
                     // the receipt already ran, so the lease and the
                     // reservation release on the way out, and no span,
                     // label or comment of the run exists. The serve
-                    // loop parks the job — its run id kept — and
+                    // loop parks the job - its run id kept - and
                     // re-dispatches it when the window has passed.
                     return RunOutcome::SandboxThrottled {
                         repo: repo_full,
@@ -1954,7 +1954,7 @@ pub fn run_one(
     };
     // The prompt material, before the span: the queued payload is the
     // snapshot the external issue URL and labels read off (issue #121)
-    // — queued data, never a fresh fetch.
+    // - queued data, never a fresh fetch.
     let empty = serde_json::Map::new();
     let payload = match &job.payload {
         Some(payload) => payload,
@@ -1962,10 +1962,10 @@ pub fn run_one(
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
     // The resume's own trail (issue #160), ahead of the run's start
-    // record: the pause's answer — one `checkpoint_resumed` span (the
+    // record: the pause's answer - one `checkpoint_resumed` span (the
     // fold's one-gate move, `AwaitingInput` → `Building`, this span
     // alone) and the record's rewrite, the answer carried. From here
-    // on a second resume of the same token is refused — the record
+    // on a second resume of the same token is refused - the record
     // says resumed before the run starts, the store ahead of the
     // trail.
     if let Some((record, request)) = &resume {
@@ -1995,7 +1995,7 @@ pub fn run_one(
     // The quota resume's own trail (issue #158), the mirror of the
     // checkpoint resume's: one `quota_resumed` span (the fold's
     // one-gate move, `AwaitingInput` → `Building`, this span alone)
-    // and the record's rewrite `resumed` — from here on a second
+    // and the record's rewrite `resumed` - from here on a second
     // resume of the same token is refused (the store ahead of the
     // trail), and the record's lineage number rides on: a pause the
     // retried run asks for is this one's +1.
@@ -2020,7 +2020,7 @@ pub fn run_one(
     }
     // The steering's own trace record (issue #174): a rerun that
     // carries a follow-up names it on the `run_started` span, so the
-    // timeline shows what context the attempt received — read the same
+    // timeline shows what context the attempt received - read the same
     // material the prompt renders, never the raw payload again.
     let mut started = run_started_span(
         item,
@@ -2049,16 +2049,16 @@ pub fn run_one(
         );
     }
     // The rotation turn (issue #210): the number the pinned dispatch
-    // rode, on the run's own record — the state fold, the scorecard
+    // rode, on the run's own record - the state fold, the scorecard
     // and the API answer "which member, on which turn" off it, never
-    // by inference. Absent on an unpinned run — the same schema the
+    // by inference. Absent on an unpinned run - the same schema the
     // pre-rotation fleet carried.
     if let Some(pin) = pinned {
         started.attrs.insert("turn".into(), json!(pin.turn));
     }
     // The image provenance (issue #197): when the run's fleet sandbox
-    // rides a pinned runner image, the run's own record names it —
-    // the exact SDK version, the base digest and the floating tag —
+    // rides a pinned runner image, the run's own record names it -
+    // the exact SDK version, the base digest and the floating tag -
     // so scorecards and failure signatures attribute a problem to the
     // image provenance. Absent when no sandbox or no pin: the same
     // schema the pin-less runner carries.
@@ -2070,7 +2070,7 @@ pub fn run_one(
         }
         // The host's log scope (issue #194): when the run's host
         // exports its system logs, the run's own record names the
-        // scope — the pointer an operator walks from a run to the
+        // scope - the pointer an operator walks from a run to the
         // host logs an unexpected stop is reconstructed from. Absent
         // when no sandbox, no export, or a refused export: the same
         // schema the pre-export runner carries.
@@ -2081,14 +2081,14 @@ pub fn run_one(
         }
     }
     // The identity source (issue #291): where the run's git identity
-    // came from — the resolution's provenance, the answer a
+    // came from - the resolution's provenance, the answer a
     // misattributed commit's trail always carries. `ambient_global`
     // when nothing configured one: the machine's own spelling.
     started
         .attrs
         .insert("identity_source".into(), json!(identity_source));
     // The credential source (issue #357): where the run's credential
-    // came from — the resolution's winning source kind, the same answer
+    // came from - the resolution's winning source kind, the same answer
     // the `credential_resolved` span carries. `environment_default`
     // when nothing named one: the ambient default, spelled out so a run
     // that resolved implicitly reads no differently from one that
@@ -2098,7 +2098,7 @@ pub fn run_one(
         .insert("credential_source".into(), json!(credential_source));
     // The image variant metadata (issue #341): when a variant is
     // configured, stamp the run-started span with its name and, when
-    // known, its compressed size — the fleet's image-efficiency
+    // known, its compressed size - the fleet's image-efficiency
     // signal. No variant, no stamp; the run carries no image metadata.
     if let Some(ref name) = config.image_variant_name {
         spiral_core::runner::stamp_image_variant(
@@ -2109,13 +2109,13 @@ pub fn run_one(
     }
     // The run's ownership claim (issue #2030): the durable record is
     // persisted BEFORE any execution starts. A run that starts while
-    // another is on record is the takeover — the epoch advances
+    // another is on record is the takeover - the epoch advances
     // atomically and the superseded run is recorded in the history.
     // The run's own record and every finish below carry the epoch; a
     // superseded run's spans are refused at the store's append.
     let ownership = OwnershipStore::new(store.home());
     // The claim is a persist; when the ledger cannot be written the
-    // run continues unstamped — the append gate's graceful fallback
+    // run continues unstamped - the append gate's graceful fallback
     // admits unstamped spans, and the finish fence's read fails open
     // the same way (issue #2030: never block the run on a ledger
     // outage, never fail closed a run the fence cannot read).
@@ -2164,7 +2164,7 @@ pub fn run_one(
     append(store, &started);
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
-    // (and any `credential_divergence_warning`) follow it — and a
+    // (and any `credential_divergence_warning`) follow it - and a
     // refused lease or receipt, which returned before any of this,
     // leaves the item's trail empty.
     if let Some(resolution) = &resolution {
@@ -2225,11 +2225,11 @@ pub fn run_one(
     );
 
     // The prompt, rendered once from the material above (the queued
-    // payload — issue #121's URL and labels ride the same snapshot),
+    // payload - issue #121's URL and labels ride the same snapshot),
     // then the command-execution contract appended inside the same
     // budget (issue #285): the rules the agent reads before it issues
     // a command. The deadline number comes from the factory's
-    // `[budgets]` — never from an edited prompt file — so the contract
+    // `[budgets]` - never from an edited prompt file - so the contract
     // the agent reads and the guard's rewrites stay one source of
     // truth.
     let deadline = config
@@ -2244,15 +2244,15 @@ pub fn run_one(
     );
     let prompt = format!("{prompt}\n{guard}");
     // The resume's prompt (issue #160): the pause's record rides its
-    // own block — the position the agent paused at, the question and
-    // the human's answer — so the agent stands at the recorded
+    // own block - the position the agent paused at, the question and
+    // the human's answer - so the agent stands at the recorded
     // position, not at the prompt's start. A resumed run reads the
     // answer the same way any mid-run fact does: from its input.
     let prompt = match &resume {
         Some((record, request)) => format!(
             "{prompt}\n\n---\n\n# Resumed checkpoint `{token}`\n\nYou \
              paused this task at a checkpoint; a human answered. Resume \
-             from exactly where you paused — the committed work is still \
+             from exactly where you paused - the committed work is still \
              in the worktree.\n\n- Position: {position}\n- Question: \
              {question}\n- Answer: {answer}\n",
             token = record.token,
@@ -2263,8 +2263,8 @@ pub fn run_one(
         None => prompt,
     };
     // The quota resume's prompt (issue #158): the wait the agent rode
-    // out names itself — the provider that refused the quota, the
-    // window that passed and the attempt this run is — so the agent
+    // out names itself - the provider that refused the quota, the
+    // window that passed and the attempt this run is - so the agent
     // resumes standing where its chain stopped, the committed work
     // still in the worktree, the earlier attempts' retries already on
     // its trail.
@@ -2273,7 +2273,7 @@ pub fn run_one(
             "{prompt}\n\n---\n\n# Resumed after quota wait `{token}`\n\nYour \
              earlier run was interrupted by a temporary provider quota \
              refusal (`{model}`, `{marker}`); the quota window has \
-             passed. Resume exactly where that run stopped — the \
+             passed. Resume exactly where that run stopped - the \
              committed work is still in the worktree, the walk's \
              completed steps ride the trail below.\n\n- Attempt: \
              {attempt} of this task's quota pauses\n- Waited: \
@@ -2289,7 +2289,7 @@ pub fn run_one(
     let timeout_s = config.run_minutes.saturating_mul(60);
 
     // The context envelope's configuration (issue #136): the budgets,
-    // the chain and the factory's declared pieces, read once per run —
+    // the chain and the factory's declared pieces, read once per run -
     // the envelope itself is assembled per attempt, so a retry reads
     // the prior attempts' evidence off the item's trail.
     let context_config = spiral_core::context::ContextConfig {
@@ -2317,7 +2317,7 @@ pub fn run_one(
     }
 
     // The run is now active (issue #114): span, labels and comment
-    // recorded — the state the token acceptance reads — and the
+    // recorded - the state the token acceptance reads - and the
     // renewal scheduler starts. From here the token lives exactly as
     // long as the run: renewed at 60% of its TTL in the checkpoints
     // below and by the scheduler thread, and finished with the run.
@@ -2329,9 +2329,9 @@ pub fn run_one(
     // The permission gate (issue #157): the work item's declared scope
     // (its labels plus the queued payload's `changed_paths`) resolves
     // against the operator's `[permissions]` manifest BEFORE the
-    // worktree goes to work. The gate runs here — after the
+    // worktree goes to work. The gate runs here - after the
     // `run_started` span, the labels and the start comment, so the
-    // stopped run is attributable — and before the chain walk, so a
+    // stopped run is attributable - and before the chain walk, so a
     // denied run attempts nothing: no agent, no commit, no push. The
     // inert resolution (no manifest table, or a declaration nothing
     // required) is no code path at all: the run proceeds exactly as
@@ -2351,7 +2351,7 @@ pub fn run_one(
             let t_end = now();
             let ts = iso(Some(t_end)).unwrap_or_default();
             // The gate's verdict span (issue #157): the structured
-            // diagnostic — the capability, the missing scope and the
+            // diagnostic - the capability, the missing scope and the
             // configuration path that enables it, the fold's, the
             // scorecards' and the dashboard's distinct class.
             append(
@@ -2429,7 +2429,7 @@ pub fn run_one(
             scopes,
         } if !capabilities.is_empty() => {
             // The grant record (issue #157): the run asks for elevated
-            // capabilities and the manifest authorized exactly these —
+            // capabilities and the manifest authorized exactly these -
             // the token's scope set is provisioned as this exact union,
             // no more, no less, recorded from run start as the span
             // with the scopes on it.
@@ -2446,7 +2446,7 @@ pub fn run_one(
                 ),
             );
         }
-        // The inert resolution: nothing required — no span, no change
+        // The inert resolution: nothing required - no span, no change
         // of behavior (issue #157's acceptance: a factory with no
         // `[permissions]` table runs exactly as before).
         _ => {}
@@ -2455,7 +2455,7 @@ pub fn run_one(
     // The merge step's token-scope gate (issue #246): armed by the
     // factory's `[merge]` table, the daemon token's effective
     // permissions are introspected and compared against the
-    // required-scope manifest BEFORE the chain walk — the merge
+    // required-scope manifest BEFORE the chain walk - the merge
     // mutation is never issued by a token whose scopes are missing,
     // or whose scopes cannot be proved (fail closed: "the merge
     // worked before" is never a substitute for proof). Like the
@@ -2489,7 +2489,7 @@ pub fn run_one(
         let t_end = now();
         let ts = iso(Some(t_end)).unwrap_or_default();
         // The verdict span (issue #246): the merge-stage fact on the
-        // item's trail — the fold's, the scorecards' and the
+        // item's trail - the fold's, the scorecards' and the
         // dashboard's distinct class, allow and stop alike.
         append(
             store,
@@ -2564,10 +2564,10 @@ pub fn run_one(
 
     // The pre-run validation (issue #105): the configured effort of the
     // chain's first model is checked against the catalog before the run
-    // dispatches — an adjusted level is warned here, and what was proven
+    // dispatches - an adjusted level is warned here, and what was proven
     // applicable is what attempt one is recorded with. (The decision is
     // the dispatch contract: when the agent invocation surface grows a
-    // real effort knob, this is the level it sends — and since #213 it
+    // real effort knob, this is the level it sends - and since #213 it
     // does: the applied level rides every attempt's harness invocation.)
     // The request resolves per step (issue #213): the chain entry's own
     // override first, the pipeline-level default filling the gap.
@@ -2584,7 +2584,7 @@ pub fn run_one(
             first,
             // The resolved request (issue #213): the entry's own
             // override first, the pipeline-level default filling the
-            // gap — the same resolution the dispatch below repeats per
+            // gap - the same resolution the dispatch below repeats per
             // attempt.
             config.efforts.get(first).copied().or(config.effort),
             EFFORT_POLICY,
@@ -2625,11 +2625,11 @@ pub fn run_one(
     // list; `started` is the successful attempt. `was_killed` is the
     // interrupted-stop evidence (issue #217): an attempt the harness
     // ended (its own limit, rc 124) or one killed to a signal / by an
-    // outside terminator — a run the agent never got to finish.
+    // outside terminator - a run the agent never got to finish.
     let mut attempts = 0usize;
     // The dispatch budget's refusal (issue #284): a dispatch the
     // backend refused (a met slot cap, a met usage ceiling) ends the
-    // walk — the park's own `parked` span rides the trail and the
+    // walk - the park's own `parked` span rides the trail and the
     // outcome is the refusal's, never a fake finish (the attempt is
     // counted, but nothing ran and no exit exists to record).
     let mut budget_refused: Option<String> = None;
@@ -2637,31 +2637,31 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
     // The successful attempt's resolved advisor (issue #213), tracked
-    // beside the effort for the run's finish span — the dashboard's
+    // beside the effort for the run's finish span - the dashboard's
     // per-run headline carries what the step dispatched.
     let mut started_advisor: Option<String> = None;
     let mut warned_minutes = 0u64;
     let mut was_killed = false;
     // The startup failure (issue #169): a run_build that erred (the
     // agent never came up) keeps its scrubbed error text and the
-    // recovery instructions built for it — the `agent_startup_failed`
+    // recovery instructions built for it - the `agent_startup_failed`
     // span rides the trail, and the chain-exhausted comment carries
     // the same lines. Erased at every attempt's start: only the
     // newest failure's instructions are live.
     let mut startup_failure: Option<(String, String)> = None;
     // The quota probe (issue #158): the latest failed attempt's own
-    // words, probed for a provider-quota refusal — every non-zero
+    // words, probed for a provider-quota refusal - every non-zero
     // attempt's transcript tail is read (a bounded tail, the head
     // never stored), the newest matching signal kept. A signal names
     // nothing by itself: the pause decision reads it at the walk's
     // end, only when nothing started, and the raw transcript text
-    // never enters a span or a comment — the taxonomy's marker word,
+    // never enters a span or a comment - the taxonomy's marker word,
     // the parsed window and the chain entry are all that ride.
     let mut quota_signal: Option<spiral_core::quota::QuotaExhausted> = None;
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
-        // 60% of its TTL — before it can expire — and a failed renewal
+        // 60% of its TTL - before it can expire - and a failed renewal
         // or a scheduler-set fault halts the chain immediately: the run
         // keeps no token it cannot refresh, and never works on stale
         // credentials.
@@ -2672,10 +2672,10 @@ pub fn run_one(
                 ));
             };
             if let Err(fail) = ticket.checkpoint(now, &mut bounded_sleep) {
-                // The log hygiene (issue #114 — the additional
+                // The log hygiene (issue #114 - the additional
                 // pitfalls, pitfall 5): the failure's reason is
                 // scrubbed through the live token before it reaches a
-                // comment, a log line or the run's outcome — a
+                // comment, a log line or the run's outcome - a
                 // credential never echoes into persisted output.
                 let reason = crate::recovery::scrub(&fail.reason(), ticket.current().token());
                 let _ = github.comment(
@@ -2686,7 +2686,7 @@ pub fn run_one(
                         run,
                         "",
                         &format!(
-                            "Token renewal failed: {} — halting the run \
+                            "Token renewal failed: {} - halting the run \
                              (issue #114: the agent never works on stale or \
                              unrenewable credentials).",
                             reason
@@ -2700,7 +2700,7 @@ pub fn run_one(
         }
         let display = display_model(model).to_string();
         // The context propagation (issue #136): every agent invocation
-        // receives the work item's context without wiring — the
+        // receives the work item's context without wiring - the
         // envelope assembled from the item's trail as it stands at
         // this attempt (the run's start, the earlier attempts' exits
         // and retries included), the optional caller override applied,
@@ -2720,7 +2720,7 @@ pub fn run_one(
         let context_ts = iso(Some(now())).unwrap_or_default();
         // The skill routing (issue #153): the router selects per
         // attempt against the item's folded state and the queued
-        // material — the decision rides as a `skill_decision` span
+        // material - the decision rides as a `skill_decision` span
         // (the version stamp of the selection rides with it), a
         // selected skill and the principle registry ride the envelope,
         // and a halt injects nothing: the agent stops before working.
@@ -2778,12 +2778,12 @@ pub fn run_one(
             .join("runs")
             .join(format!("{log_name}.context.json", log_name = log_name));
         // The worker delivery's bound (issue #175): the envelope is
-        // measured before anything is written — a non-truncating cap,
+        // measured before anything is written - a non-truncating cap,
         // never a clipped file. Over the ceiling the delivery aborts
         // loudly: the `delivery_decode_failure` span names the size it
         // measured and the bound it crossed, the run finishes failed,
         // and the run refuses whole (the serve loop counts the item's
-        // refusals — requeue inside the threshold, park at it). An
+        // refusals - requeue inside the threshold, park at it). An
         // unarmed bound (`0`) measures nothing.
         let context_json = context_envelope.to_json();
         let envelope_bytes = context_json.len() as u64;
@@ -2805,7 +2805,7 @@ pub fn run_one(
                 ),
             );
             // The run's failure record (the daemon's ledger order): the
-            // verdict span, then the finish — the run went active (the
+            // verdict span, then the finish - the run went active (the
             // start span and the labels are on the trail), so the
             // aborted attempt finishes failed like any stopped run.
             {
@@ -2845,7 +2845,7 @@ pub fn run_one(
             eprintln!(
                 "spiral runner: run {run}'s context envelope is over the \
                  delivery bound ({envelope_bytes} > {delivery_limit} bytes) \
-                 — delivery refused"
+                 - delivery refused"
             );
             return RunOutcome::DeliveryRefused {
                 repo: repo_full,
@@ -2894,17 +2894,17 @@ pub fn run_one(
             marker: config.home.marker.clone(),
             // The queued payload's origin (issue #121): the agent reads
             // the URL and labels off its environment at startup. The
-            // URL comes only from the payload — never computed from
+            // URL comes only from the payload - never computed from
             // the run id.
             issue_url: material.issue_url.clone(),
             labels: material.labels.clone(),
             // The assembled envelope's file (issue #136): rides as a
             // payload path when the JSON wrote, unset when it did not
-            // — never a placeholder.
+            // - never a placeholder.
             context_file: context_file.clone(),
             // The resolved identity env (issue #203): the policy's
             // applied author/committer/trailer when the owner
-            // resolved, none otherwise — the child's `git commit`s
+            // resolved, none otherwise - the child's `git commit`s
             // read it as they run.
             attribution: attribution.env.clone(),
             // The run's base committer pair (issue #291): the env
@@ -2914,12 +2914,12 @@ pub fn run_one(
             identity_committer: identity_committer.clone(),
             // The one-command deadline (issue #285): the factory's
             // configured bound, already clamped to the attempt's own
-            // ceiling above — the env number the agent sees is one it
+            // ceiling above - the env number the agent sees is one it
             // can always trust.
             command_deadline_seconds: deadline,
         });
         // The sandbox heartbeat (issue #122): between the attempts the
-        // lease is re-checked — a sandbox running out of life mid-run
+        // lease is re-checked - a sandbox running out of life mid-run
         // is extended, one found gone is recorded and the run goes on
         // (the graceful-expiration rule). Only a live lease is touched;
         // an expired one stays expired, its end already spanned.
@@ -2931,7 +2931,7 @@ pub fn run_one(
         // The resolved step tuning (issue #213), computed before the
         // dispatch it arms: the effort request resolves through the
         // entry override and the pipeline default, then the catalog's
-        // enforcement decides the level the invocation sends — the
+        // enforcement decides the level the invocation sends - the
         // same decision that stamps the attempt's exit span below. The
         // advisor resolves the same ladder with no catalog to prove
         // it: an open identifier, the pipeline-definition contract.
@@ -2940,7 +2940,7 @@ pub fn run_one(
             pre_decision.clone()
         } else {
             // A fallback computes its own verdict: the model the chain
-            // moved to is re-checked at the moment of dispatch — the
+            // moved to is re-checked at the moment of dispatch - the
             // decision hoisted before the attempt it arms, its warning
             // held for after the attempt (the comment order the daemon
             // set: the run warns for what ran, never before it).
@@ -2959,7 +2959,7 @@ pub fn run_one(
             .map(String::as_str)
             .or(config.advisor.as_deref());
         // The resolved values for the step (issue #213): logged here,
-        // recorded on the exit span below — what dispatched is never a
+        // recorded on the exit span below - what dispatched is never a
         // guess on the dashboards.
         eprintln!(
             "spiral runner: run {run} attempt {attempts} model {display} \
@@ -2983,7 +2983,7 @@ pub fn run_one(
             crate::backend::DispatchResult::BudgetRefused { reason } => {
                 // The budget said no and nothing ran (issue #284): the
                 // park's own span is the trail's record and the walk
-                // ends — park, not deadlock (no attempt waits on the
+                // ends - park, not deadlock (no attempt waits on the
                 // budget to free; the item is parked until the
                 // budget's own word re-arms it).
                 let ts = iso(Some(now())).unwrap_or_default();
@@ -3010,14 +3010,14 @@ pub fn run_one(
                 ),
                 // A spawn failure is an attempt that never came back: the
                 // core's recorded exit code for one (the daemon's rc for a
-                // missing model was its chain moving on — same shape). The
+                // missing model was its chain moving on - same shape). The
                 // error itself (issue #169) survives the match: the
                 // startup-failure span names it and its recovery.
                 Err(error) => (-1, None, None, None, 0.0, Some(error.to_string()), None),
             };
         // The execution-time enforcement's warning (issue #105), the
         // safety net's comment: a fallback whose verdict changed or
-        // dropped the request warns here — after the attempt, as
+        // dropped the request warns here - after the attempt, as
         // today; the first attempt's verdict was the pre-run one
         // (already warned).
         if attempts > 1 {
@@ -3038,10 +3038,10 @@ pub fn run_one(
         let ts = iso(Some(now())).unwrap_or_default();
         // The command-execution guard's scan (issue #285): the
         // attempt's transcript, its shell commands judged, and every
-        // intervention — rewrite or refusal — a span on the run's
+        // intervention - rewrite or refusal - a span on the run's
         // trail. The scan itself is pure (ADR-0001 D2); the file read
         // is the only I/O, and an unreadable transcript reads as empty
-        // — a missing log is never a failure, it is nothing to judge.
+        // - a missing log is never a failure, it is nothing to judge.
         let transcript =
             std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
         for span in spiral_core::cmd_safety::guard_spans_for_attempt(
@@ -3074,14 +3074,14 @@ pub fn run_one(
         // The startup failure's own span (issue #169): an attempt that
         // never started is recorded beside its `agent_exit` (which
         // keeps the machine-readable `-1`), with the error's own
-        // words — credential-scrubbed, an env-shaped leak never lands
-        // in the trail — and the structured recovery instructions, so
+        // words - credential-scrubbed, an env-shaped leak never lands
+        // in the trail - and the structured recovery instructions, so
         // the next attempt's context envelope and the operator read
         // the fix where the failure is shown, not buried in logs.
         // Fail-soft: an unreadable trail never blocks the chain.
         if let Some(error) = startup_error {
             // The log hygiene (issue #114): the error text is scrubbed
-            // through the lease's secrets before it reaches the trail —
+            // through the lease's secrets before it reaches the trail -
             // a credential never echoes into a persisted span.
             let error = match lease.as_ref() {
                 Some(ticket) => ticket.redact_output(&error),
@@ -3112,14 +3112,14 @@ pub fn run_one(
         tried.push((display.clone(), code));
         // The interrupted-stop evidence (issue #217): this attempt was
         // ended by its limit (the harness rc 124) or killed to a
-        // signal / by an outside terminator — the runner or someone
+        // signal / by an outside terminator - the runner or someone
         // else ended the agent, the run never finished on its own.
         if code != 0 && (code == 124 || terminating_signal.is_some() || terminator.is_some()) {
             was_killed = true;
         }
 
         // The soft watchdog, at the whole ten-minute marks the attempt
-        // crossed — stamps backdated to the moment each mark came due,
+        // crossed - stamps backdated to the moment each mark came due,
         // the daemon's mid-flight minute read.
         let mut mark = warned_minutes + WARN_MINUTES_STEP;
         let attempt_seconds = (attempt_start - t0).max(0.0) + duration_s;
@@ -3148,7 +3148,7 @@ pub fn run_one(
         );
         // The quota probe (issue #158): the failed attempt's own words
         // decide whether a provider quota refusal is walking the chain
-        // — read off the transcript's bounded tail, fail-open (an
+        // - read off the transcript's bounded tail, fail-open (an
         // unreadable transcript probes nothing; a quota pause is never
         // invented from a file the reader cannot see). The newest
         // signal stays the live one: a later attempt's window or
@@ -3173,7 +3173,7 @@ pub fn run_one(
                     run,
                     &display,
                     &format!(
-                        "Model `{display}` failed (exit {code}) — rerunning with next in chain: `{next}`."
+                        "Model `{display}` failed (exit {code}) - rerunning with next in chain: `{next}`."
                     ),
                     &config.home.marker,
                 ),
@@ -3183,11 +3183,11 @@ pub fn run_one(
 
     let t_end = now();
     // The quota pause's decision (issue #158): a line's-end-of-walk
-    // move — only a chain that ended with nothing started and a live
+    // move - only a chain that ended with nothing started and a live
     // quota signal may pause. The lineage numbers through the resume
     // chain (a resumed wait's next attempt is its record's +1), the
     // budget reads it against the configured maximum, and the horizon
-    // validates the window — a refusal (budget or horizon) is the
+    // validates the window - a refusal (budget or horizon) is the
     // clean failure the pre-#158 walk always returned, a daemon-log
     // line naming why, never a silent loop.
     let quota_pause = quota_pause_decision(
@@ -3205,11 +3205,11 @@ pub fn run_one(
         t_end,
     );
     // The empty-run gate (issue #177): a run whose agent exited zero
-    // but produced no commits has done nothing — it is a failure, not
+    // but produced no commits has done nothing - it is a failure, not
     // an empty success an empty branch would push into the pipeline.
     // The gate runs after the agent has fully exited (the chain walk is
-    // over), reads the worktree itself — never the agent's exit code or
-    // self-reported status — and fails open: a worktree its reader
+    // over), reads the worktree itself - never the agent's exit code or
+    // self-reported status - and fails open: a worktree its reader
     // could not see never fails a run.
     let empty_run = if started.is_some() {
         matches!(
@@ -3220,11 +3220,11 @@ pub fn run_one(
         false
     };
     // The anti-churn gate (issue #180): a run with commits but with a
-    // diff the gate labels churn — cosmetic, speculative,
-    // coverage-padding or megadiff — is a failure too. The gate runs
+    // diff the gate labels churn - cosmetic, speculative,
+    // coverage-padding or megadiff - is a failure too. The gate runs
     // after the empty-run gate (its measured diff assumes measured
     // commits) and before any verdict is recorded, reads the agent's
-    // measured `DiffSummary` — never the agent's own answer — and
+    // measured `DiffSummary` - never the agent's own answer - and
     // fails open: a diff its reader could not measure never fails a
     // run. The verdict travels as the `(class, reason)` pair the
     // comment arm and the span append both read.
@@ -3239,13 +3239,13 @@ pub fn run_one(
         .as_ref()
         .and_then(|(_, verdict)| (!verdict.accepted).then_some((verdict.class, verdict.reason)));
     // The diff-size guard (issue #243): a run whose changeset measures
-    // above the configured `max_diff_lines` fails too — an enormous
+    // above the configured `max_diff_lines` fails too - an enormous
     // changeset is unreviewable, expensive to CI, and the regressions
     // it likely carries are exactly what review exists to catch. The
     // gate runs after the build (the agent has exited) and after the
     // churn gate (a diff already refused by class is not re-judged),
     // before anything could publish; it reads the run's per-path
-    // numstat — never the agent's answer — counts added plus deleted
+    // numstat - never the agent's answer - counts added plus deleted
     // lines behind the target's ceiling, and never counts the applied
     // exclusions (lock and snapshot churn the factory tunes out). The
     // guard fails open: a diff its reader could not measure never
@@ -3270,12 +3270,12 @@ pub fn run_one(
         .as_ref()
         .and_then(|assessment| (!assessment.accepted).then_some(assessment));
     // The commit-attribution step (issue #203): measurement + enforcement,
-    // never history rewriting — the worktree commits' raw author
+    // never history rewriting - the worktree commits' raw author
     // metadata read after the agent has exited (the same branch walk
     // the gates' reads make), and the observed authors verified
     // against the policy's allowed set. The step runs only behind the
     // other gates (a diff the churn or size gate already refused is
-    // failed by its own record) and on a started run with commits —
+    // failed by its own record) and on a started run with commits -
     // an empty worktree is the empty-run gate's verdict. The step
     // fails open: commits its reader could not see never fail a run;
     // the policy's record span below still lands.
@@ -3296,7 +3296,7 @@ pub fn run_one(
     };
     // The run's rejection, if any: the churn gate's (issue #180), the
     // diff-size guard's (issue #243) and the attribution policy's
-    // (issue #203), mutually exclusive by construction — the size and
+    // (issue #203), mutually exclusive by construction - the size and
     // authorship questions are asked only of work the earlier gates
     // accepted, so one rejection decides the run.
     enum Reject<'a> {
@@ -3316,7 +3316,7 @@ pub fn run_one(
             .map(Reject::Attribution)
     };
     // The agent's own stop mark (issue #217): the `.spiral-status`
-    // file the builder prompt names, read off the worktree checkout —
+    // file the builder prompt names, read off the worktree checkout -
     // only after the chain ended with a started attempt, so a killed
     // attempt's leftover never speaks, and fail-open (an unreadable
     // worktree or file marks nothing). The measured gates outrank it
@@ -3338,7 +3338,7 @@ pub fn run_one(
         None
     };
     // The pause's own words (issue #160): the mark's sibling request
-    // file — the question, the position and the optional pause
+    // file - the question, the position and the optional pause
     // timeout. Read with the mark, before the verdict, so the comment
     // and the record speak the agent's words. Fail-open: a missing or
     // unreadable file pauses with the spare wordings, never no pause.
@@ -3362,16 +3362,16 @@ pub fn run_one(
                 && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED)
             {
                 // The explicit no-change-needed (issue #217): the
-                // agent's mark and the measured no-op agree — the run
+                // agent's mark and the measured no-op agree - the run
                 // stopped because there was nothing to change.
                 "no_change_needed"
             } else if agent_mark.as_deref() == Some(STATUS_CHECKPOINT) {
                 // The mid-step human input checkpoint (issue #160): the
-                // agent's own pause — the run stopped to ask a human a
+                // agent's own pause - the run stopped to ask a human a
                 // question. The measured gates still outrank it (a
                 // diff they refuse is a failure above), and it
                 // outranks the measured no-op: a pause before any
-                // commit is a pause, not the empty-run failure — the
+                // commit is a pause, not the empty-run failure - the
                 // question is the work this run did.
                 "checkpoint"
             } else if !empty_run && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT)
@@ -3392,13 +3392,13 @@ pub fn run_one(
         }
         None => {
             // The run never started an attempt: a timeout or signal
-            // kill is the runner ending the run — an interrupted stop
+            // kill is the runner ending the run - an interrupted stop
             // (issue #217), never a plain failure. (The legacy
             // `timeout` spelling stays readable at every consumer; the
             // new status is what the runner writes from here on.)
             // The quota pause (issue #158) outranks both: a chain's
             // walk that ended on a live provider quota refused its
-            // signal — the run paused on the record, its slot
+            // signal - the run paused on the record, its slot
             // released, the retry scheduled. The public status is the
             // checkpoint pause's, so every #160 surface reads it.
             (
@@ -3406,7 +3406,7 @@ pub fn run_one(
                     "checkpoint"
                 } else if budget_refused.is_some() {
                     // The dispatch budget's refusal (issue #284): the
-                    // agent never ran, nothing failed — the run stops
+                    // agent never ran, nothing failed - the run stops
                     // without a failure, the park's own span and the
                     // one Warn comment are its record. (`interrupted`
                     // is the honest finish spelling: a stop that was
@@ -3423,7 +3423,7 @@ pub fn run_one(
         }
     };
 
-    // The run's public ending — the comments first, the run-finished
+    // The run's public ending - the comments first, the run-finished
     // record after (the daemon's ledger order). The record's fields are
     // owned copies: the comment below reads the started model too.
     let (status, model, session) = (
@@ -3434,9 +3434,9 @@ pub fn run_one(
 
     // The pause's key and clock (issue #160), minted once before the
     // comments: the token names the record the resume speaks, the
-    // deadline is the request's window (seconds, from now) — the
+    // deadline is the request's window (seconds, from now) - the
     // machine half for the record, the human spelling for its attrs.
-    // The clock is the run's own end stamp — no second tick, the
+    // The clock is the run's own end stamp - no second tick, the
     // durations below stay the run's.
     let ts_pause = iso(Some(t_end)).unwrap_or_default();
     let checkpoint_pause = status == "checkpoint" && quota_pause.is_none();
@@ -3462,7 +3462,7 @@ pub fn run_one(
     };
     // The pause's record (issue #160), built once before the comments:
     // the comment names its question, the trail carries its span and
-    // the store keeps its JSON — one shape, every surface.
+    // the store keeps its JSON - one shape, every surface.
     let checkpoint_record = checkpoint_token.as_ref().map(|token| {
         spiral_core::checkpoint::CheckpointRecord::open(
             item,
@@ -3480,7 +3480,7 @@ pub fn run_one(
             // The dispatch budget's refusal (issue #284): the park's
             // own span and the finish's `interrupted` spelling are the
             // trail's record; one Warn comment names the budget and
-            // the re-arm to the human — never a success face and
+            // the re-arm to the human - never a success face and
             // never the failure face (nothing ran, nothing failed).
             let _ = github.comment(
                 &repo_full,
@@ -3491,7 +3491,7 @@ pub fn run_one(
                     "none",
                     &format!(
                         "The dispatch budget refused this run (issue #284): \
-                         {reason} — the item is parked, it never waits on the \
+                         {reason} - the item is parked, it never waits on the \
                          budget to free (park, not deadlock). Re-arm it by \
                          raising `[backend]`'s budget, or by requeueing the \
                          item when the budget has room.",
@@ -3503,10 +3503,10 @@ pub fn run_one(
         }
         (Some(_), _, None) if status == "checkpoint" => {
             // The mid-step human input checkpoint (issue #160): the
-            // pause's public comment — the question and the token the
+            // pause's public comment - the question and the token the
             // answer speaks. Never the done note (the issue closes
             // for nothing) and never a failure face: the run is
-            // waiting, its slot released either way — the queue's
+            // waiting, its slot released either way - the queue's
             // next job runs while this one waits.
             let model_text = started.as_ref().map(|(model, _)| display_model(model));
             let _ = github.comment(
@@ -3518,7 +3518,7 @@ pub fn run_one(
                     model_text.unwrap_or("none"),
                     &format!(
                         "The run paused for human input (issue #160): \
-                         **{question}** — the agent's checkpoint token is \
+                         **{question}** - the agent's checkpoint token is \
                          `{token}`; resume it with the token and the \
                          answer.\n\n- Position: {position}\n- Worktree: \
                          `{wt}`\n- Deadline: {deadline}",
@@ -3535,7 +3535,7 @@ pub fn run_one(
                         deadline = checkpoint_deadline
                             .as_ref()
                             .map(|(human, _)| human.clone())
-                            .unwrap_or_else(|| "none — the pause waits until the resume".into()),
+                            .unwrap_or_else(|| "none - the pause waits until the resume".into()),
                     ),
                     &config.home.marker,
                 ),
@@ -3543,7 +3543,7 @@ pub fn run_one(
         }
         (Some((model, session)), false, None) => {
             // A split mark (issue #217) reads beside the done note:
-            // this run delivered its portion of a deliberate split —
+            // this run delivered its portion of a deliberate split -
             // the run finished, the work continues in later runs.
             let split_note = if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT) {
                 " · the work is split: this run delivered only its portion \
@@ -3556,7 +3556,7 @@ pub fn run_one(
                 Ok(true) => {
                     "the agent's full analysis is in its `· summary` comment above.".to_string()
                 }
-                _ => "⚠️ agent exited without a summary comment — inspect the transcript."
+                _ => "⚠️ agent exited without a summary comment - inspect the transcript."
                     .to_string(),
             } + &issue_closed_note(github, &repo_full, item.issue)
                 + &split_note;
@@ -3583,7 +3583,7 @@ pub fn run_one(
             if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) =>
         {
             // The explicit no-change-needed stop (issue #217): the
-            // agent's mark and the empty-run measurement agree — the
+            // agent's mark and the empty-run measurement agree - the
             // run stopped because the issue required no code change.
             // Never reads as a failure: the done note and the issue
             // close never fire, but the wording names the stop, not a
@@ -3609,7 +3609,7 @@ pub fn run_one(
         }
         (Some((model, session)), true, _) => {
             // The empty-run failure (issue #177): the done note and the
-            // issue close never fire — there is no work to report and
+            // issue close never fire - there is no work to report and
             // nothing to close on. The reviewer-facing wording names
             // the gate, so a silent no-op never reads as a success.
             let display = display_model(model);
@@ -3622,7 +3622,7 @@ pub fn run_one(
                     run,
                     display,
                     &format!(
-                        "Agent exited clean but produced no commits — run failed as \
+                        "Agent exited clean but produced no commits - run failed as \
                          `{}` (issue #177): nothing to publish, no PR, no merge. \
                          Session `{session_text}`, transcript `{transcript}` (local).",
                         spiral_core::runner::EMPTY_RUN_REASON,
@@ -3633,7 +3633,7 @@ pub fn run_one(
         }
         (Some((model, session)), false, Some(Reject::Churn(class, reason))) => {
             // The churn failure (issue #180): the done note and the
-            // issue close never fire — a diff the anti-churn gate
+            // issue close never fire - a diff the anti-churn gate
             // rejected is nothing to publish and never merges. The
             // wording names the class and the gate, so a rejected
             // no-op never reads as a success (the empty-run
@@ -3648,7 +3648,7 @@ pub fn run_one(
                     run,
                     display,
                     &format!(
-                        "The anti-churn gate rejected the run's diff — class `{}`, \
+                        "The anti-churn gate rejected the run's diff - class `{}`, \
                          {reason} (issue #180): nothing to publish, no PR, no merge. \
                          Session `{session_text}`, transcript `{transcript}` (local).",
                         class.as_str(),
@@ -3659,7 +3659,7 @@ pub fn run_one(
         }
         (Some((model, session)), false, Some(Reject::Size(assessment))) => {
             // The diff-size refusal (issue #243): the done note and the
-            // issue close never fire — an oversized changeset is
+            // issue close never fire - an oversized changeset is
             // nothing to publish and never merges (the empty-run and
             // anti-churn precedent). The wording carries the actual
             // diff size, the configured threshold, the top
@@ -3676,7 +3676,7 @@ pub fn run_one(
                     run,
                     display,
                     &format!(
-                        "The diff-size guardrail refused the run's changeset — \
+                        "The diff-size guardrail refused the run's changeset - \
                          {} (issue #243): nothing to publish, no PR, no merge. \
                          Session `{session_text}`, transcript `{transcript}` (local).",
                         assessment.exceeding_note(),
@@ -3687,7 +3687,7 @@ pub fn run_one(
         }
         (Some((model, session)), false, Some(Reject::Attribution(verification))) => {
             // The attribution policy's reject (issue #203): the done
-            // note and the issue close never fire — commits authored
+            // note and the issue close never fire - commits authored
             // by an identity the policy does not approve are nothing
             // to publish and never merge (the empty-run and anti-churn
             // precedent). The wording names the mode, the stable
@@ -3713,7 +3713,7 @@ pub fn run_one(
                     run,
                     display,
                     &format!(
-                        "The commit-attribution policy refused the run's commits — \
+                        "The commit-attribution policy refused the run's commits - \
                          a worktree author the `{}` policy does not approve (issue #203). \
                          Unapproved authors: {}. The work stays on its branch, \
                          unmerged. Session `{session_text}`, transcript `{transcript}` \
@@ -3732,7 +3732,7 @@ pub fn run_one(
         (None, _, _) if status == "checkpoint" && quota_pause.is_some() => {
             // The quota pause's public comment (issue #158): the
             // provider that named the quota, the window the pause
-            // honours and the token the cancel speaks — the mirror of
+            // honours and the token the cancel speaks - the mirror of
             // the checkpoint pause's words. Never the done note and
             // never a failure face: the run is waiting its window
             // out, its slot released either way.
@@ -3747,7 +3747,7 @@ pub fn run_one(
                     &format!(
                         "The run paused on a provider quota (issue #158): \
                          the model `{model}` hit `{marker}` with every chain \
-                         step tried — the run waits `{wait_seconds}s`, then \
+                         step tried - the run waits `{wait_seconds}s`, then \
                          requeues. Cancel it with the token.\n\n- Token: \
                          `{token}`\n- Provider: `{provider}` (attempt \
                          {attempt} of this task's quota waits)\n- Resumes: \
@@ -3775,7 +3775,7 @@ pub fn run_one(
                 .join(", ");
             // The recovery surface (issue #169): when an attempt never
             // started, the chain-exhausted comment carries the
-            // structured recovery instructions the span recorded —
+            // structured recovery instructions the span recorded -
             // the fix the operator (and the retry) needs, where the
             // failure was already reported, not a buried span.
             let recovery_text = startup_failure
@@ -3792,7 +3792,7 @@ pub fn run_one(
                     run,
                     "none",
                     &format!(
-                        "All models failed: {attempts_text}. No code or PR was produced — \
+                        "All models failed: {attempts_text}. No code or PR was produced - \
                          see transcript `{transcript}` (local).{recovery_text}"
                     ),
                     &config.home.marker,
@@ -3802,14 +3802,14 @@ pub fn run_one(
     }
 
     let ts = iso(Some(t_end)).unwrap_or_default();
-    // The gate's verdict span (issue #177): an item-side fact — the
+    // The gate's verdict span (issue #177): an item-side fact - the
     // fold reads it and flips the item `Failed`, so the ingest pass
     // never opens, verifies or merges on an empty branch. An unreadable
     // worktree (the gate's fail-open) leaves no span: only a measured
     // verdict is recorded. The agent's own no-change-needed mark
     // (issue #217) outranks the flip: when the mark agrees with the
     // measurement, the run is spelled `no_change_needed` (above) and
-    // the item closes at its finish — the gate's failure flip is the
+    // the item closes at its finish - the gate's failure flip is the
     // silent no-op's punishment (the mark is the agent speaking), so
     // the span never lands behind a marked stop.
     if empty_run && agent_mark.as_deref() != Some(spiral_core::runner::STATUS_NO_CHANGE_NEEDED) {
@@ -3826,7 +3826,7 @@ pub fn run_one(
         );
     }
     // The anti-churn gate's verdict span (issue #180): an item-side
-    // fact — the fold reads it and flips the item `Failed` (the
+    // fact - the fold reads it and flips the item `Failed` (the
     // empty-run precedent), so the ingest pass never opens, verifies,
     // reviews or merges on a churn branch. An unmeasurable diff (the
     // gate's fail-open) leaves no span: only a measured verdict is
@@ -3840,7 +3840,7 @@ pub fn run_one(
             ),
         );
         // The stop rule (issue #180): the runner-loop's park decision,
-        // keyed on recent run classification — an item the gate keeps
+        // keyed on recent run classification - an item the gate keeps
         // rejecting parks with the trail's `parked` span (the fold's
         // existing arm), so no further run churns until its tail
         // turns substantive. An unreadable trail is an empty
@@ -3855,7 +3855,7 @@ pub fn run_one(
             );
             // A park a human can see: the gate's comments said why
             // each run failed; one Warn comment names the stop rule
-            // — a silent park would read as an agent that wandered
+            // - a silent park would read as an agent that wandered
             // off.
             let park_display = started
                 .as_ref()
@@ -3870,7 +3870,7 @@ pub fn run_one(
                     park_display,
                     &format!(
                         "Anti-churn stop rule: parked after {} churn-rejected \
-                         runs (issue #180) — no further run starts until a run \
+                         runs (issue #180) - no further run starts until a run \
                          produces substantive work.",
                         spiral_core::governance::rejected_tail(&history),
                     ),
@@ -3880,7 +3880,7 @@ pub fn run_one(
         }
     }
     // The diff-size guard's verdict span (issue #243): an item-side
-    // fact — the fold reads it and flips the item `Failed` (the
+    // fact - the fold reads it and flips the item `Failed` (the
     // empty-run and anti-churn precedent), so the ingest pass never
     // opens, verifies, reviews or merges on an oversized branch. An
     // unmeasurable diff (the guard's fail-open) leaves no span: only
@@ -3893,9 +3893,9 @@ pub fn run_one(
             &diff_size_exceeded_span(item, run, &wt, assessment, &ts, version),
         );
     }
-    // The attribution record span (issue #203): the run's fact — the
+    // The attribution record span (issue #203): the run's fact - the
     // policy mode, the author and committer the run carried and, on
-    // the resolved fallback, the reason — recorded for every started
+    // the resolved fallback, the reason - recorded for every started
     // run a configured policy governs, rejected or not (the record is
     // what actually rode the commits, the violation is only one
     // verdict on it). A policy-less factory records nothing. The
@@ -3921,7 +3921,7 @@ pub fn run_one(
         );
     }
     // The attribution policy's violation span (issue #203): an
-    // item-side fact — the fold reads it and flips the item `Failed`
+    // item-side fact - the fold reads it and flips the item `Failed`
     // (the gates' precedent), so the ingest pass never opens, verifies
     // or merges on a branch an unapproved identity authored. The
     // span carries the stable reason, the mode and every unapproved
@@ -3937,8 +3937,8 @@ pub fn run_one(
         }
     }
     // The delivery playbook's build-time steps (issue #231): a
-    // successful build — commits on the branch, nothing the gates
-    // refuse — runs the playbook's format check over the worktree and
+    // successful build - commits on the branch, nothing the gates
+    // refuse - runs the playbook's format check over the worktree and
     // records the outcomes, head SHA stamped, before the run's finish.
     // A factory without a playbook records nothing.
     if started.is_some() && !empty_run && rejection.is_none() {
@@ -3957,7 +3957,7 @@ pub fn run_one(
         }
         // The dependency-vulnerability scan (issue #287): a successful
         // run whose factory arms `[modes] scan` has its worktree
-        // scanned for lockfile advisories — one `security_finding`
+        // scanned for lockfile advisories - one `security_finding`
         // span per advisory on the work item's trail, idempotent by
         // the span id, every fix version re-verified against the
         // advisory database. Fail-soft like every trail step: a scan
@@ -3976,7 +3976,7 @@ pub fn run_one(
         }
     }
     // The run's finish (the run's own record): a refused run (issue
-    // #284) never records one — nothing ran to finish, and the
+    // #284) never records one - nothing ran to finish, and the
     // trail's `interrupted` finish would feed the metrics a stop the
     // agent never touched (the park's span and the comment are the
     // refusal's record, and the item's fold keeps the park).
@@ -4003,8 +4003,8 @@ pub fn run_one(
     // The reviewer state's background refresh (issue #204): the run is
     // over; the task-level reviewer decision re-reads the pull
     // request's review history (hints reconciled, a failed read recorded
-    // as unknown — never an approval, never a block) so the state fold —
-    // not the run's output — carries it. An item without a pull request
+    // as unknown - never an approval, never a block) so the state fold -
+    // not the run's output - carries it. An item without a pull request
     // has nothing to refresh.
     crate::review_refresh::refresh_task_reviewer_state(
         store,
@@ -4016,8 +4016,8 @@ pub fn run_one(
         version,
     );
 
-    // The pause's own trail (issue #160): one `checkpoint` span — the
-    // fold's one-gate move, `Building` → `AwaitingInput` — then the
+    // The pause's own trail (issue #160): one `checkpoint` span - the
+    // fold's one-gate move, `Building` → `AwaitingInput` - then the
     // durable record under the store home, the document the resume
     // speaks. The trail carries the pause even if the write fails
     // (fail-open, like the marks); the failure only goes to the daemon
@@ -4056,9 +4056,9 @@ pub fn run_one(
         }
     }
     // The quota pause's own trail (issue #158), the mirror of the
-    // checkpoint pause's: one `quota_wait` span — the fold's one-gate
+    // checkpoint pause's: one `quota_wait` span - the fold's one-gate
     // move, `Building` → `AwaitingInput`, beside the finish's own
-    // checkpoint status — then the durable record under the store
+    // checkpoint status - then the durable record under the store
     // home, the document the retry and the cancel speak. The trail
     // carries the pause even if the write fails (fail-open, like the
     // marks); the failure only goes to the daemon log.
@@ -4087,8 +4087,8 @@ pub fn run_one(
 
     // The teardown, in every outcome (the daemon's `finally`, on the
     // cleanup runner of issue #3916): the run's release steps are
-    // registered names the walk runs in phase order — the transport
-    // releases last, whatever failed before — and each step's failure
+    // registered names the walk runs in phase order - the transport
+    // releases last, whatever failed before - and each step's failure
     // is one log record, never a skipped step or a changed outcome.
     finish_run_teardown(
         sandbox,
@@ -4106,7 +4106,7 @@ pub fn run_one(
 
     // The quota pause's outcome (issue #158): the serve loop parks the
     // job until the retry-at instant and requeues it with the resume
-    // payload — the in-loop path that never touches the trail again.
+    // payload - the in-loop path that never touches the trail again.
     if let Some(record) = quota_pause {
         return RunOutcome::QuotaPaused {
             repo: repo_full,
@@ -4119,7 +4119,7 @@ pub fn run_one(
 
     // The budget refusal's outcome (issue #284): the serve loop logs
     // the never-started line and leaves the item parked (its span and
-    // comment on the trail) — a requeue is the re-arm, and nothing
+    // comment on the trail) - a requeue is the re-arm, and nothing
     // waits on the budget to free.
     if let Some(reason) = budget_refused {
         return RunOutcome::BudgetRefused {
@@ -4130,8 +4130,8 @@ pub fn run_one(
     }
 
     // The run's session end (issue #284): a success run closes its
-    // session (the agent's work landed); every other ending — failed,
-    // interrupted, split, paused — leaves it open for the next run to
+    // session (the agent's work landed); every other ending - failed,
+    // interrupted, split, paused - leaves it open for the next run to
     // resume (the spans' truth: the open session is what survived).
     crate::backend::close_run_session(
         backend.as_ref(),
@@ -4148,11 +4148,11 @@ pub fn run_one(
 }
 
 /// The attempt transcript's bounded tail (issue #158): the last ~32 KiB
-/// of the attempt's own log file, read fail-open — a missing or
+/// of the attempt's own log file, read fail-open - a missing or
 /// unreadable file probes nothing (a quota pause is never invented from
 /// a transcript the reader cannot see). Only the tail is held, in
 /// memory; the head never is, and no raw transcript text leaves the
-/// process — the probe reads it and the marker taxonomy answers.
+/// process - the probe reads it and the marker taxonomy answers.
 fn attempt_transcript_tail(path: &str) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL_BYTES: u64 = 32 * 1024;
@@ -4168,7 +4168,7 @@ fn attempt_transcript_tail(path: &str) -> Option<String> {
 /// The quota pause's decision (issue #158), factored off `run_one`:
 /// a live signal, a lineage number inside the budget and a window
 /// inside the horizon become the pause's record; anything else is
-/// `None` — the clean failure the walk always returned, with a
+/// `None` - the clean failure the walk always returned, with a
 /// daemon-log line naming why. The record carries the run's worktree
 /// and the job's queued payload (the snapshot the restart's sweep
 /// requeue reads), the tried steps' face and both window halves.
@@ -4188,7 +4188,7 @@ fn quota_pause_decision(
     if let Some(refusal) = spiral_core::quota::budget_refusal(lineage, max_retries) {
         eprintln!(
             "spiral runner: run {run}'s quota pause refused ({}, attempt \
-             {lineage} over the {max_retries} budget) — failing clean",
+             {lineage} over the {max_retries} budget) - failing clean",
             refusal.as_str()
         );
         return None;
@@ -4197,7 +4197,7 @@ fn quota_pause_decision(
         Ok(wait) => wait,
         Err(refusal) => {
             eprintln!(
-                "spiral runner: run {run}'s quota pause refused ({}) — \
+                "spiral runner: run {run}'s quota pause refused ({}) - \
                  failing clean",
                 refusal.as_str()
             );
@@ -4233,18 +4233,18 @@ fn quota_pause_decision(
 /// reads it.
 ///
 ///   - A run whose gate recorded an `anti_churn` span carries that
-///     class — the label the trail spells; a label the gate does not
+///     class - the label the trail spells; a label the gate does not
 ///     spell is no verdict.
 ///   - A run whose fleet record ended `success` is an accepted run:
 ///     the gate measured and said substantive.
-///   - Every other run — never started, a pre-gate failure, an
-///     empty-run failure, a timeout — is no verdict: skipped, neither
+///   - Every other run - never started, a pre-gate failure, an
+///     empty-run failure, a timeout - is no verdict: skipped, neither
 ///     churn nor substance, and the stop rule never counts it.
 ///
 /// The runs considered are the `run_started` spans' run numbers; the
 /// accepted runs come from the fleet trail's `run_finished` records
 /// (the run's authoritative terminal status, keyed by run number).
-/// An unreadable trail reads as an empty history — the park only
+/// An unreadable trail reads as an empty history - the park only
 /// fires on evidence the trail tells.
 fn churn_history(store: &TraceStore, item: &ItemRef) -> Vec<ChurnClass> {
     let started: Vec<u64> = store
@@ -4293,29 +4293,29 @@ fn churn_history(store: &TraceStore, item: &ItemRef) -> Vec<ChurnClass> {
         .collect()
 }
 
-/// The daemon's `round(x, 1)`, as `(text, number)` — the done comment's
+/// The daemon's `round(x, 1)`, as `(text, number)` - the done comment's
 /// seconds text and the value behind it.
 fn round1(seconds: f64) -> (String, f64) {
     let rounded = (seconds * 10.0).round() / 10.0;
     // The daemon formats by round(x, 1): a whole number prints without
-    // decimals through str() of round(...) — 185.0 prints as "185.0" in
+    // decimals through str() of round(...) - 185.0 prints as "185.0" in
     // Python str, actually; match that: one decimal always.
     (format!("{rounded:.1}"), rounded)
 }
 
 /// The run's teardown, on the issue-#3916 cleanup runner: every early
 /// exit and the finished run's own release site register the same
-/// named steps — the sandbox lease (a cache entry, back to the fleet),
+/// named steps - the sandbox lease (a cache entry, back to the fleet),
 /// the in-flight label and assignee plus the queue's in-flight slot
 /// (the run's stream keys), and the transport releases, the credential
 /// lease and the scoped-token scheduler, always the LAST phase. The
 /// walk runs every step whatever the earlier ones did, catches a step
-/// that panics, and one failed step is one log record — the release
+/// that panics, and one failed step is one log record - the release
 /// path can abort nothing and never turns a cleanup failure into run
 /// state. The paused checkpoint (issue #160) keeps its label and
-/// assignee — the work pauses claimed, waiting on the human's answer —
+/// assignee - the work pauses claimed, waiting on the human's answer -
 /// and frees its slot all the same.
-// The sites share one signature made of the run's own locals — the
+// The sites share one signature made of the run's own locals - the
 // shape run_one's allow carries.
 #[allow(clippy::too_many_arguments)]
 fn finish_run_teardown(
@@ -4405,7 +4405,7 @@ fn issue_closed_note(github: &dyn GitHub, repo: &str, issue: u64) -> String {
 /// Append a span, failing soft: a broken store line is a stderr note
 /// and the run goes on (the intake's rule; the runner's too).
 /// The run's finish fence (issue #2030): the durable ownership record
-/// is read fresh (never a cached flag, same file the takeover wrote) —
+/// is read fresh (never a cached flag, same file the takeover wrote) -
 /// a run whose epoch is no longer current never finishes: its whole
 /// finish payload is quarantined (never merged), a `superseded_payload`
 /// marker span records the fence for the fold's readers, and only the
@@ -4487,30 +4487,30 @@ pub const OWNER_UNRESOLVED_REASON: &str = "owner_unresolved";
 
 /// The stable reason the subscription-runner flag gate denies with
 /// (issue #162): the dispatch layer resolves the canonical flag itself
-/// and refuses a subscription fleet's job when it is off — one code on
+/// and refuses a subscription fleet's job when it is off - one code on
 /// every span the check produces, so the repeated refusal carries one
 /// signature.
 pub const SUBSCRIPTION_FLAG_OFF_REASON: &str = "flag_off";
 
 /// The identity refusal's stable reason (issue #291): the configuration
 /// demanded a git identity (`fallback = "error"`) and the resolution
-/// could not produce one — the same spelling on every such denial, the
+/// could not produce one - the same spelling on every such denial, the
 /// failure one signature.
 pub const IDENTITY_UNRESOLVED_REASON: &str = "identity_unresolved";
 
 /// The identity write's refusal reason (issue #291): the resolution
-/// produced an identity but the machine's git config write failed —
+/// produced an identity but the machine's git config write failed -
 /// fail-closed, like the resolution's own refusal.
 pub const IDENTITY_UNAPPLIED_REASON: &str = "identity_unapplied";
 
 /// The owner's authority, re-read at the dequeue itself (issue #208):
-/// the same five conditions the intake resolved under, freshly — an
+/// the same five conditions the intake resolved under, freshly - an
 /// owner the account directory no longer resolves (`unknown_email`,
 /// `inactive_member`, `not_human`, `not_connected`), a directory that
 /// reads not, or a defective one (duplicate accounts), all deny. Fail
 /// closed and deterministic: an authority the dispatch cannot confirm
 /// is an authority the dispatch does not assume. `Ok(())` for a job
-/// with no owner (pre-#126 targets) and for an unwired directory — the
+/// with no owner (pre-#126 targets) and for an unwired directory - the
 /// pre-#208 shapes, exactly as they behaved.
 fn owner_authority(config: &RunnerConfig, job: &IntakeJob) -> Result<(), String> {
     let Some(owner) = job
@@ -4540,7 +4540,7 @@ fn owner_authority(config: &RunnerConfig, job: &IntakeJob) -> Result<(), String>
 // ------------------------------------------------- commit attribution (#203)
 
 /// The run's attribution resolution (issue #203): the policy as the
-/// factory wrote it plus the owner the account directory resolves —
+/// factory wrote it plus the owner the account directory resolves -
 /// the same directory read [`owner_authority`] makes, but a reading
 /// that never denies: a defect, an unresolvable owner, an unwired
 /// directory or a job with no owner all become the recorded fallback
@@ -4630,7 +4630,7 @@ pub const FORCE_START_RECONCILE_INTERVAL_S: f64 = 30.0;
 pub const SCHEDULING_PASS_INTERVAL_S: f64 = 30.0;
 
 /// The all-deferred line's park bound (issue #242), in milliseconds:
-/// nothing pops, nothing runs — the park only bounds the loop's spin
+/// nothing pops, nothing runs - the park only bounds the loop's spin
 /// while blockers hold, caps bind or budgets are spent. A push wakes
 /// the line at once (`wait_for_push`).
 pub const ALL_DEFERRED_PARK_MS: u64 = 250;
@@ -4639,7 +4639,7 @@ pub const ALL_DEFERRED_PARK_MS: u64 = 250;
 /// waiting line against the configuration, remove the parked items
 /// from the queue (their park spans recorded), reorder the line into
 /// the plan's dispatch order, and record the one `scheduling_decided`
-/// span a *changed* plan names — an identical re-plan stamps the same
+/// span a *changed* plan names - an identical re-plan stamps the same
 /// span id, the store's dedupe keeps it single, and the pass skips the
 /// append when the id already landed. `last_span_id` is the previous
 /// pass's decision span id; `deferred` (cleared and refilled) is the
@@ -4663,7 +4663,7 @@ fn scheduling_pass(
     };
     // The plan's inputs: the waiting line's items (in queue order,
     // deduplicated), the folded fleet, the in-flight read (the current
-    // job the queue carries — the fold's own in-flight items join
+    // job the queue carries - the fold's own in-flight items join
     // inside the planner) and the configuration.
     let waiting_refs = queue.waiting_items();
     let fleet: BTreeMap<String, SchedItem> = views
@@ -4687,7 +4687,7 @@ fn scheduling_pass(
     // The declared fleets' concurrent-run ceilings (issue #184): the
     // runner config's own selection carries the declarations, so the
     // plan consults them without any other read. Unwired (the
-    // pre-#208 shape) plans with no caps — exactly the old behavior.
+    // pre-#208 shape) plans with no caps - exactly the old behavior.
     let fleet_caps: BTreeMap<String, usize> = config
         .runner_selection
         .as_ref()
@@ -4704,7 +4704,7 @@ fn scheduling_pass(
     let plan = scheduler::plan(&waiting, &fleet, &running, &config.scheduling, &fleet_caps);
 
     // The parks leave the line, each recording its park span (issue
-    // #242) — the fold's `parked` kind, so the item's state table
+    // #242) - the fold's `parked` kind, so the item's state table
     // shows the exclusion. Only items whose job actually left record:
     // an earlier pass's park is already in the store.
     let parked_refs: BTreeSet<String> = plan.park.iter().map(|p| p.item.clone()).collect();
@@ -4730,7 +4730,7 @@ fn scheduling_pass(
 
     // The line reorders into the plan's dispatch order: scheduled
     // items first in rank order, the deferrals keeping their relative
-    // order behind — the pop takes the plan's front.
+    // order behind - the pop takes the plan's front.
     let rank: BTreeMap<String, usize> = plan
         .dispatch
         .iter()
@@ -4742,7 +4742,7 @@ fn scheduling_pass(
     // The pop gate's skip list: this pass's deferrals.
     *deferred = plan.deferred();
 
-    // The decision span: only a *changed* plan appends (issue #242) —
+    // The decision span: only a *changed* plan appends (issue #242) -
     // the span id is the plan's content, so the same decisions on a
     // quiet queue do not spam the trail.
     let span = scheduler::decided_span(&plan, &ts, &config.factory_version);
@@ -4754,16 +4754,16 @@ fn scheduling_pass(
 }
 
 /// The force-start reconcile (issue #141): the runner queue lives in
-/// this process, while the manual-run invocations — the JSON API, the
-/// desktop button, a later CLI — only ever append the `force_started`
+/// this process, while the manual-run invocations - the JSON API, the
+/// desktop button, a later CLI - only ever append the `force_started`
 /// span to the trace store. The span is the cross-process queue
 /// ticket, and this read is what turns it into one elevated queue
-/// entry: an un-served span (`force_start::pickup` — no later
+/// entry: an un-served span (`force_start::pickup` - no later
 /// `run_started` or `queued` span names it served), whose item neither
 /// waits in this queue nor runs right now. The enqueue is the gate's
 /// enqueue shape: the queue's head slot, the `queued` span that makes
 /// the ticket served forever (an intake restart re-serves only a
-/// ticket whose job died with it), and the queue-ack comment —
+/// ticket whose job died with it), and the queue-ack comment -
 /// warn-only: a failed comment never unqueues the job. Each pass
 /// returns the entries it enqueued; callers decide what reporting
 /// reads.
@@ -4803,7 +4803,7 @@ pub fn reconcile_manual_runs(
         let repo_key = format!("{}/{}", item.owner, item.repo);
         // The manual path resolves like every other enqueue (issue
         // #208): the target's explicit selection, the workspace's own
-        // configuration, the labeled fallback — with the fleet's
+        // configuration, the labeled fallback - with the fleet's
         // access check against the target's own owner (the principal
         // the manual job carries no resolved copy of). A refusal is
         // deterministic and never a rerun: one `run_denied` span on
@@ -4812,7 +4812,7 @@ pub fn reconcile_manual_runs(
         // counts the denial).
         let via = match &config.runner_selection {
             None => {
-                // No selections wired — exactly the pre-#208 behavior:
+                // No selections wired - exactly the pre-#208 behavior:
                 // the manual job queues without a runner label.
                 None
             }
@@ -4866,7 +4866,7 @@ pub fn reconcile_manual_runs(
             &config.factory_version,
         );
         // The requested model (issue #190): the chain entry this queue
-        // will dispatch onto — the same resolution `run_started` stamps
+        // will dispatch onto - the same resolution `run_started` stamps
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
@@ -4878,7 +4878,7 @@ pub fn reconcile_manual_runs(
             }
         }
         // The runner resolution (issue #208): the fleet and the
-        // resolution's step ride the record — `runner` always (the job
+        // resolution's step ride the record - `runner` always (the job
         // carries), `runner_via` when the selection resolved it (an
         // unwired selection leaves the label off, as before).
         if let Some(runner) = job.runner.as_deref() {
@@ -4911,7 +4911,7 @@ pub fn reconcile_manual_runs(
 }
 
 /// The prompt material of one rerun (issue #174): the issue's webhook
-/// shape, read live from the issue the work item names — a retry queues
+/// shape, read live from the issue the work item names - a retry queues
 /// long after the original webhook is gone, so this serve-time read is
 /// the only moment the material can be rebuilt (the run itself still
 /// reads its prompt off the queued payload, issue #121's queued-data
@@ -4939,27 +4939,27 @@ fn retry_payload(
 }
 
 /// The retry reconcile (issue #174): the runner queue lives in this
-/// process, while the rerun invocations — the JSON API's retry endpoint,
-/// the dashboard button — only ever append the `retry_initiated` span
+/// process, while the rerun invocations - the JSON API's retry endpoint,
+/// the dashboard button - only ever append the `retry_initiated` span
 /// with the failing run's facts and, since this issue, the operator's
 /// follow-up steering. The span is the cross-process queue ticket, and
 /// this read turns it into one normal-priority queue entry: an un-served
-/// span (`retry::pickup` — no later `run_started` or `queued` span names
+/// span (`retry::pickup` - no later `run_started` or `queued` span names
 /// it served), whose item neither waits in this queue nor runs right
 /// now (an in-flight or queued attempt is the enqueue's own guard; the
 /// API's plan rejected the run-colliding submissions already). The
 /// enqueue mirrors the manual-run reconcile: the queue's `push` (a
 /// retry re-queues, it does not jump the line), the `queued` span that
-/// makes the ticket served forever, and the queue-ack comment —
+/// makes the ticket served forever, and the queue-ack comment -
 /// warn-only, exact [`queue_ack_message`]'s shape, so the operator sees
 /// the rerun's position. The serve reads the issue's material live
-/// (`retry_payload`); a failed read serves nothing this pass — the
+/// (`retry_payload`); a failed read serves nothing this pass - the
 /// ticket stays un-served and the next pass retries the read, so a
 /// rerun never starts without the original context beside its
 /// follow-up. Each pass returns the entries it enqueued.
 // ----------------------------------------------------- checkpoints (#160)
 /// The pause's deadline sweep (issue #160): every open record whose
-/// deadline has passed leaves the anti-forever-pause contract — one
+/// deadline has passed leaves the anti-forever-pause contract - one
 /// `checkpoint_expired` span (the fold's one-gate move,
 /// `AwaitingInput` → `Failed`), one fail comment naming the expiry,
 /// and the record rewritten `expired` so later passes and later
@@ -4970,7 +4970,7 @@ fn retry_payload(
 ///
 /// The store read decides the move, never the trail alone: a record
 /// the fold already failed (cancelled by an operator's span) is left
-/// to the record's own status — the sweep expires only still-open
+/// to the record's own status - the sweep expires only still-open
 /// records. Returns the count of records it expired.
 pub fn sweep_expired_checkpoints(
     github: &dyn GitHub,
@@ -5026,7 +5026,7 @@ pub fn sweep_expired_checkpoints(
                 "none",
                 &format!(
                     "The checkpoint expired (issue #160): the pause deadline \
-                     `{}` passed with no answer — the run failed and the \
+                     `{}` passed with no answer - the run failed and the \
                      slot it held is free. Reopening the issue queues it \
                      fresh.",
                     record.deadline.as_deref().unwrap_or("unknown"),
@@ -5044,12 +5044,12 @@ pub fn sweep_expired_checkpoints(
 
 /// The quota wait's sweep (issue #158), the mirror of the checkpoint
 /// deadline's: every open record that outlived its move leaves the
-/// anti-forever-wait contract — a record past its deadline is one
+/// anti-forever-wait contract - a record past its deadline is one
 /// `quota_expired` span (the fold's one-gate move, `AwaitingInput` →
 /// `Failed`), one fail comment naming the expiry, the record rewritten
 /// `expired`; a record whose window passed while it was unheld (a
 /// restart dropped the side line, a busy line missed its turn) is
-/// requeued — the record's own payload rides, the resume token
+/// requeued - the record's own payload rides, the resume token
 /// stamped, a fresh run id carries the line on. A record still inside
 /// its window and not due is nobody's move. An unopenable store, a
 /// record the reader refuses (unknown schema, fail-closed), an
@@ -5090,7 +5090,7 @@ pub fn sweep_quota_retries(
         };
         if record.past_deadline(now) {
             // The deadline's expiry (issue #158): the wait outlived its
-            // contract — the record closes `expired` and the item
+            // contract - the record closes `expired` and the item
             // fails in place, the fold's one-gate move beside it.
             let repo_full = format!("{}/{}", item.owner, item.repo);
             append(
@@ -5109,7 +5109,7 @@ pub fn sweep_quota_retries(
                     "none",
                     &format!(
                         "The quota wait expired (issue #158): the pause deadline \
-                         `{}` passed with no window to resume in — the run \
+                         `{}` passed with no window to resume in - the run \
                          failed and the slot it held is free. Reopening the \
                          issue queues it fresh.",
                         record.deadline,
@@ -5121,7 +5121,7 @@ pub fn sweep_quota_retries(
             continue;
         }
         // The requeue half: a record whose window passed (the pause is
-        // due but its side line is gone — a restart between the park
+        // due but its side line is gone - a restart between the park
         // and the resume) requeues from the record's own payload. A
         // record still waiting its window out is nobody's move; one
         // the queue or a run already holds is being served.
@@ -5146,7 +5146,7 @@ pub fn sweep_quota_retries(
 
 /// The line's availability, the retry reconcile's shape (issue #174):
 /// an item already queued is being served, an item in flight waits
-/// for the queue to free — a sweep never double-queues a resume.
+/// for the queue to free - a sweep never double-queues a resume.
 fn due_to_requeue(queue: &JobQueue, item: &ItemRef) -> bool {
     if queue.contains_item(item) {
         return false;
@@ -5190,7 +5190,7 @@ pub fn reconcile_retries(
         }
         // The material, before the enqueue: a rerun whose issue read
         // fails serves nothing this pass (the steer-with-context
-        // contract) — stderr once per pass, the next pass re-reads.
+        // contract) - stderr once per pass, the next pass re-reads.
         let repo_full = format!("{}/{}", item.owner, item.repo);
         let fetched = match github.issue(&repo_full, item.issue) {
             Ok(issue) => issue,
@@ -5209,7 +5209,7 @@ pub fn reconcile_retries(
         let mut queued =
             spiral_core::retry::queued_span(&item, run, retry_span, now, &config.factory_version);
         // The requested model (issue #190): the chain entry this queue
-        // will dispatch onto — the same resolution `run_started` stamps
+        // will dispatch onto - the same resolution `run_started` stamps
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
@@ -5239,7 +5239,7 @@ pub fn reconcile_retries(
 
 /// The runner thread's loop (issue #41): pop a job, run it, until
 /// `stop`. `now` is the injected clock; `park` is what an empty queue
-/// does — the shipped thread waits on the queue's condvar (bounded,
+/// does - the shipped thread waits on the queue's condvar (bounded,
 /// re-checking `stop`), the tests' park is a no-op while their `stop`
 /// closes in after the last job. Returns the runs served.
 #[allow(clippy::too_many_arguments)]
@@ -5259,39 +5259,39 @@ pub fn serve(
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
     // The loud park's dedupe (issue #210): (item, run, reason) pairs
-    // the loop already named on stderr — a spinning park stays silent
+    // the loop already named on stderr - a spinning park stays silent
     // after its first line, a new park (or a new reason) shouts again.
     let mut parked_notices: BTreeSet<(String, u64, String)> = BTreeSet::new();
     // The delivery refusals' count (issue #175): (failures, last bytes,
-    // last limit) per item — a run whose envelope the bound refuses
+    // last limit) per item - a run whose envelope the bound refuses
     // requeues and retries (a quieter trail shrinks the envelope), and
     // a line that refuses the threshold times in a row parks instead.
     // A delivery that succeeds clears the count: the item reads
     // healthy again, never parked behind a stale blip. The retry
-    // itself is a fresh run (`push_elevated`), never the spent id —
+    // itself is a fresh run (`push_elevated`), never the spent id -
     // the refused attempt's trail is complete, and the fresh run's
     // spans must not dedup into it.
     let mut delivery_failures: BTreeMap<String, (u32, u64, u64)> = BTreeMap::new();
-    // The pull side line (issue #205): jobs a throttled pull parked —
+    // The pull side line (issue #205): jobs a throttled pull parked -
     // keyed by the epoch each re-dispatches. The popped job has left
     // the waiting line; the side line holds it (its run id) until the
     // window it named has passed, then the loop-top resume requeues it
-    // at the head — the line's order restored by due time.
+    // at the head - the line's order restored by due time.
     let mut pull_parked: BTreeMap<u64, Vec<(IntakeJob, u64)>> = BTreeMap::new();
-    // The quota side line (issue #158): jobs a quota wait parked —
+    // The quota side line (issue #158): jobs a quota wait parked -
     // keyed by the epoch each resumes at, the entry carrying the run
     // id the pause wore and the token the record speaks, the payload
     // stamped with the resume request. The pause released the slot and
     // recorded the durable record already; the side line is only the
-    // in-loop timer. A restart drops it — the sweep's requeue half
+    // in-loop timer. A restart drops it - the sweep's requeue half
     // requeues from the record, the durability the store carries.
     let mut retry_parked: BTreeMap<u64, Vec<(IntakeJob, u64, String)>> = BTreeMap::new();
     // The burst being waited out (issue #205): when it opened (the
     // first park's clock), the reason it opened with, and how many
-    // parks it has taken — the one resume summary span reads it.
+    // parks it has taken - the one resume summary span reads it.
     let mut burst: Option<(f64, String, u64)> = None;
     // The scheduling pass's clock (issue #242): the pass re-plans on a
-    // push or once per interval — and only when the factory arms it;
+    // push or once per interval - and only when the factory arms it;
     // the default configuration runs the loop exactly as before.
     let scheduling_on = !config.scheduling.is_absent();
     let mut last_pass = f64::NEG_INFINITY;
@@ -5300,11 +5300,11 @@ pub fn serve(
     loop {
         if stop() {
             // The stop handoff (issue #205): every throttled job
-            // requeues — the line is exactly what the next host reads.
+            // requeues - the line is exactly what the next host reads.
             reinject_pull_parked(queue, &mut pull_parked);
             return served;
         }
-        // The drain (issue #155): the flag is seen only between runs —
+        // The drain (issue #155): the flag is seen only between runs -
         // the in-flight run above finished recording before the loop
         // came back here, so a drain never interrupts a healthy run
         // and never marks it failed. The waiting jobs stay where they
@@ -5312,14 +5312,14 @@ pub fn serve(
         // the reloaded wiring.
         if queue.is_draining() {
             // The throttle parks hand over too (issue #205): a drain
-            // never swallows a parked job — requeued with their run
+            // never swallows a parked job - requeued with their run
             // ids, the reloading wiring re-dispatches them.
             reinject_pull_parked(queue, &mut pull_parked);
             return served;
         }
         // The pull side line's resume (issue #205): entries whose
         // window has passed requeue at the head (their run ids kept),
-        // and the burst's one summary span lands exactly then — how
+        // and the burst's one summary span lands exactly then - how
         // many jobs the throttle parked, the reason it named, the
         // seconds the line waited out. One span per burst, on the
         // first resumed run's trail.
@@ -5360,13 +5360,13 @@ pub fn serve(
                     } else {
                         // The window is under way again (a resumed run
                         // struck a fresh 429 between resumes): the
-                        // burst continues — its summary rides the next
+                        // burst continues - its summary rides the next
                         // resume.
                         burst = Some((opened, reason, parked));
                     }
                 }
                 // The earliest due requeues last, so it takes the head
-                // of the line — the bursts' order restored by due time
+                // of the line - the bursts' order restored by due time
                 // (requeue_front inserts at the front).
                 for (job, run) in due.into_iter().rev() {
                     queue.requeue_front(job, run);
@@ -5374,7 +5374,7 @@ pub fn serve(
             }
         }
         // The quota side line's resume (issue #158): entries whose wait
-        // is out requeue at the head — a fresh run id (the pause's run
+        // is out requeue at the head - a fresh run id (the pause's run
         // finished recording; a re-served id would dedup its spans into
         // a lie) and only while the record is still open: a wait a
         // cancel or an expiry closed during the pause drops out here,
@@ -5394,7 +5394,7 @@ pub fn serve(
             }
             if !due.is_empty() {
                 let reader = spiral_store::retry_store::RetryStore::open(store.home());
-                // The latest due requeues first, the earliest last — the
+                // The latest due requeues first, the earliest last - the
                 // line's order restored by due time (push_elevated
                 // inserts at the front, so the earliest due takes the
                 // head).
@@ -5407,7 +5407,7 @@ pub fn serve(
                             record.status == spiral_core::quota::RetryStatus::Open
                         });
                     // Open is only half the gate (issue #158): the other
-                    // requeue path — the restart sweep — may already
+                    // requeue path - the restart sweep - may already
                     // hold this wait's job. Both paths read the record
                     // open in the same gap; a line with two copies of
                     // the same wait serves a denial as its second run.
@@ -5415,7 +5415,7 @@ pub fn serve(
                     if still_open && due_to_requeue(queue, &job.item) {
                         let fresh = queue.push_elevated(job).0;
                         eprintln!(
-                            "spiral runner: run {run}'s quota wait ended — \
+                            "spiral runner: run {run}'s quota wait ended - \
                              requeued as run {fresh}"
                         );
                     }
@@ -5447,10 +5447,10 @@ pub fn serve(
         let Some((job, run)) = popped else {
             // The queue is empty (or every waiting job is deferred):
             // the reconciles look once per idle window
-            // (issues #141 and #174) — the manual-run and retry
+            // (issues #141 and #174) - the manual-run and retry
             // spans land in the store while nothing runs, and this pass
             // turns them into queue entries the next pop takes. A fully deferred
-            // line parks briefly (issue #242): bounded — a push or the
+            // line parks briefly (issue #242): bounded - a push or the
             // next pass's re-plan wakes the line, and a pop here would
             // run a job the plan holds.
             let tick = now();
@@ -5459,12 +5459,12 @@ pub fn serve(
                 reconcile_manual_runs(queue, github, store, config, tick);
                 reconcile_retries(queue, github, store, config, tick);
                 // The pause's deadline sweep (issue #160): the same
-                // idle window the reconciles ride — a pause the
+                // idle window the reconciles ride - a pause the
                 // deadline passed leaves the line even when nothing
                 // else wakes it.
                 sweep_expired_checkpoints(github, store, config, tick);
                 // The quota wait's sweep (issue #158): the same idle
-                // window — a wait the deadline passed expires, a wait
+                // window - a wait the deadline passed expires, a wait
                 // whose window passed unheld requeues, even when
                 // nothing else wakes the line.
                 sweep_quota_retries(queue, github, store, config, tick);
@@ -5472,7 +5472,7 @@ pub fn serve(
             if park_idle {
                 if scheduling_on && !queue.is_empty() {
                     // A fully deferred line (issue #242): a bounded
-                    // park that pops nothing — a push or the next
+                    // park that pops nothing - a push or the next
                     // interval's re-plan wakes the line.
                     queue.wait_for_push(std::time::Duration::from_millis(ALL_DEFERRED_PARK_MS));
                 } else {
@@ -5485,7 +5485,7 @@ pub fn serve(
         // the dequeued run its agent, and the run's credential lease
         // rides that agent's credential for the run's whole duration.
         // A configured rotation that cannot dispatch parks the job
-        // with its reason (the loud #210 posture — a silent unpinned
+        // with its reason (the loud #210 posture - a silent unpinned
         // fallback never outranks a configured pool); an unconfigured
         // rotation dispatches exactly as before.
         let pinned = match config.assignment.as_ref() {
@@ -5499,11 +5499,11 @@ pub fn serve(
                     // silent fallback. The job keeps its run id and its
                     // place in the line; the parked span names the
                     // reason in the state table (the API's item fold)
-                    // and the daemon log names it too — once per
+                    // and the daemon log names it too - once per
                     // (item, run, reason), not once per spin. No turn
                     // is numbered and no delivery recorded (the engine
                     // refuses whole), so once a member is eligible the
-                    // same job dispatches normally — the park recovers
+                    // same job dispatches normally - the park recovers
                     // with the operator's action, no re-queue ticket
                     // needed.
                     let item = job.item.to_string();
@@ -5525,7 +5525,7 @@ pub fn serve(
                     queue.requeue_front(job.clone(), run);
                     // The bounded backoff (the same spin bound the
                     // all-deferred line parks with): the next pass
-                    // re-asks the rotation — the pool may have been
+                    // re-asks the rotation - the pool may have been
                     // repaired since.
                     std::thread::sleep(std::time::Duration::from_millis(ROTATION_PARK_BACKOFF_MS));
                     continue;
@@ -5534,7 +5534,7 @@ pub fn serve(
         };
         // The dequeue-time pull gate (issue #205): before the run's
         // credential is leased or any span of it exists, the gate names
-        // an open throttle window — the job parks in the side line (its
+        // an open throttle window - the job parks in the side line (its
         // run id kept), the fleet API is never asked for it inside the
         // window, and the loop's re-dispatch pulls it back when the
         // window has passed.
@@ -5557,12 +5557,12 @@ pub fn serve(
         }
         // The credit redemption gate (issue #1866): before the run starts,
         // redeem one window-valid credit from the ledger. The gate is
-        // opt-in — an unwired ledger (`credit_ledger_home: None`) dispatches
+        // opt-in - an unwired ledger (`credit_ledger_home: None`) dispatches
         // every run exactly as before. When wired, the runner reads the
         // ledger, filters for credits valid for this job's target window
         // (or all-scope), redeems one, and records a span with the redeemed
         // credit's id. A run with no valid credits to redeem still dispatches
-        // (the gate is permissive — credits are a bonus, not a blocker).
+        // (the gate is permissive - credits are a bonus, not a blocker).
         let _redeemed_credit_id = if let Some(ref ledger_home) = config.credit_ledger_home {
             redeem_credit_for_run(store, config, &job, run, ledger_home, now())
         } else {
@@ -5581,7 +5581,7 @@ pub fn serve(
             now,
         );
         // The throttled pull (issue #205): a 429 the begin hit after
-        // the gate passed — the window opened under the run's own ask.
+        // the gate passed - the window opened under the run's own ask.
         // The serve loop parks the job exactly as the dequeue-time
         // gate does: loud once, the parked span with the reason and
         // the window, the side line, the run id kept.
@@ -5613,7 +5613,7 @@ pub fn serve(
             continue;
         }
         // The quota pause (issue #158): the run's walk ended on a live
-        // provider quota with nothing started — the pause itself is
+        // provider quota with nothing started - the pause itself is
         // recorded (the `quota_wait` span, the record, the checkpoint
         // status, the slot released through the pause's own finish) and
         // the side line takes over: the job parks until the window
@@ -5637,7 +5637,7 @@ pub fn serve(
             continue;
         }
         // The delivery refusals (issue #175): the item's consecutive
-        // refusals count up — a requeue with the run id inside the
+        // refusals count up - a requeue with the run id inside the
         // threshold, a park at it (the parked span and the one comment
         // are the loud record; the line never re-spins an over-bound
         // run past the count). A successful delivery anywhere clears
@@ -5658,7 +5658,7 @@ pub fn serve(
                 .or_insert((1, *payload_bytes, *limit));
             if failures.0 < threshold {
                 // The retry is a fresh run (the refused run's trail is
-                // complete — its `run_started`, refusal span and failed
+                // complete - its `run_started`, refusal span and failed
                 // finish are recorded): re-serving the spent id would
                 // dedup those spans into a lie. The fresh id takes the
                 // line's front (`push_elevated`), the refused job's
@@ -5667,7 +5667,7 @@ pub fn serve(
                 let n = failures.0;
                 eprintln!(
                     "spiral runner: run {refused_run}'s delivery refused \
-                     ({payload_bytes} > {limit} bytes) — requeued as run \
+                     ({payload_bytes} > {limit} bytes) - requeued as run \
                      {fresh_run}, {n} of {threshold} refusal(s)"
                 );
                 continue;
@@ -5675,7 +5675,7 @@ pub fn serve(
             // The park branch clears the count as it parks: the
             // parked item's next queue entry (a fresh event, a
             // shrunken payload) starts honest. The count's own values
-            // read out first — the map releases before anything reads.
+            // read out first - the map releases before anything reads.
             let (n, refused_bytes, refused_limit) = *failures;
             delivery_failures.remove(&item_key);
             let ts = iso(Some(now())).unwrap_or_default();
@@ -5701,7 +5701,7 @@ pub fn serve(
                     &format!(
                         "The worker delivery refused this item's context \
                          envelope {n} times in a row ({refused_bytes} > \
-                         {refused_limit} bytes) — the item is parked. A \
+                         {refused_limit} bytes) - the item is parked. A \
                          shrunken payload or a raised `[delivery_limits]` \
                          re-arms the line."
                     ),
@@ -5722,7 +5722,7 @@ pub fn serve(
         }
         // The never-started outcomes (issue #232): a refused lease, a
         // refused token and a missing checkout leave no span, no
-        // label, no comment — without the line the daemon log shows
+        // label, no comment - without the line the daemon log shows
         // nothing but the loop's silence.
         if let Some(reason) = outcome.never_started() {
             eprintln!("spiral runner: run {run} never started: {reason}");
@@ -5733,9 +5733,9 @@ pub fn serve(
 
 // ------------------------------------------------- throttled pulls (#205)
 
-/// The throttled pull's park (issue #205): the loud, deduped notice —
+/// The throttled pull's park (issue #205): the loud, deduped notice -
 /// the #210 posture, a spinning park names itself once per
-/// (item, run, reason) — the fold's `parked` span with the reason and
+/// (item, run, reason) - the fold's `parked` span with the reason and
 /// the window it named, and the side line's entry keyed by the epoch
 /// the job re-dispatches. The run id rides every step; a resumed run
 /// keeps it.
@@ -5755,7 +5755,7 @@ fn park_throttled_pull(
     let already_shouted = !notices.insert((item, run, wait.reason.clone()));
     if !already_shouted {
         eprintln!(
-            "spiral runner: run {run} parked: sandbox pull throttled ({}) — retry after {}s",
+            "spiral runner: run {run} parked: sandbox pull throttled ({}) - retry after {}s",
             wait.reason, wait.retry_after_seconds
         );
     }
@@ -5776,7 +5776,7 @@ fn park_throttled_pull(
 }
 
 /// The stop/drain handoff (issue #205): every throttled job requeues
-/// with its run id — a drain never swallows a parked job, and a
+/// with its run id - a drain never swallows a parked job, and a
 /// stopped loop leaves the line exactly what the next host reads.
 fn reinject_pull_parked(queue: &JobQueue, pull_parked: &mut BTreeMap<u64, Vec<(IntakeJob, u64)>>) {
     let mut all: Vec<(IntakeJob, u64)> = Vec::new();
@@ -5796,7 +5796,7 @@ fn reinject_pull_parked(queue: &JobQueue, pull_parked: &mut BTreeMap<u64, Vec<(I
 /// resume request the requeued run speaks. No span and no comment
 /// here: the pause's own trail (the `quota_wait` span, the record, the
 /// checkpoint status) recorded inside the run already. A stop or a
-/// drain drops the side line deliberately — unlike the throttled
+/// drain drops the side line deliberately - unlike the throttled
 /// pull's seconds-long windows, a quota window does not survive a
 /// restart; the sweep's requeue half requeues the record when its
 /// window has passed, the store is the durability.
@@ -5835,8 +5835,8 @@ fn park_quota_pause(
 }
 
 /// The throttled pull's parked span (issue #205): the fold's `parked`
-/// kind — the state table shows the exclusion, the signature reads the
-/// throttle — carrying the stable reason, the window's seconds and the
+/// kind - the state table shows the exclusion, the signature reads the
+/// throttle - carrying the stable reason, the window's seconds and the
 /// escalation rung. The id names the rung and the park's moment, so a
 /// re-park at the next rung (or a later burst's first rung) is a fresh
 /// record, never a swallowed second.
@@ -5870,8 +5870,8 @@ fn pull_parked_span(item: &ItemRef, run: u64, wait: &PullWait, ts: &str, factory
     )
 }
 
-/// The throttled burst's one summary span (issue #205): emitted once —
-/// at the resume, when the window the burst parked behind has passed —
+/// The throttled burst's one summary span (issue #205): emitted once -
+/// at the resume, when the window the burst parked behind has passed -
 /// naming how many jobs the throttle parked, the reason it named and
 /// the seconds the line waited out. The id carries the burst's opening
 /// moment, so a second burst on the same run is its own record.
@@ -5911,7 +5911,7 @@ pub enum DispatchPin {
     /// and ownership attribution ride.
     Pinned(Assignment),
     /// The run dispatches unpinned, exactly as the pre-rotation
-    /// runner did — the legacy posture, for a rotation that is not
+    /// runner did - the legacy posture, for a rotation that is not
     /// configured (no document, the opt-in flow's before state) and
     /// for a delivery that already spent its turn (the duplicate
     /// guard: a redelivered event never runs pinned twice).
@@ -5925,17 +5925,17 @@ pub enum DispatchPin {
 
 /// The bounded backoff of the dispatch park (issue #210), in
 /// milliseconds: the loop re-asks the rotation on this clock while it
-/// waits for a member to become eligible — a human-scale action needs
+/// waits for a member to become eligible - a human-scale action needs
 /// no sub-second spin, and a push wakes the loop's other duties
 /// regardless.
 pub const ROTATION_PARK_BACKOFF_MS: u64 = 250;
 
 /// The dispatch query (issues #107, #210): the rotation's next
 /// eligible agent for this delivery, from the store's non-blocking
-/// turn-taking. A busy rotation is retried once, in place — then the
+/// turn-taking. A busy rotation is retried once, in place - then the
 /// distinction that keeps pitfall (a) loud: a configured rotation (the
-/// document exists) answers **any** refusal — a persistent busy, an
-/// empty or fully-ineligible pool, a refused or unreadable document —
+/// document exists) answers **any** refusal - a persistent busy, an
+/// empty or fully-ineligible pool, a refused or unreadable document -
 /// with [`DispatchPin::Unavailable`]; the job parks with the reason.
 /// An absent document is the unconfigured rotation, and its refusals
 /// dispatch unpinned exactly as #107 shipped (the store's own rule: a
@@ -5946,7 +5946,7 @@ fn dispatch_query(config: &AssignmentConfig, delivery: &str) -> DispatchPin {
         Ok(store) => store,
         Err(e) => {
             // The store itself is unread: fail-closed. Whether the
-            // rotation were configured or not is unknown — a loud park
+            // rotation were configured or not is unknown - a loud park
             // beats a silent guess in either direction.
             return DispatchPin::Unavailable(format!("the assignment store is unavailable: {e}"));
         }
@@ -5965,7 +5965,7 @@ fn dispatch_query(config: &AssignmentConfig, delivery: &str) -> DispatchPin {
             Err(e) => {
                 if !configured {
                     // No rotation document: an empty, unconfigured
-                    // rotation dispatches unpinned — the #107 posture
+                    // rotation dispatches unpinned - the #107 posture
                     // the opt-in flow depends on.
                     return DispatchPin::Unpinned;
                 }
@@ -5977,7 +5977,7 @@ fn dispatch_query(config: &AssignmentConfig, delivery: &str) -> DispatchPin {
 }
 
 /// The span a parked job records (issue #210): the fold's `parked`
-/// kind — the state table (the API's item fold) shows the exclusion —
+/// kind - the state table (the API's item fold) shows the exclusion -
 /// with the reason in the `note` and the run id in `run`, so the
 /// parked job is answerable on the API: *this run waited because* the
 /// pool was empty or ineligible, not silently rerouted. The id carries
@@ -6003,7 +6003,7 @@ fn assignment_parked_span(item: &ItemRef, run: u64, reason: &str, ts: &str, fact
 }
 
 /// The delivery park's span (issue #175): the item's line parked
-/// behind its consecutive `delivery_decode_failure` refusals — the
+/// behind its consecutive `delivery_decode_failure` refusals - the
 /// run id kept, the reason, the count that tripped and the last
 /// envelope's size against the bound all named, so the fold's
 /// `parked` verdict and the daemon log read the whole story.
@@ -6051,7 +6051,7 @@ fn delivery_parked_span(
 /// This function is the credit redemption gate: it reads the credit ledger,
 /// filters for credits valid for the job's target window (or all-scope),
 /// redeems one, and records a span with the redeemed credit's id. The gate
-/// is permissive — a run with no valid credits to redeem still dispatches
+/// is permissive - a run with no valid credits to redeem still dispatches
 /// (credits are a bonus, not a blocker).
 ///
 /// # Arguments

@@ -1,8 +1,8 @@
-//! `spiral_store::assignment_store` — the durable rotation's
+//! `spiral_store::assignment_store` - the durable rotation's
 //! regressions (issue #107): the state survives a restart, the row lock
 //! is non-blocking (a held flock answers `Busy`, retryable, never a
 //! deadlock; a crash releases it for free), a stale revision is a
-//! conflict — never a lost update, the persistent duplicate guard keeps
+//! conflict - never a lost update, the persistent duplicate guard keeps
 //! a redelivered event from spending a second turn across restarts, and
 //! turns are shared the taskless way.
 
@@ -46,7 +46,7 @@ fn the_rotation_survives_a_restart_pointer_and_all() {
         seed_two(&store);
         let first = store.next_task_agent("d1").expect("the turn is taken");
         assert!(matches!(&first, Some(a) if a.agent_id == "a"));
-    } // The daemon dies here — only the file is left.
+    } // The daemon dies here - only the file is left.
 
     // The restarted daemon reopens the store and continues the sweep
     // exactly where the pointer parked.
@@ -90,7 +90,7 @@ fn an_unknown_schema_is_never_reinterpreted() {
     let store = AssignmentStore::open(&home).expect("the store opens");
     seed_two(&store);
     // A future build's document lands in the file: this build fails
-    // closed — the roster, the pointer and the ring are never reset.
+    // closed - the roster, the pointer and the ring are never reset.
     std::fs::write(
         home.join("assignment/rotation.json"),
         r#"{"schema":99,"state":{}}"#,
@@ -126,7 +126,7 @@ fn a_fresh_holder_is_busy_and_retryable_never_blocking() {
     let dispatch = store.next_task_agent("d1").unwrap_err();
     assert!(
         matches!(dispatch, AssignmentStoreError::Busy(_)),
-        "got {dispatch:?} — never a blocking wait"
+        "got {dispatch:?} - never a blocking wait"
     );
     assert!(dispatch.is_retryable());
     let mutation = store
@@ -135,7 +135,7 @@ fn a_fresh_holder_is_busy_and_retryable_never_blocking() {
     assert!(matches!(mutation, AssignmentStoreError::Busy(_)));
 
     // The holder releases (its fd closes): the same query simply
-    // succeeds — no lease to wait out, nothing to reclaim.
+    // succeeds - no lease to wait out, nothing to reclaim.
     drop(holder);
     let pinned = store.next_task_agent("d1").expect("the turn is taken");
     assert!(matches!(&pinned, Some(a) if a.agent_id == "a"));
@@ -152,7 +152,7 @@ fn a_crashed_writer_leaves_nothing_to_reclaim() {
     let store = AssignmentStore::open(&home).expect("the store opens");
     seed_two(&store);
 
-    // What a crash leaves behind: the lock FILE (never unlinked — its
+    // What a crash leaves behind: the lock FILE (never unlinked - its
     // existence carries nothing) and possibly a staging file from a
     // write that died between stage and rename. The kernel already
     // released the crashed writer's flock, so the next acquirer
@@ -223,7 +223,7 @@ fn a_refused_pure_mutation_persists_nothing() {
     seed_two(&store);
 
     // The closure refuses (duplicate member): the store must not
-    // rewrite the document — the state on disk is exactly what was
+    // rewrite the document - the state on disk is exactly what was
     // there before.
     let refused = store.mutate(2, |state| {
         state.add_member(AgentMember::connected("a", "cred-a2"), state.revision)
@@ -294,7 +294,7 @@ fn concurrent_dispatches_never_lose_a_turn() {
     }
     // Ten dispatchers race the same store. The row lock serializes the
     // turn-taking: every dispatch either answers with an agent (a turn
-    // consumed) or Busy (retryable — the skip-locked posture) — and the
+    // consumed) or Busy (retryable - the skip-locked posture) - and the
     // pointer's total advance matches the turns actually taken. Busy
     // only says another dispatcher is mid-turn, so the spin is bounded
     // by time, not by probes: a loaded machine can deschedule the lock
@@ -355,7 +355,7 @@ fn concurrent_dispatches_never_lose_a_turn() {
 }
 
 /// The configured-ness signal (issue #210): the document's existence
-/// alone — absent until the first rewrite, present through every
+/// alone - absent until the first rewrite, present through every
 /// reload, whatever the roster. The runner's dispatch query reads it
 /// to tell a legacy-unconfigured rotation (dispatch unpinned) from a
 /// configured one whose refusals park loudly.
@@ -369,7 +369,7 @@ fn the_document_exists_once_written_and_never_before() {
             "an uninitialized store is the unconfigured rotation"
         );
         // A refused dispatch (the empty pool's EmptyRotation) persists
-        // nothing — the refusal is not a write, which keeps the store
+        // nothing - the refusal is not a write, which keeps the store
         // unconfigured until a real mutation or advance lands.
         let refused = store.next_task_agent("d1");
         assert!(

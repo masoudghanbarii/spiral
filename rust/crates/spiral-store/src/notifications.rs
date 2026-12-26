@@ -1,8 +1,8 @@
-//! spiral_store::notifications — the attention-event log (issue #298):
+//! spiral_store::notifications - the attention-event log (issue #298):
 //! `<home>/notifications/events.jsonl`, one JSON line per event, the
 //! fallback channel and the observable record every attention event
 //! rides. The watcher appends what it detects (whether or not the
-//! native popup went out — the log is the durable answer, the popup is
+//! native popup went out - the log is the durable answer, the popup is
 //! the loud one); `GET /api/notifications` reads the tail. A line the
 //! reader cannot parse is skipped, the way every other tail read here
 //! keeps reading: a torn write never poisons the channel.

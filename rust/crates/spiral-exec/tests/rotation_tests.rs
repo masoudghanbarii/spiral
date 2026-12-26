@@ -1,4 +1,4 @@
-//! spiral-exec::rotation's tests (issue #114): fakes only — no test
+//! spiral-exec::rotation's tests (issue #114): fakes only - no test
 //! touches the network (ADR-0001 D2). The token authority is a
 //! scripted fake, the clock and every wait are parameters, so the
 //! whole token lifecycle is deterministic: the module-level tests run
@@ -93,7 +93,7 @@ impl TokenAuthority for FakeAuthority {
         match script.len() {
             // Two or more entries: this ask consumes the next one.
             2.. => script.pop_front().expect("len checked"),
-            // One entry: it repeats — the fake never invents an answer
+            // One entry: it repeats - the fake never invents an answer
             // the test did not script, nor runs out silently.
             1 => script.front().expect("len checked").clone(),
             0 => Err(AuthorityError::Down {
@@ -168,7 +168,7 @@ fn acquire(
 
 // -------------------------------------------------------------- scopes
 
-/// Pitfall 1 (a): the token lives five minutes — past the TTL it is
+/// Pitfall 1 (a): the token lives five minutes - past the TTL it is
 /// rejected, whatever carried it; just before, it is accepted.
 #[test]
 fn a_token_expired_past_ttl_fresh_before() {
@@ -189,7 +189,7 @@ fn a_token_expired_past_ttl_fresh_before() {
 }
 
 /// Pitfall 5 (scope validation): a token bound to one runner/task is
-/// rejected by any other — the scope never travels.
+/// rejected by any other - the scope never travels.
 #[test]
 fn a2_token_scope_bound_to_its_assignment() {
     let token = ScopedToken::new("s1", "runner-1", TASK, EPOCH, EPOCH + 300.0);
@@ -205,7 +205,7 @@ fn a2_token_scope_bound_to_its_assignment() {
     );
 }
 
-/// Pitfall 6 (acceptance order): the execution state is checked first —
+/// Pitfall 6 (acceptance order): the execution state is checked first -
 /// a token reaching a cancelled or finished task is stale whatever its
 /// clock or scope says.
 #[test]
@@ -221,7 +221,7 @@ fn f_token_stale_on_cancelled_or_finished() {
         token.accept("runner-1", TASK, ExecutionState::Finished, EPOCH + 299.9),
         Err(RotationFail::Execution(ExecutionState::Finished)),
     );
-    // And the ordering: state before expiry — a stale-state refusal is
+    // And the ordering: state before expiry - a stale-state refusal is
     // reported as the state, never wrapped as an expiry.
     assert_eq!(
         token.accept("runner-1", TASK, ExecutionState::Cancelled, EPOCH + 400.0),
@@ -231,7 +231,7 @@ fn f_token_stale_on_cancelled_or_finished() {
 
 // ------------------------------------------------------------- delivery
 
-/// Pitfall 2 (b): the delivery is atomic — an interruption before the
+/// Pitfall 2 (b): the delivery is atomic - an interruption before the
 /// promote leaves the target's previous bytes untouched and the temp
 /// cleaned up; the promote flips the whole file at once.
 #[test]
@@ -241,8 +241,8 @@ fn b_interrupted_write_leaves_old_token_whole() {
     let target = dir.join("token");
     std::fs::write(&target, b"old-secret").expect("the old token lands");
 
-    // The interruption: the reservation exists — payload whole, temp
-    // beside the target — and drops before promoting.
+    // The interruption: the reservation exists - payload whole, temp
+    // beside the target - and drops before promoting.
     let reservation = write_temp(&target, b"new-secret").expect("the temp writes");
     let temp_path = reservation.temp_path().to_path_buf();
     assert!(temp_path.exists());
@@ -277,7 +277,7 @@ fn b_interrupted_write_leaves_old_token_whole() {
     assert!(write_token_atomic(&dir.join("no-such-dir/token"), b"s").is_err());
 }
 
-/// Pitfall 6 (receipt): the receipt carries the digest — it confirms
+/// Pitfall 6 (receipt): the receipt carries the digest - it confirms
 /// exactly this token and nothing else; the secret never rides it.
 #[test]
 fn e_receipt_carries_the_digest_not_the_secret() {
@@ -303,8 +303,8 @@ fn e_receipt_carries_the_digest_not_the_secret() {
 }
 
 /// Pitfall 6 (e): a delivery the receipt never confirms fails the
-/// acquisition when the timeout is spent — through the caller's clock,
-/// with zero real sleeps — and the already-delivered token file is
+/// acquisition when the timeout is spent - through the caller's clock,
+/// with zero real sleeps - and the already-delivered token file is
 /// retracted. An `External` runner confirming in time passes.
 #[test]
 fn e2_unconfirmed_receipt_times_out_with_injected_clock() {
@@ -316,7 +316,7 @@ fn e2_unconfirmed_receipt_times_out_with_injected_clock() {
     cfg.receipt_timeout_seconds = 1.0;
 
     // The clock: the issue stamp, then one poll read two seconds later
-    // — past the timeout in the first check, so nothing ever sleeps.
+    // - past the timeout in the first check, so nothing ever sleeps.
     let (result, sleeps) = acquire(&cfg, TASK, ExecutionState::Pending, &[1000.0, 1002.0]);
     let fail = result.expect_err("no receipt came");
     assert!(
@@ -331,7 +331,7 @@ fn e2_unconfirmed_receipt_times_out_with_injected_clock() {
     );
 
     // The External mode, confirmed in time: the out-of-process runner
-    // wrote its receipt before the acquirer's first check — the
+    // wrote its receipt before the acquirer's first check - the
     // acquisition passes without a poll and without another clock read.
     let authority = FakeAuthority::new(vec![FakeAuthority::granted("s1", None)]);
     let dir = temp_dir("receipt-external");
@@ -355,7 +355,7 @@ fn e2_unconfirmed_receipt_times_out_with_injected_clock() {
 // ---------------------------------------------------------------- mounts
 
 /// Pitfall 7 (g): the startup check refuses a runner whose credential
-/// bind-mounts are not read-only — before any token exists.
+/// bind-mounts are not read-only - before any token exists.
 #[test]
 fn g_writable_credential_mount_refuses_the_run() {
     let ro = BindMount::readonly("/home/creds", "/run/spiral/credentials");
@@ -391,7 +391,7 @@ fn g_writable_credential_mount_refuses_the_run() {
 
 // ------------------------------------------------------------- issuance
 
-/// Pitfall 9 (i): a 403 halts immediately — the permanent rejection
+/// Pitfall 9 (i): a 403 halts immediately - the permanent rejection
 /// never retries, and nothing sleeps waiting for it to change.
 #[test]
 fn i_403_halts_without_retry() {
@@ -462,7 +462,7 @@ fn i2_retryable_refusals_back_off_exponentially_then_give_up() {
 // ------------------------------------------------------------- authority
 
 /// Pitfall 4 (d): a redirect status answered to a token request is
-/// refused, never followed — the credential must not travel to a
+/// refused, never followed - the credential must not travel to a
 /// destination the request never named.
 #[test]
 fn d_token_endpoint_redirects_are_refused_not_followed() {
@@ -537,7 +537,7 @@ fn d_token_endpoint_redirects_are_refused_not_followed() {
 
 // ------------------------------------------------------------- rotation
 
-/// Pitfall 8 (h): the renewal fires at 60% of the TTL and only there —
+/// Pitfall 8 (h): the renewal fires at 60% of the TTL and only there -
 /// the old token is still 40% alive when the new one lands, so there
 /// is no expiry window the run could fall into.
 #[test]
@@ -557,7 +557,7 @@ fn h_renewal_fires_at_sixty_percent_of_ttl() {
     assert_eq!(first.expires(), 1300.0);
     assert_eq!(ticket.due_at(), 1180.0, "issue + 60% of 300s");
 
-    // At 1179.9 the renewal is not yet due — and the old token still
+    // At 1179.9 the renewal is not yet due - and the old token still
     // has 120.1s left, the timing-pressure margin the contract buys.
     let mut now = clock(&[1179.9]);
     let (log, mut sleep) = recorder();
@@ -566,7 +566,7 @@ fn h_renewal_fires_at_sixty_percent_of_ttl() {
     assert_eq!(ticket.renewals(), 0);
     assert!(first.ttl_left(1179.9) > 120.0);
 
-    // At 1180.0 the renewal fires: a fresh token, expiry 1480 — the
+    // At 1180.0 the renewal fires: a fresh token, expiry 1480 - the
     // run never holds a token that expired.
     let mut now = clock(&[1180.0]);
     let (log, mut sleep) = recorder();
@@ -594,8 +594,8 @@ fn h_renewal_fires_at_sixty_percent_of_ttl() {
 }
 
 /// Pitfall 3 (c): a 401 from the tool endpoint retries once with the
-/// most recently renewed token — the renewal itself retried the
-/// authority — and the second 401 is the end.
+/// most recently renewed token - the renewal itself retried the
+/// authority - and the second 401 is the end.
 #[test]
 fn c_401_retries_once_with_renewed_token() {
     let authority = FakeAuthority::new(vec![
@@ -658,7 +658,7 @@ fn c_401_retries_once_with_renewed_token() {
     assert_eq!(seen.borrow().len(), 2, "one retry, not two");
     assert_eq!(ticket.renewals(), 1, "the retry renewed once, then gave up");
 
-    // A non-401 refusal flows through untouched — no renewal, no retry.
+    // A non-401 refusal flows through untouched - no renewal, no retry.
     let mut now = clock(&[1200.0]);
     let (log, mut sleep) = recorder();
     let mut call = |_: &str| -> Result<(), ToolError> { Err(ToolError::Other("timeout".into())) };
@@ -672,8 +672,8 @@ fn c_401_retries_once_with_renewed_token() {
     ticket.finish();
 }
 
-/// A failed renewal leaves its fault: the checkpoint halts the run —
-/// the agent never works on stale or unrenewable credentials — and a
+/// A failed renewal leaves its fault: the checkpoint halts the run -
+/// the agent never works on stale or unrenewable credentials - and a
 /// renewal past the finish never binds.
 #[test]
 fn h2_failed_renewal_faults_the_ticket() {
@@ -712,7 +712,7 @@ fn h2_failed_renewal_faults_the_ticket() {
             detail: None,
         }))
     );
-    // The current token still stands — the run keeps exactly what it
+    // The current token still stands - the run keeps exactly what it
     // had, and the very next checkpoint refuses again.
     assert_eq!(ticket.current().token(), "s1");
     let mut now = clock(&[1200.0]);
@@ -740,8 +740,8 @@ fn h2_failed_renewal_faults_the_ticket() {
     assert!(!cfg.receipt_path.exists());
 }
 
-/// The background scheduler renews on the wall clock — the checkpoint
-/// policy's twin — and `finish` stops it cleanly: no leak, no renewal
+/// The background scheduler renews on the wall clock - the checkpoint
+/// policy's twin - and `finish` stops it cleanly: no leak, no renewal
 /// after the run.
 #[test]
 fn h3_scheduler_thread_renews_and_finish_joins_it() {
@@ -753,7 +753,7 @@ fn h3_scheduler_thread_renews_and_finish_joins_it() {
     std::fs::create_dir_all(&dir).expect("the dir creates");
     let mut cfg = config(&dir, authority);
     // One-second TTL, 60% renewal point: the scheduler's first fire is
-    // 0.6s after the stamp — a bounded real wait for a real clock.
+    // 0.6s after the stamp - a bounded real wait for a real clock.
     cfg.ttl_seconds = 1.0;
     let (ok, _) = acquire(&cfg, TASK, ExecutionState::Pending, &[]);
     let ticket = ok.expect("the token acquires");
@@ -884,7 +884,7 @@ fn runner_store(label: &str) -> TraceStore {
 }
 
 /// The happy path: the run goes out with its token acquired before it
-/// starts, works, and finishes — the token file and receipt removed
+/// starts, works, and finishes - the token file and receipt removed
 /// with it, the scheduler stopped, the trail exactly the success
 /// trail. One token was issued: a short run never renews.
 #[test]
@@ -897,8 +897,8 @@ fn happy_run_takes_a_token_and_clears_it_at_finish() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = runner_store("run-happy");
     // The clock: t0, the token's issue stamp, the chain checkpoint
-    // (1000 < 1180 — no renewal), the context stamp, the attempt
-    // start, the exit stamp, the tail — the last value repeats.
+    // (1000 < 1180 - no renewal), the context stamp, the attempt
+    // start, the exit stamp, the tail - the last value repeats.
     let mut now = clock(&[1000.0, 1000.0, 1000.0, 1005.0, 1100.0, 1105.0]);
 
     let outcome = run_one(
@@ -934,7 +934,7 @@ fn happy_run_takes_a_token_and_clears_it_at_finish() {
 }
 
 /// An unconfirmed receipt releases the reservation: the job is back at
-/// the front of the queue with its run id, the run never went active —
+/// the front of the queue with its run id, the run never went active -
 /// no span, no label, no comment, and the delivered token is retracted.
 #[test]
 fn unconfirmed_receipt_releases_the_reservation_to_the_front() {
@@ -955,7 +955,7 @@ fn unconfirmed_receipt_releases_the_reservation_to_the_front() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = runner_store("run-receipt-timeout");
     // The clock: t0, the issue stamp, then one poll read past the
-    // one-second timeout — the refusal is immediate.
+    // one-second timeout - the refusal is immediate.
     let mut now = clock(&[1000.0, 1000.0, 1002.0]);
 
     let outcome = run_one(
@@ -992,7 +992,7 @@ fn unconfirmed_receipt_releases_the_reservation_to_the_front() {
 }
 
 /// A refused authority (403) never starts the run: no span, nothing
-/// labelled or commented, no agent call — and the job is not requeued,
+/// labelled or commented, no agent call - and the job is not requeued,
 /// a permanent refusal would fail again.
 #[test]
 fn refused_authority_never_starts_the_run_or_requeues() {
@@ -1028,7 +1028,7 @@ fn refused_authority_never_starts_the_run_or_requeues() {
         outcome,
         RunOutcome::TokenRefused {
             repo: REPO.to_string(),
-            reason: "the token authority answered 403 — permanently refused".to_string(),
+            reason: "the token authority answered 403 - permanently refused".to_string(),
         }
     );
     assert_eq!(gh.calls(), 0, "nothing was labelled or commented");
@@ -1058,7 +1058,7 @@ fn failed_renewal_halts_the_run_before_any_agent_call() {
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
     let store = runner_store("run-halt");
     // The clock: t0, the issue stamp, then the first checkpoint reads
-    // 1200 — past the 1180 renewal point — the renewal fails, the run
+    // 1200 - past the 1180 renewal point - the renewal fails, the run
     // halts, and the tail reads 1200 again.
     let mut now = clock(&[1000.0, 1000.0, 1200.0, 1200.0]);
 

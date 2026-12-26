@@ -1,17 +1,17 @@
-# Spiral design system — DESIGN.md
+# Spiral design system - DESIGN.md
 
 This file and [`design/tokens.json`](design/tokens.json) are the single source
 of truth for Spiral's look (ADR-0001 D15, egui). Every design-system change
 reads from the token file; `scripts/validate_design_tokens.py` (part of
 `scripts/ci.sh`) keeps the file and this document in step. The look: dark,
-fast, "gold means moving" — surfaces step up in lightness, never in hue, and
+fast, "gold means moving" - surfaces step up in lightness, never in hue, and
 gold is the only chroma, so wherever it appears, something is happening or
 needs attention.
 
 ## Rules
 
 **One gold primary per view.** Gold marks the primary action, focus, selection,
-progress and the live cursor — nothing decorative.
+progress and the live cursor - nothing decorative.
 
 **Focus is always visible.** Every focusable control shows a gold border
 (`elevation.focus.border` = `gold400`) plus a 3px ring at 25% alpha.
@@ -32,7 +32,7 @@ primary buttons and touch targets, so nothing small and precious.
 **Voice.** Short, verbs first: "Run build". Errors say what happened and what
 to do next. No exclamation marks, no emoji. **Motion.** Nothing bounces;
 durations and easing come from the tokens. Loading uses the spiral mark itself
-(see the motion issue); reduced motion shows the static mark — nothing loops.
+(see the motion issue); reduced motion shows the static mark - nothing loops.
 **Contrast.** Body text at least 4.5:1 against its surface. Gold400 on ground
 is about 12:1; text on gold uses `onGold`.
 
@@ -58,7 +58,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | Interrupted | ⚡    | warning   |
 | Partial    | ○     | info      |
 
-## Token reference — every token in `design/tokens.json` with its use
+## Token reference - every token in `design/tokens.json` with its use
 
 ### color
 

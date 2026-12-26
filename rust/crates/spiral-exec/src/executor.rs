@@ -1,8 +1,8 @@
-//! spiral-exec::executor — the acting half of the reactor loop (ADR-0001
+//! spiral-exec::executor - the acting half of the reactor loop (ADR-0001
 //! D5's effects line, issue #26, V2). [`decide`](spiral_core::decide)
 //! proposes [`Action`]s; [`execute`] performs one under the capability's
-//! mode and writes the attempt to the trace store, so the next pass —
-//! after a restart, too — never repeats it:
+//! mode and writes the attempt to the trace store, so the next pass -
+//! after a restart, too - never repeats it:
 //!
 //!   - mode Off decides nothing: no effect, no span.
 //!   - mode Shadow is the D10 rehearsal: the decision is recorded as an
@@ -82,15 +82,15 @@ pub enum Outcome {
 /// house rule goes (ADR-0001 D2), is the span timestamp;
 /// `factory_version` stamps the span. `logger` is optional (issue
 /// #207): a missing logger dispatches with a no-op recorder, never a
-/// panic. The verifier's pieces — `agent`, `template` (the factory's
-/// `prompts/verifier.md` text) and `models` (the `models.chain`) — are
+/// panic. The verifier's pieces - `agent`, `template` (the factory's
+/// `prompts/verifier.md` text) and `models` (the `models.chain`) - are
 /// only read for a [`Action::RunVerifier`]; `prober` is only read for a
 /// [`Action::Probe`]. The watch actions (issue #34) belong to no work
 /// item: their key history is read from the fleet file, where their
 /// spans land.
 ///
 /// A span that cannot be appended is logged on stderr and the pass
-/// carries on — the outcome reads as if it had been written; the next
+/// carries on - the outcome reads as if it had been written; the next
 /// pass re-checks the (unwritten) key. Such an I/O failure is a store
 /// problem, not an action result, and one pass losing a span is the kind
 /// of miss the idempotency design assumes.
@@ -190,7 +190,7 @@ pub fn execute(
                 action_span_with_error(ACTION_FAILED, attempt, action, &e, now, factory_version),
             );
             // The refused status write (issue #237): GitHub answered
-            // 403/404 — the credentials cannot publish the commit
+            // 403/404 - the credentials cannot publish the commit
             // status, so retrying would park the loop without ever
             // succeeding, and a merge with no published verdict must
             // never happen. The item parks here (the side exit the
@@ -261,8 +261,8 @@ impl std::error::Error for EffectError {}
 
 /// Perform the effect of one action (issue #26's `set_status`; issue #29
 /// adds the verifier's run, comment and park). `gate` is the dispatch's
-/// merge token (issue #207): the gate-protected arms — the release
-/// publish and the rollback — refuse the observation token, so a raw
+/// merge token (issue #207): the gate-protected arms - the release
+/// publish and the rollback - refuse the observation token, so a raw
 /// call from an ordinary code path cannot reach them. The store,
 /// timestamp and factory version ride along for [`Action::RunVerifier`]
 /// (it appends its verdict span) and [`Action::Park`] (appending its
@@ -295,12 +295,12 @@ fn perform(
             gh.set_status(repo, sha, context, state.name(), description)
                 .map_err(EffectError::Gh)?;
             // The check-run twin (issue #253): the same fact in GitHub's
-            // check-run shape — a spinner while the verification runs, a
+            // check-run shape - a spinner while the verification runs, a
             // terminal conclusion when it delivers. The write recovers
             // through its stable external id, so a retried action
             // (the executor's `action_failed` path) never duplicates the
             // run; the previous cycle's still-running spinner, when the
-            // trail shows one, is completed `cancelled` first — a
+            // trail shows one, is completed `cancelled` first - a
             // superseded push leaves no stale pending check.
             publish_status_check_run(gh, store, action).map_err(EffectError::CheckRun)
         }
@@ -312,7 +312,7 @@ fn perform(
             Ok(())
         }
         // The standing merge authorization's effect (issue #229): the
-        // squash merge of the pinned head. No span is appended here —
+        // squash merge of the pinned head. No span is appended here -
         // the `action_done` bookkeeping is generic above, and the
         // `pr_merged` fact is the next ingest pass's read (the merge
         // gate allowed it; the fold, not the executor, owns the state).
@@ -418,7 +418,7 @@ fn perform(
 
 /// Publish the release of one target (issue #33, ADR-0001 D7): the
 /// `create_release` effect, then one `release_published` span per
-/// shipped item, with source `spiral` — the fold flips each item to
+/// shipped item, with source `spiral` - the fold flips each item to
 /// [`spiral_core::state::ItemState::Released`] when it was `Merged`.
 /// The tag is the effect's idempotency: in On mode the key guard has
 /// made this a once-per-tag effect already.
@@ -480,10 +480,10 @@ fn release_published_span(
 // The watch's actions belong to a release, not to a work item: their
 // evidence spans land in the store's fleet file, the executor's key
 // guard reads them from `spiral_store`'s fleet reader, and the health
-// URL is never recorded — `attrs` carry repo, tag and the result only.
+// URL is never recorded - `attrs` carry repo, tag and the result only.
 
 /// The probe effect (issue #34): call the health URL once and append one
-/// `probe` span with the result. Infallible by contract — a probe that
+/// `probe` span with the result. Infallible by contract - a probe that
 /// cannot run is a failed probe whose span still lands, evidence either
 /// way; the action's key keeps one probe per slot forever.
 #[allow(clippy::too_many_arguments)]
@@ -505,12 +505,12 @@ fn perform_probe(
     Ok(())
 }
 
-/// The `probe` span (issue #34): stage `deploy`, item-less — the fleet
-/// file's shape — with `attrs.repo`, `attrs.tag`, `attrs.slot` and the
+/// The `probe` span (issue #34): stage `deploy`, item-less - the fleet
+/// file's shape - with `attrs.repo`, `attrs.tag`, `attrs.slot` and the
 /// outcome's `result`, `status` and `latency_ms`. The health URL the
 /// probe called never appears: it is configuration, not telemetry. The
-/// id carries the slot (not the attempt), so a repeated — guarded, or
-/// unguarded across a restart — probe of the same slot deduplicates.
+/// id carries the slot (not the attempt), so a repeated - guarded, or
+/// unguarded across a restart - probe of the same slot deduplicates.
 fn probe_span(
     repo: &str,
     tag: &str,
@@ -548,12 +548,12 @@ fn probe_span(
 }
 
 /// The rollback effect (issue #34): re-run the target's deploy workflow
-/// with its rollback input set to the tag to deploy — when the target
+/// with its rollback input set to the tag to deploy - when the target
 /// carries both; otherwise no deploy can be triggered, and the executor
 /// records one `rollback_unsupported` span instead (the issue the watch
 /// decided still opens; the notification never depends on the fix).
-/// Every shipped item then gets its `rolled_back` span — the fold drops
-/// them to [`spiral_core::state::ItemState::RolledBack`] — and when the
+/// Every shipped item then gets its `rolled_back` span - the fold drops
+/// them to [`spiral_core::state::ItemState::RolledBack`] - and when the
 /// release capability shipped those items, one `contradiction` span with
 /// `attrs.capability="release"`: the demotion evidence of D10.
 #[allow(clippy::too_many_arguments)]
@@ -694,7 +694,7 @@ fn deploy_healthy_span(
 }
 
 /// The `contradiction` span (issue #34, ADR-0001 D10): item-less, stage
-/// `deploy`, `attrs.capability="release"` — the evidence
+/// `deploy`, `attrs.capability="release"` - the evidence
 /// [`spiral_core::decide::effective_mode`] demotes the release
 /// capability on when a release it shipped had to be rolled back.
 fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -> Span {
@@ -718,9 +718,9 @@ fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -
 
 /// Publish the check-run twin of a status write (issue #253): the
 /// verification status's context is the check's name, its state maps
-/// one-to-one onto the publisher's phases — `pending` a spinner
+/// one-to-one onto the publisher's phases - `pending` a spinner
 /// ([`Phase::Started`](crate::checkrun::Phase)), the verdict a
-/// `success`/`failure` conclusion — and its description the output
+/// `success`/`failure` conclusion - and its description the output
 /// summary. The previous verification cycle (the item's trail of
 /// settled actions and verdicts carries every shas it keyed to), when
 /// it differs from this commit, rides the request as its stale cycle:
@@ -778,7 +778,7 @@ fn publish_status_check_run(
     };
     let published = crate::checkrun::publish(gh, &request)?;
     if let Err(reason) = published.written {
-        // Skips are correct, not failures — one line each, for the
+        // Skips are correct, not failures - one line each, for the
         // transcript the operator reads.
         eprintln!(
             "spiral executor: check run {}: skipped ({reason})",
@@ -790,7 +790,7 @@ fn publish_status_check_run(
 
 /// The latest verification sha of the item's trail that is not the
 /// current one (issue #253): the last span in store order whose
-/// `attrs.sha` names a different commit — a settled action (`done`,
+/// `attrs.sha` names a different commit - a settled action (`done`,
 /// `shadow` or `abandoned`) or a `verdict`. `None` when this item has
 /// never verified another commit, or only verified this one.
 fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<String> {
@@ -817,7 +817,7 @@ fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<S
 
 /// The independent verifier's pass over one commit head (issue #29):
 /// the issue's criteria, the diff, the CI evidence, the rendered prompt,
-/// and the model chain — the first model answers, and on a runner error
+/// and the model chain - the first model answers, and on a runner error
 /// or an `Error` verdict the next model is tried once. The final verdict
 /// lands as a `verdict` span; a usable verdict completes the action, an
 /// unusable one fails it (the retry then belongs to the action key: at
@@ -849,7 +849,7 @@ fn run_verifier(
     // The review-history snapshot (issue #204): before the verdict, the
     // pull request's review history is folded into one authoritative
     // reviewer decision and appended as a `review_snapshot` span for the
-    // state fold. A failed lookup records `unknown` — it never fails the
+    // state fold. A failed lookup records `unknown` - it never fails the
     // verification, never blocks, never approves. The recorded
     // webhook-or-ledger review facts ride only as hints (the fold drops
     // what the history does not corroborate).
@@ -867,13 +867,13 @@ fn run_verifier(
     );
 
     // The evidence material (issue #248): the changed paths and the PR
-    // description — the visual-evidence gate and the failure-mode
+    // description - the visual-evidence gate and the failure-mode
     // coverage gate run beside the criteria and CI checks.
     let changed = gh.pr_files(repo, pr).map_err(EffectError::Gh)?;
     let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
     let pr_view = gh.pr(repo, pr).map_err(EffectError::Gh)?;
     // A `None` read (the PR the host no longer carries) leaves the
-    // evidence assessment without a description — the same empty-body
+    // evidence assessment without a description - the same empty-body
     // treatment, the gates answer on what is visible.
     let pr_body = pr_view
         .map(|view| view.body)
@@ -892,7 +892,7 @@ fn run_verifier(
 
     // The model chain, first model first, one fallback after it. The
     // first usable verdict ends the chain: only an `error` verdict, like
-    // an outright runner failure, hands over to the next model — and
+    // an outright runner failure, hands over to the next model - and
     // then only its final answer's verdict lands.
     let chain: Vec<&String> = models.iter().take(2).collect();
     for (n, model) in chain.iter().enumerate() {
@@ -914,13 +914,13 @@ fn run_verifier(
         // note, whatever the criteria themselves said.
         let verdict = assessment.gate.enforce(verdict);
         // An `error` verdict of a model with a next model left counts
-        // for nothing — the fallback's own answer says whether this
+        // for nothing - the fallback's own answer says whether this
         // attempt produced a verdict at all.
         if verdict.overall == Overall::Error && !last {
             continue;
         }
         // `attempt` counts the verdicts that came before this one for
-        // the SHA (0-based, issue #29) — the reader is me.
+        // the SHA (0-based, issue #29) - the reader is me.
         let attempt = store
             .read_item(item)
             .spans
@@ -973,8 +973,8 @@ fn ci_summary(checks: &[Check]) -> String {
 
 /// The `parked` span (issue #29, ADR-0001 D6.6): kind `parked`, stage
 /// `verify`, the parked note and SHA in `attrs`, the item folding back to
-/// `Parked`. The id rides on the parking action's key, so a repeat park —
-/// a bug the key guard should prevent — deduplicates anyway. The ingest
+/// `Parked`. The id rides on the parking action's key, so a repeat park -
+/// a bug the key guard should prevent - deduplicates anyway. The ingest
 /// pass parks through this same shape (issue #172: a publish-path
 /// enforcement that cannot finish its write parks the item).
 pub(crate) fn parked_span(
@@ -1019,9 +1019,9 @@ impl KeyState {
     }
 }
 
-/// Read the key's history back from the trace store — the idempotency
+/// Read the key's history back from the trace store - the idempotency
 /// check (ADR-0001 D5) and the failure count live there. The action's
-/// spans belong to its work item's trace — except the watch actions'
+/// spans belong to its work item's trace - except the watch actions'
 /// (issue #34): they belong to no item, so their history is the fleet
 /// file's, where the executor writes their spans.
 fn key_state(store: &TraceStore, action: &Action) -> KeyState {
@@ -1103,7 +1103,7 @@ fn action_span(
             attrs.insert("repo".into(), json!(repo));
             attrs.insert("issue".into(), json!(issue));
             attrs.insert("sha".into(), json!(sha));
-            // The purpose lands in `attrs`; the body itself does not —
+            // The purpose lands in `attrs`; the body itself does not -
             // the comment is rebuilt from the verdict span it reports
             // (issue #29), and the trace stays lean of quoted text.
             attrs.insert("purpose".into(), json!(purpose.name()));
@@ -1133,7 +1133,7 @@ fn action_span(
             items,
             ..
         } => {
-            // The release body rides in the action, not here — it is
+            // The release body rides in the action, not here - it is
             // rebuilt from the shipped items, one per line (issue #33),
             // and the trace stays lean of quoted text.
             attrs.insert("repo".into(), json!(repo));
@@ -1174,7 +1174,7 @@ fn action_span(
             dedupe,
             ..
         } => {
-            // The body rides in the action, not here — the trace stays
+            // The body rides in the action, not here - the trace stays
             // lean of quoted text, the comment's rule of issue #29.
             attrs.insert("repo".into(), json!(repo));
             attrs.insert("title".into(), json!(title));
@@ -1232,7 +1232,7 @@ fn action_span(
 }
 
 /// The `action_denied` span (issue #207): the catalog refused the
-/// dispatch — the reason (`attrs.denial`), the catalog name
+/// dispatch - the reason (`attrs.denial`), the catalog name
 /// (`attrs.action`) and the entry's permission class
 /// (`attrs.action_class`) ride beside the usual `key`/`capability`.
 /// The attempt is the count of denials the key already carries, so a
@@ -1263,7 +1263,7 @@ fn denied_span(action: &Action, denial: &Denial, now: &str, factory_version: &st
     // The span id is stable per (key, denial): a denial repeated across
     // passes (a budget that stays exhausted, a gate that stays sealed)
     // collapses onto the one record instead of spamming a span per
-    // pass — the store rejects the duplicate id (`AppendStatus::
+    // pass - the store rejects the duplicate id (`AppendStatus::
     // Duplicate`). A different reason, or a different action, stamps
     // its own record.
     Span::new(
@@ -1282,7 +1282,7 @@ fn denied_span(action: &Action, denial: &Denial, now: &str, factory_version: &st
     )
 }
 
-/// An `action_failed` span carries `attrs.error` — the effect's typed
+/// An `action_failed` span carries `attrs.error` - the effect's typed
 /// error, read back as its `Display` form (issues #26, #29).
 fn action_span_with_error(
     kind: &str,

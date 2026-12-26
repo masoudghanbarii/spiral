@@ -84,7 +84,7 @@ pub fn tab_card(
 /// padding, glyph, title over mono meta, state chip and elapsed slot. The
 /// selected row takes the gold edge and `GOLD900` fill.
 /// `expandable` draws the run drill-down's direct row affordance (issue
-/// #1545): a chevron on the row itself — never an overflow menu — whose
+/// #1545): a chevron on the row itself - never an overflow menu - whose
 /// `on_toggle` flips the run children (issue #1545, pitfall 3).
 // The arguments are one flat data bundle (the row's painted fields);
 // grouping them would hide the flat row's structure.
@@ -173,7 +173,7 @@ pub fn work_item_row(
                         .text_size(px(CAPTION_SIZE))
                         .line_height(px(14.0))
                         .text_color(rgb(TEXT_MUTED))
-                        .child(elapsed.unwrap_or_else(|| "—".into())),
+                        .child(elapsed.unwrap_or_else(|| "-".into())),
                 ),
         )
         // The expander is a direct row affordance (issue #1545, pitfall 3):

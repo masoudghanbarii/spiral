@@ -1,4 +1,4 @@
-//! spiral_core::intake — the gate pipeline, the signature verification and
+//! spiral_core::intake - the gate pipeline, the signature verification and
 //! the SSE framing, against the daemon contract (issue #40; the snapshot
 //! at `docs/adr/0001/assets/daemon-snapshot/`). Pure: no test spawns a
 //! process, uses the network, or reads a file. The HMAC vectors were
@@ -128,7 +128,7 @@ fn test_factory() -> Factory {
         }],
         quality_budget: None,
         image_variants: vec![],
-        // Issue #157: no manifest in the fixture — the permission
+        // Issue #157: no manifest in the fixture - the permission
         // layer is inert, the runs behave exactly as before.
         permissions: Default::default(),
         merge: None,
@@ -419,7 +419,7 @@ fn webhook_accessors_are_none_on_garbage() {
 }
 
 // ---------------------------------------------------------------------------
-// admit — one test per skip reason, in the issue's order
+// admit - one test per skip reason, in the issue's order
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -624,7 +624,7 @@ fn admit_skips_cooldown() {
     } else {
         panic!("first admit must queue");
     }
-    // 419s in, still closed (420s effective budget). A fresh delivery —
+    // 419s in, still closed (420s effective budget). A fresh delivery -
     // the same delivery would trip the dedupe gate (3) first.
     let mut again = issues_opened();
     again.delivery = "del-again".into();
@@ -725,7 +725,7 @@ fn admit_skips_hourly_cap() {
 fn admit_skips_queue_full_and_drops_the_new_job() {
     // A tighter `max_pending`: with the daemon's defaults (cap 10,
     // max_pending 12) an enqueued run always feeds the hourly cap before
-    // the queue can overflow — the drop fires when the queue is already
+    // the queue can overflow - the drop fires when the queue is already
     // full (a tighter knob, or queue state restored across a restart).
     let factory = Factory {
         identity: None,
@@ -1142,7 +1142,7 @@ fn the_owner_unresolved_reason_spells_itself_owner_unresolved() {
 
 /// The queued span carries the resolved owner as `attrs.owner` (issue
 /// #126): the intake-time email spelling that the fold and the API
-/// later surface — and an owner-less job carries no attribute, never
+/// later surface - and an owner-less job carries no attribute, never
 /// an empty string.
 #[test]
 fn the_queued_span_carries_the_owner_when_the_job_has_one() {
@@ -1173,7 +1173,7 @@ fn the_queued_span_carries_the_owner_when_the_job_has_one() {
 }
 
 /// The queued span carries the requested model as `attrs.model` (issue
-/// #190): the chain entry the job's planning resolved at enqueue — and
+/// #190): the chain entry the job's planning resolved at enqueue - and
 /// a model-less job carries no attribute, never an empty string.
 #[test]
 fn the_queued_span_carries_the_requested_model_when_the_job_has_one() {
@@ -1204,7 +1204,7 @@ fn the_queued_span_carries_the_requested_model_when_the_job_has_one() {
 }
 
 /// The admitted job snapshots the resolved model at queue time (issue
-/// #190): `admit` reads the factory's models once, at planning — a
+/// #190): `admit` reads the factory's models once, at planning - a
 /// mid-flight change of the workspace default rewrites nothing, the
 /// job (and the queued span beneath it) keeps the enqueue-time
 /// spelling for every later surface to read.
@@ -1247,8 +1247,8 @@ fn admit_skips_the_agents_own_account_by_its_numeric_id() {
     let mut factory = test_factory();
     factory.loop_guard.agent_account_id = Some(4242);
     // The rename trap (issue #139): the identity is the numeric account
-    // id alone. A sender whose display name the trusted list spells —
-    // or any other spelling — cannot impersonate the agent, and the
+    // id alone. A sender whose display name the trusted list spells -
+    // or any other spelling - cannot impersonate the agent, and the
     // agent cannot dodge the gate by renaming.
     let own = sender_with_id(4242, "masoudghanbarii", "User");
     assert_eq!(
@@ -1477,8 +1477,8 @@ fn the_unmatched_webhook_span_names_the_provided_sha() {
 // ----------------------------------------------- the stage pipeline (issue #200)
 
 /// The entry stage's admission limit (issue #200): a line that declares
-/// stages admits against stage 0's live capacity — a full entry stage
-/// skips with the same QueueFull spelling — and the job the gate queues
+/// stages admits against stage 0's live capacity - a full entry stage
+/// skips with the same QueueFull spelling - and the job the gate queues
 /// carries the entry stage stamp, the `stage`/`step` queue metadata.
 #[test]
 fn a_staged_line_admits_against_the_entry_stage_capacity() {
@@ -1535,7 +1535,7 @@ fn a_staged_line_admits_against_the_entry_stage_capacity() {
 }
 
 /// The flat queue (no stages) admits exactly as before and the queued
-/// span carries NO stage attribute at all — the pre-#200 spelling.
+/// span carries NO stage attribute at all - the pre-#200 spelling.
 #[test]
 fn the_flat_queue_stamps_no_stage_metadata() {
     let state = IntakeState::default();

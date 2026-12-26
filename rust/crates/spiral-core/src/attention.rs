@@ -1,11 +1,11 @@
-//! spiral_core::attention — the attention and unread model (issue #1514).
+//! spiral_core::attention - the attention and unread model (issue #1514).
 //!
 //! When a work item enters `failed`, `parked` or `rolled-back` state, that
 //! event is "attention-worthy". The desktop app tracks unread attention
 //! events per-item so the tray dot and taskbar badge can show when something
 //! needs the operator.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The UI reads this store; the tray/badge layer consumes
 //! its unread count.
 

@@ -1,29 +1,29 @@
-//! spiral_core::fetch_policy — the run-detail fetch's response policy
+//! spiral_core::fetch_policy - the run-detail fetch's response policy
 //! (issue #289). The run detail view reads the API with retries: a
 //! transient fault (a dropped connection, a 500 that clears in a
 //! second) is worth waiting for, a missing resource is not. The trap
 //! the issue calls out: retrying a `404` with exponential backoff parks
-//! the view for the full schedule — one, two, four seconds — before it
+//! the view for the full schedule - one, two, four seconds - before it
 //! says the resource is gone. A `404` is an answer, not a fault: it is
 //! terminal, returned immediately, with the not-found indication.
 //!
 //! The policy lives here (pure: statuses in, decisions out) so every
-//! fetch loop — the dashboard's poll loop, any future API client — can
+//! fetch loop - the dashboard's poll loop, any future API client - can
 //! consult the same verdict, and the regression tests run against an
 //! injected, never-real clock.
 //!
-//! Pure domain data — takes data, returns data (ADR-0001 D2).
+//! Pure domain data - takes data, returns data (ADR-0001 D2).
 
 /// The backoff the retriable responses wait on: the capped exponential
 /// schedule the pull-request creation already uses (1, 2, 4, capped at
-/// 8) — one schedule for the app, never a second one to disagree with.
+/// 8) - one schedule for the app, never a second one to disagree with.
 pub use crate::workspace::backoff_secs;
 
 /// Why a fetch ended without a body (issue #289). The not-found
 /// indication the fetch loop carries back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Terminal {
-    /// The resource does not exist (`404`): terminal, immediate — the
+    /// The resource does not exist (`404`): terminal, immediate - the
     /// backoff schedule is never entered.
     NotFound,
     /// Any other refused status (a `403`, a `410`): the server said no
@@ -39,11 +39,11 @@ pub enum Terminal {
 /// fetch loop to do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The read succeeded — render it.
+    /// The read succeeded - render it.
     Complete,
-    /// The read ended for good — surface it, retry nothing.
+    /// The read ended for good - surface it, retry nothing.
     Terminal(Terminal),
-    /// A transient failure — wait `backoff_s` seconds and read again
+    /// A transient failure - wait `backoff_s` seconds and read again
     /// (`attempt` is the next attempt's 1-based number).
     Retry {
         /// The seconds to wait before the next read.
@@ -58,7 +58,7 @@ pub enum Verdict {
 pub enum Outcome {
     /// The read succeeded.
     Complete,
-    /// The read ended terminally — see [`Terminal`].
+    /// The read ended terminally - see [`Terminal`].
     Terminal(Terminal),
     /// Every attempt failed transiently; the loop gave up at the
     /// bound. `status` is the last retriable response's status (`None`
@@ -76,7 +76,7 @@ pub enum Outcome {
 /// transport failure (`None`, the connection never produced a status).
 ///
 /// - 2xx readings are [`Verdict::Complete`];
-/// - a `404` is [`Verdict::Terminal`] with [`Terminal::NotFound`] — the
+/// - a `404` is [`Verdict::Terminal`] with [`Terminal::NotFound`] - the
 ///   issue's rule: never enter the backoff loop on a not-found;
 /// - other 4xx are terminal refusals;
 /// - `429`, the 5xx class and transport failures retry on the capped
@@ -94,7 +94,7 @@ pub fn retry_decision(status: Option<u16>, attempt: u32) -> Verdict {
 }
 
 /// The fetch loop the policy drives: at most `max_attempts` reads; each
-/// verdict comes from [`retry_decision`], the wait from the schedule —
+/// verdict comes from [`retry_decision`], the wait from the schedule -
 /// both injected (`sleep`), so no test ever waits a real second. The
 /// `fetch` closure returns the response status, or `None` for a
 /// transport failure; the body travels the closure's own receiver.
@@ -127,8 +127,8 @@ mod tests {
     use super::*;
 
     // Regression (issue #289, acceptance criterion 5): a 404 in the run
-    // detail fetch path returns immediately — zero injected sleeps,
-    // which is the "under one second" the criterion reads — with the
+    // detail fetch path returns immediately - zero injected sleeps,
+    // which is the "under one second" the criterion reads - with the
     // not-found indication. The bug this fails against: a retry loop
     // that treats the status like any failure and enters the backoff
     // schedule. The schedule this codebase shares (1, 2, 4, 8) would
@@ -220,7 +220,7 @@ mod tests {
     }
 
     // The bound holds: a max_attempts of 0 (a caller bug) still reads
-    // once — the loop never skips the only fetch it would run.
+    // once - the loop never skips the only fetch it would run.
     #[test]
     fn the_attempt_bound_is_at_least_one_read() {
         let mut fetch = || Some(500u16);

@@ -1,12 +1,12 @@
-//! Retry tests (issue #115) — the pure checks behind the dashboard's
+//! Retry tests (issue #115) - the pure checks behind the dashboard's
 //! retry button and the `POST /api/runs/{item}/retry` endpoint:
 //!
-//!   - [`plan`]: a failed run may restart — an item that is not failed,
+//!   - [`plan`]: a failed run may restart - an item that is not failed,
 //!     a run still in flight, or a failed run whose root `run_started`
 //!     span is gone refuses, with the code the API spells;
 //!   - the `retry_initiated` fold: a failed item re-queues, every other
 //!     state is untouched;
-//!   - [`status`]: the button's state machine — allowed while failed and
+//!   - [`status`]: the button's state machine - allowed while failed and
 //!     nothing is in flight, pending from the accepted retry until the
 //!     new attempt links, and retryable again the moment the new
 //!     attempt fails (the state restoration the issue asks for).
@@ -81,7 +81,7 @@ fn test_plan_accepts_the_latest_failed_run() {
 
 /// Pitfall: a retry colliding with an in-flight attempt. A run the
 /// trace opened and never finished refuses the retry with the conflict
-/// code — even though an earlier run failed cleanly.
+/// code - even though an earlier run failed cleanly.
 #[test]
 fn test_plan_refuses_a_run_in_flight() {
     let item = "masoudghanbarii/spiral#115";
@@ -144,7 +144,7 @@ fn test_plan_refuses_an_item_that_is_not_failed() {
 }
 
 /// The issue #217 stops are not failures: a `split` run folds `Partial`
-/// and an `interrupted` run folds `Interrupted` — neither restarts, and
+/// and an `interrupted` run folds `Interrupted` - neither restarts, and
 /// the refusal names the state the item actually sits in.
 #[test]
 fn test_plan_refuses_the_non_failure_stops_by_their_state() {
@@ -188,7 +188,7 @@ fn test_plan_refuses_the_non_failure_stops_by_their_state() {
 }
 
 /// Pitfall: the root event missing. The failed run's `run_started`
-/// span must still be on file — a restart issued without its source
+/// span must still be on file - a restart issued without its source
 /// event fails silently. An empty trace has no root event at all, and a
 /// failure whose start was pruned (the fold still spells `failed` off a
 /// fail verdict and the failed finish) is refused too; both answer the
@@ -219,7 +219,7 @@ fn test_plan_refuses_when_the_root_event_is_missing() {
     assert_eq!(
         plan(&unrooted),
         Err(Rejection::RootMissing {
-            reason: "run 51's run_started span is not in the trace — the source event of the failed attempt is gone".to_string(),
+            reason: "run 51's run_started span is not in the trace - the source event of the failed attempt is gone".to_string(),
         })
     );
     // But the whole failed run gone with a trace that still spells
@@ -236,7 +236,7 @@ fn test_plan_refuses_when_the_root_event_is_missing() {
 
 // ---------------------------------------------------------------- fold
 
-/// The appended retry span re-queues a failed item — and leaves every
+/// The appended retry span re-queues a failed item - and leaves every
 /// other state alone (a queued/successful item does not move).
 #[test]
 fn test_fold_retry_initiated_requeues_only_failed_items() {
@@ -271,7 +271,7 @@ fn test_fold_retry_initiated_requeues_only_failed_items() {
 
 /// The button's honest lifecycle: enabled on the failed run, pending
 /// from the accepted retry until the new attempt links, disabled while
-/// that attempt runs, and retryable again the moment it — failing —
+/// that attempt runs, and retryable again the moment it - failing -
 /// terminates.
 #[test]
 fn test_status_tracks_the_retry_lifecycle() {
@@ -283,7 +283,7 @@ fn test_status_tracks_the_retry_lifecycle() {
     assert!(!s.pending);
     assert_eq!(s.of_run, Some(51));
     assert_eq!(s.attempt_run, None);
-    // The accepted re-queue: retrying again would be a double submit —
+    // The accepted re-queue: retrying again would be a double submit -
     // pending until a later run links (the re-queue is not picked up yet).
     spans.push(span(
         item,
@@ -297,7 +297,7 @@ fn test_status_tracks_the_retry_lifecycle() {
     assert!(s.pending, "the queued attempt has not linked yet");
     assert_eq!(s.attempt_run, None);
     // The new attempt links (a later run_started): no longer pending,
-    // but disabled — a run is in flight and a retry would collide.
+    // but disabled - a run is in flight and a retry would collide.
     spans.push(span(
         item,
         Some(52),
@@ -310,7 +310,7 @@ fn test_status_tracks_the_retry_lifecycle() {
     assert_eq!(s.reason, "attempt_in_flight");
     assert!(!s.pending, "the attempt linked");
     assert_eq!(s.attempt_run, Some(52));
-    // The attempt terminates with a failure: retryable again — the
+    // The attempt terminates with a failure: retryable again - the
     // failed state is restored, now pointing at the newest failure.
     spans.push(span(
         item,
@@ -370,7 +370,7 @@ fn retry_span(item: &str, ts: &str, attrs: serde_json::Value) -> Span {
 }
 
 /// The serving half's pickup (issue #174): an un-served `retry_initiated`
-/// span is the queue ticket — no later `run_started` or `queued` span
+/// span is the queue ticket - no later `run_started` or `queued` span
 /// names it served, so the read hands it back.
 #[test]
 fn test_pickup_reads_an_unserved_ticket() {
@@ -388,9 +388,9 @@ fn test_pickup_reads_an_unserved_ticket() {
     assert_eq!(picked.attrs.get("of_run").and_then(|v| v.as_u64()), Some(7));
 }
 
-/// The pickup is idempotent: once the queue served the ticket — a
+/// The pickup is idempotent: once the queue served the ticket - a
 /// `queued` span (the reconcile's own marker) or a `run_started` (the
-/// attempt picked the rerun up) — the same read answers `None`, so a
+/// attempt picked the rerun up) - the same read answers `None`, so a
 /// restart never enqueues the rerun twice.
 #[test]
 fn test_pickup_reads_a_served_ticket_none() {
@@ -424,7 +424,7 @@ fn test_pickup_reads_a_served_ticket_none() {
         ),
     ];
     assert!(pickup(&started).is_none(), "the run_started served it");
-    // A later `run_started` after the serve marker answers `None` too —
+    // A later `run_started` after the serve marker answers `None` too -
     // only the serving half's own marker or an attempt matters.
     let both = vec![
         ticket,
@@ -492,11 +492,11 @@ fn test_follow_up_of_reads_the_span_attr() {
     let with = retry_span(
         "masoudghanbarii/spiral#174",
         "2026-12-15T09:00:00Z",
-        serde_json::json!({"follow_up": "  skip the flaky suite — parser only  "}),
+        serde_json::json!({"follow_up": "  skip the flaky suite - parser only  "}),
     );
     assert_eq!(
         follow_up_of(&with).as_deref(),
-        Some("skip the flaky suite — parser only"),
+        Some("skip the flaky suite - parser only"),
     );
     let without = retry_span(
         "masoudghanbarii/spiral#174",
@@ -518,8 +518,8 @@ fn test_follow_up_of_reads_the_span_attr() {
     assert_eq!(follow_up_of(&non_string), None);
 }
 
-/// The job one ticket becomes (issue #174): the SAME work item — never
-/// a new one — normal priority (`force_start` stays `false`), the retry
+/// The job one ticket becomes (issue #174): the SAME work item - never
+/// a new one - normal priority (`force_start` stays `false`), the retry
 /// span's own id as the delivery, and the prompt material the caller
 /// built riding the payload untouched.
 #[test]
@@ -552,8 +552,8 @@ fn test_job_keeps_the_item_and_rides_the_payload() {
 }
 
 /// The serve marker (issue #174): kind `queued`, on the item, carrying
-/// the run the queue assigned plus the retry's own facts — `of_run`,
-/// the note and the follow-up — stamped strictly after the ticket so
+/// the run the queue assigned plus the retry's own facts - `of_run`,
+/// the note and the follow-up - stamped strictly after the ticket so
 /// store order always reads marker-after-ticket.
 #[test]
 fn test_queued_span_records_the_serve() {
@@ -588,7 +588,7 @@ fn test_queued_span_records_the_serve() {
         Some("retry"),
     );
     // The reconcile clock at 0.0 sits behind the ticket's own stamp: the
-    // marker still takes the TICKET's epoch, one whole second past it —
+    // marker still takes the TICKET's epoch, one whole second past it -
     // never the reconcile clock's.
     let ticket_epoch =
         spiral_core::lifecycle::to_epoch_scalar(Some(&serde_json::json!(ticket.ts))).unwrap_or(0.0);
@@ -598,7 +598,7 @@ fn test_queued_span_records_the_serve() {
     );
     // Canonical order: the marker reads strictly after the ticket.
     assert!(span.ts.as_str() > ticket.ts.as_str());
-    // And once written, the pickup reads served — the idempotence the
+    // And once written, the pickup reads served - the idempotence the
     // restart safety leans on.
     let spans = vec![ticket, span];
     assert!(pickup(&spans).is_none(), "the marker served the ticket");

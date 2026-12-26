@@ -1,6 +1,6 @@
 //! The factory-spec store's durable behavior (issue #299): the install
 //! persisting one record per file, the uniqueness refusals (id, name,
-//! resource), the version guard, the delete removing the spec alone —
+//! resource), the version guard, the delete removing the spec alone -
 //! and the outcome streams' append-only life: a written entry is never
 //! rewritten and no delete removes it. Fixture stores live in
 //! temporary directories.
@@ -117,7 +117,7 @@ fn an_install_refuses_a_duplicate_id_name_and_resource() {
         spec_record("qa-spec", "qa/qa-spec", &["stream:qa-spec-v1"]),
         100.0,
     ));
-    // The same id is the duplicate the install refuses — a second
+    // The same id is the duplicate the install refuses - a second
     // install is never an upsert, an update is the apply's version bump.
     let error = install_spec(&home, spec_record("qa-spec", "qa/other", &[]), 101.0);
     assert_eq!(error.map_err(|e| e.kind), Err(StoreErrorKind::Duplicate));
@@ -144,7 +144,7 @@ fn an_install_refuses_a_duplicate_id_name_and_resource() {
 #[test]
 fn an_install_refuses_an_id_not_of_the_spec_shape() {
     let home = temp_home("id-shape");
-    // Uppercase — the store's file naming is the id, so the shape is
+    // Uppercase - the store's file naming is the id, so the shape is
     // the same predicate the API's preflight runs.
     let error = install_spec(&home, spec_record("Bad", "qa/some", &[]), 100.0);
     match error {
@@ -245,7 +245,7 @@ fn a_delete_removes_the_spec_alone_and_keeps_every_stream() {
     assert!(ok(delete_spec(&home, "qa-spec")));
     // The spec is gone.
     assert_eq!(ok(load_spec(&home, "qa-spec")), None);
-    // Both streams — the pre-delete ones — stay, queryable under their
+    // Both streams - the pre-delete ones - stay, queryable under their
     // original ids (pitfall 4's delete variant).
     let streams = ok(list_streams(&home));
     let ids: Vec<&str> = streams.iter().map(|(s, _)| s.as_str()).collect();
@@ -255,7 +255,7 @@ fn a_delete_removes_the_spec_alone_and_keeps_every_stream() {
     assert_eq!(ok(read_outcomes(&home, "qa-spec-v2")).entries.len(), 1);
     // A second delete has nothing to remove: `false`, not an error.
     assert!(!ok(delete_spec(&home, "qa-spec")));
-    // A bystander spec is untouched by construction — only the record
+    // A bystander spec is untouched by construction - only the record
     // file of the deleted spec is a candidate (the API layer's own
     // guarantee, the store never touching other paths).
     ok(install_spec(

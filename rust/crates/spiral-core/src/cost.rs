@@ -1,14 +1,14 @@
-//! spiral_core::cost — usage-cost scoping (issue #106). When one run
+//! spiral_core::cost - usage-cost scoping (issue #106). When one run
 //! produces several work items (children the run spawned), the run's
 //! usage cost must be counted once, at the scope the run record
-//! declares — never duplicated across the items or dropped onto
+//! declares - never duplicated across the items or dropped onto
 //! whichever item a query happened to touch first.
 //!
 //! The run record carries the `cost_scope` field (`workspace` by
 //! default, `item` when a deployment records item-scoped costs); figures
 //! ride the record's `usage_cost` attribute. Every query here is keyed
 //! on that declared scope: a workspace-scoped cost answers at the run
-//! level only, and a per-work-item query over such records reads zero —
+//! level only, and a per-work-item query over such records reads zero -
 //! the cost-misattribution pitfall of issue #106, pinned by a regression
 //! test in this crate.
 //!
@@ -21,7 +21,7 @@
 //! least one unpriced entry. Zero-cost zero-token entries are treated
 //! as legitimate no-ops and never trigger the unpriced warning.
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ use serde_json::Value;
 /// explicit scope.
 pub const COST_SCOPE_WORKSPACE: &str = "workspace";
 
-/// The `cost_scope` of costs a deployment records per work item — the
+/// The `cost_scope` of costs a deployment records per work item - the
 /// only scope a per-item query counts (issue #106).
 pub const COST_SCOPE_ITEM: &str = "item";
 
@@ -80,7 +80,7 @@ pub struct ModelGroup {
     pub total_tokens: u64,
     /// Whether any entry in this group is unpriced. `true` means at
     /// least one entry lacks a resolved price and contributes to the
-    /// total without a known cost — the operator should see this
+    /// total without a known cost - the operator should see this
     /// warning to avoid underestimating actual spend.
     pub unpriced: bool,
     /// The number of entries in this group.
@@ -88,7 +88,7 @@ pub struct ModelGroup {
 }
 
 /// The scope a run record's costs are accounted at: the record's
-/// `cost_scope` field, `workspace` where unset — costs were workspace-
+/// `cost_scope` field, `workspace` where unset - costs were workspace-
 /// scoped before the field existed (issue #106), and old records must
 /// not silently turn item-scoped. A query counts `item`-spelled records
 /// per item ([`item_cost`]); every other spelling is not item-scoped.
@@ -165,7 +165,7 @@ pub fn resolve_pricing(source_id: &str, model: &str) -> bool {
 }
 
 /// One run's usage cost out of its records, `None` when none of them
-/// carries a figure (issue #106). The last figure spelled wins — a run
+/// carries a figure (issue #106). The last figure spelled wins - a run
 /// may reach the store through the runner's span and the daemon's ledger
 /// row, each possibly restating the same total: *summing would double
 /// count*, and the last restatement in the (ts-ordered) slice is the one
@@ -183,7 +183,7 @@ pub fn run_cost(records: &[Span]) -> Option<f64> {
 
 /// One work item's usage cost out of all its spans (issue #106): every
 /// figure that carries the item itself as its scope. Costs recorded at
-/// the workspace scope contribute nothing here — a workspace-scoped run
+/// the workspace scope contribute nothing here - a workspace-scoped run
 /// cost is never split across the items the run produced, so a per-item
 /// query over such records reads zero (the cost-misattribution pitfall).
 pub fn item_cost(spans: &[Span]) -> f64 {
@@ -202,7 +202,7 @@ pub fn item_cost(spans: &[Span]) -> f64 {
 }
 
 /// The figure of a `usage_cost` attr: a JSON number, or one spelled as a
-/// numeric string — the daemon's usual double / number-string spellings.
+/// numeric string - the daemon's usual double / number-string spellings.
 fn as_f64(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
@@ -242,7 +242,7 @@ mod tests {
     fn workspace_scoped_run_cost_answers_at_the_run_level() {
         let records = vec![run_record(1, None, Some(1.5))];
         assert_eq!(run_cost(&records), Some(1.5));
-        // The same records, queried per item: zero — costs stay scoped to
+        // The same records, queried per item: zero - costs stay scoped to
         // the run (issue #106).
         assert_eq!(item_cost(&records), 0.0);
     }
@@ -286,7 +286,7 @@ mod tests {
     }
 
     /// A work-item span of one run: routed to the item and the run, no
-    /// figure of its own — the shape a run's touched items carry.
+    /// figure of its own - the shape a run's touched items carry.
     fn item_span(ts_order: u64, item_ref: &str, run: u64) -> Span {
         Span::new(
             span_id("daemon", &format!("s{ts_order}")),
@@ -313,7 +313,7 @@ mod tests {
         ];
         // Run level: the full cost, exactly once.
         assert_eq!(run_cost(&records), Some(10.0));
-        // Per item: zero — the workspace-scoped run cost never splits
+        // Per item: zero - the workspace-scoped run cost never splits
         // across the items (a per-item sum would triple-count).
         for issue in [101, 102, 103] {
             let spans: Vec<Span> = records
@@ -431,7 +431,7 @@ mod tests {
     }
 
     /// Mixed scenario regression test (issue #356): three entries sharing
-    /// a model name — two priced, one unpriced — plus one zero-cost
+    /// a model name - two priced, one unpriced - plus one zero-cost
     /// zero-token entry. The group should be flagged unpriced due to the
     /// one genuinely unpriced entry, but the zero-cost entry alone would
     /// not have triggered the flag.
@@ -457,14 +457,14 @@ mod tests {
                 model: "gpt-4".to_string(),
                 cost: 0.50,
                 tokens: 300,
-                priced: false, // Unpriced — this triggers the warning
+                priced: false, // Unpriced - this triggers the warning
             },
             UsageEntry {
                 source_id: "source-d".to_string(),
                 model: "gpt-4".to_string(),
                 cost: 0.0,
                 tokens: 0,
-                priced: false, // No-op — should NOT trigger the warning
+                priced: false, // No-op - should NOT trigger the warning
             },
         ];
 

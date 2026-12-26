@@ -10,7 +10,7 @@ date: 2026-12-21
 
 ## Problem
 
-The live run view displays derived fields from raw span data. When a raw field is cleared (`null`), its derived fields must also be invalidated—never showing stale values.
+The live run view displays derived fields from raw span data. When a raw field is cleared (`null`), its derived fields must also be invalidated-never showing stale values.
 
 ## Solution
 

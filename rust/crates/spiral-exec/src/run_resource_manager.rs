@@ -1,4 +1,4 @@
-//! spiral-exec::run_resource_manager — run resource isolation and lifecycle
+//! spiral-exec::run_resource_manager - run resource isolation and lifecycle
 //! management (issue #159).
 //!
 //! The manager wraps step execution with three guarantees:
@@ -179,7 +179,7 @@ impl RunResourceManager {
 
         // The ownership claim (issue #2030): the durable record is
         // persisted BEFORE any execution starts, and a run that starts
-        // while another is still on record is the takeover — the epoch
+        // while another is still on record is the takeover - the epoch
         // advances atomically and the superseded run lands in the
         // history. Every span this execution emits from now carries the
         // epoch; a superseded one is refused at the store's append.
@@ -210,7 +210,7 @@ impl RunResourceManager {
         let start_ts = now_epoch();
 
         // Emit the run_started span (stamped with this execution's
-        // ownership epoch — issue #2030).
+        // ownership epoch - issue #2030).
         self.emit_run_started_span(&item_ref, run, start_ts, epoch)?;
 
         // Spawn the command into its own process group.
@@ -264,7 +264,7 @@ impl RunResourceManager {
 
         // The wall-time warning: a step still running this far into its
         // timeout earns a `run_elapsed_warning` span before the hard
-        // timeout lands. Zero when the fraction is out of range — a
+        // timeout lands. Zero when the fraction is out of range - a
         // warning that can never fire is better than one that fires at
         // the end.
         let warn_at = (timeout_secs as f64 * self.config.wall_time_warning_fraction.clamp(0.0, 1.0))
@@ -509,7 +509,7 @@ impl RunResourceManager {
             }
 
             // The wall-time warning: past the fraction of the timeout,
-            // once. Best-effort — a failed append must not kill the step.
+            // once. Best-effort - a failed append must not kill the step.
             if warn_at > 0 && !warned.load(Ordering::SeqCst) && start.elapsed().as_secs() >= warn_at
             {
                 warned.store(true, Ordering::SeqCst);
@@ -706,7 +706,7 @@ impl RunResourceManager {
         Ok(())
     }
 
-    /// Emit the run_finished span — the fenced callback path (issue
+    /// Emit the run_finished span - the fenced callback path (issue
     /// #2030): the durable ownership record is READ FRESH (never a
     /// cached flag), a run superseded by a takeover never emits (its
     /// whole payload is quarantined), a payload that would mix epochs
@@ -795,7 +795,7 @@ impl RunResourceManager {
     }
 
     /// The visible trail of one quarantined superseded payload (issue
-    /// #2030): best-effort — the ledger under `ownership/` is the
+    /// #2030): best-effort - the ledger under `ownership/` is the
     /// authoritative evidence; this span only tells the fold's readers
     /// that a marker exists.
     fn emit_superseded_marker(
@@ -871,7 +871,7 @@ impl RunResourceManager {
     /// Emit the cancellation-complete span: the run's process tree has
     /// been signalled and the teardown confirmed (or not). This span is
     /// the record that the execution slot was released only after the
-    /// group was verified gone — `verified` false means the group outlived
+    /// group was verified gone - `verified` false means the group outlived
     /// the kill sequence, and the error is recorded rather than swallowed.
     fn emit_teardown_complete_span(
         &self,
@@ -951,7 +951,7 @@ fn kill_group(pid: u32, term: bool) {
 
 /// The live descendants of a pid, read from `ps`. Best-effort: an empty
 /// list when `ps` is unavailable or the process is already gone. Used
-/// only on the escalation path — after the group kill failed to take the
+/// only on the escalation path - after the group kill failed to take the
 /// whole tree, each tracked descendant gets its own forced kill.
 fn descendants(pid: u32) -> Vec<u32> {
     let output = match Command::new("ps")

@@ -1,4 +1,4 @@
-//! spiral-app::components::toast — the floating toast (issue #48): the
+//! spiral-app::components::toast - the floating toast (issue #48): the
 //! caller decides visibility (`open`); every frame while it is open, the
 //! toast paints docked at the window's bottom-right (rightBottom), on
 //! its own top layer, surface2 with the floating elevation
@@ -6,7 +6,7 @@
 //! ghost "Dismiss" button that closes it (`*open = false`).
 //!
 //! No timer here: a toast that dismisses itself would need a clock, and
-//! the kit has none (ADR-0001 D15) — the host flips `open` for itself.
+//! the kit has none (ADR-0001 D15) - the host flips `open` for itself.
 //! The message is an [`egui::Label`], so screen readers (and the kittest
 //! tests) find the toast by its text.
 

@@ -1,15 +1,15 @@
-//! spiral_script — the embedded JavaScript-subset interpreter for
+//! spiral_script - the embedded JavaScript-subset interpreter for
 //! script automation steps, and its bundled runner SDK (issue #201).
 //!
 //! The factory's automations gain a `script` step kind
 //! ([`spiral_core::pipeline::PipelineStep`] with `kind: "script"`):
-//! a short JavaScript program the runner executes in-process — no
+//! a short JavaScript program the runner executes in-process - no
 //! child process, no network reach the script cannot earn through
 //! the SDK (ADR-0001 D2: effects live at the runner's edge, and the
 //! interpreter is the runner's inner seam). Three layers:
 //!
 //! - [`lexer`] + [`parser`]: the dialect's token stream and syntax
-//!   tree. The dialect is deliberately small — declarations, the
+//!   tree. The dialect is deliberately small - declarations, the
 //!   classic `for` and `while` loops, `if`/`else`, `return`,
 //!   `break`/`continue`, the operators with JavaScript's coercions,
 //!   object and array literals, the `Math`/`JSON` helpers and the

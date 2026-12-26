@@ -1,4 +1,4 @@
-//! Issue #199 — the switch store's acceptance tests: the byte-identical
+//! Issue #199 - the switch store's acceptance tests: the byte-identical
 //! read-only preview, the atomic confirm (snapshot → journal → one
 //! rename), the idempotent second confirm, the owner policy's blocked
 //! list (never converted), the failure injection (the snapshot intact,
@@ -22,11 +22,11 @@ use std::time::Duration;
 
 /// The per-file env lock: every flag mutation happens under this one
 /// lock (the process env is shared; cargo runs suites in parallel
-/// threads) — the signal-forensics fixture's precedent.
+/// threads) - the signal-forensics fixture's precedent.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Set (or clear) `FLAG_ENV` for one test's body, holding [`ENV_LOCK`]
-/// the whole time and restoring the prior value on drop — even when the
+/// the whole time and restoring the prior value on drop - even when the
 /// body panics.
 struct FlagEnv<'a> {
     _lock: std::sync::MutexGuard<'a, ()>,
@@ -57,7 +57,7 @@ impl Drop for FlagEnv<'_> {
 }
 
 /// A temporary store home, unique per construction (process id +
-/// counter), removed on drop — even when the test body panics.
+/// counter), removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -133,7 +133,7 @@ fn automation(name: &str, owner: &str, pinned: Option<&str>) -> LiveAutomation {
 }
 
 /// The automations of these tests: one owned automation pinned to the
-/// head (its owner resolves — it converts), one ownerless one pinned to
+/// head (its owner resolves - it converts), one ownerless one pinned to
 /// the head (it is blocked, never converted) and one unpinned (it
 /// follows the head and needs no conversion).
 fn automations() -> Vec<LiveAutomation> {
@@ -168,7 +168,7 @@ fn automations_with_pin(source: &str) -> Vec<LiveAutomation> {
 /// reads of enrollment, chain, automations and directory, the queue
 /// snapshot, and the recorded source the preview planned from. The
 /// stale test passes its own `expected_from` and gets it verbatim; a
-/// `None` means "read the recorded source now" — the API layer's exact
+/// `None` means "read the recorded source now" - the API layer's exact
 /// read.
 fn request(home: &Path, to: &str, expected_from: Option<String>) -> ConfirmRequest {
     let mut request = ConfirmRequest {
@@ -189,7 +189,7 @@ fn request(home: &Path, to: &str, expected_from: Option<String>) -> ConfirmReque
 }
 
 /// The whole home's state as the preview contract keeps it: every file
-/// under `home` (its relative path, its exact bytes), sorted — bytes
+/// under `home` (its relative path, its exact bytes), sorted - bytes
 /// before, bytes after, `Eq` decides the zero-write question including
 /// the directory listing itself.
 fn tree(home: &Path) -> Vec<(String, Option<Vec<u8>>)> {
@@ -308,7 +308,7 @@ fn a_failed_confirm_leaves_the_state_intact_the_snapshot_and_backed_by_a_rollbac
 
         // The injection: the staging journal's temp slot is a directory,
         // so the second confirm's snapshot lands and its staging write
-        // FAILS — a real crash-before-commit shape (state never moves).
+        // FAILS - a real crash-before-commit shape (state never moves).
         let staging_tmp = home.path.join("switch").join("staging.tmp");
         fs::create_dir(&staging_tmp).expect("the injection is set");
         let result = store.confirm(
@@ -336,7 +336,7 @@ fn a_failed_confirm_leaves_the_state_intact_the_snapshot_and_backed_by_a_rollbac
         );
         assert_eq!(snapshot["pre"]["source"], "prov/beta:cloud");
         // And the rollback restores the exact pre-state at a fresh
-        // revision — the failed switch's cleanup path, issue #199.
+        // revision - the failed switch's cleanup path, issue #199.
         // (The injection is withdrawn first: the rollback journals the
         // restore through the same temp slot the injection occupied.)
         fs::remove_dir_all(&staging_tmp).expect("the injection is withdrawn");
@@ -389,7 +389,7 @@ fn confirm_is_one_atomic_write_and_the_journal_never_survives_it() {
         assert!(!switch_dir.join("state.tmp").exists());
         assert!(switch_dir.join(SNAPSHOT_FILE).exists());
         assert!(!store.lock_held());
-        // The stamps: one per affected item, appended inline — the
+        // The stamps: one per affected item, appended inline - the
         // pending list drained to empty.
         assert_eq!(outcome.stamped, 2);
         assert_eq!(outcome.pending, 0, "{outcome:?}");
@@ -400,7 +400,7 @@ fn confirm_is_one_atomic_write_and_the_journal_never_survives_it() {
 fn an_interrupted_transaction_completes_by_the_same_rename_on_every_mutating_op() {
     // The crash shape: the journal is on disk (the complete next state),
     // the state document un-moved, nothing else will run again. The
-    // next mutating operation — any of them — finishes the commit by
+    // next mutating operation - any of them - finishes the commit by
     // the same atomic rename BEFORE it reads the state: uniform
     // recovery.
     let next = SwitchState {
@@ -421,9 +421,9 @@ fn an_interrupted_transaction_completes_by_the_same_rename_on_every_mutating_op(
         )],
     };
 
-    // Leg 1 — the next op is the confirm whose request matches the
+    // Leg 1 - the next op is the confirm whose request matches the
     // staged commit: recovery completes it first; the confirm then
-    // answers idempotently from the now-committed document — nothing
+    // answers idempotently from the now-committed document - nothing
     // lands twice.
     let home = TempHome::new("crash-mid-confirm");
     {
@@ -455,9 +455,9 @@ fn an_interrupted_transaction_completes_by_the_same_rename_on_every_mutating_op(
         "the completed journal is removed"
     );
 
-    // Leg 2 — the next op is a rollback that has no snapshot of its
+    // Leg 2 - the next op is a rollback that has no snapshot of its
     // own: recovery still happens first (uniformity), and only then is
-    // the missing restore point refused — the state is never left
+    // the missing restore point refused - the state is never left
     // half-landed because an unrelated op was refused.
     let home = TempHome::new("crash-mid-rollback");
     {
@@ -502,7 +502,7 @@ fn a_repeated_confirm_answers_from_history_and_writes_absolutely_nothing() {
         assert!(!first.idempotent);
         let before = tree(&home.path);
 
-        // The repeat — the request the API layer would replay, planned
+        // The repeat - the request the API layer would replay, planned
         // from the now-recorded source.
         let second = store
             .confirm(
@@ -525,7 +525,7 @@ fn a_repeated_confirm_answers_from_history_and_writes_absolutely_nothing() {
         assert_eq!(second.stamped, 0);
         assert_eq!(second.pending, 0);
 
-        // The whole store tree — trace store included — is
+        // The whole store tree - trace store included - is
         // byte-identical: no second revision, no second snapshot, no
         // second span.
         assert_eq!(tree(&home.path), before, "the repeat wrote nothing");
@@ -546,7 +546,7 @@ fn a_confirm_planned_from_moved_state_refuses_stale() {
             .expect("the first confirm");
         let before = tree(&home.path);
         // The caller planned from the unset state's chain head; the disk
-        // now records the first switch. The confirm refuses — a moved
+        // now records the first switch. The confirm refuses - a moved
         // state is an operator-visible 409, never a silent overwrite.
         let stale = store.confirm(
             FACTORY_VERSION,
@@ -599,7 +599,7 @@ fn blocked_automations_are_reported_never_converted_and_the_automation_store_is_
             )
             .expect("the confirm commits");
         // The ownerless automation: blocked, with the policy reason, and
-        // its pinned source untouched — the overlay carries the owned
+        // its pinned source untouched - the overlay carries the owned
         // conversion only.
         let blocked = outcome
             .blocked
@@ -611,14 +611,14 @@ fn blocked_automations_are_reported_never_converted_and_the_automation_store_is_
         let converted = outcome.converted[0].clone();
         assert_eq!(converted.name, "owned");
         // The conversion overlay in the committed document carries the
-        // owned row only — the orphaned automation keeps its pin.
+        // owned row only - the orphaned automation keeps its pin.
         let document = committed(&home.path);
         assert_eq!(
             document["converted"].as_array().map(|rows| rows.len()),
             Some(1)
         );
         // The automation state document: the overlay design means the
-        // switch never even opens the automation store — no directory is
+        // switch never even opens the automation store - no directory is
         // created under this home, and no automation document is written.
         assert!(
             !home.path.join("automation").exists(),
@@ -647,7 +647,7 @@ fn the_rollback_restores_the_exact_pre_state_and_stamps_model_source_rolled_back
         assert_eq!(rollback.transition.direction, "rollback");
         assert_eq!(rollback.revision, 2);
         // The exact pre-state: the source unset again, the overlay
-        // restored to empty — and the pre-document's own (empty)
+        // restored to empty - and the pre-document's own (empty)
         // history, with this rollback's transition appended fresh.
         let document = committed(&home.path);
         assert_eq!(document["revision"], 2);
@@ -684,7 +684,7 @@ fn the_rollback_restores_the_exact_pre_state_and_stamps_model_source_rolled_back
                 .any(|span| span.kind == "model_source_rolled_back"),
             "a fleet-level rollback row exists"
         );
-        // A second rollback has nothing to restore — and refuses to
+        // A second rollback has nothing to restore - and refuses to
         // guess.
         let again = store.rollback(FACTORY_VERSION, &[]);
         assert!(
@@ -708,7 +708,7 @@ fn the_stamps_drain_inline_then_every_redrain_is_a_dedup_noop() {
             .expect("the confirm");
         assert_eq!(outcome.stamped, 2);
         assert_eq!(outcome.pending, 0, "the healthy commit drains inline");
-        // A re-drain of an empty pending list drains zero — the
+        // A re-drain of an empty pending list drains zero - the
         // store-side dedup keeps the whole stamp flow idempotent.
         let drained = store.drain_stamps(FACTORY_VERSION).expect("drains");
         assert_eq!(drained, 0);
@@ -788,7 +788,7 @@ fn the_preview_writes_nothing_on_its_happy_path_or_any_refusal() {
         assert!(store.preview(&unenrolled, "prov/new:cloud", true).is_err());
         assert_eq!(tree(&home.path), before);
         // A defective owner directory: every owner-carrying automation
-        // is blocked — reported as a plan, not a crash, and still no
+        // is blocked - reported as a plan, not a crash, and still no
         // write.
         let planned = store
             .preview(
@@ -813,7 +813,7 @@ fn the_read_only_peek_creates_nothing_and_answers_like_the_state() {
     assert_eq!(state, SwitchState::empty());
     assert!(
         !home.path.join("switch").exists(),
-        "the peek created nothing — not even the directory"
+        "the peek created nothing - not even the directory"
     );
     // With a committed document, the peek and the store agree.
     {

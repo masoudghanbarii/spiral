@@ -1,4 +1,4 @@
-//! spiral_store::factory_files — the file side of the factory definition
+//! spiral_store::factory_files - the file side of the factory definition
 //! (ADR-0001 D9, issue #15, F5). Reads every regular file under
 //! `factory/` of a repo checkout, parses `factory.toml` and
 //! `invariants.toml` through `spiral_core::factory`, validates the pair,
@@ -31,7 +31,7 @@ const INVARIANTS_TOML: &str = "invariants.toml";
 
 /// Why `factory/` could not be loaded, with every problem found collected
 /// (issue #15): a missing or unreadable file, a file that does not parse,
-/// and every [`validate`] problem — so one load reports all of them.
+/// and every [`validate`] problem - so one load reports all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadError {
     /// One human-readable problem per entry, ready for `{"ok": false,
@@ -58,8 +58,8 @@ impl std::error::Error for LoadError {}
 /// Read `factory/` under `repo_root` recursively (every regular file,
 /// paths relative to `factory/` with `/` separators), parse the two TOML
 /// files, validate them against each other and return `(Factory,
-/// Invariants, factory version)`. Any missing file — `factory/` itself or
-/// either TOML — is a [`LoadError`]; so is a file that does not parse.
+/// Invariants, factory version)`. Any missing file - `factory/` itself or
+/// either TOML - is a [`LoadError`]; so is a file that does not parse.
 pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), LoadError> {
     load_factory_with_hints(repo_root)
         .map(|loaded| (loaded.factory, loaded.invariants, loaded.version))
@@ -67,9 +67,9 @@ pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), L
 
 /// The loaded factory definition with the simplified-loader's migration
 /// hints (issue #185): the same parse + validate [`load_factory`] runs,
-/// plus the hints the import produced — the legacy renames
+/// plus the hints the import produced - the legacy renames
 /// (`timeout_seconds` → `[agent] timeout`, `task_target` →
-/// `[agent] run_context`), the credential-shaped keys it omitted — and
+/// `[agent] run_context`), the credential-shaped keys it omitted - and
 /// the import's rejection list among the errors when the load refused.
 pub struct LoadedFactory {
     pub factory: Factory,
@@ -80,7 +80,7 @@ pub struct LoadedFactory {
 
 /// The same load [`load_factory`] performs, keeping the migration hints
 /// (issue #185). The parse goes through [`spiral_core::definition::import`]
-/// — the single legacy-tolerant definition loader: a definition still
+/// the single legacy-tolerant definition loader: a definition still
 /// carrying the renamed keys imports (one hint per rename), a removed
 /// key rejects naming its replacement, and a modern definition loads
 /// hint-free exactly as before.
@@ -164,7 +164,7 @@ const SKILLS_DIR: &str = "skills";
 
 /// The skill and principle definitions one startup carries (issue #153):
 /// the two registries loaded together, both optional (a factory without
-/// the directories routes nothing) and never half-loaded — a registry
+/// the directories routes nothing) and never half-loaded - a registry
 /// file that fails to parse or validate loads nothing.
 pub fn load_skillset(repo_root: &Path) -> Result<spiral_core::skills::SkillSet, LoadError> {
     let principles = load_principles(repo_root);
@@ -185,7 +185,7 @@ pub fn load_skillset(repo_root: &Path) -> Result<spiral_core::skills::SkillSet, 
 
 /// Every principle file (issue #153), `factory/principles/*.toml` under
 /// `repo_root`, sorted by file name, each parsed and validated against
-/// the schema — every problem collected, the registry loaded as a
+/// the schema - every problem collected, the registry loaded as a
 /// whole or not at all. A missing directory is an empty registry (a
 /// factory without principles injects none); a directory that carries
 /// one bad file is a [`LoadError`] naming every bad file and every
@@ -267,7 +267,7 @@ fn registry_dir(repo_root: &Path, dir: &str) -> Result<Vec<(String, String)>, St
 /// `factory/` with `/` separators, content)` pairs, sorted by path.
 /// Subdirectories are walked; anything that is not a regular file (a
 /// directory, a broken symlink) is skipped. The factory directory must
-/// exist, and every file must be readable — a file that cannot be read
+/// exist, and every file must be readable - a file that cannot be read
 /// cannot take part in the version or the hash input.
 fn read_factory_files(factory_dir: &Path) -> Result<Vec<(String, String)>, String> {
     let mut files = Vec::new();
@@ -288,7 +288,7 @@ enum WalkError {
 }
 
 /// The text of `name` (relative to `factory/`) from the loaded files, or
-/// `None` with a problem pushed — a missing TOML is reported, not fatal
+/// `None` with a problem pushed - a missing TOML is reported, not fatal
 /// here, so every problem is collected before the error returns.
 fn toml_of(files: &[(String, String)], name: &str, errors: &mut Vec<String>) -> Option<String> {
     match files.iter().find(|(path, _)| path == name) {

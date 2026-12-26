@@ -9,12 +9,12 @@ the JSON API and the docs.
 A term's **canonical** spelling is the name the code and the product
 carry today (`ItemState` variant, span kind, `factory.toml` table, type,
 or file). **Aliases** are the older or informal spellings still seen in
-traces, log copy or issue text — they name the same thing and are
+traces, log copy or issue text - they name the same thing and are
 catalogued here so a rename can find them; the migration checklist at
 the bottom of the file tracks where each alias still reads.
 
 The states below are the [`ItemState`] variants of
-`rust/crates/spiral-core/src/state.rs` — a work item's lifecycle is never
+`rust/crates/spiral-core/src/state.rs` - a work item's lifecycle is never
 stored, it is folded from the item's spans, and the fold's vocabulary is
 what the dashboard chips (`status_chip.rs`), the `ItemState` API
 serialisation (`snake_case`) and the issue reports all share.
@@ -37,10 +37,10 @@ serialisation (`snake_case`) and the issue reports all share.
 | Failed | The run exhausted its budget without usable output. | errored |
 | Parked | The loop set the item aside (a gate refusal or the retry budget), waiting for its un-park. | held, side exit |
 | RolledBack | A degradation fired and the release was rolled back to the earlier tag. | rolled back |
-| Interrupted | The harness ended a run — its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
+| Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
-| AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds — the slot is free, an answer resumes it. | paused, checkpoint waiting |
-| Archived | The operator shelved the item with an explicit archive (issue #189): the fold holds it archived — later ambient spans change nothing — until an explicit restore folds it back to the state it held at the archive moment. | shelved, on hold |
+| AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds - the slot is free, an answer resumes it. | paused, checkpoint waiting |
+| Archived | The operator shelved the item with an explicit archive (issue #189): the fold holds it archived - later ambient spans change nothing - until an explicit restore folds it back to the state it held at the archive moment. | shelved, on hold |
 
 ## Stages and facts (the trace vocabulary)
 
@@ -59,7 +59,7 @@ spans. A **fact** is a span the ingest appends after reading GitHub.
 | pr_opened | A pull request exists for the item's `agent/issue-<n>` branch. | PR opened |
 | ci_completed | Every check of the PR's head SHA finished; `conclusion` reads success or failure. | CI done |
 | verdict | The verifier's judgment (`overall` = pass/skip/fail/error) with criteria. | verification verdict |
-| pr_merged | The pull request merged — recorded only when the merge gate allows. | merged |
+| pr_merged | The pull request merged - recorded only when the merge gate allows. | merged |
 | merge_blocked | The merge gate refused; `reason` is a stable class (below). | merge held |
 | merge_commit_diverged | The head SHA diverged from the commit that was reviewed (issue #146). | commit diverged |
 | review_requested / review_approved / review_rejected / review_dismissed | The review round's lifecycle, keyed by a round token. | review round opened |
@@ -77,11 +77,11 @@ operator's single source of policy; unknown keys are errors.
 
 | Canonical | Definition | Known aliases |
 | --- | --- | --- |
-| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966), agent_archive (#2115), outbox (#1594) — each off, shadow or on. | capability modes |
-| Outbox mode | `outbox = "on"`: the owner-notification outbox delivers resolved owner messages to the configured connector — the durable JSONL store dedupes every post on its deterministic id, so a retry, a replay or a restart posts exactly once; `shadow` records the resolved destination and payload without sending, `off` disables delivery (issue #1594). | owner notification delivery |
-| agent_archive mode | `agent_archive = "on"`: an agent run may archive a work item it created — the ownership guard (the creating run only), the idle-work guards (an active run, an open pull request or an in-flight stage block) and the archived-only result restriction, all under the per-item row lock the manual start shares; `shadow` evaluates the guards and answers the decision without touching the trace, `off` refuses every run's archival (issue #2115). | guarded archival |
+| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966), agent_archive (#2115), outbox (#1594) - each off, shadow or on. | capability modes |
+| Outbox mode | `outbox = "on"`: the owner-notification outbox delivers resolved owner messages to the configured connector - the durable JSONL store dedupes every post on its deterministic id, so a retry, a replay or a restart posts exactly once; `shadow` records the resolved destination and payload without sending, `off` disables delivery (issue #1594). | owner notification delivery |
+| agent_archive mode | `agent_archive = "on"`: an agent run may archive a work item it created - the ownership guard (the creating run only), the idle-work guards (an active run, an open pull request or an in-flight stage block) and the archived-only result restriction, all under the per-item row lock the manual start shares; `shadow` evaluates the guards and answers the decision without touching the trace, `off` refuses every run's archival (issue #2115). | guarded archival |
 | Off / Shadow / On | The mode ladder (ADR-0001 D10): shadow records the rehearsal, on performs. | dry-run (shadow) |
-| result_delivery mode | `result_delivery = "on"`: a delegating parent run delivers child results as batched digests — per-kind summaries plus trace-store references, never verbatim payload — so live-context bytes attributable to child results stay flat across wakes (issue #1966). | folded results |
+| result_delivery mode | `result_delivery = "on"`: a delegating parent run delivers child results as batched digests - per-kind summaries plus trace-store references, never verbatim payload - so live-context bytes attributable to child results stay flat across wakes (issue #1966). | folded results |
 | Scan mode | `scan = "on"`: every successful run's worktree is scanned for lockfile advisories (Go, PyPI) and each advisory is recorded as a `security_finding` span (issue #287). | dependency scan |
 | Target | A `[[target]]` row: repo, default branch, release mode, review gate. | repo config |
 | Review gate | `human_review` on a target: merges wait for a round approval (issue #129). | human review |
@@ -99,7 +99,7 @@ operator's single source of policy; unknown keys are errors.
 | Canonical | Definition | Known aliases |
 | --- | --- | --- |
 | Intake | The webhook's admission checks (snapshot §7): rate, budget, queue depth; every skip names its reason. | admission |
-| Work item | One `owner/repo#n` — the unit every trace, queue entry and run is about. | ticket (legacy in issue text) |
+| Work item | One `owner/repo#n` - the unit every trace, queue entry and run is about. | ticket (legacy in issue text) |
 | Queue entry | One admitted run waiting in the runner's queue (`IntakeJob`). | job |
 | Run | The queue entry in execution: builder prompt, model, workspace. | job (legacy) |
 | Builder | The agent that implements; its worktree branch is `agent/issue-<n>`. | agent (when a run works) |
@@ -122,20 +122,20 @@ operator's single source of policy; unknown keys are errors.
 | CLI | The `spiral` commands (`run`, `serve`, `factory check`, `verify quality`…). | |
 | Reporter comment | The `agent-report.sh` comment on a run's issue; phases: queued, start, progress, warn, summary, done, fail. | issue comment |
 | Phase | The reporter comment's phase label (above). | |
-| Feature record | `docs/features/<issue>-<slug>.md` — a user-visible change's shipped record. | capability record |
+| Feature record | `docs/features/<issue>-<slug>.md` - a user-visible change's shipped record. | capability record |
 | Capabilities index | `docs/capabilities.md`, generated from the feature records. | capabilities doc |
 | Check-run twin | The GitHub check-run mirror of the `spiral/verify` status (issue #253). | check run |
 
 <!-- MIGRATION CHECKLIST (issue #229: the alias audit; keep it honest as
      renames land). Each row names the alias, where it still reads, and
-     what migrating it would mean. Nothing here is a pending rename —
+     what migrating it would mean. Nothing here is a pending rename -
      these are the deliberate internal spellings a rewrite must not
      introduce into product copy.
 
-  1. "job" — the queue entry. Canonical: "queue entry" / "run" once it
+  1. "job" - the queue entry. Canonical: "queue entry" / "run" once it
      executes. Still reads in:
        - `rust/crates/spiral-core/src/intake.rs` (`pub struct IntakeJob`,
-         `queue entry` in docs) — the type name is the intake's API;
+         `queue entry` in docs) - the type name is the intake's API;
          renaming it is a breaking change, so the glossary pins the
          mapping instead.
        - `rust/crates/spiral-exec/src/runner.rs` queue functions
@@ -144,7 +144,7 @@ operator's single source of policy; unknown keys are errors.
      Migration: none required now; new user-facing copy says "run"
      (or "queued run"), never "job".
 
-  2. "ticket" — the rotation/lease record of one run's scoped token.
+  2. "ticket" - the rotation/lease record of one run's scoped token.
      Canonical: "credential lease" / "token ticket" (internal to
      `rotation.rs` and `credproxy.rs`).
        - `rust/crates/spiral-exec/src/rotation.rs` (`Ticket` type, the
@@ -154,7 +154,7 @@ operator's single source of policy; unknown keys are errors.
      Migration: none required; it never reaches product copy. New copy
      says "credential lease".
 
-  3. snake_case state spellings — the `ItemState` API serialisation
+  3. snake_case state spellings - the `ItemState` API serialisation
      (`review_pending`, `rolled_back`). Canonical in human copy: the
      state table's words (ReviewPending, RolledBack); the snake forms
      stay in the API/traces by contract (`serde(rename_all =
@@ -163,10 +163,10 @@ operator's single source of policy; unknown keys are errors.
      (`tests/test_glossary_terms.py`) keeps the human words in sync
      with the enum.
 
-  4. "shipped" — older copy for the Released state. Migration: prefer
+  4. "shipped" - older copy for the Released state. Migration: prefer
      "Released" on the dashboard; "shipped" may stay in prose where it
      describes the delivery act, not the state name.
 
-  5. "verified pending" / "checking" — older copy for Verifying.
+  5. "verified pending" / "checking" - older copy for Verifying.
      Migration: replaced wherever seen; the chip says "Verifying".
 -->

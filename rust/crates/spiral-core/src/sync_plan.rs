@@ -1,17 +1,17 @@
-//! spiral_core::sync_plan — the attempt-tagged, lock-free sync planning
+//! spiral_core::sync_plan - the attempt-tagged, lock-free sync planning
 //! vocabulary (issue #198). The factory reconciles work-item state all the
 //! time: the ingest pass reads the daemon's records and folds them into the
 //! trace store, the JSON API folds the whole store per request, and the
 //! eligibility questions of the pipeline board (`seen`/`queued`/`parked`
 //! items, their accountable owner) are answered from folded spans. None of
-//! that is a mutation — and issue #198 asks that the planning half be
+//! that is a mutation - and issue #198 asks that the planning half be
 //! *provably* read-only, with one attempt identifier per reconciliation
 //! pass tagging every error so support can trace a failed pass from the
 //! dashboard's JSON answer to the log line.
 //!
 //! Three pieces live here, all pure:
 //!
-//!   - [`SyncAttemptId`] — a ULID-style attempt identifier: 128 bits
+//!   - [`SyncAttemptId`] - a ULID-style attempt identifier: 128 bits
 //!     (a 48-bit millisecond timestamp, an 80-bit entropy half) spelt
 //!     Crockford base32, 26 characters. The codec is strict: the only
 //!     spelling `parse` accepts is the canonical one, so any two
@@ -19,22 +19,22 @@
 //!     The codec is pure; the *generation* (clock and entropy) is the
 //!     caller's: `spiral-store`'s monotonic generator stamps every pass
 //!     (ADR-0001 D2 keeps the core clock-free).
-//!   - [`SyncPlanError`] — the planning/apply error set. Every variant
+//!   - [`SyncPlanError`] - the planning/apply error set. Every variant
 //!     carries the pass's [`SyncAttemptId`], and the user-facing half is
 //!     fixed up front: [`SyncPlanError::safe_message`] spells a small
 //!     stable taxonomy ([`SyncClass`]): transient, contention,
 //!     ineligible, internal. An internal failure's reason never reaches
-//!     a user — the storage detail rides [`SyncPlanError::detail`] and
+//!     a user - the storage detail rides [`SyncPlanError::detail`] and
 //!     `Display` alone, which the log alone reads.
-//!   - [`ItemEligibility`] — the fold-based eligibility/ownership answer
+//!   - [`ItemEligibility`] - the fold-based eligibility/ownership answer
 //!     of one work item, computed from spans only. `eligible` is the
 //!     state-side window a run can be scheduled from (`seen`, `queued`
-//!     or `parked` — the same invokable window the manual-run status
+//!     or `parked` - the same invokable window the manual-run status
 //!     accepts); the trigger's configuration and the enqueue's own
 //!     guards stay with the mutation path. `owner` is the accountable
 //!     owner stamp (`owners::first_in`).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{ItemRef, Span};
@@ -47,7 +47,7 @@ use crate::state::{fold, ItemState};
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// A ULID-style attempt identifier (issue #198): 26 Crockford base32
-/// characters over 128 bits — 48 bits of millisecond timestamp, then 80
+/// characters over 128 bits - 48 bits of millisecond timestamp, then 80
 /// bits of entropy. One pass of work-item state reconciliation carries
 /// one id: planner results thread it (the plan and the eligibility
 /// reads name it) and every error variant of the pass carries it, so a
@@ -64,7 +64,7 @@ pub struct SyncAttemptId {
 
 impl SyncAttemptId {
     /// Assemble from the two halves: the timestamp in milliseconds and
-    /// the entropy. `None` when a half overflows its slot — the
+    /// the entropy. `None` when a half overflows its slot - the
     /// timestamp must fit 48 bits, the entropy 80; generation (the
     /// caller) keeps both in range.
     pub fn from_parts(millis: u64, entropy: u128) -> Option<SyncAttemptId> {
@@ -162,7 +162,7 @@ pub enum SyncClass {
     /// file): the next pass retries by design and no retry logic needs
     /// inventing this time.
     Transient,
-    /// Another writer currently holds the row the pass would need —
+    /// Another writer currently holds the row the pass would need -
     /// skip-locked semantics: the pass answers "contention" and the
     /// scheduler retries later.
     Contention,
@@ -177,7 +177,7 @@ pub enum SyncClass {
 }
 
 impl SyncClass {
-    /// The variant's name, the structured `kind` field — snake_case, so
+    /// The variant's name, the structured `kind` field - snake_case, so
     /// dashboards aggregate by it without quoting.
     pub fn name(self) -> &'static str {
         match self {
@@ -190,8 +190,8 @@ impl SyncClass {
 }
 
 /// An error of a sync planning or apply pass (issue #198). Every
-/// variant carries the pass's [`SyncAttemptId`] — including the
-/// unexpected ones — so a failure is always traceable from the JSON
+/// variant carries the pass's [`SyncAttemptId`] - including the
+/// unexpected ones - so a failure is always traceable from the JSON
 /// answer to the log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncPlanError {
@@ -200,7 +200,7 @@ pub enum SyncPlanError {
     Transient {
         /// The pass's attempt id.
         attempt: SyncAttemptId,
-        /// What was not ready, in one line — a log detail, never
+        /// What was not ready, in one line - a log detail, never
         /// surfaced to the API unshaped.
         reason: String,
     },
@@ -218,7 +218,7 @@ pub enum SyncPlanError {
         attempt: SyncAttemptId,
         /// The item the verdict names (`owner/repo#issue`).
         target: String,
-        /// Why, in one line — user-facing (the verdict is the answer).
+        /// Why, in one line - user-facing (the verdict is the answer).
         reason: String,
     },
     /// An unexpected storage failure. `reason` names the cause for the
@@ -232,7 +232,7 @@ pub enum SyncPlanError {
 }
 
 impl SyncPlanError {
-    /// The pass's attempt id — every variant answers, including the
+    /// The pass's attempt id - every variant answers, including the
     /// unexpected ones (issue #198).
     pub fn attempt(&self) -> &SyncAttemptId {
         match self {
@@ -256,7 +256,7 @@ impl SyncPlanError {
     /// What a user-facing diagnostic may spell (issue #198): the stable
     /// taxonomy sentence, the attempt id, and for an ineligible item
     /// the verdict itself. An internal failure's cause (`reason`) never
-    /// appears here — the log owns it.
+    /// appears here - the log owns it.
     pub fn safe_message(&self) -> String {
         let attempt = self.attempt();
         match self {
@@ -267,7 +267,7 @@ impl SyncPlanError {
                 format!("contention: another writer holds the store (attempt {attempt})")
             }
             SyncPlanError::Ineligible { target, reason, .. } => {
-                format!("ineligible: {target} — {reason} (attempt {attempt})")
+                format!("ineligible: {target} - {reason} (attempt {attempt})")
             }
             SyncPlanError::Internal { .. } => {
                 format!("internal: the sync pass failed (attempt {attempt})")
@@ -309,7 +309,7 @@ impl std::error::Error for SyncPlanError {}
 /// lock-free way: folded from spans by the caller and judged here from
 /// the fold alone, so the planning pass that computes it never touches a
 /// write path. `eligible` is the state-side window a run can be
-/// scheduled from — `seen`, `queued` or `parked`, the invokable window
+/// scheduled from - `seen`, `queued` or `parked`, the invokable window
 /// the manual-run plan also starts from; a run in flight, a failing
 /// state, or a done state is `false` here. The trigger's configuration
 /// and the enqueue's own guards (the locked mutation path) remain the
@@ -328,7 +328,7 @@ pub struct ItemEligibility {
 }
 
 /// The lock-free eligibility answer for one item from its spans
-/// (issue #198): fold, look, stamp. Pure — no store, no lock. The owner
+/// (issue #198): fold, look, stamp. Pure - no store, no lock. The owner
 /// stamp is [`owners::first_in`]'s: the item's first-carried accountable
 /// owner, `None` when the item was queued owner-less (a pre-#126 item).
 pub fn eligibility(item: &ItemRef, spans: &[Span]) -> ItemEligibility {
@@ -374,7 +374,7 @@ mod tests {
         let original = id(1_679_258_653_000, 0);
         let reparsed = SyncAttemptId::parse(original.as_str()).expect("canonical id parses");
         assert_eq!(reparsed, original);
-        // The zero id is 26 zeros — ULID ids never truncate; the
+        // The zero id is 26 zeros - ULID ids never truncate; the
         // width carries the sort order.
         assert_eq!(
             SyncAttemptId::from_parts(0, 0).unwrap().as_str(),
@@ -397,7 +397,7 @@ mod tests {
         // is no digit either.)
         assert!(SyncAttemptId::parse("O1A8E0A5C7E3123456789ABCDEF").is_none());
         assert!(SyncAttemptId::parse("").is_none());
-        // Tampering one character (same length) flips the value — and
+        // Tampering one character (same length) flips the value - and
         // a flipped spelling that is not canonical never parses.
         let mut tampered = text.clone();
         let last = tampered.pop().expect("26 characters");
@@ -466,7 +466,7 @@ mod tests {
             reason: cause.into(),
         };
         let safe = error.safe_message();
-        // The stable taxonomy sentence, the attempt id — and nothing of
+        // The stable taxonomy sentence, the attempt id - and nothing of
         // the cause.
         assert!(safe.starts_with("internal: the sync pass failed"), "{safe}");
         assert!(safe.contains("attempt"), "{safe}");
@@ -482,7 +482,7 @@ mod tests {
         };
         let safe = verdict.safe_message();
         assert!(
-            safe.contains("ineligible: o/r#1 — state live is not dispatchable"),
+            safe.contains("ineligible: o/r#1 - state live is not dispatchable"),
             "{safe}"
         );
         assert!(safe.contains(verdict.attempt().as_str()), "{safe}");

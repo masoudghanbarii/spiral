@@ -15,14 +15,14 @@
   <a href="https://github.com/masoudghanbarii/spiral/releases/latest"><img src="https://img.shields.io/badge/platform-macOS%20universal-black?style=flat-square&logo=apple" alt="macOS universal"></a>
 </p>
 
-<p align="center"><b>Spiral — the loop engine's mission control</b></p>
+<p align="center"><b>Spiral - the loop engine's mission control</b></p>
 
 ## Spiral Climbs Higher Every Loop 
 
 Lifecycle visibility for the agent fleet (the `issue-agent` daemon on this
 machine): which issues have agents **assigned**, where in the lifecycle each
-run sits — `event_seen → queued → run_started → (model retries) → agent_exit →
-run_finished` — plus stream health and a local, loopback-only dashboard.
+run sits - `event_seen → queued → run_started → (model retries) → agent_exit →
+run_finished` - plus stream health and a local, loopback-only dashboard.
 
 Re-scoped out of the issue-agent visibility ship by explicit user decision
 (2026-12-09): *"let's create a new repository named software_factory and
@@ -45,7 +45,7 @@ spiral serve --port 8321
 # open http://127.0.0.1:8321
 ```
 
-Flags: `--port 8321`, `--bind 127.0.0.1` (loopback only — any other value
+Flags: `--port 8321`, `--bind 127.0.0.1` (loopback only - any other value
 refuses with exit 2), `--ledger <path>`, `--logs-dir <dir>`,
 `--daemon-log <path>`, `--daemon-dir <dir>`. Every flag has an env
 override: `AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR`
@@ -53,9 +53,9 @@ override: `AGENT_DASHBOARD_PORT|BIND|LEDGER|LOGS_DIR|DAEMON_LOG|DAEMON_DIR`
 `ISSUE_AGENT_DIR`). With no flags it reads, read-only:
 
 - `<daemon>/logs/daemon.jsonl` (+ its `.1` rotation, plus the byte-identical
-  `launchd.out.log` stdout mirror under the same dir — exact-duplicate lines
+  `launchd.out.log` stdout mirror under the same dir - exact-duplicate lines
   are deduped);
-- `<daemon>/state/ledger.json` (the daemon's `Ledger(LEDGER_PATH)` path) —
+- `<daemon>/state/ledger.json` (the daemon's `Ledger(LEDGER_PATH)` path) -
   auto-discovery of `ledger*.json` candidates under the daemon dir, all
   candidates listed in the payload as `ledger_sources`.
 
@@ -91,7 +91,7 @@ ad hoc. To install it on macOS:
 ```bash
 # 1. download the application archive from the release
 curl -LO https://github.com/masoudghanbarii/spiral/releases/download/vX.Y.Z/Spiral-vX.Y.Z-macos-universal.zip
-# 2. unpack it — this produces Spiral.app
+# 2. unpack it - this produces Spiral.app
 unzip Spiral-vX.Y.Z-macos-universal.zip
 # 3. move the bundle into your local applications folder
 mv Spiral.app ~/Applications/
@@ -116,16 +116,16 @@ The app reads only its own app-support folder
 (`~/Library/Application Support/spiral/` on macOS): the trace store
 `spiral ingest` writes and the app's settings live there, so a fresh
 install plus `spiral ingest` plus opening the app needs no permission
-prompt at all — and the app never reads anything under <local checkout root>
+prompt at all - and the app never reads anything under <local checkout root>
 (the `spiral ingest` CLI is the only thing that touches the daemon).
 
 The one prompt macOS may still show is a single descriptive dialog, on
 the first-run setup's Project screen, saying why Spiral looks in
 Desktop/Documents/Downloads there: that screen scans for your project
-folders — the only pass it needs. Grant it to let the screen list your
+folders - the only pass it needs. Grant it to let the screen list your
 projects, or press Skip. The bundle stays signed ad hoc (per ADR-0001),
 so macOS cannot pin the grant across releases and may ask again after an
-update — and always with the reason spelled out; nothing else is ever
+update - and always with the reason spelled out; nothing else is ever
 prompted for.
 
 ## `/api/lifecycle` contract
@@ -145,7 +145,7 @@ prompted for.
 
 Every API route is credential-scoped (issue #124): the request's
 credential must carry the route's `action:resource` scope before any
-dispatch — the same check for the JSON endpoints, the run-log retrieval,
+dispatch - the same check for the JSON endpoints, the run-log retrieval,
 the trace download and the WebSocket stream upgrade.
 
 **Scopes** are `action:resource` strings (`read:workitems`,
@@ -154,32 +154,32 @@ resource, bare `*` covers everything. One route = one required scope;
 a refusal answers JSON (`403`, body `{"error": "insufficient_scope",
 "required_scope": "read:…"}`) and the route's handler never runs.
 
-**Presenting a credential** — request headers:
+**Presenting a credential** - request headers:
 
-- `X-Spiral-Scopes` — the presented scopes, comma-separated. Repeatable:
+- `X-Spiral-Scopes` - the presented scopes, comma-separated. Repeatable:
   **all occurrences merge** (a later header's tokens join the set, they
   are not lost).
-- `X-Spiral-Key` — an API key from the registry file (at most one per
+- `X-Spiral-Key` - an API key from the registry file (at most one per
   request); its stored scopes and resource allow-list apply, joined by
   any `X-Spiral-Scopes` the request adds. An unknown key refuses
   (`401 {"error": "invalid_credential"}`).
-- `X-Spiral-Resources` — a resource allow-list for a keyless
+- `X-Spiral-Resources` - a resource allow-list for a keyless
   presentation (items as `owner/repo#n`); a keyed credential's own
   allow-list always wins. An empty list is unrestricted.
 
-**The default credential** — a request with no credential headers is
+**The default credential** - a request with no credential headers is
 the loopback console: the shipped dashboard's own credential, which
 holds the read scopes of every board route, the stream scope and
 `read:provenance`, so the dashboard behaves exactly as before.
 
-**Resource-scoped keys** — a key with a non-empty `resources` list is
+**Resource-scoped keys** - a key with a non-empty `resources` list is
 pinned to those work items: item-scoped routes (`/api/runs/{item}/retry`,
 `/api/runs/{item}/logs`, `/api/items/{item}/trace`, and the stream
 subscribed with `?item=`) refuse any other item
 (`403 {"error": "forbidden_resource"}`). Board-wide routes check the
 resource name instead.
 
-**Field gating** — the optional provenance fields
+**Field gating** - the optional provenance fields
 (`source_identity`, `source_label`, `creator_identity`, `origin_ticket`,
 `created_by_run`, `created_by_automation`, `issue_url`) are stripped
 from every serialized `items[]` row (board JSON and stream frames)
@@ -187,7 +187,7 @@ unless the credential also holds `read:provenance`. The trace download
 requires `read:provenance` outright: its raw spans cannot be stripped
 the way a serialization can.
 
-**The registry file** — `api_credentials.json` under the store home
+**The registry file** - `api_credentials.json` under the store home
 (`$SPIRAL_HOME`, default `~/.spiral`):
 
 ```json
@@ -232,10 +232,10 @@ by repository, work item or label, and either moves the item's stage
 (`move_stage` + `target_stage`) or only records the decision
 (`record_only`). A rule of a pull-request event ships with its PR scope
 filter configured automatically, and pull-request closures are gated by
-the item's current merge handoff — the freshest merge's PR; a stale
+the item's current merge handoff - the freshest merge's PR; a stale
 PR's closure is skipped on the record (`SkippedStaleHandoff`) and never
 blocks a later PR. Every decision lands in the dispatch table once per
-`(rule, event)` — re-runs dedupe by id.
+`(rule, event)` - re-runs dedupe by id.
 
 The artifact is strictly opt-in: without it the ingest pass adds no
 line to its output and touches nothing. With it, after every ingest's
@@ -249,35 +249,35 @@ declaration:
 ```bash
 spiral triggers up      # create or refresh the artifact (non-retroactive: cursors bootstrap at the newest existing span)
 spiral triggers list    # the rules table, the handoff pointers and the counts
-spiral triggers down    # remove the artifact whole — ingest keeps working exactly as before
+spiral triggers down    # remove the artifact whole - ingest keeps working exactly as before
 ```
 
 The loopback dashboard reads and manages the rules too:
 
-- `GET /api/triggers` — the rules table, the handoff pointers, the counts;
-- `POST /api/triggers` — create one rule (`{"id": "...", "event": "...", "repo": "...",
+- `GET /api/triggers` - the rules table, the handoff pointers, the counts;
+- `POST /api/triggers` - create one rule (`{"id": "...", "event": "...", "repo": "...",
   "item": "...", "label": "...", "target_stage": "...", "action": "move_stage"}`);
   `409` on a duplicate id, `400` on a rejected rule;
-- `POST /api/triggers/update` — patch one rule by id (every field present
+- `POST /api/triggers/update` - patch one rule by id (every field present
   is a change, every field absent kept; re-validated);
-- `POST /api/triggers/delete` — remove one rule by id (`404` when gone).
+- `POST /api/triggers/delete` - remove one rule by id (`404` when gone).
 
 The desktop app's `Triggers` screen shows the same rules with the
 create/delete form.
 
 ## Layout
 
-- `rust/` — the spiral cargo workspace (issue #11, ADR-0001 D2): five crates
-  — `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
+- `rust/` - the spiral cargo workspace (issue #11, ADR-0001 D2): five crates
+  `crates/spiral-core` (pure lifecycle logic), `crates/spiral-store` and
   `crates/spiral-exec` (phase-2 adapter shells, documented from their ADR
   roles), `crates/spiral-cli` (the `spiral` binary: `spiral serve` is the
   loopback dashboard), and `crates/spiral-app` (the desktop app, issue
-  #24) — tested by `cargo test` in `rust/` (see the Rust
+  #24) - tested by `cargo test` in `rust/` (see the Rust
   implementation section below)
-- `tests/test_design_tokens.py` — pytest wires the design-token validator
+- `tests/test_design_tokens.py` - pytest wires the design-token validator
   into CI (CI-only; hardware rule keeps pytest off this Mac)
-- `.github/workflows/ci.yml` — CI on GitHub-hosted runners
-- `docs/handoffs/` — driving handoffs in the house handoff style
+- `.github/workflows/ci.yml` - CI on GitHub-hosted runners
+- `docs/handoffs/` - driving handoffs in the house handoff style
 
 ## Direction
 
@@ -286,7 +286,7 @@ Spiral is becoming a Rust desktop app and an autonomous software factory. The de
 ## Status
 
 Implemented (pairing, queue, stream health, CLI + config paths) and
-CI-gated (`scripts/ci.sh full` on GitHub-hosted runners — `master` pushes +
+CI-gated (`scripts/ci.sh full` on GitHub-hosted runners - `master` pushes +
 PRs). Driving handoff:
 `docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md`. Release =
 this repo's tagged artifact (no CD target; run locally per the section
@@ -294,7 +294,7 @@ above).
 
 ## Rust implementation (issues #7 and #11)
 
-The dashboard is also rewritten in Rust — since issue #11, `rust/` is a
+The dashboard is also rewritten in Rust - since issue #11, `rust/` is a
 cargo workspace (`rust/Cargo.toml`) implementing ADR-0001 D2's four-crate
 layout: pure core, I/O only at the edge, third-party dependencies limited
 to serde / serde_json / toml (ADR-0001 D13). The dashboard originally
@@ -305,27 +305,27 @@ reference (`scripts/agent_dashboard.py` with its pure core
 `conftest.py` import bridge) once the Rust crates and the two suite files
 named below were the single, complete copy of all of it:
 
-- `rust/crates/spiral-core/` — `lifecycle` (issue #7's `core.rs`, moved
+- `rust/crates/spiral-core/` - `lifecycle` (issue #7's `core.rs`, moved
   here): the pure lifecycle builders (log parsing, run
   pairing/queue/stream/daemon builders, the `/api/lifecycle` assembly;
   identical contract keys, limits and flags, including
   `exited_not_recorded` / `stale_restart` / `runner_crashed` /
   `finished_without_started` handling, first-max tie-breaking and
-  per-source log dedupe). No I/O, no clocks — time is a parameter, and the
+  per-source log dedupe). No I/O, no clocks - time is a parameter, and the
   clock fallback lives in `spiral-cli`
-- `rust/crates/spiral-cli/` — `serve`: the server layer (CLI/env options with the
+- `rust/crates/spiral-cli/` - `serve`: the server layer (CLI/env options with the
   same flags and `AGENT_DASHBOARD_*` env names, loopback-only bind that
   refuses foreign binds with exit 2, the same source-discovery rules,
   2 MiB tail reads, one-thread-per-connection HTTP server with the same
   routes: `/`, `/index.html`, `/favicon.png`, `/favicon.ico`,
-  `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET) — plus `page`,
+  `/api/lifecycle`, 404 JSON elsewhere, 501 for non-GET) - plus `page`,
   the dashboard page. The binary is `spiral` (`spiral serve` runs the
   dashboard)
-- `rust/crates/spiral-store/` and `rust/crates/spiral-exec/` — library
+- `rust/crates/spiral-store/` and `rust/crates/spiral-exec/` - library
   shells for the phase-2 adapters (ADR-0001 D2 roles in their crate doc
   comments), one smoke test each
 - tests: `spiral-core/tests/core_tests.rs` and
-  `spiral-cli/tests/server_contract.rs` — the lifecycle suites
+  `spiral-cli/tests/server_contract.rs` - the lifecycle suites
   (20 + 8 tests, including live HTTP round-trips on an ephemeral port;
   originally 1:1 mirrors of the Python suites removed in #56), plus
   `spiral-core/tests/purity.rs` which fails when `spiral-core/src` stops
@@ -344,7 +344,7 @@ cargo test --workspace                          # the lifecycle suites
 ## Install and update
 
 Delivery is pull-based (ADR-0001 D16): the machine fetches a published
-release, checks it, and switches a symlink — rolling back is switching the
+release, checks it, and switches a symlink - rolling back is switching the
 symlink back.
 
 ```bash
@@ -384,7 +384,7 @@ your machine; attach it to an issue if you want it looked at.
 A checksum mismatch or a failed health check installs nothing and leaves
 `current` and the other versions untouched; a failed install's version
 directory is removed. `scripts/tests/install_test.sh` covers all of this
-with a fake `gh` and fixture archives — no network.
+with a fake `gh` and fixture archives - no network.
 
 Documented deviations (strictly safer, unobservable with real daemon logs):
 `to_epoch` accepts 1–9 fractional-second digits (a Python ≥3.11 shape) and
@@ -395,11 +395,11 @@ behaviour and test of the original dashboard.
 
 ## Licensing
 
-Spiral's reusable crates — `spiral-core`, `spiral-store`, and `spiral-exec` —
+Spiral's reusable crates - `spiral-core`, `spiral-store`, and `spiral-exec` -
 are licensed under the [MIT license](LICENSE-MIT).
 
-The rest of the code in this repository — the `spiral-app` desktop app and the
-`spiral-cli` binary — is licensed under the [AGPL v3](LICENSE-AGPL).
+The rest of the code in this repository - the `spiral-app` desktop app and the
+`spiral-cli` binary - is licensed under the [AGPL v3](LICENSE-AGPL).
 
 Bundled fonts under `rust/crates/spiral-app/assets/fonts/` ship under the SIL
 Open Font License; their `*-OFL.txt` files are kept alongside them.

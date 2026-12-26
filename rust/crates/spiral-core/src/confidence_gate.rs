@@ -1,30 +1,30 @@
-//! spiral_core::confidence_gate — the gated auto-merge policy (issue #211).
+//! spiral_core::confidence_gate - the gated auto-merge policy (issue #211).
 //!
 //! A target's confidence gate says what "safe to merge" means *before*
 //! the merge rides: a minimum confidence score, the check names that
 //! must be present on the pull request, a required verifier verdict, a
-//! risk ceiling — each a verifiable signal, never a blanket merge-on-
+//! risk ceiling - each a verifiable signal, never a blanket merge-on-
 //! green (CI alone may be weak or absent). The policy lives in the
 //! factory definition (a `[confidence_gate]` table per target, or one
 //! factory-wide default every target without its own inherits) and is
 //! evaluated by a pure gate the ingest consults before recording a
-//! `pr_merged` fact. It stands beside the other gates — the human
+//! `pr_merged` fact. It stands beside the other gates - the human
 //! review gate (issue #129), the flag gate (issue #238), the standing
 //! merge authorization (issue #229) and the deterministic tripwire
-//! (issue #235) — none of which it replaces or re-answers.
+//! (issue #235) - none of which it replaces or re-answers.
 //!
-//! Like the whole core: no I/O, no clock — time is a parameter.
+//! Like the whole core: no I/O, no clock - time is a parameter.
 
 use serde::{Deserialize, Serialize};
 
 /// The policy's mode, the factory's own vocabulary (ADR-0001 D10):
 ///
-/// - `off`: no confidence reporting, no gate — exactly the pre-#211
+/// - `off`: no confidence reporting, no gate - exactly the pre-#211
 ///   behavior, the default so an existing factory needs no edit;
 /// - `shadow`: compute, publish the confidence check run and record the
-///   `<confidence span>` — but never block a merge (the promotion
+///   `<confidence span>` - but never block a merge (the promotion
 ///   window: the verdicts are visible while everything still merges);
-/// - `on`: the gate is live — a merge below the policy's signals refuses.
+/// - `on`: the gate is live - a merge below the policy's signals refuses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -59,7 +59,7 @@ pub struct ConfidenceGatePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_confidence: Option<u8>,
     /// The check names that must be present on the pull request's rollup
-    /// for the merge to ride — a missing required check is a refusal.
+    /// for the merge to ride - a missing required check is a refusal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_checks: Vec<String>,
     /// Whether the verifier's verdict must read `pass` on the head being
@@ -80,7 +80,7 @@ pub struct ConfidenceGatePolicy {
 impl ConfidenceGatePolicy {
     /// The policy resolved for `target`'s repo (issue #211): the
     /// target's own `confidence_gate` table when it carries one, else the
-    /// factory-wide default, else `None` — the capability off.
+    /// factory-wide default, else `None` - the capability off.
     pub fn for_target(
         target_policy: Option<&ConfidenceGatePolicy>,
         factory_default: Option<&ConfidenceGatePolicy>,
@@ -100,7 +100,7 @@ pub const DEFAULT_CHECK_NAME: &str = "spiral/merge-confidence";
 /// The verifiable signals one gate evaluation reads (issue #211): the
 /// confidence assessment, the CI rollup and check names on the head
 /// being merged, and the verifier verdict for that head. `check_names`
-/// is the rollup's names — the gate reads the *actual* checks, not what
+/// is the rollup's names - the gate reads the *actual* checks, not what
 /// the factory hopes exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateSignals<'a> {
@@ -118,7 +118,7 @@ pub struct GateSignals<'a> {
 
 /// The merge gate's verdict (issue #211): a merge rides only when every
 /// configured signal agrees. `Refuse` carries the reasons in the gate's
-/// own order — the order of [`self::evaluate`]'s checks — as the stable
+/// own order - the order of [`self::evaluate`]'s checks - as the stable
 /// strings the `<MERGE_REFUSED>` span and the check run's summary carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -152,7 +152,7 @@ pub fn missing_check_reason(name: &str) -> String {
 /// [`Mode::On`] refuses: `off` sees nothing, `shadow` reports. The
 /// reasons come back in the gate's own order (confidence, CI, required
 /// checks, verifier, risk), so the recorded refusal is stable across
-/// passes — the same refusal dedupes to one span.
+/// passes - the same refusal dedupes to one span.
 pub fn evaluate(policy: &ConfidenceGatePolicy, signals: &GateSignals) -> Verdict {
     if policy.mode != Mode::On {
         return Verdict::Allow;
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(
             evaluate(&policy, &signals(&assessment, None, &checks, None)),
             Verdict::Refuse(vec![REFUSAL_CI.to_string()]),
-            "no CI is not a green CI — never a blanket merge-on-green"
+            "no CI is not a green CI - never a blanket merge-on-green"
         );
     }
 

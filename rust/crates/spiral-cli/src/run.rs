@@ -1,4 +1,4 @@
-//! `spiral run` — the reactor loop (ADR-0001 D5, issue #26, V2). The loop
+//! `spiral run` - the reactor loop (ADR-0001 D5, issue #26, V2). The loop
 //! that turns spiral from an observer into an actor, one pass at a time:
 //!
 //!   1. load the factory (both files, validated, versioned); a load error
@@ -16,15 +16,15 @@
 //!
 //! Between the execute and report steps the engine analysis starts (issue
 //! #37), at most once per `improve.every_hours`, under the improve
-//! capability's own effective mode — its rehearsal is no part of the
+//! capability's own effective mode - its rehearsal is no part of the
 //! pass's done/shadow/failed counts. After it the experiment ledger runs
 //! (issue #38): merged improvements start their trial, filled trials get
-//! their verdict, and a revert emits its issue — the ledger's own spans
+//! their verdict, and a revert emits its issue - the ledger's own spans
 //! ride outside the done/shadow/failed counts like the analysis's.
 //!
 //! An error while handling one item is logged and does not end the loop
-//! (per-item isolation); whole-pass errors — the store cannot be opened,
-//! or the items cannot even be listed — do end it.
+//! (per-item isolation); whole-pass errors - the store cannot be opened,
+//! or the items cannot even be listed - do end it.
 
 use serde_json::{json, Value};
 use spiral_core::action_catalog::RunContext;
@@ -56,12 +56,12 @@ use std::time::Duration;
 /// The workspace's effective model chain (issue #199): when the
 /// workspace is enrolled and the canonical flag is on, the committed
 /// switch source takes the head slot of the factory chain; any gate
-/// closed — flag off, unenrolled, no committed source, or a store that
-/// cannot be opened or read — leaves the factory chain exactly as it
+/// closed - flag off, unenrolled, no committed source, or a store that
+/// cannot be opened or read - leaves the factory chain exactly as it
 /// was, so a flag-off worker dispatches byte-identically however the
 /// state file was edited, and the factory chain is always the floor.
 /// The switch store is only opened (its directory may be created) on
-/// the flag-on enrolled path — a closed gate touches nothing.
+/// the flag-on enrolled path - a closed gate touches nothing.
 pub(crate) fn effective_chain(factory: &Factory) -> Vec<String> {
     let flag = spiral_core::switches::flag_enabled_env();
     if !flag || !factory.switch.enrolled {
@@ -168,7 +168,7 @@ pub fn run(flags: &[String]) -> i32 {
         let health = health_urls_from_home(&home);
 
         // 2. Ingest the daemon log and GitHub. A daemon-log hiccup is
-        // logged and the pass carries on — the store may still act, and
+        // logged and the pass carries on - the store may still act, and
         // the action-key idempotency keeps any repeat effect from
         // happening twice.
         let dir = match crate::serve::resolve_daemon_dir("") {
@@ -198,7 +198,7 @@ pub fn run(flags: &[String]) -> i32 {
             // per process, when in-flight work exists (an empty store's
             // pass reads nothing and calls nothing), each target with
             // in-flight work is read; a missing or unreadable required
-            // check warns — the operator's factory-definition duty, the
+            // check warns - the operator's factory-definition duty, the
             // run never fails on it.
             if !views.is_empty() && !required_check_warned {
                 required_check_warned = true;
@@ -250,7 +250,7 @@ pub fn run(flags: &[String]) -> i32 {
             }
         }
 
-        // 3. Fold every item — fresh, so this pass's own GitHub facts
+        // 3. Fold every item - fresh, so this pass's own GitHub facts
         // (`pr_opened` with its head SHA) count in the decision.
         let views = match views_from_store(&store) {
             Ok(views) => views,
@@ -265,8 +265,8 @@ pub fn run(flags: &[String]) -> i32 {
         let (done_keys, evidence) = action_history(&store);
         let mut actions = decide::decide(&views, &done_keys, &evidence, &factory);
         // 4b. The delivery playbook's gate (issue #231): every folded
-        // item the gate currently refuses — a blocking step without a
-        // passing outcome for its head SHA — gets its refusal span in
+        // item the gate currently refuses - a blocking step without a
+        // passing outcome for its head SHA - gets its refusal span in
         // the store, deduped by id, so the evidence of the later passes
         // carries the hold whatever the parked decision did. Recorded
         // before the actions execute, exactly like the decisions above.
@@ -311,8 +311,8 @@ pub fn run(flags: &[String]) -> i32 {
         }
         // 4b. The post-release watch (issue #34, ADR-0001 D7): probes,
         // rollbacks, healthy confirmations and rollback issues per
-        // watched target, decided from the same span history — its
-        // item-less fleet spans included — and executed under the
+        // watched target, decided from the same span history - its
+        // item-less fleet spans included - and executed under the
         // rollback capability's effective mode like any other action.
         actions.extend(watch_actions(
             &evidence, &factory, &health, &now, &done_keys,
@@ -321,7 +321,7 @@ pub fn run(flags: &[String]) -> i32 {
         // 5. Execute each decision under the effective mode of its
         // capability (ADR-0001 D10): the factory's base mode, promoted or
         // demoted by the capability's evidence. The verifier's prompt
-        // template is the factory's `prompts/verifier.md` — a missing
+        // template is the factory's `prompts/verifier.md` - a missing
         // file renders the empty template and the run of it fails once
         // per pass until it is restored (issue #29).
         let template = match load_verifier_prompt(Path::new(".")) {
@@ -335,7 +335,7 @@ pub fn run(flags: &[String]) -> i32 {
         let scope = factory_scope(&factory);
         // The desktop lifecycle (issue #1561): the daemon's provider is
         // the only way a run gets an isolated Linux desktop, and the
-        // capability mode gates it — off provisions nothing, shadow runs
+        // capability mode gates it - off provisions nothing, shadow runs
         // the detection and the budget validation but starts no VM, and
         // on provisions before the agent run that asks and tears down
         // after it, whatever the outcome. The manager is per pass (the
@@ -356,13 +356,13 @@ pub fn run(flags: &[String]) -> i32 {
             let capability = action.capability();
             let mode = effective_mode(&factory, capability, &evidence);
             // The lifecycle ledger (issue #339): the item's trail's
-            // newest lifecycle command steers this dispatch — a cancel
+            // newest lifecycle command steers this dispatch - a cancel
             // denies the action through the catalog's cancellation flag
             // (the refusal is recorded on the trail, never an effect),
             // and a pause holds the item at the boundary: its actions
             // are not dispatched this pass, and the next pass runs
             // them once the resume lands. The read is fresh per action
-            // — the same seam the executor's idempotency check rides —
+            // - the same seam the executor's idempotency check rides -
             // so a pause or cancel takes effect at the next boundary,
             // not the next pass.
             let lifecycle_command = action
@@ -372,7 +372,7 @@ pub fn run(flags: &[String]) -> i32 {
                 continue;
             }
             // The dispatch context (issue #207): the factory's targets
-            // in scope, the merge gate closed — no merge-class action
+            // in scope, the merge gate closed - no merge-class action
             // is decided into this loop, and the catalog seals one if
             // it ever is.
             let mut run_ctx = RunContext::guarded(mode, scope.iter().cloned());
@@ -381,12 +381,12 @@ pub fn run(flags: &[String]) -> i32 {
             }
             // The desktop lifecycle (issue #1561): the agent run that
             // gets a desktop asks for one through the factory's desktop
-            // mode, before its dispatch — provision, boot, spans — and
+            // mode, before its dispatch - provision, boot, spans - and
             // the desktop is torn down after the dispatch, whatever the
             // outcome. Shadow runs the detection and the budget
             // validation (the manager's `provision` refuses on both) but
             // starts no VM; off never gets here. A refusal is reported
-            // and the action still dispatches — the desktop is a
+            // and the action still dispatches - the desktop is a
             // resource, never a gate.
             let desktop_handle = if desktop_mode == Mode::Shadow {
                 shadow_desktop_check(&desktop_manager, action.item());
@@ -417,8 +417,8 @@ pub fn run(flags: &[String]) -> i32 {
             // The delivery playbook's review outcomes (issue #231): a
             // verifier pass that judged is the verify stage's fresh,
             // distinct-agent review the playbook's independent-review
-            // steps ask for. Its verdict — read off the trail the
-            // executor just wrote — records one passing (or failing)
+            // steps ask for. Its verdict - read off the trail the
+            // executor just wrote - records one passing (or failing)
             // outcome per blocking review step, head SHA stamped, so
             // the gate either holds on an honest failure or releases
             // on the next fold. A factory without a playbook records
@@ -439,7 +439,7 @@ pub fn run(flags: &[String]) -> i32 {
         // 5b. The release decisions (issue #33, ADR-0001 D7): one per
         // target, evaluated fresh each pass through the same
         // gather-and-decide step the release-check command prints,
-        // executed — or shadowed — under the release capability's
+        // executed - or shadowed - under the release capability's
         // effective mode. Their outcomes count in the pass report like
         // any other action's; a Hold performs nothing.
         for target in &factory.target {
@@ -457,7 +457,7 @@ pub fn run(flags: &[String]) -> i32 {
                 items,
             };
             // A key settled by an earlier pass (a shadow, a done, an
-            // abandoned) is not re-executed — the same rule the decided
+            // abandoned) is not re-executed - the same rule the decided
             // actions above went through in `decide`; the executor
             // re-checks the store either way.
             if done_keys.contains(&action.key()) {
@@ -465,7 +465,7 @@ pub fn run(flags: &[String]) -> i32 {
             }
             let mode = effective_mode(&factory, Capability::Release, &evidence);
             // The dispatch context (issue #207): the factory's targets
-            // in scope, and the merge gate attested — the
+            // in scope, and the merge gate attested - the
             // `ReleaseDecision::Ship` above is the guarded routine's
             // verdict that the full D7 gate sequence (the merge, the
             // soak, the review, the quiet window) is behind the publish.
@@ -491,7 +491,7 @@ pub fn run(flags: &[String]) -> i32 {
         }
 
         // 5c. Escaped-defect linking (issue #35, ADR-0001 D8): the pass's
-        // own facts count, so this runs after the fold below is read —
+        // own facts count, so this runs after the fold below is read -
         // the same fresh `views` the decisions above used.
         let (linked, recorded) = link_defect_pass(&store, &views, &factory_version, &now);
         if linked > 0 {
@@ -552,7 +552,7 @@ pub fn run(flags: &[String]) -> i32 {
 
         // 5e. The experiment ledger (issue #38, ADR-0001 D8 H3): merged
         // improvements start their trial, trials past their window get
-        // their verdict — and a revert emits its issue through the usual
+        // their verdict - and a revert emits its issue through the usual
         // action executor, under the improve capability's effective mode.
         experiment_pass(
             &store,
@@ -603,7 +603,7 @@ pub(crate) fn effective_mode(factory: &Factory, capability: Capability, evidence
     )
 }
 
-/// The run's tracker scope (issue #207): the factory's target repos —
+/// The run's tracker scope (issue #207): the factory's target repos -
 /// the only trackers a pass's dispatches may act on. The [`RunContext`]
 /// the call sites build carries this set, so the catalog's scope check
 /// refuses any action naming an undeclared tracker before any effect.
@@ -614,7 +614,7 @@ pub(crate) fn factory_scope(factory: &Factory) -> BTreeSet<String> {
 /// The action history of the store: every span (sorted by `ts`, then `id`,
 /// the store reader's order) and the action keys already settled with an
 /// `action_done`, `action_shadow` or `action_abandoned` span ([`decide`]
-/// skips them). A store that cannot be listed has no history — the pass
+/// skips them). A store that cannot be listed has no history - the pass
 /// decides from the fold alone, and the executor's own key guard keeps a
 /// repeat effect from happening. The release decisions read the span
 /// history too, for the soaked items and the last rollback (issue #33).
@@ -631,9 +631,9 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
             Vec::new()
         }
     };
-    // The fleet file holds the item-less spans — the watch's probes and
+    // The fleet file holds the item-less spans - the watch's probes and
     // deploy facts, and the watch actions' own key-guarding spans
-    // (issue #34) — and they decide like any other span.
+    // (issue #34) - and they decide like any other span.
     spans.extend(store.fleet_spans());
     spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
 
@@ -653,8 +653,8 @@ pub(crate) fn action_history(store: &TraceStore) -> (HashSet<String>, Vec<Span>)
 /// Build the pass's desktop manager (issue #1561): the daemon's
 /// backend through the same trait seam, the factory's budgets, the
 /// store and home the pass already holds. The detection is the
-/// provider's `host_support` — a fresh probe per process, the run
-/// loop's own daemon start — and the reaping of a prior pass's
+/// provider's `host_support` - a fresh probe per process, the run
+/// loop's own daemon start - and the reaping of a prior pass's
 /// mid-provision VMs rides on the first `provision` (or the shadow
 /// check), which calls `reap_orphans` through the gate.
 fn build_desktop_manager(
@@ -673,9 +673,9 @@ fn build_desktop_manager(
 
 /// The shadow-mode check (issue #1561): the detection and the budget
 /// validation, no VM. `Mode::Shadow` on the desktop capability runs
-/// `detect()` — the host_support probe, whose structured
+/// `detect()` - the host_support probe, whose structured
 /// `UnsupportedReason` is what the daemon log and the JSON API carry
-/// verbatim — and validates the request against the budgets the
+/// verbatim - and validates the request against the budgets the
 /// factory asks for; `validate_request` refuses exactly what the real
 /// provision would refuse on, without a boot. A refusal here is
 /// reported, never fatal.
@@ -722,7 +722,7 @@ fn shadow_desktop_check(
 /// Provision the desktop an agent run asks for (issue #1561): the
 /// spec the run's own budgets shape, the factory's boot deadline as
 /// the ceiling. The handle is returned for the caller to tear down
-/// after the dispatch — every desktop this pass started is torn down,
+/// after the dispatch - every desktop this pass started is torn down,
 /// whatever the outcome. A refusal (unsupported host, over-ceiling
 /// budget, provider failure) is reported and the action proceeds
 /// without a desktop: the desktop is a resource, never a gate.
@@ -753,9 +753,9 @@ fn provision_for_action(
 /// The delivery playbook's review outcomes (issue #231): read the
 /// verdict the just-finished verifier pass wrote for the item's head
 /// SHA off the trace, and record one `runbook_step` outcome per
-/// blocking independent-review step the factory's playbook declares —
+/// blocking independent-review step the factory's playbook declares -
 /// passed when the verdict judged in the item's favor, failed when it
-/// did not — head SHA stamped, deduplicated by the span id. A factory
+/// did not - head SHA stamped, deduplicated by the span id. A factory
 /// without a playbook (or a pass the store could not re-read) records
 /// nothing: a step outcome exists only when a step was actually
 /// judged.
@@ -815,8 +815,8 @@ fn record_review_outcomes(
 /// The required-check readiness warning of issue #237: for each factory
 /// target, the branch protection's required status checks are read (once
 /// per process, from the run pass, with in-flight work on the store) and
-/// a target whose protection does not require the `spiral/verify` check —
-/// or whose protection cannot be read — warns on stderr. A warning only:
+/// a target whose protection does not require the `spiral/verify` check -
+/// or whose protection cannot be read - warns on stderr. A warning only:
 /// the run pass carries on; the check is the operator side of
 /// ADR-0001 D6.4's verdict-as-commit-status, documented in
 /// `factory/factory.toml`.
@@ -840,7 +840,7 @@ fn warn_required_checks(gh: &dyn GitHub, factory: &Factory, views: &[(ItemRef, I
                     eprintln!(
                         "spiral run: warning: branch protection on {}/{} does not require \
                          the {} status check (requires {:?}): the verifier's verdict does \
-                         not hold a merge — see factory/factory.toml (issue #237)",
+                         not hold a merge - see factory/factory.toml (issue #237)",
                         target.repo,
                         target.default_branch,
                         decide::VERIFY_CONTEXT,
@@ -862,7 +862,7 @@ fn warn_required_checks(gh: &dyn GitHub, factory: &Factory, views: &[(ItemRef, I
 
 /// One escaped-defect linking pass (issue #35, ADR-0001 D8): the store's
 /// span history feeds the pure `link_defects`, and every link becomes an
-/// `escaped_defect` span on its cause item (the store drops repeats — a
+/// `escaped_defect` span on its cause item (the store drops repeats - a
 /// linked defect appends nothing on a later pass) and earns one line in
 /// the repo's regression ledger, carrying the cause issue's
 /// acceptance-criteria text and the merged SHA; the ledger records a
@@ -877,7 +877,7 @@ fn link_defect_pass(
     now: &str,
 ) -> (usize, usize) {
     // The store's item spans, as the linker reads them: per item, in the
-    // reader's order (`ts`, then `id`) — the batch fetch's one pass
+    // reader's order (`ts`, then `id`) - the batch fetch's one pass
     // (issue #179).
     let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
         Ok(batch) => batch.into_spans().0,
@@ -934,18 +934,18 @@ fn link_defect_pass(
 ///
 ///   - a merged improvement issue (its `pr_merged` span in the item's
 ///     trace, its signature marker in the recorded issue bodies) starts
-///     an experiment when the gate is open — one trial at a time, the
+///     an experiment when the gate is open - one trial at a time, the
 ///     earliest-merged improvement first; the `experiment_started` span
 ///     carries the baseline;
 ///   - every trial past its `improve.trial_items` window gets its
 ///     verdict as one `experiment_kept` or `experiment_reverted` span;
-///   - a revert additionally opens the revert issue — the usual action
+///   - a revert additionally opens the revert issue - the usual action
 ///     executor, whose key guard (`improve:<repo>:revert:<id>`) keeps a
 ///     repeat issue from happening and whose mode is the improve
 ///     capability's effective mode, so an off capability acts on
 ///     nothing and a shadowed one rehearses.
 ///
-/// The facts are spans with an id per experiment and kind — the store's
+/// The facts are spans with an id per experiment and kind - the store's
 /// dedup makes re-passes append nothing. Errors of one read or one
 /// append are logged and do not stop the pass (per-item isolation,
 /// ADR-0001 D5).
@@ -963,7 +963,7 @@ fn experiment_pass(
     factory_version: &str,
     now: &str,
 ) {
-    // The item traces, the scorecards they fold into, and the ledger —
+    // The item traces, the scorecards they fold into, and the ledger -
     // the batch fetch's one pass (issue #179).
     let spans_by_item: BTreeMap<ItemRef, Vec<Span>> = match store.read_all_items() {
         Ok(batch) => batch.into_spans().0,
@@ -1053,7 +1053,7 @@ fn experiment_pass(
                     Ok(AppendStatus::Duplicate) | Ok(AppendStatus::Superseded) => {} // the verdict landed already
                     Err(e) => eprintln!("spiral run: experiment revert for {}: {e}", entry.id),
                 }
-                // The revert issue: one per experiment — a key settled
+                // The revert issue: one per experiment - a key settled
                 // by an earlier pass is not re-executed, the same rule
                 // the release decisions go through; the executor
                 // re-checks the store either way.
@@ -1094,7 +1094,7 @@ fn experiment_pass(
 }
 
 /// One pass's timestamp, RFC 3339 UTC (`lifecycle::iso`); empty when the
-/// clock cannot be read — an action span with an empty `ts` is a rejected
+/// clock cannot be read - an action span with an empty `ts` is a rejected
 /// span, but that only happens on a broken clock, and the store logs it.
 /// The release-check command stamps its gather with it too (issue #33).
 pub(crate) fn now_utc() -> String {
@@ -1190,7 +1190,7 @@ mod experiments {
     }
 
     /// The factory of these tests: one target, the improve capability's
-    /// mode as given, `trial_items = 2` (and the default guard delta —
+    /// mode as given, `trial_items = 2` (and the default guard delta -
     /// the file carries `guard_delta` nowhere).
     fn factory(mode: Mode) -> Factory {
         let mode = match mode {
@@ -1224,7 +1224,7 @@ mod experiments {
     }
 
     /// One scored run of one item: `run_started`, optionally the merge,
-    /// `run_finished` — a shipped run when `merged`, a failed run's
+    /// `run_finished` - a shipped run when `merged`, a failed run's
     /// shape otherwise.
     fn scored_run(item: &str, run: u64, start: &str, finish: &str, merged: bool) -> Vec<Span> {
         let mut spans = vec![Span::new(
@@ -1322,7 +1322,7 @@ mod experiments {
     /// The in-trial experiment of item `octo/sp#7`: its span appended
     /// (started at 12-05T12:00 by `experiments_from_spans`' read), the
     /// Experiment handed back. The baseline is item #1's folded
-    /// scorecards — what `experiment_start` would have read at the
+    /// scorecards - what `experiment_start` would have read at the
     /// merge.
     fn start_trial(store: &TraceStore) -> Experiment {
         let baseline_cards = scorecards(&store.read_item(&ref_of("octo/sp#1")).spans);
@@ -1598,14 +1598,14 @@ mod required_checks {
     //! The run pass's startup warning: a target with in-flight work has
     //! its branch protection read once per process, and a protection
     //! that does not require the `spiral/verify` check (or cannot be
-    //! read) warns — a warning only, never a run error.
+    //! read) warns - a warning only, never a run error.
 
     use super::*;
     use spiral_exec::github::FakeGitHub;
 
     /// One read for the busy target, none for a quiet one: the warning
     /// waits for the first pass where work exists (an empty store's pass
-    /// reads nothing, and no test touches the network — ADR-0001 D2).
+    /// reads nothing, and no test touches the network - ADR-0001 D2).
     #[test]
     fn the_warning_reads_protected_branches_only_where_work_exists() {
         let factory = test_factory(); // its one target is `octo/sp`
@@ -1631,7 +1631,7 @@ mod required_checks {
             "no in-flight work, no protection read, no warning"
         );
 
-        // An unprotected (unreadable) branch warns too — the error path
+        // An unprotected (unreadable) branch warns too - the error path
         // is a warning, and the run carries on either way.
         let unprotected = FakeGitHub::new();
         warn_required_checks(&unprotected, &factory, &busy_views);

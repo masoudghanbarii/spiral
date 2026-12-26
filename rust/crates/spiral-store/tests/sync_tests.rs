@@ -64,7 +64,7 @@ fn a_burst_enqueues_in_one_batched_flush() {
     sync.migrate_up().expect("up");
 
     // One call, 25 rows: every row lands with a contiguous position in
-    // the ONE record commit — one file, one write.
+    // the ONE record commit - one file, one write.
     let rows: Vec<SourceRowInput> = (0..25).map(|i| row(&format!("d{i}"))).collect();
     let enqueued = sync
         .enqueue_batch("octo/app", &rows, 100.0, Some("cred-7"))
@@ -118,7 +118,7 @@ fn a_failed_commit_leaves_attempt_state_exactly_as_before() {
     // directory, so the atomic write's open fails (EISDIR) and the
     // mutation lands nothing. The store's ONE committed write makes a
     // half-written state impossible: what never lands leaves the
-    // record exactly as before — rows, seqs, cursor, generation, claim.
+    // record exactly as before - rows, seqs, cursor, generation, claim.
     {
         let blocker = home.join("sync/sources/octo__app.json.tmp");
         std::fs::create_dir_all(&blocker).expect("the blocker");
@@ -132,7 +132,7 @@ fn a_failed_commit_leaves_attempt_state_exactly_as_before() {
             other => panic!("unexpected error class: {other:?}"),
         }
         // The attempt's begin is the same one committed write: it is
-        // refused on the failed write — no claim was taken.
+        // refused on the failed write - no claim was taken.
         let fence = sync
             .begin_attempt("octo/app", "worker-1", 3.0)
             .expect_err("the commit refused");
@@ -246,7 +246,7 @@ fn the_coordination_lock_serializes_the_passes() {
     sync.migrate_up().expect("up");
     // Replica one holds the reconciliation lock.
     let held = sync.acquire_reconcile_lock().expect("replica one");
-    // Replica two answers busy — the same row range never double-works.
+    // Replica two answers busy - the same row range never double-works.
     let second = sync.acquire_reconcile_lock();
     assert!(second.is_err(), "the second replica waits");
     drop(held);

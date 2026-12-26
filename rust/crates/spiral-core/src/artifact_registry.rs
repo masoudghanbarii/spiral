@@ -1,10 +1,10 @@
-//! spiral_core::artifact_registry — the per-run UI artifact lifecycle
+//! spiral_core::artifact_registry - the per-run UI artifact lifecycle
 //! (issue #1796).
 //!
 //! The desktop app paints one heavyweight artifact per in-flight run:
 //! the live run view's renderer (today the transcript panel's block
 //! buffer, tomorrow an embedded webview session). Left to the operator's
-//! mouse, those artifacts leak — a fleet session that watches hundreds of
+//! mouse, those artifacts leak - a fleet session that watches hundreds of
 //! runs keeps hundreds of renderers alive, and memory grows linearly with
 //! the run count instead of with what is on screen.
 //!
@@ -24,11 +24,11 @@
 //!     retired rather than left to stall the queue.
 //!   - **A re-engaged run keeps its tooling.** [`execute`] re-reads the
 //!     item's *current* state before disposing. An item that went back
-//!     in flight while its teardown was queued — re-queued, rebuilt,
-//!     resumed — is skipped, and its generation is bumped on re-
+//!     in flight while its teardown was queued - re-queued, rebuilt,
+//!     resumed - is skipped, and its generation is bumped on re-
 //!     registration so a stale unload can never dispose the new view.
 //!
-//! Pure domain data — takes data, returns data (ADR-0001 D2). The
+//! Pure domain data - takes data, returns data (ADR-0001 D2). The
 //! registry holds no renderer, no window and no thread: the UI layer
 //! owns those and asks the registry what to dispose.
 
@@ -40,8 +40,8 @@ use crate::state::{ItemState, ItemView};
 /// How long one unload may take before it is retired (issue #1796).
 ///
 /// A renderer disposal that overruns this is abandoned rather than left
-/// on the queue: the alternative — waiting forever for one stuck
-/// dispose — is the blocked-transition-stream pitfall, and the abandoned
+/// on the queue: the alternative - waiting forever for one stuck
+/// dispose - is the blocked-transition-stream pitfall, and the abandoned
 /// renderer is reclaimed by the process when its last handle drops.
 pub const UNLOAD_TIMEOUT_SECONDS: u64 = 30;
 
@@ -64,7 +64,7 @@ pub struct Artifact {
     pub item: ItemRef,
     /// Which view of that item this is. Every registration bumps the
     /// item's generation, so an unload carrying an older generation is
-    /// stale by construction — the guard against a re-engaged run.
+    /// stale by construction - the guard against a re-engaged run.
     pub generation: u64,
     /// Where the artifact sits ([`ArtifactState`]).
     pub state: ArtifactState,
@@ -104,7 +104,7 @@ pub enum UnloadOutcome {
     /// the queue keeps moving and the renderer is reclaimed with the
     /// process.
     TimedOut,
-    /// Nothing was registered for that item — already gone, or never
+    /// Nothing was registered for that item - already gone, or never
     /// created. Not an error: teardown is idempotent.
     AlreadyGone,
 }
@@ -113,7 +113,7 @@ pub enum UnloadOutcome {
 /// and must not be disposed.
 ///
 /// The waiting states count as in flight on purpose. `ReviewPending`,
-/// `Partial` and `AwaitingInput` are pauses, not stops — the operator
+/// `Partial` and `AwaitingInput` are pauses, not stops - the operator
 /// may answer and the same run resumes, so its view is still the run's
 /// tooling.
 pub fn is_in_flight(state: Option<ItemState>) -> bool {
@@ -147,7 +147,7 @@ pub struct ArtifactRegistry {
     live: BTreeMap<ItemRef, Artifact>,
     /// The teardowns waiting for the disposal job, in queue order.
     pending: VecDeque<Unload>,
-    /// How many artifacts this session disposed — the soak harness's
+    /// How many artifacts this session disposed - the soak harness's
     /// leak counter.
     disposed: usize,
     /// The newest generation handed out per item, so a re-registration
@@ -161,7 +161,7 @@ impl ArtifactRegistry {
         Self::default()
     }
 
-    /// How many artifacts are registered and not yet disposed — the
+    /// How many artifacts are registered and not yet disposed - the
     /// renderer count the soak harness asserts returns to baseline.
     pub fn live_count(&self) -> usize {
         self.live.len()
@@ -207,7 +207,7 @@ impl ArtifactRegistry {
     }
 
     /// The operator closed a tab: drop the artifact without a settlement.
-    /// Teardown stays idempotent — closing an unregistered item's tab is
+    /// Teardown stays idempotent - closing an unregistered item's tab is
     /// a no-op, not an error.
     pub fn release(&mut self, item: &ItemRef) {
         self.live.remove(item);
@@ -218,7 +218,7 @@ impl ArtifactRegistry {
     /// list before and after a load and queue the teardown of every
     /// artifact whose item just left an in-flight state.
     ///
-    /// This is the whole lifecycle trigger — no user action, no tab
+    /// This is the whole lifecycle trigger - no user action, no tab
     /// closing. Items that merely appeared settled without ever having
     /// been registered owe nothing, and items still in flight keep
     /// theirs.
@@ -273,7 +273,7 @@ impl ArtifactRegistry {
     /// The job owns these copies from here; [`execute`] reports what
     /// happened and retires the entry. The registry keeps its queue
     /// until then, so the answer carries the deadline it was queued
-    /// with — a job that loses the entry still cannot make the unload
+    /// with - a job that loses the entry still cannot make the unload
     /// outlive its budget.
     pub fn queued(&mut self) -> Vec<Unload> {
         let batch: Vec<Unload> = self.pending.iter().cloned().collect();
@@ -292,7 +292,7 @@ impl ArtifactRegistry {
     /// execution time, never trusted from the moment the teardown was
     /// queued.
     ///
-    /// A re-engaged item — re-queued, rebuilt, resumed — comes back with
+    /// A re-engaged item - re-queued, rebuilt, resumed - comes back with
     /// `current` in flight, and its view survives. An item whose view was
     /// replaced while the unload waited comes back with a newer
     /// generation, and the stale unload is dropped. Only a still-settled
@@ -333,7 +333,7 @@ impl ArtifactRegistry {
     }
 
     /// Retire one queued teardown the fold can answer without the job's
-    /// `Unload` in hand — the answer path in [`crate::app::update`],
+    /// `Unload` in hand - the answer path in [`crate::app::update`],
     /// which carries only the item and its generation.
     pub fn finish(
         &mut self,

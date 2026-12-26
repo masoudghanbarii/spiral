@@ -1,11 +1,11 @@
-//! Run-control plan tests (issue #339) — the pure lifecycle gate the
+//! Run-control plan tests (issue #339) - the pure lifecycle gate the
 //! pause/resume/cancel endpoints consult, and the span they record:
 //!
 //!   - [`plan`]: pause needs an in-flight run (queued/building/
 //!     verifying), resume and cancel accept any live state, and every
 //!     terminal state refuses all three commands;
 //!   - [`latest_run`]: the run number the span echoes;
-//!   - [`control_span`]: the trail record — kind per command, the
+//!   - [`control_span`]: the trail record - kind per command, the
 //!     command/actor/reason/lease attrs, the run number, and the
 //!     truncated actor and reason.
 //!
@@ -37,7 +37,7 @@ fn span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: serde_json::V
     )
 }
 
-/// The spans of an item whose run is in flight — queued, started,
+/// The spans of an item whose run is in flight - queued, started,
 /// building: the state pause, resume and cancel all accept.
 fn in_flight(item: &str, run: u64) -> Vec<Span> {
     vec![
@@ -65,7 +65,7 @@ fn in_flight(item: &str, run: u64) -> Vec<Span> {
     ]
 }
 
-/// The spans of an item whose run finished in `status` — the trail the
+/// The spans of an item whose run finished in `status` - the trail the
 /// runner leaves when a run closes.
 fn finished(item: &str, run: u64, status: &str) -> Vec<Span> {
     let mut spans = in_flight(item, run);

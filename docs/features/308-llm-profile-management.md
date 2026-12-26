@@ -7,8 +7,8 @@ date: 2026-12-19
 ---
 # LLM profiles with collision-safe names
 
-Spiral keeps LLM profiles — a name, a model identifier, a base URL and an
-API key reference — in its own store. Onboarding a model whose derived
+Spiral keeps LLM profiles - a name, a model identifier, a base URL and an
+API key reference - in its own store. Onboarding a model whose derived
 name already belongs to another profile never overwrites it: the new
 profile resolves to a unique suffixed name (the base trimmed so the
 result never exceeds 64 characters), while the first profile's base URL

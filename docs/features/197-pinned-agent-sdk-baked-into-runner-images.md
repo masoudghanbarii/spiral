@@ -11,7 +11,7 @@ Runner images carry the agent SDK and its dependency tree, baked at build
 time behind two deliberate pins: the runtime base floats at the minor level
 (so security patches flow without an image rebuild) while the SDK is pinned
 exactly. The build path (`scripts/images/`) refuses a pin that violates the
-contract and always runs the offline smoke check against the baked tree —
+contract and always runs the offline smoke check against the baked tree -
 in-image with networking disabled under docker, host-side otherwise.
 
 An image is fleet-eligible only when the in-image smoke check (`loaded`, zero

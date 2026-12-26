@@ -1,4 +1,4 @@
-//! spiral-exec::windows_setup — Windows cmd.exe-safe setup hook script generation (issue #1679).
+//! spiral-exec::windows_setup - Windows cmd.exe-safe setup hook script generation (issue #1679).
 //!
 //! When a setup hook script is executed through cmd.exe on Windows, cmd performs
 //! an extra round of variable expansion on the script body: percent signs in paths

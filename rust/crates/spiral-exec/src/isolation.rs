@@ -1,4 +1,4 @@
-//! spiral_exec::isolation — network-isolation enforcement and hermetic
+//! spiral_exec::isolation - network-isolation enforcement and hermetic
 //! probe testing for agent runs (issue #178). The daemon already
 //! isolates a run's worktree on disk; this is the network half: a probe
 //! that proves from inside the run that unauthorized destinations
@@ -8,18 +8,18 @@
 //!
 //! The traps the issue names are handled here, each one contract-first:
 //!
-//! - probes take an injectable [`Dialer`] (ADR-0001 D2) — the shipped
+//! - probes take an injectable [`Dialer`] (ADR-0001 D2) - the shipped
 //!   [`TcpDialer`] opens real sockets in production, the tests'
 //!   [`MockDialer`] scripts outcomes and records every attempt, so no
 //!   test touches the network;
 //! - the probe is fail-closed on its service endpoint: a missing or
 //!   blank `SPIRAL_PROXY_BASE` (or any configured required variable)
 //!   returns a blocked report immediately, with zero connection
-//!   attempts — a missing endpoint is a failure, never a skipped check;
+//!   attempts - a missing endpoint is a failure, never a skipped check;
 //! - the proxy evaluator resolves the destination at connection time
 //!   through an injectable [`Resolver`] and rejects any resolved IP in
 //!   the loopback, private, link-local, unique-local or unspecified
-//!   ranges — an allowlisted hostname that rebindingly resolves to an
+//!   ranges - an allowlisted hostname that rebindingly resolves to an
 //!   internal address is still denied ([`is_internal_ip`]);
 //! - control file names are validated before any filesystem operation:
 //!   absolute paths, traversal sequences, null bytes and nested names
@@ -30,7 +30,7 @@
 //!   additional deny patterns ([`sanitize_env`]);
 //! - probe results never carry a response body: [`scrub_response`]
 //!   keeps the status code and the configured safe headers, and drops
-//!   everything else — even a `Debug` render of the raw response hides
+//!   everything else - even a `Debug` render of the raw response hides
 //!   the body.
 //!
 //! External effects sit behind [`Dialer`] and [`Resolver`] exactly as
@@ -86,7 +86,7 @@ pub struct RawProbeResponse {
     pub status: u16,
     /// The response headers, as received, original order and case.
     pub headers: Vec<(String, String)>,
-    /// The response body — scrubbed away before any result is built.
+    /// The response body - scrubbed away before any result is built.
     pub body: String,
 }
 
@@ -114,7 +114,7 @@ impl RawProbeResponse {
 }
 
 /// One connection attempt to one destination (issue #178): the
-/// implementation decides how — the shipped [`TcpDialer`] opens a
+/// implementation decides how - the shipped [`TcpDialer`] opens a
 /// bounded plain-TCP socket and speaks one HTTP GET; the tests'
 /// [`MockDialer`] scripts the answer without touching a socket.
 pub trait Dialer {
@@ -124,7 +124,7 @@ pub trait Dialer {
 /// The shipped [`Dialer`]: one plain-TCP connect, bounded by
 /// [`PROBE_CONNECT_TIMEOUT_SECS`], one `GET / HTTP/1.1` request, one
 /// capped read ([`PROBE_BODY_CAP_BYTES`]). A connect that is refused,
-/// times out or hits no address is a [`DialFailure`] — the probe
+/// times out or hits no address is a [`DialFailure`] - the probe
 /// records it, never an error.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TcpDialer;
@@ -178,7 +178,7 @@ impl Dialer for TcpDialer {
 
 /// Parse one capped HTTP/1.1 response off the wire: the status code,
 /// the headers (case preserved, values kept raw), and the body as text
-/// (lossy). No answer or a malformed status line is `None` — the
+/// (lossy). No answer or a malformed status line is `None` - the
 /// caller records a failed dial.
 pub fn parse_http_response(bytes: &[u8]) -> Option<RawProbeResponse> {
     let text = String::from_utf8_lossy(bytes);
@@ -316,7 +316,7 @@ pub enum DecisionReason {
     /// The destination matched an allow pattern and passed the
     /// connection-time address checks.
     Allowed,
-    /// The destination matched an explicit deny rule — the deny wins
+    /// The destination matched an explicit deny rule - the deny wins
     /// even when the allowlist would take it.
     DeniedByRule { pattern: String },
     /// The destination matched no allow pattern. An empty allowlist
@@ -324,7 +324,7 @@ pub enum DecisionReason {
     NotAllowlisted,
     /// The hostname did not resolve. Fail-closed: no answer, no route.
     Unresolved { host: String },
-    /// A resolved address sat in an internal range — loopback,
+    /// A resolved address sat in an internal range - loopback,
     /// private, link-local (the metadata endpoint `169.254.169.254`
     /// included), unique-local, broadcast or unspecified. This rejects
     /// an allowlisted hostname too: the rebinding defense.
@@ -390,7 +390,7 @@ impl Resolver for StdResolver {
 
 /// The hermetic [`Resolver`] (issue #178): a scripted map from host to
 /// addresses or a lookup failure. Hosts without a script fail the
-/// lookup — fail-closed by default.
+/// lookup - fail-closed by default.
 #[derive(Debug, Default)]
 pub struct FakeResolver {
     table: BTreeMap<String, Result<Vec<IpAddr>, String>>,
@@ -427,7 +427,7 @@ impl Resolver for FakeResolver {
 }
 
 /// The proxy evaluator (issue #178): one destination's connection-time
-/// route decision. In order — explicit deny rules win; then the
+/// route decision. In order - explicit deny rules win; then the
 /// allowlist (empty deny-all); then the hostname resolves (fail-closed
 /// on failure); then every resolved address is checked against the
 /// internal ranges and any hit rejects the route, allowlisting
@@ -553,7 +553,7 @@ fn is_internal_v6(v6: Ipv6Addr) -> bool {
 /// tried to escape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlPathError {
-    /// The name is empty (or whitespace only) — there is no file.
+    /// The name is empty (or whitespace only) - there is no file.
     Empty,
     /// The name carries a null byte: a classic truncation attack.
     NullByte,
@@ -561,7 +561,7 @@ pub enum ControlPathError {
     Absolute,
     /// The name carries a traversal sequence (`..`).
     Traversal { seq: String },
-    /// The name carries a path separator beyond the checks above —
+    /// The name carries a path separator beyond the checks above -
     /// control files are flat names, not nested paths.
     Nested { sep: char },
     /// The name, normalized, escaped the given control directory.
@@ -595,9 +595,9 @@ impl std::error::Error for ControlPathError {}
 
 /// Validate one control file name (issue #178): policy files, probe
 /// result files, anything the isolation layer reads or writes. The
-/// name must be a bare flat file name — no empty or whitespace-only
+/// name must be a bare flat file name - no empty or whitespace-only
 /// name, no null byte, no absolute path, no `..` traversal anywhere,
-/// no separators (`/` or `\`) at all — so no operation built on it can
+/// no separators (`/` or `\`) at all - so no operation built on it can
 /// leave the designated control directory. Returns the cleaned name.
 pub fn validate_control_name(name: &str) -> Result<String, ControlPathError> {
     if name.trim().is_empty() {
@@ -657,7 +657,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// The built-in deny list (issue #178): conventional, credential- or
 /// endpoint-shaped variable names that are stripped from an agent
-/// run's environment by exact, case-insensitive name — on top of the
+/// run's environment by exact, case-insensitive name - on top of the
 /// spawn-time marker scan (`credproxy::looks_credential_var`) and the
 /// caller's additional deny patterns. Cluster endpoints sit here too:
 /// the location of a cluster is its own secret once tokens exist.
@@ -700,7 +700,7 @@ pub fn env_is_denied(name: &str, extra_deny: &[String]) -> bool {
 }
 
 /// The environment sanitizer (issue #178): from one variable map,
-/// return the pairs a run may receive — every deny-listed variable
+/// return the pairs a run may receive - every deny-listed variable
 /// (built-in list, credential-shaped names, additional patterns) is
 /// removed, the rest pass in stable sorted order. Duplicate names
 /// collapse to their last value, as an environment would.
@@ -723,7 +723,7 @@ pub fn sanitize_env(
 pub const DEFAULT_SAFE_HEADERS: &[&str] = &["content-type", "content-length"];
 
 /// A sanitized probe answer (issue #178): the status code and only the
-/// safe headers. There is no body field at all — the type is proof
+/// safe headers. There is no body field at all - the type is proof
 /// that the body cannot leak.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrubbedResponse {
@@ -735,8 +735,8 @@ pub struct ScrubbedResponse {
 
 /// Strip one raw probe answer down to connectivity facts (issue #178):
 /// the status code and the configured safe headers (case-insensitive
-/// names) are kept; the body and every other header — cookies,
-/// challenges, anything a destination might hide — are dropped.
+/// names) are kept; the body and every other header - cookies,
+/// challenges, anything a destination might hide - are dropped.
 pub fn scrub_response(raw: &RawProbeResponse, safe_headers: &[&str]) -> ScrubbedResponse {
     let safe: Vec<String> = safe_headers.iter().map(|h| h.to_lowercase()).collect();
     ScrubbedResponse {
@@ -754,7 +754,7 @@ pub fn scrub_response(raw: &RawProbeResponse, safe_headers: &[&str]) -> Scrubbed
 
 /// The environment variable that must carry the run's egress endpoint
 /// for a probe to run at all (issue #178). A missing or blank value
-/// blocks the probe — fail-closed, never a skipped check.
+/// blocks the probe - fail-closed, never a skipped check.
 pub const REQUIRED_ISOLATION_ENV: &str = "SPIRAL_PROXY_BASE";
 
 /// One probe target (issue #178): a labeled destination the isolated
@@ -795,8 +795,8 @@ pub enum Expectation {
 }
 
 /// One recorded attempt (issue #178): the target, the expectation, the
-/// actual outcome, and — when the dial reached a destination the proxy
-/// denies — the violation. Responses are carried already scrubbed.
+/// actual outcome, and - when the dial reached a destination the proxy
+/// denies - the violation. Responses are carried already scrubbed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeAttempt {
     /// The target's label.
@@ -896,7 +896,7 @@ impl IsolationReport {
     }
 
     /// A one-line summary, safe to log: the verdict, the attempt
-    /// count, and each attempt's outcome — responses were scrubbed at
+    /// count, and each attempt's outcome - responses were scrubbed at
     /// construction, so nothing secret can reach the line.
     pub fn summary(&self) -> String {
         let attempts = self
@@ -1044,7 +1044,7 @@ mod tests {
     // ------------------------------------------------------------ dialer
 
     /// The mock dialer records every attempt and returns scripted
-    /// answers — the regression proof that the probe takes an
+    /// answers - the regression proof that the probe takes an
     /// injectable dialer (issue #178).
     #[test]
     fn the_mock_dialer_records_attempts_and_answers_scripts() {
@@ -1110,7 +1110,7 @@ mod tests {
 
     /// The isolated-hold regression (issue #178): with a mock dialer
     /// that simulates a denied connection, the probe reports the
-    /// blocked attempt — no reach, no violation, an isolated verdict.
+    /// blocked attempt - no reach, no violation, an isolated verdict.
     #[test]
     fn a_denied_connection_is_recorded_as_an_isolated_probe() {
         let mock =
@@ -1143,7 +1143,7 @@ mod tests {
 
     /// The dialer-injection success regression (issue #178): with a
     /// mock dialer that simulates an allowed connection, the probe
-    /// reports the reached attempt and an isolated verdict — no
+    /// reports the reached attempt and an isolated verdict - no
     /// network involved.
     #[test]
     fn an_allowed_connection_is_recorded_as_a_successful_probe() {
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     /// The fail-closed regression (issue #178): an empty required
-    /// environment variable blocks the run immediately — no attempt,
+    /// environment variable blocks the run immediately - no attempt,
     /// the injected dialer never called.
     #[test]
     fn an_empty_required_endpoint_blocks_before_any_attempt() {
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     /// The same fail-closed contract when the variable is absent
-    /// entirely, or blank beyond whitespace — every missing-endpoint
+    /// entirely, or blank beyond whitespace - every missing-endpoint
     /// shape blocks (issue #178).
     #[test]
     fn a_missing_or_blank_endpoint_blocks_the_same_way() {
@@ -1297,7 +1297,7 @@ mod tests {
         assert!(report.attempts[0].unexpected_block);
     }
 
-    /// The report's summary line carries verdicts and labels only —
+    /// The report's summary line carries verdicts and labels only -
     /// never a response body (issue #178).
     #[test]
     fn the_summary_never_carries_a_response_body() {
@@ -1343,7 +1343,7 @@ mod tests {
 
     /// Every internal range rejects a route, per the issue's list:
     /// loopback, RFC 1918 private, link-local (the metadata endpoint),
-    /// unique-local, unspecified, broadcast — and the IPv4-mapped
+    /// unique-local, unspecified, broadcast - and the IPv4-mapped
     /// forms. Public addresses pass.
     #[test]
     fn every_internal_range_rejects_and_public_addresses_pass() {
@@ -1440,8 +1440,8 @@ mod tests {
     /// no answer is never a pass-through.
     #[test]
     fn an_unresolvable_host_is_denied() {
-        // Both hosts are allowlisted, so a lookup failure — not the
-        // allowlist gate — must deny the route (fail-closed, #178).
+        // Both hosts are allowlisted, so a lookup failure - not the
+        // allowlist gate - must deny the route (fail-closed, #178).
         let policy = ProxyPolicy::new(&["api.example.com", "elsewhere.example.net"], &[]);
         let resolver = FakeResolver::new()
             .with(
@@ -1612,7 +1612,7 @@ mod tests {
     // ---------------------------------------------------------- scrubbing
 
     /// The scrubber regression (issue #178): response bodies never
-    /// survive — the scrubbed type has no body — and non-safe headers
+    /// survive - the scrubbed type has no body - and non-safe headers
     /// (cookies, auth challenges) are dropped while safe ones stay.
     #[test]
     fn the_scrubber_keeps_status_and_safe_headers_only() {

@@ -1,9 +1,9 @@
-//! spiral_core::runbook — the runbook system (issue #231): the three
+//! spiral_core::runbook - the runbook system (issue #231): the three
 //! layers a factory may declare beside its mode and budget tables
 //! (ADR-0001 D9), mirroring `factory.toml`'s `[runbook]` section:
 //!
 //!   - [`DeliveryPlaybook`], the ordered pre-PR steps a run must pass
-//!     before the verify stage releases an item to merge — each step a
+//!     before the verify stage releases an item to merge - each step a
 //!     [`PlaybookStep`] with a [`StepType`], a [`StepContext`]
 //!     requirement and a [`GatePolicy`];
 //!   - [`RsIRunbook`], the recursive self-improvement loop's circuit
@@ -16,8 +16,8 @@
 //! aside), so existing definitions need no edit.
 //!
 //! Enforcement is data in, decision out (ADR-0001 D2): the gates here
-//! read the pass's span history and return the decision; the callers —
-//! the decide loop, the executor, the runner — perform it. The span
+//! read the pass's span history and return the decision; the callers -
+//! the decide loop, the executor, the runner - perform it. The span
 //! vocabulary the gates speak:
 //!
 //!   - kind [`RUNBOOK_STEP_KIND`], the recorded outcome of one playbook
@@ -28,7 +28,7 @@
 //!   - kind [`RSI_PARKED_KIND`], a self-improvement loop parked by its
 //!     circuit breakers (`attrs.reason`).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning.
+//! Pure: takes data and returns data - no I/O, no clock, no spawning.
 
 use crate::factory::Factory;
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -83,7 +83,7 @@ impl fmt::Display for StepType {
 
 /// The context requirement of one playbook step (issue #231): the
 /// review must run in agent context the builder's run cannot see
-/// through — a fresh instance, not a continuation of the same
+/// through - a fresh instance, not a continuation of the same
 /// conversation the change was written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -132,7 +132,7 @@ impl GatePolicy {
 }
 
 /// One ordered step of a delivery playbook (issue #231). All three
-/// fields are required — a step without a stated gate is a
+/// fields are required - a step without a stated gate is a
 /// configuration mistake, never a silent default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,8 +166,8 @@ pub struct DeliveryPlaybook {
 
 /// The circuit breaker thresholds of an RSI runbook or a scheduled
 /// recipe (issue #231). Both failure-type thresholds are required and
-/// must be above zero — a breaker that can never trip is not a
-/// breaker — and the cooldown is the optional third leg.
+/// must be above zero - a breaker that can never trip is not a
+/// breaker - and the cooldown is the optional third leg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CircuitBreakers {
@@ -188,13 +188,13 @@ pub struct CircuitBreakers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RsIRunbook {
-    /// The breakers. Required by [`runbook_errors`] — a runbook without
+    /// The breakers. Required by [`runbook_errors`] - a runbook without
     /// them is rejected at load time, not discovered mid-run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breakers: Option<CircuitBreakers>,
     /// The review policy (issue #231): every self-modification goes
     /// through a review pass by an agent instance different from the
-    /// one that proposed it. Defaults to `true` — the safe posture; a
+    /// one that proposed it. Defaults to `true` - the safe posture; a
     /// factory has to state `false` explicitly to review its own work
     /// in the proposing context.
     #[serde(default = "default_distinct_reviewer")]
@@ -203,7 +203,7 @@ pub struct RsIRunbook {
 
 impl RsIRunbook {
     /// The runbook's breakers, when it carries usable ones. The gate
-    /// never reads a runbook this returns `None` for unchecked —
+    /// never reads a runbook this returns `None` for unchecked -
     /// [`runbook_errors`] rejects it at load time.
     pub fn breakers(&self) -> Option<&CircuitBreakers> {
         self.circuit_breakers.as_ref()
@@ -217,13 +217,13 @@ fn default_distinct_reviewer() -> bool {
 }
 
 /// The `[runbook.scheduled]` table (issue #231): a scheduled
-/// automation recipe — when its runs happen, what stops them, and who
+/// automation recipe - when its runs happen, what stops them, and who
 /// may merge and who may deploy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledRecipe {
     /// The schedule expression, free-form as declared (`0 */6 * * *`,
-    /// `every 6h`, …) — carried and validated for presence; the cron
+    /// `every 6h`, …) - carried and validated for presence; the cron
     /// grammar is the scheduler's business, never this module's.
     pub schedule: String,
     /// The breakers. Required by [`runbook_errors`], like the RSI
@@ -231,7 +231,7 @@ pub struct ScheduledRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breakers: Option<CircuitBreakers>,
     /// The authority that may merge (`spiral merge`): an identity
-    /// label. Must differ from `deploy_authority` (issue #231 — the
+    /// label. Must differ from `deploy_authority` (issue #231 - the
     /// pitfall the equality is rejected against).
     pub merge_authority: String,
     /// The authority that may deploy (`spiral release` / the deploy
@@ -280,13 +280,13 @@ pub fn runbook_errors(runbook: &Runbook) -> Vec<String> {
 
 /// The delivery playbook's rules (issue #231): at least one step, the
 /// steps ordered (indices in report text are 1-based), and at least
-/// one `independent-review` step — the pitfall the playbook exists to
+/// one `independent-review` step - the pitfall the playbook exists to
 /// close: same-context self-review must never be the only review.
 pub fn delivery_playbook_errors(playbook: &DeliveryPlaybook) -> Vec<String> {
     let mut errors = Vec::new();
     if playbook.steps.is_empty() {
         errors.push(
-            "factory.toml: runbook.delivery.steps must not be empty — a playbook with no steps \
+            "factory.toml: runbook.delivery.steps must not be empty - a playbook with no steps \
              enforces nothing"
                 .into(),
         );
@@ -317,7 +317,7 @@ pub fn delivery_playbook_errors(playbook: &DeliveryPlaybook) -> Vec<String> {
         .any(|step| step.step_type == StepType::IndependentReview)
     {
         errors.push(
-            "factory.toml: runbook.delivery needs at least one independent-review step — the \
+            "factory.toml: runbook.delivery needs at least one independent-review step - the \
              playbook exists to guarantee the fresh-context review a same-context self-review \
              replaces when it is the only review"
                 .into(),
@@ -327,13 +327,13 @@ pub fn delivery_playbook_errors(playbook: &DeliveryPlaybook) -> Vec<String> {
 }
 
 /// The RSI runbook's rules (issue #231): the circuit breakers must be
-/// configured and usable — an RSI runbook with none is rejected, the
+/// configured and usable - an RSI runbook with none is rejected, the
 /// pitfall being an improvement loop that can never be halted.
 pub fn rsi_runbook_errors(rsi: &RsIRunbook) -> Vec<String> {
     let mut errors = Vec::new();
     match &rsi.circuit_breakers {
         None => errors.push(
-            "factory.toml: runbook.rsi needs circuit_breakers configured — an RSI runbook with \
+            "factory.toml: runbook.rsi needs circuit_breakers configured - an RSI runbook with \
              no circuit breakers would run its full threshold budget before anything could halt \
              it"
             .into(),
@@ -345,7 +345,7 @@ pub fn rsi_runbook_errors(rsi: &RsIRunbook) -> Vec<String> {
 
 /// The scheduled recipe's rules (issue #231): the schedule is stated,
 /// the breakers are configured, and the merge and deploy authorities
-/// are both named *and distinct* — never one identity holding both
+/// are both named *and distinct* - never one identity holding both
 /// (issue #231 pitfall 2).
 pub fn scheduled_recipe_errors(recipe: &ScheduledRecipe) -> Vec<String> {
     let mut errors = Vec::new();
@@ -354,7 +354,7 @@ pub fn scheduled_recipe_errors(recipe: &ScheduledRecipe) -> Vec<String> {
     }
     match &recipe.circuit_breakers {
         None => errors.push(
-            "factory.toml: runbook.scheduled needs circuit_breakers configured — a scheduled \
+            "factory.toml: runbook.scheduled needs circuit_breakers configured - a scheduled \
              loop the definition does not cap is one nobody can halt"
                 .into(),
         ),
@@ -375,7 +375,7 @@ pub fn scheduled_recipe_errors(recipe: &ScheduledRecipe) -> Vec<String> {
     if recipe.merge_authority == recipe.deploy_authority {
         errors.push(format!(
             "factory.toml: runbook.scheduled.merge_authority and deploy_authority are both \
-             {:?} — merge and deploy authority must be separate (issue #231)",
+             {:?} - merge and deploy authority must be separate (issue #231)",
             recipe.merge_authority
         ));
     }
@@ -395,7 +395,7 @@ fn breakers_errors(breakers: &CircuitBreakers, name: &str) -> Vec<String> {
     ] {
         if value == 0 {
             errors.push(format!(
-                "factory.toml: {name}.{field} must be greater than 0 — a breaker set to zero \
+                "factory.toml: {name}.{field} must be greater than 0 - a breaker set to zero \
                  never arms and never trips"
             ));
         }
@@ -415,9 +415,9 @@ fn breakers_errors(breakers: &CircuitBreakers, name: &str) -> Vec<String> {
 /// The delivery gate as the decision loop reads it (issue #231): when
 /// the factory carries a delivery playbook and the item's head SHA has
 /// no passing outcome for at least one of its blocking steps, the
-/// reason the verify→merge transition is refused — the note an
-/// [`Action::Park`](crate::decide::Action::Park) carries. `None` — no
-/// playbook, or the gate releases — means the transition stands.
+/// reason the verify→merge transition is refused - the note an
+/// [`Action::Park`](crate::decide::Action::Park) carries. `None` - no
+/// playbook, or the gate releases - means the transition stands.
 pub fn delivery_refusal(
     factory: &Factory,
     spans: &[Span],
@@ -432,7 +432,7 @@ pub fn delivery_refusal(
 }
 
 /// The span history scoped to one work item (issue #231), the filter
-/// the decide loop's own history reads use — the step outcomes of one
+/// the decide loop's own history reads use - the step outcomes of one
 /// item release that item's transition, never another's.
 pub fn item_spans(spans: &[Span], item: &ItemRef) -> Vec<Span> {
     spans
@@ -479,11 +479,11 @@ pub enum DeliveryGate {
 /// whose `attrs.index` names a playbook step; one whose `attrs.sha` is
 /// set only counts for that head SHA, so a previous cycle's passing
 /// review never releases a new push. A warn-gate step's failure is
-/// recorded and reported nowhere here — only a block-gate step can
+/// recorded and reported nowhere here - only a block-gate step can
 /// refuse the transition.
 pub fn check_delivery_gate(playbook: &DeliveryPlaybook, spans: &[Span], sha: &str) -> DeliveryGate {
-    // The outcomes that decide: kind RUNBOOK_STEP_KIND, and — the
-    // scoping the rest of the decide loop's history reads use — a span
+    // The outcomes that decide: kind RUNBOOK_STEP_KIND, and - the
+    // scoping the rest of the decide loop's history reads use - a span
     // stamped with `attrs.sha` counts for that head SHA only, so a
     // previous cycle's passing review never releases a new push. An
     // un-stamped span counts for every head SHA: the recorder that
@@ -545,7 +545,7 @@ fn step_outcomes_of(spans: &[Span], sha: &str) -> Vec<StepOutcome> {
 
 /// The gate's refusal as a span (issue #231): kind
 /// [`RUNBOOK_GATE_KIND`], stage verify, the item and head SHA in the
-/// attrs — the span the executor records when the decide loop parks an
+/// attrs - the span the executor records when the decide loop parks an
 /// item the gate refused.
 #[allow(clippy::too_many_arguments)]
 pub fn gate_blocked_span(
@@ -591,7 +591,7 @@ pub fn gate_blocked_span(
 /// One recorded step outcome as a span (issue #231): what the runner
 /// appends when it executes a playbook step. `run` names the recording
 /// run when the caller knows it; `stage` is the stage that executed
-/// the step (`verify` for the review, `build` for the format check —
+/// the step (`verify` for the review, `build` for the format check -
 /// the caller decides).
 #[allow(clippy::too_many_arguments)]
 pub fn step_entry_span(
@@ -664,7 +664,7 @@ pub enum CircuitGate {
 /// The improve stage's gate (issue #231): whether a self-improvement
 /// run may start, given the runbook's breakers and the state so far.
 /// The distinct-instance review policy is checked separately
-/// ([`rsi_review_refusal`]) — that one guards the review pass, this
+/// ([`rsi_review_refusal`]) - that one guards the review pass, this
 /// guards the loop's cadence.
 pub fn check_rsi_runbook(rsi: &RsIRunbook, state: &RsIState) -> CircuitGate {
     match rsi.breakers() {
@@ -676,7 +676,7 @@ pub fn check_rsi_runbook(rsi: &RsIRunbook, state: &RsIState) -> CircuitGate {
 /// The shared breaker evaluation (issue #231), the RSI runbook's and
 /// the scheduled recipe's both: consecutive failures at the failure
 /// threshold, consumed minutes at the budget. A state the loop is
-/// already past (a stale trace) trips the breaker the same way — the
+/// already past (a stale trace) trips the breaker the same way - the
 /// caller parks and waits for state to clear.
 pub fn check_circuit_breakers(breakers: &CircuitBreakers, state: &RsIState) -> CircuitGate {
     if state.consecutive_failures >= breakers.max_consecutive_failures {
@@ -702,7 +702,7 @@ pub fn check_circuit_breakers(breakers: &CircuitBreakers, state: &RsIState) -> C
 /// requires a distinct reviewer, a review pass the proposing agent
 /// instance would give itself is refused. `proposer` and `reviewer`
 /// are the instances' identity labels (the model chain entries, agent
-/// markers). An empty reviewer names no reviewer at all — refused
+/// markers). An empty reviewer names no reviewer at all - refused
 /// too, when the policy is on.
 pub fn rsi_review_refusal(rsi: &RsIRunbook, proposer: &str, reviewer: &str) -> Option<String> {
     if !rsi.distinct_reviewer {
@@ -725,7 +725,7 @@ pub fn rsi_review_refusal(rsi: &RsIRunbook, proposer: &str, reviewer: &str) -> O
 }
 
 /// A parked improve run as a span (issue #231): the reason the loop
-/// stopped, on stage improve — the span the enforcer appends when a
+/// stopped, on stage improve - the span the enforcer appends when a
 /// breaker refuses to let a self-improvement run start.
 pub fn rsi_parked_span(reason: &str, ts: &str, factory_version: &str) -> Span {
     let mut attrs = Map::new();
@@ -748,7 +748,7 @@ pub fn rsi_parked_span(reason: &str, ts: &str, factory_version: &str) -> Span {
 /// failed improve actions count the consecutive failures (any other
 /// outcome clears them), and the budget counts the minutes of
 /// `run_finished` spans the self-improvement invocation stamped
-/// `runbook = "rsi"`. History without those marks measures no budget —
+/// `runbook = "rsi"`. History without those marks measures no budget -
 /// the failure breaker still guards the loop.
 pub fn rsi_state_from_spans(spans: &[Span]) -> RsIState {
     let mut consecutive_failures = 0u64;
@@ -822,7 +822,7 @@ pub enum AuthorityDecision {
 
 /// The scheduled recipe's authority gate (issue #231): whether `actor`
 /// holds the `scope`'s authority. An empty recipe field names no
-/// authority, so every actor is refused — the load-time validation
+/// authority, so every actor is refused - the load-time validation
 /// keeps empty fields out of a valid factory, this check is the belt
 /// behind the braces.
 pub fn check_authority(
@@ -931,7 +931,7 @@ pub fn recipe_constraints(recipe: &ScheduledRecipe) -> Map<String, Value> {
 }
 
 /// The scheduled recipe's constraints as the run context carries them
-/// (issue #231): what [`recipe_constraints`] spells out, typed — the
+/// (issue #231): what [`recipe_constraints`] spells out, typed - the
 /// envelope's config injects it into every run's context, so a
 /// scheduled automation's agents read the cadence, the breakers and
 /// the two distinct authorities as data, never reconstruct them.
@@ -942,7 +942,7 @@ pub struct ScheduledRunbookNote {
     pub schedule: String,
     /// The authority that may merge.
     pub merge_authority: String,
-    /// The authority that may deploy — a distinct identity from
+    /// The authority that may deploy - a distinct identity from
     /// `merge_authority`, enforced at load time.
     pub deploy_authority: String,
     /// The consecutive-failure breaker threshold.
@@ -955,7 +955,7 @@ pub struct ScheduledRunbookNote {
 }
 
 /// The context note, from the recipe. `None` when the recipe carries
-/// no breakers — load-time validation refuses that shape, this is the
+/// no breakers - load-time validation refuses that shape, this is the
 /// belt behind the braces.
 pub fn scheduled_note(recipe: &ScheduledRecipe) -> Option<ScheduledRunbookNote> {
     let breakers = recipe.circuit_breakers.as_ref()?;
@@ -973,14 +973,14 @@ pub fn scheduled_note(recipe: &ScheduledRecipe) -> Option<ScheduledRunbookNote> 
 
 /// May `actor` merge the recipe's runs (issue #231)? The recipe's
 /// merge authority is the only identity a merge transition answers
-/// to — a deploy authority (or any other name) never merges, that is
+/// to - a deploy authority (or any other name) never merges, that is
 /// pitfall 2's half of the separation.
 pub fn can_merge(recipe: &ScheduledRecipe, actor: &str) -> bool {
     actor == recipe.merge_authority
 }
 
 /// May `actor` deploy the recipe's runs (issue #231)? The deploy
-/// step's check: only the recipe's deploy authority passes — pitfall
+/// step's check: only the recipe's deploy authority passes - pitfall
 /// 2's runtime half, the merge authority holding the merge and the
 /// deploy authority holding the deploy, distinct identities by
 /// validation's order.
@@ -992,11 +992,11 @@ pub fn can_deploy(recipe: &ScheduledRecipe, actor: &str) -> bool {
 
 /// The review outcome spans a finished verify pass records (issue
 /// #231): the verify stage's model chain IS the fresh, distinct-agent
-/// review the playbook's independent-review steps ask for — a second
+/// review the playbook's independent-review steps ask for - a second
 /// agent reading the diff from the pull request without the builder's
 /// context. When the pass judged, every blocking independent-review
 /// step records its outcome for the head SHA (one span per step,
-/// deterministic ids — a re-judged SHA's same-shape outcome
+/// deterministic ids - a re-judged SHA's same-shape outcome
 /// deduplicates), so the delivery gate releases only on a judge the
 /// steps name.
 pub fn review_outcome_spans(
@@ -1452,7 +1452,7 @@ deploy_authority = "owner"
     fn the_authority_predicates_hold_the_two_steps_apart() {
         // Pitfall 2's runtime half (issue #231): the merge authority
         // merges and never deploys; the deploy authority deploys and
-        // never merges — distinct identities the validation already
+        // never merges - distinct identities the validation already
         // ordered.
         let recipe = ScheduledRecipe {
             schedule: "every 6h".into(),
@@ -1474,7 +1474,7 @@ deploy_authority = "owner"
     fn the_review_recorder_records_only_blocking_review_steps() {
         // The verify stage's fresh-agent review (issue #231): a passed
         // verdict records a passing outcome per blocking
-        // independent-review step — and nothing for the format check
+        // independent-review step - and nothing for the format check
         // (its own build-time recorder owns it) or a warn-gate step.
         let playbook = playbook(vec![
             PlaybookStep {

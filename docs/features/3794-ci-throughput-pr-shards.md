@@ -13,5 +13,5 @@ the same PR at once; burst nights queue roughly half as long and a PR's wall
 is its slowest shard rather than position-in-queue × ~6 minutes. Cancel and
 rerun are a scripted policy (queued dead-PR runs cancel; orphaned phantom-red
 runs rerun once), replacing ad-hoc manual sweeps. The checks themselves are
-unchanged — the shard union is exactly what `full` ran before
+unchanged - the shard union is exactly what `full` ran before
 (docs/adr/0003-ci-throughput.md).

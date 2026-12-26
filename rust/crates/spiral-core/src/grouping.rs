@@ -1,20 +1,20 @@
-//! spiral_core::grouping — the desktop sidebar's group tree (issue #302).
+//! spiral_core::grouping - the desktop sidebar's group tree (issue #302).
 //!
 //! The sidebar's flat presentation stops scaling once the fleet grows
 //!: dozens of runs across several containers force a linear scan. This
 //! module is the grouping layer the issue asks for: it derives a
 //! `container → workspace → item` hierarchy from the fold's views and
 //! turns it into [`GroupNode`] values the app crate paints. Pure: takes
-//! data and returns data — no I/O, no clock (ADR-0001 D2); the window
+//! data and returns data - no I/O, no clock (ADR-0001 D2); the window
 //! supplies the filter and the persisted collapse set each frame.
 //!
 //! The pieces, in the issue's words:
 //!
 //!   - [`GroupKey`] captures container and workspace from run metadata
-//!     (the item reference's repo — the bare name the sidebar's repo
-//!     rows have always carried — and `ItemView::workspace`'s newest
+//!     (the item reference's repo - the bare name the sidebar's repo
+//!     rows have always carried - and `ItemView::workspace`'s newest
 //!     `attrs.workspace` stamp) and spells the *semantic keys*
-//!     the collapse state is persisted by — container and workspace
+//!     the collapse state is persisted by - container and workspace
 //!     names, never a row index, so items joining or leaving leave
 //!     every group's state untouched.
 //!   - [`GroupNode`] / [`group_tree`] accept the flat list and a filter
@@ -28,7 +28,7 @@
 //!
 //! Collapse state lives outside this module: the fold owns
 //! `Settings::tree_collapsed` (a set of [`GroupKey`] semantic strings)
-//! and `Msg::ToggleTreeGroup` flips one key at a time — a parent's
+//! and `Msg::ToggleTreeGroup` flips one key at a time - a parent's
 //! collapse never rewrites its children's keys, so re-expanding
 //! restores every child to its prior state for free.
 
@@ -53,10 +53,10 @@ pub fn fleet_tree_active(item_count: usize) -> bool {
 }
 
 /// The grouping key of one work item (issue #302's handoff step 1):
-/// the container the item names (the reference's repo — the bare name,
+/// the container the item names (the reference's repo - the bare name,
 /// `spiral` in `owner/spiral#12`) and the workspace its work ran in
 /// (the fold's [`ItemView::workspace`]). `None` is the unnamed default
-/// workspace — the spelling every pre-#302 span implies. Derives the
+/// workspace - the spelling every pre-#302 span implies. Derives the
 /// trait set the handoff asks for: stable equality, stable ordering
 /// (deterministic tree order, `None` workspaces first) and hashing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -74,7 +74,7 @@ impl GroupKey {
     /// `Settings::tree_collapsed` persists (`container:<repo>` for a
     /// container node, `container:<repo>|workspace:<name>` for a
     /// workspace node; the unnamed default spells
-    /// `container:<repo>|workspace:` — an empty name no real stamp can
+    /// `container:<repo>|workspace:` - an empty name no real stamp can
     /// produce, so the two spellings never collide).
     #[must_use]
     pub fn as_key(&self) -> String {
@@ -110,13 +110,13 @@ impl GroupKey {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GroupNode {
     /// The node's semantic key ([`GroupKey::as_key`] for a group; the
-    /// item reference's string for a leaf) — the identity the
+    /// item reference's string for a leaf) - the identity the
     /// persisted collapse set names, never a positional index.
     pub key: String,
     /// The display name: the container's repo name, the workspace
     /// name, or the item reference for a leaf.
     pub label: String,
-    /// The visible items under this node (leaves included) — the
+    /// The visible items under this node (leaves included) - the
     /// count a section header shows.
     pub count: usize,
     /// Whether this group node renders collapsed. Read from the
@@ -134,7 +134,7 @@ pub struct GroupNode {
 
 /// The sidebar's group tree (issue #302's handoff steps 2 and 4): the
 /// views that pass `filter`, bucketed `container → workspace → item`.
-/// The filter runs *before* the build — a group every child of which
+/// The filter runs *before* the build - a group every child of which
 /// was filtered out never exists, and a matching child keeps its full
 /// parent chain. Returns the top-level container nodes, sorted
 /// lexicographically; workspaces sit under their container in
@@ -216,7 +216,7 @@ pub fn group_tree(
 }
 
 /// One leaf node: the item's reference, its folded state and nothing
-/// else — a leaf has no children and never collapses.
+/// else - a leaf has no children and never collapses.
 fn leaf_node(view: &ItemView) -> GroupNode {
     GroupNode {
         key: view

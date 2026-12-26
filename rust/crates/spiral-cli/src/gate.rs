@@ -1,4 +1,4 @@
-//! `spiral gate` — the deterministic merge-gate tripwire's CLI face
+//! `spiral gate` - the deterministic merge-gate tripwire's CLI face
 //! (issue #235).
 //!
 //! ```text
@@ -11,13 +11,13 @@
 //! (NUL-terminated name-status so non-ASCII names read exact, the
 //! unified one for the content lines) are evaluated against the
 //! committed `[merge_gate]` rules and printed as one JSON line. In
-//! `enforce` mode a verdict with a fired rule exits 1 — the hold the
+//! `enforce` mode a verdict with a fired rule exits 1 - the hold the
 //! daemon reads before it proceeds, deterministic: no judge, no grace
 //! window, no override. In `observe` mode the same verdict prints and
-//! exits 0 — a rehearsal the operator promotes by looking at.
+//! exits 0 - a rehearsal the operator promotes by looking at.
 //!
 //! `apply` is the GitHub side: the same evaluation, then the outcome
-//! posted into the pull request — the gate comment (deduplicated by
+//! posted into the pull request - the gate comment (deduplicated by
 //! its hidden marker: the first post, an update after), the outcome
 //! labels (the prefix's stale members die first, today's apply), and
 //! the trace spans (`merge_gate_evaluated` always under `--record`,
@@ -25,7 +25,7 @@
 //! rides the reason comment naming the fired rule ids, so a reviewer
 //! never meets a bare label (the reason rule).
 //!
-//! The evaluation itself is [`spiral_core::merge_gate`] — pure; this
+//! The evaluation itself is [`spiral_core::merge_gate`] - pure; this
 //! module is the git / gh / store edge only (ADR-0001 D2).
 
 use spiral_core::factory::MergeGateMode;
@@ -40,7 +40,7 @@ use crate::ingest::UNVERSIONED;
 use crate::run;
 
 /// The usage block for the two `spiral gate` subcommands.
-pub const USAGE: &str = "usage: spiral gate evaluate --root <dir> --base <ref> [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nevaluate the pull request's diff (--base .. worktree) against the\ncommitted [merge_gate] rules; prints one JSON line: {\"mode\", \"head\",\n\"fired\", \"warnings\", \"labels\", \"spans_recorded\"}; exit 1 in enforce\nmode when a rule fires (the hold), 0 otherwise\n\nusage: spiral gate apply --repo <owner/name> --pr <n> --sha <sha> --root <dir> --base <ref> [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\npost the same evaluation into the pull request: the gate comment\n(deduplicated on its hidden marker — first post, then update), the\noutcome labels (stale-prefix cleanup first), and the trace spans;\nexit 1 when a GitHub call failed\n";
+pub const USAGE: &str = "usage: spiral gate evaluate --root <dir> --base <ref> [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nevaluate the pull request's diff (--base .. worktree) against the\ncommitted [merge_gate] rules; prints one JSON line: {\"mode\", \"head\",\n\"fired\", \"warnings\", \"labels\", \"spans_recorded\"}; exit 1 in enforce\nmode when a rule fires (the hold), 0 otherwise\n\nusage: spiral gate apply --repo <owner/name> --pr <n> --sha <sha> --root <dir> --base <ref> [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\npost the same evaluation into the pull request: the gate comment\n(deduplicated on its hidden marker - first post, then update), the\noutcome labels (stale-prefix cleanup first), and the trace spans;\nexit 1 when a GitHub call failed\n";
 
 /// The `spiral gate` entry point; `args` is everything after `gate`.
 pub fn run(args: &[String]) -> i32 {
@@ -162,7 +162,7 @@ fn store_of(store: Option<PathBuf>) -> Result<TraceStore, String> {
 }
 
 /// Run one git command of the checkout, its stdout trimmed; `None` when
-/// git is missing or the command fails — an unreadable diff fails the
+/// git is missing or the command fails - an unreadable diff fails the
 /// evaluation loudly (exit 1), never silently green.
 fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("git")
@@ -177,8 +177,8 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Parse the two git diff outputs (name-status `-z` first — the paths —
-/// and the unified one — the content) through the pure module, with the
+/// Parse the two git diff outputs (name-status `-z` first - the paths -
+/// and the unified one - the content) through the pure module, with the
 /// head sha stamped on.
 fn git_diff_of(root: &Path, base: &str) -> Option<Diff> {
     let name_status = git_output(
@@ -192,7 +192,7 @@ fn git_diff_of(root: &Path, base: &str) -> Option<Diff> {
     Some(diff)
 }
 
-/// The factory of a checkout; a definition problem exits 2 — a gate
+/// The factory of a checkout; a definition problem exits 2 - a gate
 /// over an invalid definition is not a gate.
 fn factory_of(root: &Path) -> Result<spiral_core::factory::Factory, i32> {
     match load_factory(root) {
@@ -280,7 +280,7 @@ fn record_spans(
     recorded
 }
 
-/// `spiral gate evaluate` — the hold's decision face.
+/// `spiral gate evaluate` - the hold's decision face.
 fn evaluate(input: &[String]) -> i32 {
     let Some(flags) = flags_of("evaluate", input) else {
         return 2;
@@ -323,14 +323,14 @@ fn evaluate(input: &[String]) -> i32 {
         })
     );
     match mode {
-        // The hold: enforce exits 1 on a fired rule — the deterministic
+        // The hold: enforce exits 1 on a fired rule - the deterministic
         // answer no judge overrides.
         MergeGateMode::Enforce if verdict.held() => 1,
         _ => 0,
     }
 }
 
-/// `spiral gate apply` — the GitHub outcome face: the comment (deduped
+/// `spiral gate apply` - the GitHub outcome face: the comment (deduped
 /// on the marker), the labels (stale cleanup first), the spans.
 fn apply(input: &[String]) -> i32 {
     let Some(flags) = flags_of("apply", input) else {
@@ -395,11 +395,11 @@ fn apply(input: &[String]) -> i32 {
 /// required post failed, the label churn, and the labels the fired
 /// rules carried.
 struct Outcome {
-    /// Whether a gate comment landed — posted fresh or edited in place.
+    /// Whether a gate comment landed - posted fresh or edited in place.
     /// `false` simply when nothing fired (a green gate is silence).
     comment_written: bool,
     /// Whether a *required* comment post failed (a verdict with fired
-    /// rules must say so on the pull request — pitfall 8); the apply
+    /// rules must say so on the pull request - pitfall 8); the apply
     /// exits 1 on this.
     comment_failed: bool,
     labels_added: usize,
@@ -410,14 +410,14 @@ struct Outcome {
 }
 
 /// The GitHub edge of `apply` over any [`GitHub`] implementation: the
-/// comment (deduplicated on its marker — update in place, never a
+/// comment (deduplicated on its marker - update in place, never a
 /// second gate comment), then the labels (the prefix's stale members
 /// die before today's apply, each addition riding the reason comment).
-/// Generic so the regressions run the exact code the `gh` face runs —
+/// Generic so the regressions run the exact code the `gh` face runs -
 /// the `gh` process itself stays out of the tests (ADR-0001 D2).
 ///
 /// A label read that fails is a skipped cleanup, recorded as
-/// `labels_error` — the next re-run retries it; a comment post that
+/// `labels_error` - the next re-run retries it; a comment post that
 /// fails with fired rules is a failed apply (the hold must be loud).
 fn github_outcome<G: GitHub>(
     gh: &G,
@@ -442,7 +442,7 @@ fn github_outcome<G: GitHub>(
         .collect();
 
     // The comment: update in place when the marker already landed
-    // (pitfall 3 — a re-run never posts a second gate comment); post
+    // (pitfall 3 - a re-run never posts a second gate comment); post
     // fresh when it did not; post nothing when no rule fired.
     if verdict.held() {
         let body = merge_gate::comment_body(verdict, mode);
@@ -550,7 +550,7 @@ mod tests {
     }
 
     /// A re-run with the same verdict edits the existing comment in
-    /// place — the marker dedup (pitfall 3): still exactly one comment,
+    /// place - the marker dedup (pitfall 3): still exactly one comment,
     /// the posted comment count flat.
     #[test]
     fn a_rerun_edits_in_place_and_never_posts_twice() {
@@ -577,7 +577,7 @@ mod tests {
         assert!(!second.comment_failed);
         assert_eq!(comments_with(&gh, "Merge gate"), posts_before);
         // The labels: the re-run's identical set adds nothing and
-        // removes nothing — idempotent.
+        // removes nothing - idempotent.
         assert_eq!(second.labels_added, 1);
         assert_eq!(second.labels_removed, 0);
     }
@@ -630,7 +630,7 @@ mod tests {
     }
 
     /// The green verdict posts nothing and applies nothing (a green
-    /// gate is silence) — not even a failed lookup can turn it into a
+    /// gate is silence) - not even a failed lookup can turn it into a
     /// failed apply.
     #[test]
     fn a_green_gate_is_silence() {
@@ -650,7 +650,7 @@ mod tests {
     }
 
     /// A failed label read that fails is a skipped cleanup, `labels_error`
-    /// — not a failed apply (a green verdict too: no comment failure in
+    /// not a failed apply (a green verdict too: no comment failure in
     /// the way).
     #[test]
     fn a_failed_label_read_is_recorded_not_fatal() {
@@ -693,7 +693,7 @@ mod tests {
 
     /// A smoke test of the definition: the shipped `[merge_gate]`
     /// (observe) parses, validates, and its rule set covers the
-    /// sensitive probes — the factory's own configuration keeps its
+    /// sensitive probes - the factory's own configuration keeps its
     /// glob gaps at none.
     #[test]
     fn the_shipped_factory_configures_an_observe_gate() {

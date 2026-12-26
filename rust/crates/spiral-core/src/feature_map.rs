@@ -117,7 +117,7 @@ impl FeatureRow {
 
     /// Whether the recorded evidence is stale: verified against a
     /// different code state than `current_hash` (pitfall 4). A row that
-    /// was never verified is not stale, it is unverified — the runner
+    /// was never verified is not stale, it is unverified - the runner
     /// treats both as needing work, but only a mismatch is *evidence
     /// drift*.
     pub fn is_stale(&self, current_hash: &str) -> bool {
@@ -170,7 +170,7 @@ impl FeatureMap {
 
     /// The ids of the active rows whose underlying code moved: any
     /// path of the row is a prefix of a changed path. This is the
-    /// daily runner's work list — a row is re-verified when the code it
+    /// daily runner's work list - a row is re-verified when the code it
     /// covers changed, and only then, so the pass stays bounded.
     pub fn changed_rows(&self, changed_paths: &[String]) -> Vec<&FeatureRow> {
         self.rows
@@ -386,7 +386,7 @@ pub struct RowResult {
 }
 
 /// The report of one daily maintenance pass (issue #343): what ran,
-/// what passed, what regressed, and — the part that is easy to lose —
+/// what passed, what regressed, and - the part that is easy to lose -
 /// what could *not* run.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunReport {
@@ -442,7 +442,7 @@ pub type Probe<'a> = &'a dyn Fn(&FeatureRow) -> Outcome;
 /// exercises a row's assertions.
 ///
 /// A row is re-verified when its code changed *or* its evidence is
-/// stale — a stale pin means the recorded outcome describes a different
+/// stale - a stale pin means the recorded outcome describes a different
 /// tree, so trusting it would be the pitfall-4 failure (evidence
 /// drifting from the code under test). Rows that are neither changed nor
 /// stale are left alone: the pass stays bounded to what could have
@@ -467,7 +467,7 @@ pub fn verify_map(
         }
         let changed = row_touches(&row, changed_paths);
         // Pitfall 4: evidence drifts when a pin exists and does not match
-        // the tree. A row with no pin was never verified — it runs, but
+        // the tree. A row with no pin was never verified - it runs, but
         // it is not a drift case, and the report says so honestly.
         let drifted = row.pinned.is_some() && row.is_stale(current_hash);
         let needs_run = changed || drifted || row.pinned.is_none();
@@ -501,7 +501,7 @@ pub fn verify_map(
             row.outcome = Some(applied.outcome.clone());
             // The pin only moves when the evidence is real: an outcome
             // recorded against `current_hash` is pinned to it. A blocked
-            // row is *not* pinned — nothing was measured, so the old pin
+            // row is *not* pinned - nothing was measured, so the old pin
             // (and the staleness it declares) stays, and the next run
             // still has to deal with the row.
             if !matches!(applied.outcome, Outcome::Blocked) {
@@ -590,7 +590,7 @@ impl std::error::Error for MapError {}
 ///
 /// The map is read with the repository's own YAML reader
 /// (`crate::automation_yaml`), so the file is parsed exactly the way the
-/// rest of Spiral parses its configuration — no second YAML dialect to
+/// rest of Spiral parses its configuration - no second YAML dialect to
 /// keep in step.
 pub fn parse_map(text: &str) -> Result<FeatureMap, MapError> {
     let doc = crate::automation_yaml::parse(text)
@@ -674,7 +674,7 @@ fn row_from_yaml(id: &str, node: &crate::automation_yaml::Yaml) -> Result<Featur
 /// the file diffs cleanly and a review of the map is a review of a diff.
 pub fn render_map(map: &FeatureMap) -> String {
     let mut out = String::new();
-    out.push_str("# Feature map — the registry of known features (spiral #343).\n");
+    out.push_str("# Feature map - the registry of known features (spiral #343).\n");
     out.push_str("# One row per feature: what it is, what it must do, the code\n");
     out.push_str("# it covers, and the state its evidence is pinned to. The daily\n");
     out.push_str("# QA run re-verifies a row when its code changes.\n");
@@ -800,7 +800,7 @@ pub fn blocked_events(report: &RunReport, map: &FeatureMap) -> Vec<serde_json::V
 }
 
 /// Render a pass report for an operator: what ran, what regressed, what
-/// could not run. The blocked section is never omitted — a report that
+/// could not run. The blocked section is never omitted - a report that
 /// hides its coverage holes is the pitfall-2 failure in document form.
 pub fn render_report(report: &RunReport) -> String {
     let mut out = String::new();

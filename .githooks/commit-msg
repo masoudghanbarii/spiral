@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# commit-msg — contributor-attribution hygiene.
+# commit-msg - contributor-attribution hygiene.
 #
 # Claude Code's harness appends `Co-authored-by: Claude Code
 # <noreply@anthropic.com>` to the commits its builder makes. The email maps

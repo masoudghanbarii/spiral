@@ -14,8 +14,8 @@ enforced), `owner_author` (the resolved owner as the git author at commit
 time) or `owner_author_with_trailer` (plus an advisory `Co-authored-by:`
 line). Attribution happens at commit time; history is never rewritten.
 
-Every run a policy governs records what its commits actually carried — the
-mode, owner, author and committer — and, when the owner could not be
+Every run a policy governs records what its commits actually carried - the
+mode, owner, author and committer - and, when the owner could not be
 applied, the reason the run fell back to the agent identity (fallbacks
 complete). The allowlist is enforced: a run whose worktree commits an
 unapproved author fails before anything could publish, the item folds to

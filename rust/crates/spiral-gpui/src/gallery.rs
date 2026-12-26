@@ -1,5 +1,5 @@
 //! The kit, drawn on two sheets. [`Gallery`] is the Kite sheet "Design System
-//! — Components" (`design-system-components.html`): the baseline the owner
+//! Components" (`design-system-components.html`): the baseline the owner
 //! approves. [`FrameParts`] holds the pieces the screens' own frames draw.
 
 use gpui::prelude::*;
@@ -121,7 +121,7 @@ impl Render for Gallery {
                 ),
             )
             .child(
-                section("Status — glyph + label").child(
+                section("Status - glyph + label").child(
                     line()
                         .child(state_badge("●".into(), "building".into(), GOLD400))
                         .child(state_badge("●".into(), "verifying".into(), INFO))
@@ -166,7 +166,7 @@ impl Render for Gallery {
                             .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                             .child("Title 22 · Space Grotesk"),
                     )
-                    .child(text(BODY_SIZE, 17.0).child("Body 14 · Inter — the quick brown fox"))
+                    .child(text(BODY_SIZE, 17.0).child("Body 14 · Inter - the quick brown fox"))
                     .child(
                         text(LABEL_SIZE, 16.0)
                             .font_family(FONT_MONO)

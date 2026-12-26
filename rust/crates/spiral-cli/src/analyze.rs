@@ -1,9 +1,9 @@
-//! `spiral analyze` — the engine analysis (ADR-0001 D8, issue #37). One
+//! `spiral analyze` - the engine analysis (ADR-0001 D8, issue #37). One
 //! pass of the hill-climbing loop's analysis step:
 //!
 //!   1. load the factory (an invalid one exits 2, like `spiral run`),
 //!   2. open the trace store,
-//!   3. the window — the spans of the last `improve.window_items` items —
+//!   3. the window - the spans of the last `improve.window_items` items -
 //!      its failure signatures counted and ordered,
 //!   4. the open improvement issues of every target read by label, their
 //!      signature hashes parsed from the marker lines,
@@ -12,9 +12,9 @@
 //!   6. per candidate the rendered `factory/prompts/analysis.md` prompt
 //!      carried to the agent chain, the answer parsed into a proposal and
 //!      validated,
-//!   7. the proposal opened as a `factory-improvement`-labelled issue —
+//!   7. the proposal opened as a `factory-improvement`-labelled issue -
 //!      under the improve capability's effective mode, so a shadowed
-//!      analysis rehearses and an off one acts on nothing — and the
+//!      analysis rehearses and an off one acts on nothing - and the
 //!      counts appended as one `analysis_run` span.
 //!
 //! `--dry-run` walks the whole flow but performs no effect and appends no
@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The most signatures one analysis pass reports (`top_signatures`
-/// limit): the distinct failures of the window cannot outgrow this —
+/// limit): the distinct failures of the window cannot outgrow this -
 /// a window holds the spans of `improve.window_items` items.
 const TOP_LIMIT: usize = 4096;
 
@@ -106,7 +106,7 @@ fn json_line(counts: &AnalysisCounts, now: &str) -> serde_json::Value {
     })
 }
 
-/// One analysis pass (issue #37), the whole flow in one reusable step —
+/// One analysis pass (issue #37), the whole flow in one reusable step -
 /// `spiral analyze` and the `spiral run` hook call it. The counts land
 /// in the `analysis_run` span the pass appends (not in a dry run); the
 /// store, the `gh` effect and the agent ride in as parameters. Errors
@@ -126,7 +126,7 @@ pub(crate) fn analyze_pass(
         ..AnalysisCounts::default()
     };
     // The prompt: a missing file renders the empty template and every
-    // candidate's run fails once per pass until it is restored — the
+    // candidate's run fails once per pass until it is restored - the
     // verifier's rule of issue #29.
     let template = match load_analysis_prompt(Path::new(".")) {
         Ok(text) => text,
@@ -135,7 +135,7 @@ pub(crate) fn analyze_pass(
             String::new()
         }
     };
-    // The span history — every item's and the fleet's — and the settled
+    // The span history - every item's and the fleet's - and the settled
     // action keys it carries (the second-run guard).
     let (done_keys, spans) = crate::run::action_history(store);
 
@@ -175,7 +175,7 @@ pub(crate) fn analyze_pass(
     let mode = crate::run::effective_mode(factory, Capability::Improve, &spans);
 
     // The experiment ledger's gate (issue #38): while an improvement
-    // experiment is in trial, this pass opens no new improvement issue —
+    // experiment is in trial, this pass opens no new improvement issue -
     // the fleet judges one change at a time, and a signature proposed
     // mid-trial would not be measurable. The counting above and the
     // `analysis_run` span below are unaffected.
@@ -205,7 +205,7 @@ pub(crate) fn analyze_pass(
             &samples,
             &target_names,
         );
-        // The model chain, first model first, one fallback after it —
+        // The model chain, first model first, one fallback after it -
         // the verifier's rule; only an unusable answer hands over. The
         // workspace's effective chain (issue #199): the committed
         // switch source takes the head slot on the enrolled flag-on
@@ -278,7 +278,7 @@ pub(crate) fn analyze_pass(
             );
             continue;
         }
-        // A key settled by an earlier pass is not re-executed — the
+        // A key settled by an earlier pass is not re-executed - the
         // same rule the release decisions go through; the executor
         // re-checks the store either way.
         if done_keys.contains(&action.key()) {
@@ -304,7 +304,7 @@ pub(crate) fn analyze_pass(
         }
     }
 
-    // The `analysis_run` fact — a dry run appends nothing.
+    // The `analysis_run` fact - a dry run appends nothing.
     if !dry_run {
         if let Err(e) = store.append(&signatures::analysis_run_span(
             &counts,
@@ -318,7 +318,7 @@ pub(crate) fn analyze_pass(
 }
 
 /// The proposal of one agent answer (issue #37): the answer's one JSON
-/// object, read leniently — surrounding fences or prose are skipped, the
+/// object, read leniently - surrounding fences or prose are skipped, the
 /// first `{` to the last `}` tries second when the whole text does not
 /// parse. A missing field, a wrong type or no JSON object at all is an
 /// unusable answer.
@@ -361,7 +361,7 @@ fn parse_proposal(answer: &str) -> Option<Proposal> {
 
 /// The experiment ledger of one span history (issue #38): the spans
 /// grouped per item, [`spiral_core::experiment::experiments_from_spans`]
-/// over them — the pass's gate reads the trials' statuses from it.
+/// over them - the pass's gate reads the trials' statuses from it.
 fn ledger_of(spans: &[Span]) -> Vec<spiral_core::experiment::Experiment> {
     let mut spans_by_item: std::collections::BTreeMap<spiral_core::span::ItemRef, Vec<Span>> =
         Default::default();
@@ -424,8 +424,8 @@ mod tests {
         .expect("the test factory parses")
     }
 
-    /// Seeded traces: three identical `parked` failures — the one
-    /// qualifying signature — across three items, one span each.
+    /// Seeded traces: three identical `parked` failures - the one
+    /// qualifying signature - across three items, one span each.
     fn seed_failures(store: &TraceStore) {
         for n in 1..=3u64 {
             let item: spiral_core::span::ItemRef = format!("octo/sp#{n}").parse().unwrap();
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(counts.shadow, 1);
         assert_eq!(counts.opened, 0);
         assert!(gh.issues_created().is_empty(), "shadow opens no issue");
-        // The rehearsal is the improve capability's evidence — never
+        // The rehearsal is the improve capability's evidence - never
         // a rollback span (ADR-0001 D10): the action_shadow span
         // carries capability `improve`.
         let fleet = store.fleet_spans();
@@ -684,7 +684,7 @@ mod tests {
 
     /// The ledger gate (issue #38): a pass while an improvement
     /// experiment is in trial counts its candidate, opens no issue and
-    /// still records itself — the `analysis_run` span keeps the
+    /// still records itself - the `analysis_run` span keeps the
     /// `every_hours` throttle maintained.
     #[test]
     fn a_pass_while_a_trial_is_in_flight_opens_no_issue_but_still_records_itself() {

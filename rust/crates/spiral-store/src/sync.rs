@@ -1,4 +1,4 @@
-//! spiral_store::sync — the durable Git sync source (issue #182): the
+//! spiral_store::sync - the durable Git sync source (issue #182): the
 //! `sync/` artifact of the store home, holding the binding definitions,
 //! the versioned per-binding source record (generation, cursor, claim,
 //! durable inbox), the reconciliation state, and the mkdir locks in the
@@ -15,9 +15,9 @@
 //!                           key id, the service-actor registry, version)
 //!   sources/<owner>__<repo>.json   the versioned sync source record per
 //!                           binding (schema, generation, cursor, claim,
-//!                           inbox rows, next position). Every mutation —
+//!                           inbox rows, next position). Every mutation -
 //!                           a batched enqueue, an attempt's begin or
-//!                           completion, a coalescing — is ONE atomic
+//!                           completion, a coalescing - is ONE atomic
 //!                           rewrite (temp + rename): an aborted write
 //!                           leaves attempt state exactly as before, no
 //!                           half-written attempt rows or advanced cursors
@@ -25,13 +25,13 @@
 //!                           position cursor, backoff, last-pass stamp
 //!   locks/binding/          the binding-level mkdir lock
 //!   locks/source/<owner>__<repo>/  one source mkdir lock per binding
-//!   locks/reconcile/        the reconciliation coordination lock — one
+//!   locks/reconcile/        the reconciliation coordination lock - one
 //!                           pass at a time across replicas
 //! ```
 //!
 //! Every lock is one atomic `mkdir` whose directory mtime is the freshness
 //! signal (the automation store's pattern, issue #101: there is NO marker
-//! file — a marker written after the mkdir leaves a window in which a
+//! file - a marker written after the mkdir leaves a window in which a
 //! concurrent waiter sees no marker and steals a lock that is already
 //! held). A lease past [`SYNC_STALE_AFTER`] is reclaimed by the next
 //! acquirer.
@@ -41,7 +41,7 @@
 //! binding definition and the sync source takes the binding-level lock
 //! first, then the source lock.** The only such path is the batched
 //! enqueue's auto-provisioning (it writes the binding definition and the
-//! source record) — [`SyncStore::enqueue_batch`] walks
+//! source record) - [`SyncStore::enqueue_batch`] walks
 //! [`SyncStore::with_both_locks`], which asserts the order through
 //! `spiral_core::sync::check_lock_order` and takes the locks in exactly
 //! that sequence. Single-side paths take one lock only
@@ -115,7 +115,7 @@ impl From<io::Error> for SyncStoreError {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ReconcileState {
     /// The first row index the next pass pages from (across the binding's
-    /// candidate rows in fold order — the position cursor keeps a sticky
+    /// candidate rows in fold order - the position cursor keeps a sticky
     /// still-open window from starving the remainder of the open set).
     pub position: usize,
     /// Seconds the next pass waits because of rate-limit backoff.
@@ -144,7 +144,7 @@ pub struct SyncStore {
 
 impl SyncStore {
     /// Open the artifact (no side effects on a plain open: every pass
-    /// treats an absent artifact as `None` and touches nothing — the
+    /// treats an absent artifact as `None` and touches nothing - the
     /// feature is strictly opt-in, the trigger store's shape).
     pub fn open(home: impl Into<PathBuf>) -> SyncStore {
         SyncStore {
@@ -164,7 +164,7 @@ impl SyncStore {
     }
 
     /// Create the artifact fresh (idempotent): `schema.json` (never an
-    /// overwrite — an existing declaration stays) and an empty bindings
+    /// overwrite - an existing declaration stays) and an empty bindings
     /// table. Two replicas migrating concurrently both land idempotently.
     pub fn migrate_up(&self) -> io::Result<()> {
         self.mkdir_0700(&self.sync_dir())?;
@@ -185,7 +185,7 @@ impl SyncStore {
     }
 
     /// Remove the artifact whole (the rollback): `false` when absent,
-    /// nothing else is touched, and nothing references into `sync/` —
+    /// nothing else is touched, and nothing references into `sync/` -
     /// `spiral ingest`, `serve` and `run` keep their behaviour after a
     /// rollback (the trigger store's two-way migration contract).
     pub fn migrate_down(&self) -> io::Result<bool> {
@@ -205,7 +205,7 @@ impl SyncStore {
         self.sync_dir().join(BINDINGS)
     }
     /// The flat file name for a repo (the trace store's `owner__repo`
-    /// convention — `owner/name` never becomes a nested directory).
+    /// convention - `owner/name` never becomes a nested directory).
     fn file_stem(repo: &str) -> String {
         repo.replace('/', "__")
     }
@@ -332,7 +332,7 @@ impl SyncStore {
         !self.bindings().is_empty()
     }
 
-    /// Upsert the binding definition — the table's one locked write path
+    /// Upsert the binding definition - the table's one locked write path
     /// (the **binding** lock first; a writer that also touches a source
     /// record comes through [`SyncStore::with_both_locks`], never here).
     pub fn put_binding(&self, binding: &SyncBinding) -> io::Result<()> {
@@ -360,7 +360,7 @@ impl SyncStore {
 
     /// The versioned sync source record of `repo`. `None` before the
     /// first receipt; a record whose schema this build does not know is
-    /// also `None` (a future record is not one the store may re-write —
+    /// also `None` (a future record is not one the store may re-write -
     /// the mutations below refuse through [`SyncStoreError::Schema`]).
     pub fn source(&self, repo: &str) -> Option<SyncSource> {
         let doc = self.read_json(&self.source_path(repo))?;
@@ -469,7 +469,7 @@ impl SyncStore {
 
     /// Take one binding's **source** lock (single-side). A path that also
     /// touches the binding table comes through
-    /// [`SyncStore::with_both_locks`] — the reverse order is annotated as
+    /// [`SyncStore::with_both_locks`] - the reverse order is annotated as
     /// the deadlock and asserted away.
     pub fn acquire_source_lock(&self, repo: &str) -> io::Result<SyncGuard> {
         self.acquire(&self.source_lock_dir(repo), "the sync source lock is held")
@@ -487,7 +487,7 @@ impl SyncStore {
     }
 
     /// The paired acquisition (issue #182): the binding lock first, then
-    /// the source lock — the annotated order, asserted through the pure
+    /// the source lock - the annotated order, asserted through the pure
     /// `check_lock_order` before the first mkdir, the sequence the body's
     /// handles drop in reverse (Rust's drop order releases safely).
     pub fn with_both_locks<T>(
@@ -507,11 +507,11 @@ impl SyncStore {
 
     /// The **batched enqueue** (issue #182): the only way rows enter a
     /// record's durable inbox. The whole batch is **one write
-    /// transaction** — the rows join the record's inbox with contiguous
+    /// transaction** - the rows join the record's inbox with contiguous
     /// positions, deduplicated by delivery id (a retransmitted delivery
     /// is the host's retry, not a second event), and one atomic commit
     /// lands them together. A failed commit leaves the record exactly as
-    /// before: rows, seqs, cursor, generation — the rollback the issue
+    /// before: rows, seqs, cursor, generation - the rollback the issue
     /// asks for. First receipt of a repo auto-provisions the binding
     /// (under the both-locks order, the one path that takes both).
     pub fn enqueue_batch(
@@ -581,12 +581,12 @@ impl SyncStore {
     }
 
     /// Complete the attempt (issue #182): the **generation fence at
-    /// completion time** — the record's claim must still be the caller's,
+    /// completion time** - the record's claim must still be the caller's,
     /// unexpired, and the generation must not have moved; a stale caller
     /// is refused with `Err(Stale)` and **nothing written** (no advanced
     /// cursor, no consumed rows, no released claim). A passing fence
     /// commits once: the consumed rows leave the record, the cursor
-    /// advances to their high-water mark, and the claim drops — the whole
+    /// advances to their high-water mark, and the claim drops - the whole
     /// mutation still one atomic rewrite.
     pub fn complete_attempt(
         &self,
@@ -613,7 +613,7 @@ impl SyncStore {
     /// claim is still live, the claim releases and the anchored rows are
     /// unanchored (they re-anchor at the next attempt); when the record's
     /// claim has moved on, the caller holds a stale fence and nothing is
-    /// written — the newer claim and its anchors stand.
+    /// written - the newer claim and its anchors stand.
     pub fn abort_attempt(&self, repo: &str, fence: &AttemptFence) -> Result<usize, SyncStoreError> {
         let _source = self
             .acquire_source_lock(repo)
@@ -673,7 +673,7 @@ impl SyncStore {
 
     /// The binding table's removal (the one locked write under the
     /// **binding** lock, one atomic rewrite). Future receipts stop; the
-    /// record stays readable history — a durable fact is never deleted
+    /// record stays readable history - a durable fact is never deleted
     /// by a configuration change, only `sync down` removes the whole.
     pub fn remove_binding(&self, repo: &str) -> Result<bool, SyncStoreError> {
         let _binding = self
@@ -708,13 +708,13 @@ fn lock_error(e: io::Error) -> SyncStoreError {
     }
 }
 
-/// The lock-error reason the CLI prints (never the holder's identity —
+/// The lock-error reason the CLI prints (never the holder's identity -
 /// a name only).
 fn reason_lock_held(_error: &io::Error) -> String {
     "the sync lock is held by another writer".to_string()
 }
 
-/// One held lock (issue #182): released by dropping — the lease is the
+/// One held lock (issue #182): released by dropping - the lease is the
 /// mkdir's mtime age.
 #[derive(Debug)]
 pub struct SyncGuard {
@@ -730,7 +730,7 @@ impl SyncGuard {
 
 impl Drop for SyncGuard {
     fn drop(&mut self) {
-        // A failed release stays recoverable through the lease — the
+        // A failed release stays recoverable through the lease - the
         // next acquirer removes the past-lease dir; never a panic here.
         if let Err(_e) = fs::remove_dir_all(&self.dir) {}
     }

@@ -1,8 +1,8 @@
-//! spiral-app::components::list_row — the selectable list row (issue #48):
+//! spiral-app::components::list_row - the selectable list row (issue #48):
 //! the caller's content on one full-width row, gold at 14% behind the
 //! selected row (`alpha.goldSelection`), surface2 behind a hovered row,
 //! radius sm. The row is one focusable, clickable surface with the list
-//! item role, visible keyboard focus ([`theme::gold_glow`]) — so a row
+//! item role, visible keyboard focus ([`theme::gold_glow`]) - so a row
 //! works by pointer, by Space and by Enter.
 //!
 //! The row's own click surface is created *after* the content paints, so
@@ -22,7 +22,7 @@ pub fn list_row<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
     // Paint behind the content (the Frame trick): reserve a shape slot
-    // now, fill it once the row's rect is known — the background sits
+    // now, fill it once the row's rect is known - the background sits
     // behind everything the row's content paints.
     let placeholder = ui.painter().add(egui::Shape::Noop);
     // The row's id, taken before the content consumes auto ids: stable
@@ -40,7 +40,7 @@ pub fn list_row<R>(
     response.widget_info(|| WidgetInfo::new(Role::ListItem));
 
     let fill = if selected {
-        // The gold selection wash (alpha.goldSelection, 14%) — the
+        // The gold selection wash (alpha.goldSelection, 14%) - the
         // issue's gold 14% behind the selected row.
         t::SELECTION_GOLD
     } else if response.hovered() {

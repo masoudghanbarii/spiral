@@ -1,4 +1,4 @@
-//! `spiral ingest` — one ingest pass of the daemon logs and ledger into
+//! `spiral ingest` - one ingest pass of the daemon logs and ledger into
 //! the trace store (ADR-0001 F3, issue #13). Prints the report as one JSON
 //! line with the keys `read`, `appended`, `duplicates`, `parse_errors`.
 //! The daemon directory is resolved the same way `spiral serve` resolves
@@ -8,7 +8,7 @@
 //! With `--github` (ADR-0001 F6, issue #16) the pass continues after the
 //! daemon ingest: the items are folded, and the pull requests, CI results,
 //! merges, closed issues and releases of the still-moving items are read
-//! through the `gh` CLI and appended as `github` spans — a second JSON
+//! through the `gh` CLI and appended as `github` spans - a second JSON
 //! line with the keys `considered`, `appended`, `duplicates`, `errors`.
 //! Without the flag the behaviour is unchanged.
 //!
@@ -62,7 +62,7 @@ pub fn run(flags: &[String]) -> i32 {
 
     // Flag wins; otherwise the same chain `spiral serve` walks. Nothing
     // found (or the flag pointing nowhere): ingest a directory that does
-    // not exist — the pass sees zero files and prints an all-zero report.
+    // not exist - the pass sees zero files and prints an all-zero report.
     let dir = match daemon_dir {
         Some(dir) => PathBuf::from(dir),
         None => match serve::resolve_daemon_dir("") {
@@ -100,7 +100,7 @@ pub fn run(flags: &[String]) -> i32 {
 
     // The factory version of the checkout the command runs in and the
     // factory's targets, which feed the deploy-run ingest (issue #34); a
-    // home without a loadable factory still ingests — the spans are
+    // home without a loadable factory still ingests - the spans are
     // stamped "unversioned" instead (issue #15, ADR-0001 D9) and no
     // target is watched.
     let (factory, factory_version) = match load_factory(std::path::Path::new(".")) {
@@ -120,7 +120,7 @@ pub fn run(flags: &[String]) -> i32 {
         .map(|factory| factory.target.as_slice())
         .unwrap_or(&no_targets);
     // The review gate's write set (issue #129): empty when no factory is
-    // loadable — the gate then cannot validate any reviewer, which is the
+    // loadable - the gate then cannot validate any reviewer, which is the
     // safe direction for it to fail in.
     let no_authors: Vec<String> = Vec::new();
     let trusted_authors = factory
@@ -190,12 +190,12 @@ pub fn run(flags: &[String]) -> i32 {
 }
 
 /// The trigger engine's event pass (issue #131): after the ingest has
-/// appended its spans, the store — when the trigger artifact is present
-/// — folds the new vocabulary spans through the enabled rules, records
+/// appended its spans, the store - when the trigger artifact is present
+/// folds the new vocabulary spans through the enabled rules, records
 /// the merge handoffs, moves the stages and appends the dispatches,
 /// and one `{"triggers": …}` line joins the report's JSON lines. The
 /// pass is strictly opt-in: without the artifact no line is added at
-/// all — the ingest's output is exactly what it was before — and a
+/// all - the ingest's output is exactly what it was before - and a
 /// pass failure is reported on stderr while the ingest itself still
 /// succeeds.
 fn trigger_line(store: &TraceStore) {
@@ -223,7 +223,7 @@ fn trigger_line(store: &TraceStore) {
 }
 
 /// The ingest time as an RFC 3339 UTC timestamp (the `lifecycle::iso` form);
-/// empty when the clock cannot be read — the release window then simply has
+/// empty when the clock cannot be read - the release window then simply has
 /// no upper bound, and the spans keep their GitHub timestamps regardless
 /// (issue #16: `ts` is the fact's, not the ingest's).
 fn now_utc() -> String {

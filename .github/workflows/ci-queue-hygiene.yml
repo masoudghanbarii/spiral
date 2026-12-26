@@ -5,7 +5,7 @@ name: ci-queue-hygiene
 # cancelled runs of open PRs when nothing for that sha is in flight (bounded:
 # 6h age cap, self-limiting once a rerun goes in flight), and NEVER touches an
 # in-progress run of an open PR (a running proof is someone's release-gate
-# evidence — issue #35 wording kept).
+# evidence - issue #35 wording kept).
 on:
   schedule:
     - cron: '*/10 * * * *'

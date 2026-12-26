@@ -8,8 +8,8 @@ date: 2026-12-22
 # Desktop Automations panel
 
 The desktop app can now see what the factory runs: an Automations tab in the
-Fleet sidebar lists the `automation/` store's declared automations — name,
-kind, enabled, owner, model source and bindings — with an editor for create
+Fleet sidebar lists the `automation/` store's declared automations - name,
+kind, enabled, owner, model source and bindings - with an editor for create
 and edit that seeds the current YAML, validates a submit through the store's
 own path, and keeps the draft on an invalid one. The panel owns its fetch:
 a failed read shows a panel-scoped stale-error with a Retry button and is

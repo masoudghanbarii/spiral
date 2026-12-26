@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store file, unique per construction, removed on drop —
+/// A temporary store file, unique per construction, removed on drop -
 /// even when the test body panics.
 struct TempStore {
     path: PathBuf,
@@ -110,7 +110,7 @@ fn kinds_are_unified_in_one_store_and_legacy_records_keep_the_subscription_kind(
     );
 }
 
-/// #282: the right auth header per kind — an OAuth token is never
+/// #282: the right auth header per kind - an OAuth token is never
 /// passed as an API key.
 #[test]
 fn auth_headers_map_by_kind_and_oauth_never_becomes_an_api_key() {
@@ -156,7 +156,7 @@ fn auth_headers_map_by_kind_and_oauth_never_becomes_an_api_key() {
     );
 }
 
-/// #282: secrets are accessible to shell-based agent invocations —
+/// #282: secrets are accessible to shell-based agent invocations -
 /// the credential manager's pairs are environment-variable shaped
 /// (UPPERCASE + underscores) and carry the token.
 #[test]
@@ -178,7 +178,7 @@ fn the_pairs_are_environment_shaped_for_shell_agent_invocations() {
 
 // ------------------------------------------------------------ renewal
 
-/// #282: the automatic renewal — nothing due in the clear, due inside
+/// #282: the automatic renewal - nothing due in the clear, due inside
 /// the renewal window, refused as expired past the deadline, and the
 /// version bump is what a reconnect picks up.
 #[test]
@@ -241,7 +241,7 @@ fn renewal_is_automatic_before_expiry_and_reports_when_it_happened() {
 
 // ------------------------------------------------- login generations
 
-/// #282: generation-based concurrency control — a concurrent login
+/// #282: generation-based concurrency control - a concurrent login
 /// attempt never drives a login off a stale generation identifier.
 #[test]
 fn concurrent_login_attempts_cannot_ride_a_stale_generation() {
@@ -281,7 +281,7 @@ fn concurrent_login_attempts_cannot_ride_a_stale_generation() {
 
 // ------------------------------------------------- env scope changes
 
-/// #282: environment isolation — one run's credential context does not
+/// #282: environment isolation - one run's credential context does not
 /// leak into the next: the transition unsets the previous run's
 /// variables before setting the new run's.
 #[test]

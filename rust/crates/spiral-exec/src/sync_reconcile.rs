@@ -1,4 +1,4 @@
-//! spiral_exec::sync_reconcile — the bounded reconciliation pass of the
+//! spiral_exec::sync_reconcile - the bounded reconciliation pass of the
 //! open PR rows (issue #182), the I/O edge over `spiral_core::reconcile`'s
 //! pure decision layer (issue #258's `reconcile_prs` and `row_decision`).
 //! The sync storage (`spiral_store::sync`) makes the recovery durable;
@@ -6,20 +6,20 @@
 //!
 //!   - **Serialized across replicas**: the whole pass holds the sync
 //!     artifact's reconciliation lock; a second replica answers busy and
-//!     retries after the lease — the same row range is never processed
+//!     retries after the lease - the same row range is never processed
 //!     concurrently.
 //!   - **Idempotent**: rows already terminal in the fold are skipped (the
-//!     decision layer's `Keep`, no reads, no spans) — a convergence re-run
+//!     decision layer's `Keep`, no reads, no spans) - a convergence re-run
 //!     appends nothing; the span ids over stable seeds drop repeats the
 //!     way every ingest pass does (ADR-0001 D4).
 //!   - **Bounded**: the pass pages `page` rows per binding and `cap` rows
 //!     across the pass; the durable position cursor in the reconcile
-//!     state pages the remainder across passes — never a full-repo sweep
+//!     state pages the remainder across passes - never a full-repo sweep
 //!     in one pass.
 //!   - **Rate-limit aware**: a rate-limited read doubles the durable
 //!     backoff (capped); the next pass waits at least that long.
-//!   - **Errors never close**: an unreachable read — a deleted
-//!     repository, a removed PR, any failed read — surfaces as a
+//!   - **Errors never close**: an unreachable read - a deleted
+//!     repository, a removed PR, any failed read - surfaces as a
 //!     `sync_error` span with its named class (`repo_deleted`,
 //!     `pr_deleted`, `rate_limited`, `unreachable`), never a silent or
 //!     misread closure.
@@ -99,7 +99,7 @@ pub struct ReconcilePass<'a> {
     pub views: &'a [(ItemRef, ItemView)],
     pub bounds: ReconcileBounds,
     /// The manual pass: the due check (the gap and the backoff) is
-    /// skipped — the operator's own say.
+    /// skipped - the operator's own say.
     pub force: bool,
     pub now: f64,
     pub now_utc: &'a str,
@@ -125,7 +125,7 @@ pub fn run_reconcile_pass(pass: ReconcilePass<'_>) -> Result<ReconcileReport, Sy
     };
 
     // The coordination lock: one pass at a time across replicas. A held
-    // lock is this pass's whole outcome — the rows keep waiting, nothing
+    // lock is this pass's whole outcome - the rows keep waiting, nothing
     // double-processes (the busy shape the CLI reports).
     let Ok(_lock) = sync_store.acquire_reconcile_lock() else {
         report.busy = true;
@@ -141,7 +141,7 @@ pub fn run_reconcile_pass(pass: ReconcilePass<'_>) -> Result<ReconcileReport, Sy
         }
         // The binding the target syncs: a target the sync store never
         // saw (never received an event, never registered) has no record
-        // to reconcile from — skip quietly.
+        // to reconcile from - skip quietly.
         if sync_store.binding(&target.repo).is_none() {
             continue;
         }
@@ -156,7 +156,7 @@ pub fn run_reconcile_pass(pass: ReconcilePass<'_>) -> Result<ReconcileReport, Sy
 
         // The target's open rows: candidates with a pull request, in
         // fold order. Terminal rows are the decision layer's skip (no
-        // reads, no spans — that idempotency is theirs).
+        // reads, no spans - that idempotency is theirs).
         let mut candidates: Vec<(ItemRef, ItemView)> = views
             .iter()
             .filter(|(item, _view)| format!("{}/{}", item.owner, item.repo) == target.repo.as_str())
@@ -174,7 +174,7 @@ pub fn run_reconcile_pass(pass: ReconcilePass<'_>) -> Result<ReconcileReport, Sy
         }
 
         // The page window: take `page` candidates after the durable
-        // position, cap-limited — the remainder pages across passes (the
+        // position, cap-limited - the remainder pages across passes (the
         // full set is never one pass).
         let room = bounds.cap - spent;
         let take = bounds.page.min(room).min(candidates.len());
@@ -281,7 +281,7 @@ pub fn run_reconcile_pass(pass: ReconcilePass<'_>) -> Result<ReconcileReport, Sy
                 PrAction::Keep => {}
                 PrAction::RecordMerge => {
                     // The host's own merge truth: the merge time and the
-                    // sha the read carried (F6's stamping rule — the
+                    // sha the read carried (F6's stamping rule - the
                     // span carries the host timestamp, never the pass's).
                     let host = host_facts.get(&(row.item.clone(), row.pr));
                     let ts = host
@@ -414,7 +414,7 @@ fn append(store: &TraceStore, span: &Span, report: &mut ReconcileReport) {
 }
 
 /// One GitHub fact's inputs (the host's truth the append stamps): the
-/// seed, the timestamp, the item, the stage, the kind, the attrs — the
+/// seed, the timestamp, the item, the stage, the kind, the attrs - the
 /// v1 span shape, at the host's timestamp.
 struct Fact<'a> {
     id_seed: String,
@@ -425,7 +425,7 @@ struct Fact<'a> {
     attrs: Vec<(&'a str, serde_json::Value)>,
 }
 
-/// One GitHub fact as a v1 span — the ingest module's own shape, at the
+/// One GitHub fact as a v1 span - the ingest module's own shape, at the
 /// host's timestamp; a timestamp that does not validate is no fact (the
 /// house tolerance, ADR-0001 D4), and the count stays honest.
 fn append_fact(

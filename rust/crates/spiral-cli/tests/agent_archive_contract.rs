@@ -1,4 +1,4 @@
-//! Agent-archive contract (issue #2115) — the agent run's guarded
+//! Agent-archive contract (issue #2115) - the agent run's guarded
 //! archival of the work item it created, served end to end:
 //!
 //!   - the capability ladder off the factory root: an off (or an
@@ -13,11 +13,11 @@
 //!     only with the literal confirmation and the run;
 //!   - the double-submit window and the already-archived conflict;
 //!   - the one-winner race: a manual start and an archival of the
-//!     same item, launched together, serialize on the row lock —
+//!     same item, launched together, serialize on the row lock -
 //!     exactly one accepted, the loser's own guard now holds the
 //!     item;
 //!   - the re-creation loop: restore after the archival returns the
-//!     pre-archive state and a manual run starts again — the
+//!     pre-archive state and a manual run starts again - the
 //!     archived history never blocks the fresh work.
 
 use serde_json::Value;
@@ -276,7 +276,7 @@ const ITEM: &str = "masoudghanbarii/spiral#2115";
 fn test_off_capability_refuses_with_403_and_appends_nothing() {
     let home = tmp_path("off");
     // No factory root at all: the definition fails to load, the
-    // capability stays off — the refuse is the capability's own.
+    // capability stays off - the refuse is the capability's own.
     let port = dashboard(&home, "");
     seed_idle(&home, ITEM);
     let (status, payload) = post_agent_archive(port, ITEM, CONFIRMED);
@@ -304,7 +304,7 @@ fn test_shadow_mode_evaluates_and_appends_nothing() {
     assert_eq!(payload["ok"], serde_json::json!(true));
     assert_eq!(payload["shadow"], serde_json::json!(true));
     assert_eq!(payload["decision"], serde_json::json!("archived"));
-    // The fold the disk holds is the fold the response's own — the
+    // The fold the disk holds is the fold the response's own - the
     // item stayed where it was, seen.
     assert_eq!(stored_spans(&home, ITEM), 1);
     assert_eq!(folded_state(&home, ITEM), Some(ItemState::Seen));
@@ -603,7 +603,7 @@ fn test_the_archived_history_never_blocks_the_fresh_work() {
     };
     assert_eq!(status, 409, "{payload}");
     // Put the item back: the restore is the operator board's way
-    // back, and the fold answers the pre-archive state — the fresh
+    // back, and the fold answers the pre-archive state - the fresh
     // run starts again with the archived history intact on file.
     let (status, body, _) = post(
         port,

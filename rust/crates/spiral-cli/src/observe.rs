@@ -1,4 +1,4 @@
-//! spiral_cli::observe — the observability fan-out engine (issue #209):
+//! spiral_cli::observe - the observability fan-out engine (issue #209):
 //! the edge that turns the state fold's transitions into outbound
 //! events, and the `GET /api/integrations` / `GET /metrics` payloads.
 //!
@@ -20,10 +20,10 @@
 //!    seen-set per destination, so ledger-ingest retries that
 //!    re-produce the same spans emit exactly once per destination
 //!    under one catalog generation. A catalog change re-arms emission
-//!    (the generation half of the key changes) — the deliberate
+//!    (the generation half of the key changes) - the deliberate
 //!    re-stamp the feature record documents.
 //!  - **Backpressure.** Every destination has a bounded queue
-//!    ([`QUEUE_CAP`]); enqueueing is `try_send` — a slow or stuck
+//!    ([`QUEUE_CAP`]); enqueueing is `try_send` - a slow or stuck
 //!    webhook can never stall the fold, the sampler or the dashboard.
 //!    A full queue drops the event and counts the drop (`dropped`);
 //!    the event is *not* marked seen, so the next pass retries it.
@@ -38,7 +38,7 @@
 //!  - **Credentials.** A destination names an environment variable;
 //!    the worker reads the value at POST time and puts it in the
 //!    `Authorization` header. The value never lands in a log, a
-//!    health row or a serialized file — health errors carry transport
+//!    health row or a serialized file - health errors carry transport
 //!    words only (`http 503`, `curl could not answer …`), truncated.
 //!
 //! The delivery health the loop accumulates lands in
@@ -72,7 +72,7 @@ use std::sync::{mpsc, Arc, Mutex};
 // an observability tune-up must not re-stamp every span.
 
 /// One destination's bounded queue, in events. Deep enough for any
-/// real pass's burst — the biggest folds produce dozens of events —
+/// real pass's burst - the biggest folds produce dozens of events -
 /// without unbounded buffering behind a stalled destination.
 pub const QUEUE_CAP: usize = 256;
 
@@ -103,7 +103,7 @@ pub const METRIC_TRANSITIONS: &str = "spiral_work_item_transitions_total";
 
 /// One destination's rate budget, in sixtieths-of-a-push (so a refill
 /// of `rate` units per second stays exact integer math). The capacity
-/// is one full minute at the ceiling — the burst budget. Pure
+/// is one full minute at the ceiling - the burst budget. Pure
 /// arithmetic: the caller passes the clock tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RateGate {
@@ -157,7 +157,7 @@ enum Enqueue {
     Sent,
     /// Skipped: the key was already emitted (the dedup valve).
     Deduplicated,
-    /// Skipped: the queue was full (the backpressure valve — not
+    /// Skipped: the queue was full (the backpressure valve - not
     /// marked seen; the next pass retries).
     Dropped,
     /// Skipped: the rate budget had nothing left.
@@ -168,7 +168,7 @@ enum Enqueue {
 
 /// One destination's runtime: the configuration, the bounded queue
 /// and the delivery state under one lock. Every contended critical
-/// section is microseconds of integer work — the worker takes it at
+/// section is microseconds of integer work - the worker takes it at
 /// POST-time, the sampler at enqueue-time, the metrics and API
 /// readers in passing.
 struct DestinationRuntime {
@@ -213,7 +213,7 @@ impl DestinationRuntime {
             }
             Err(mpsc::TrySendError::Full(_)) => {
                 // The backpressure valve: drop, count, leave the key
-                // unseen — the next pass retries.
+                // unseen - the next pass retries.
                 state.health.dropped += 1;
                 Enqueue::Dropped
             }
@@ -265,7 +265,7 @@ impl std::fmt::Debug for Fanout {
 impl Fanout {
     /// Build the fan-out for the catalog and start one worker thread
     /// per enabled webhook destination (the metrics kind needs no
-    /// worker — its delivery is the loopback counters themselves).
+    /// worker - its delivery is the loopback counters themselves).
     pub fn start(catalog: &Catalog, transport: Arc<dyn HttpTransport + Send + Sync>) -> Fanout {
         let generation = catalog.version();
         let mut runtimes = Vec::new();
@@ -426,7 +426,7 @@ pub struct TickReport {
 }
 
 impl TickReport {
-    /// Whether the pass moved anything the operator would care about —
+    /// Whether the pass moved anything the operator would care about -
     /// the sampler thread logs only these passes.
     pub fn moves_fleet(&self) -> bool {
         self.enqueued > 0 || self.dropped > 0 || self.rate_limited > 0 || self.deduplicated > 0
@@ -446,7 +446,7 @@ impl TickReport {
 // ---------------------------------------------------------------
 
 /// One worker's loop: drain the destination's queue, POST each event
-/// once (one bounded attempt — no retry storm), record the delivery
+/// once (one bounded attempt - no retry storm), record the delivery
 /// health. Ends when every queue sender drops (shutdown).
 fn worker_loop(
     receiver: mpsc::Receiver<ObservedEvent>,
@@ -454,7 +454,7 @@ fn worker_loop(
     transport: Arc<dyn HttpTransport + Send + Sync>,
 ) {
     // The credential's value is read exactly once, at worker start,
-    // and lives only in this closure — never in a log or a health row.
+    // and lives only in this closure - never in a log or a health row.
     let credential = runtime
         .config
         .credential_env
@@ -494,7 +494,7 @@ fn worker_loop(
 }
 
 /// The RFC 3339 UTC timestamp now (`None` when the clock cannot
-/// answer — a health stamp is presentation, never a panic).
+/// answer - a health stamp is presentation, never a panic).
 fn now_iso() -> Option<String> {
     spiral_core::lifecycle::iso(Some(
         std::time::SystemTime::now()
@@ -559,7 +559,7 @@ pub struct SampleReport {
 impl Sampler {
     /// Assemble the sampler over the store, the persisting store half
     /// and the running fan-out (the caller starts the fan-out and
-    /// saved the catalog snapshot — see serve's boot).
+    /// saved the catalog snapshot - see serve's boot).
     pub fn new(store: TraceStore, obs: ObservabilityStore, fanout: Arc<Fanout>) -> Sampler {
         Sampler { store, obs, fanout }
     }
@@ -572,7 +572,7 @@ impl Sampler {
 
     /// One pass: the whole store folded with a trace, the events
     /// fanned out, the delivery health persisted. Errors name the
-    /// failing step — the caller logs and keeps ticking.
+    /// failing step - the caller logs and keeps ticking.
     pub fn sample_once(&self) -> Result<SampleReport, String> {
         let batch = self
             .store
@@ -598,7 +598,7 @@ impl Sampler {
 /// stamp the snapshot file the JSON API reads, start the fan-out and
 /// spawn the sampler thread. The line it returns is the boot log's
 /// observability sentence. Failure posture: a broken catalog turns the
-/// fan-out *off* and names the problem — never a half-running fan-out
+/// fan-out *off* and names the problem - never a half-running fan-out
 /// behind a half-parsed catalog.
 pub fn boot_observability(home: &Path, explicit: Option<&str>) -> String {
     let observability = match ObservabilityStore::open(home) {
@@ -606,7 +606,7 @@ pub fn boot_observability(home: &Path, explicit: Option<&str>) -> String {
         Err(e) => return format!("observability: the fan-out is off: {}", e),
     };
     match resolve_catalog(explicit) {
-        CatalogLoad::Absent => "observability: no catalog — the fan-out is off".into(),
+        CatalogLoad::Absent => "observability: no catalog - the fan-out is off".into(),
         CatalogLoad::Failed(error) => {
             format!("observability: the fan-out stays off: {error}")
         }
@@ -638,7 +638,7 @@ pub fn boot_observability(home: &Path, explicit: Option<&str>) -> String {
 
 /// The sampler thread's loop: one pass per interval, the delivery
 /// health persisted after every pass. It logs only when something
-/// moved or broke — a healthy idle fleet stays silent (the pass line
+/// moved or broke - a healthy idle fleet stays silent (the pass line
 /// otherwise would drown the daemon log at the sampler's cadence).
 fn sampler_loop(sampler: Sampler, interval: u64) {
     loop {
@@ -658,7 +658,7 @@ fn sampler_loop(sampler: Sampler, interval: u64) {
 }
 
 /// `GET /api/integrations`' payload (issue #209): the resolved catalog
-/// and the fan-out's delivery health, merged per destination — the
+/// and the fan-out's delivery health, merged per destination - the
 /// store's one [`ObservabilityStore::integrations_view`] assembly.
 /// Fail-soft like every read here: an unopenable store is an error
 /// string the route turns into the error envelope, never a 500 panic.
@@ -677,7 +677,7 @@ pub fn integrations_payload(
 /// persisted delivery counters plus the transitions family, over the
 /// loopback the serve binds. A store that cannot open is an error
 /// string; a pass that has not run yet is the empty exposition's
-/// comment — a scraper always gets a clean text body.
+/// comment - a scraper always gets a clean text body.
 pub fn metrics_exposition(home: &Path) -> Result<String, String> {
     let observability = ObservabilityStore::open(home)
         .map_err(|e| format!("could not open the observability store: {e}"))?;
@@ -725,7 +725,7 @@ mod tests {
     const ITEM: &str = "masoudghanbarii/spiral#209";
 
     /// A transport that records every request and can park the first
-    /// deliveries until released — the two regression tests' edge: the
+    /// deliveries until released - the two regression tests' edge: the
     /// recorder watches the dedup key count, the parked flavour
     /// exercises the backpressure valve.
     struct FakeTransport {
@@ -746,7 +746,7 @@ mod tests {
         }
 
         /// A transport whose sends block until released (a webhook
-        /// receiver gone slow — the backpressure test's destination).
+        /// receiver gone slow - the backpressure test's destination).
         fn parked() -> Arc<FakeTransport> {
             Arc::new(FakeTransport {
                 calls: Mutex::new(Vec::new()),
@@ -846,7 +846,7 @@ mod tests {
 
     // ---------------------------------------------------------
     // The mandatory regression (issue #209 step 5): ledger-ingest
-    // retries re-produce the same spans — the fan-out emits exactly
+    // retries re-produce the same spans - the fan-out emits exactly
     // one outbound event per destination.
     // ---------------------------------------------------------
 
@@ -882,7 +882,7 @@ mod tests {
         let third = fanout.tick(&spans, 1002, "2026-12-16T00:00:02Z");
         assert_eq!(third.deduplicated, 2);
 
-        // The wire saw exactly one POST per event — never two.
+        // The wire saw exactly one POST per event - never two.
         transport.wait_for_calls(2);
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(
@@ -910,7 +910,7 @@ mod tests {
 
     // ---------------------------------------------------------
     // The mandatory regression (issue #209 step 6): a blocked or slow
-    // webhook never stalls the fold — the sampler drops over the
+    // webhook never stalls the fold - the sampler drops over the
     // bounded queue and keeps ticking.
     // ---------------------------------------------------------
 
@@ -925,7 +925,7 @@ mod tests {
         let fanout = Fanout::start(&catalog, transport.clone());
 
         // A burst far beyond the bounded queue: 600 distinct items,
-        // each trailing run_started→(failing) run_finished — 2 moves
+        // each trailing run_started→(failing) run_finished - 2 moves
         // per item.
         let mut spans: BTreeMap<ItemRef, Vec<Span>> = BTreeMap::new();
         for i in 0..600 {
@@ -954,7 +954,7 @@ mod tests {
         let per_item_moves = 2u64;
 
         // The tick's wall-clock cost is the fold's cost, not the
-        // webhook's: the parked worker cannot slow it below 0.1 s —
+        // webhook's: the parked worker cannot slow it below 0.1 s -
         // the fold itself took microseconds (measured for the record).
         let started = std::time::Instant::now();
         let tick = fanout.tick(&spans, 1000, "2026-12-16T00:00:00Z");
@@ -966,7 +966,7 @@ mod tests {
 
         // The bounded queue absorbed all but one worker-pulled event;
         // the rest dropped, counted, and nothing waits on the wire.
-        // (The worker may already hold one event in its hands — the
+        // (The worker may already hold one event in its hands - the
         // parked send sits inside the transport, out of the queue.)
         let total = spans.len() as u64 * per_item_moves;
         assert_eq!(tick.transitions, total);
@@ -983,14 +983,14 @@ mod tests {
         assert_eq!(rows[0].sent, 0, "the parked transport delivered nothing");
 
         // And the fold kept ticking: a second tick re-produces the
-        // same keys but — the drop did NOT mark them seen — the queue
+        // same keys but - the drop did NOT mark them seen - the queue
         // is still full, so the tick drops again without stalling.
         let second = fanout.tick(&spans, 1001, "2026-12-16T00:00:01Z");
         assert_eq!(second.dropped, total - tick.enqueued);
         assert_eq!(
             second.deduplicated, tick.enqueued,
             "the accepted events' keys are seen; the dropped events' \
-             keys are not — the valves keep their own books"
+             keys are not - the valves keep their own books"
         );
         assert_eq!(second.enqueued, 0);
 
@@ -1004,7 +1004,7 @@ mod tests {
 
     // ---------------------------------------------------------
     // The rate limit's valve: over the ceiling, events are dropped
-    // and counted — never queued, never sent.
+    // and counted - never queued, never sent.
     // ---------------------------------------------------------
 
     #[test]
@@ -1052,7 +1052,7 @@ mod tests {
         let rows = fanout.health_rows();
         assert_eq!(rows[0].rate_limited, 8);
 
-        // The next tick, one second later, refills 2/60th of a push —
+        // The next tick, one second later, refills 2/60th of a push -
         // still nothing to spend: everything the valves re-see drops
         // again; the first tick's two accepted events are seen keys
         // (deduplicated before the budget is consulted).

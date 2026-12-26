@@ -1,4 +1,4 @@
-//! `spiral update` and `spiral --version` — self-delivery, pull-based
+//! `spiral update` and `spiral --version` - self-delivery, pull-based
 //! (issue #20, ADR-0001 D16).
 //!
 //! `spiral --version` prints the build-time `SPIRAL_VERSION` when the
@@ -343,7 +343,7 @@ mod tests {
     /// The wrong layouts a stray binary can run from answer `None`, not a
     /// fabricated home: an untagged version directory (the script never
     /// creates one), a sibling directory that is not `versions`, and a
-    /// `versions` directory directly under the filesystem root — the
+    /// `versions` directory directly under the filesystem root - the
     /// unsupported-platform analog of `spiral update`'s home detection.
     #[test]
     fn installed_home_refuses_the_wrong_layouts_instead_of_guessing() {
@@ -364,12 +364,12 @@ mod tests {
         );
     }
 
-    /// Where the installer script is found — and where it is honestly
+    /// Where the installer script is found - and where it is honestly
     /// missing: outside a repo checkout, with no released script next to
     /// the binary and no override, `install_script` answers `None` and
     /// `run` reports the failure instead of executing nothing useful.
     /// (The override branch is only asserted when the environment
-    /// actually carries one — tests never mutate process state.)
+    /// actually carries one - tests never mutate process state.)
     #[test]
     fn install_script_is_none_when_nothing_could_run_and_the_override_honored() {
         // The test binary runs from the crate checkout; the exe path
@@ -388,7 +388,7 @@ mod tests {
     }
 
     /// The resolve step follows the `current` symlink: the resolved exe
-    /// is a canonical, absolute path to a file that exists — the shape
+    /// is a canonical, absolute path to a file that exists - the shape
     /// `installed_home` and `install_script` both lean on.
     #[test]
     fn resolved_exe_names_a_real_file_and_absorbs_symlinks() {

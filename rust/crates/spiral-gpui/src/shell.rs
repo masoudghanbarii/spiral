@@ -147,8 +147,8 @@ const CARET: &str = "▏";
 
 impl SearchText {
     /// The field's line as an element. With `caret_in_empty`, an active
-    /// empty field shows the caret mark alone — the way the title bar
-    /// and the sidebars say *type here* — without it, the placeholder,
+    /// empty field shows the caret mark alone - the way the title bar
+    /// and the sidebars say *type here* - without it, the placeholder,
     /// the way the prompt bar keeps its frame.
     pub(crate) fn element(
         &self,
@@ -318,7 +318,7 @@ pub fn title_bar(
 }
 
 /// A menu's name in the title bar, with the menu under it while it is open.
-/// A name with no frame of its own — File and Help — is drawn disabled
+/// A name with no frame of its own - File and Help - is drawn disabled
 /// (issue #3953) until its menu arrives as a frame.
 fn menu_name(name: &'static str, open: Option<&'static str>, on: &OnAction) -> impl IntoElement {
     let label = div().when(name == "Spiral", |label| {
@@ -920,7 +920,7 @@ pub(crate) fn message(title: SharedString, body: SharedString) -> impl IntoEleme
 /// so a state flip turns all three in one render pass.
 pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
     let Some(state) = state else {
-        return ("○", "—".to_string(), TEXT_MUTED);
+        return ("○", "-".to_string(), TEXT_MUTED);
     };
     let color = match state {
         ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
@@ -1196,7 +1196,7 @@ pub fn pane_panel(
 }
 
 /// The child's display line: kind, phase and attempt. The indeterminate
-/// marker (issue #1545, pitfall 2) is not a child — a run whose only
+/// marker (issue #1545, pitfall 2) is not a child - a run whose only
 /// trace is the parent's active state, with no child span to resolve it
 /// to, reads indeterminate rather than falsely busy; it is painted as a
 /// single named marker row by the panel.
@@ -1250,7 +1250,7 @@ pub struct LatestBlock {
 pub type DeskAction = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
 /// The header's assign button (issue #3783): dynamic words, one click.
-/// On `None` it paints dimmed and inert — a pending action never sends.
+/// On `None` it paints dimmed and inert - a pending action never sends.
 fn assign_button(label: &str, on_assign: Option<DeskAction>) -> gpui::Stateful<gpui::Div> {
     let base = div()
         .flex_shrink_0()
@@ -1453,7 +1453,7 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
             "◌".into(),
             TEXT_MUTED,
             "Indeterminate · no child spans".into(),
-            format!("run — · {label}").into(),
+            format!("run - · {label}").into(),
         )
         .into_any_element()];
     }
@@ -1502,7 +1502,7 @@ fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'st
     );
     details
         .into_iter()
-        .map(|(name, value)| (name, value.unwrap_or_else(|| "—".into())))
+        .map(|(name, value)| (name, value.unwrap_or_else(|| "-".into())))
         .collect()
 }
 
@@ -1828,7 +1828,7 @@ pub struct ThreeZonePreview {
     /// Opens the building row's run drill-down, which the Kite frame does
     /// not draw. Closed, the preview is the frame's own content.
     pub drilldown: bool,
-    /// Without it, the picture is the "Inspector — detail" frame.
+    /// Without it, the picture is the "Inspector - detail" frame.
     pub sidebar: bool,
 }
 
@@ -2174,7 +2174,7 @@ pub fn matching_commands<'a>(
         .collect()
 }
 
-/// Where a palette pick goes — a row's click as much as ⏎ (issue #3950).
+/// Where a palette pick goes - a row's click as much as ⏎ (issue #3950).
 pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 
 pub fn command_palette(
@@ -2317,7 +2317,7 @@ pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgen
                 .item
                 .as_ref()
                 .map(|item| format!("{}#{}", item.repo, item.issue))
-                .unwrap_or_else(|| "—".into());
+                .unwrap_or_else(|| "-".into());
             let mut detail = format!("{label} · {issue}");
             if agent.count > 1 {
                 detail.push_str(&format!(" · {} items", agent.count));
@@ -2444,7 +2444,7 @@ mod tests {
             details: vec![("Branch", None), ("Pull request", Some("#7".into()))],
         };
         let dashes = super::inspector_details(&view, None);
-        assert_eq!(dashes[0], ("Branch", "—".to_string()));
+        assert_eq!(dashes[0], ("Branch", "-".to_string()));
         let change = Change {
             branch: Some("fix/gate".into()),
             ..Default::default()
@@ -2473,8 +2473,8 @@ mod tests {
 
     /// Pitfall 3 (issue #1545): the expander is a direct row
     /// affordance, never an overflow menu. The drill-down must resolve
-    /// straight off the row — its children are derived from the span
-    /// stream and painted under the row's own chevron — so an active
+    /// straight off the row - its children are derived from the span
+    /// stream and painted under the row's own chevron - so an active
     /// run resolves to its named children with no menu hop and no
     /// indirection. The kit's `work_item_row` paints the chevron on the
     /// row itself (`kit.rs`); this test mirrors the ingest mapping and
@@ -2500,7 +2500,7 @@ mod tests {
                 Default::default(),
             )
         };
-        // A build phase with a model fallback step (pitfall 1) — the
+        // A build phase with a model fallback step (pitfall 1) - the
         // run that must expand directly into named children.
         let spans = [
             sp("2026-12-10T21:00:00Z", "run_started", 11),
@@ -2508,8 +2508,8 @@ mod tests {
             sp("2026-12-10T21:02:00Z", "model_retry", 11),
         ];
         let view = fold(&spans);
-        // The ingest mapping: children ride the row directly — no menu,
-        // no hop — and the row starts collapsed.
+        // The ingest mapping: children ride the row directly - no menu,
+        // no hop - and the row starts collapsed.
         let children = derive_children(&spans);
         let mut row = super::DeskRow {
             item: item.clone(),
@@ -2521,7 +2521,7 @@ mod tests {
             indeterminate: view.indeterminate,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
-        // Every child names the span that carries it — the traceable
+        // Every child names the span that carries it - the traceable
         // anchor the direct affordance exposes.
         for (child, span) in row.children.iter().zip(&spans) {
             assert_eq!(child.id, span.id);
@@ -2538,7 +2538,7 @@ mod tests {
         assert!(meta.contains("run 11"), "{meta}");
         // The glyph color tracks the child's liveness: the open child
         // is the one live element (gold), a closed child settles to
-        // soft text — never a decorative color.
+        // soft text - never a decorative color.
         assert_eq!(
             super::child_glyph_color(&row.children[2]),
             crate::theme::GOLD400

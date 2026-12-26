@@ -1,4 +1,4 @@
-//! spiral_core::run_artifact — the run-detail artifact download's
+//! spiral_core::run_artifact - the run-detail artifact download's
 //! naming (issue #289). A downloadable artifact is only as useful as
 //! its name is honest: gzip-compressed tarballs saved with the plain
 //! `.tar` name break the extraction tools downstream ("not in gzip
@@ -7,19 +7,19 @@
 //!
 //! The module holds the pure half the download edges agree on:
 //!
-//!   - [`encoding_is_gzip`], the content-encoding header read — the
+//!   - [`encoding_is_gzip`], the content-encoding header read - the
 //!     server said `gzip`, so it is;
-//!   - [`is_gzip_signature`], the payload sniff — the gzip magic
+//!   - [`is_gzip_signature`], the payload sniff - the gzip magic
 //!     (the two bytes `1f 8b`) says compressed even when the header
 //!     never did;
 //!   - [`is_compressed`], the decision: the header when it speaks, the
 //!     signature when it doesn't (the pitfall: servers that leave the
 //!     header off still serve real gzip bodies);
-//!   - [`artifact_filename`], the download name — the artifact's stem
+//!   - [`artifact_filename`], the download name - the artifact's stem
 //!     plus the extension the payload earned (`.tar.gz` compressed,
 //!     `.tar` uncompressed), never a doubled one.
 //!
-//! Pure domain data — takes data, returns data (ADR-0001 D2).
+//! Pure domain data - takes data, returns data (ADR-0001 D2).
 
 /// The gzip magic's first two bytes: every gzip member (RFC 1952)
 /// starts `1f 8b`.
@@ -38,7 +38,7 @@ pub fn encoding_is_gzip(content_encoding: Option<&str>) -> bool {
     })
 }
 
-/// Whether the payload's first bytes are the gzip magic — the sniff
+/// Whether the payload's first bytes are the gzip magic - the sniff
 /// that stays right when the headers did not.
 pub fn is_gzip_signature(first_bytes: &[u8]) -> bool {
     first_bytes.len() >= 2 && first_bytes[..2] == GZIP_SIGNATURE
@@ -51,14 +51,14 @@ pub fn is_compressed(content_encoding: Option<&str>, first_bytes: &[u8]) -> bool
 }
 
 /// The filename a download of this payload carries (issue #289):
-/// `artifact`'s stem plus the extension the payload earns —
+/// `artifact`'s stem plus the extension the payload earns -
 /// `.tar.gz` when gzip-compressed (by the content-encoding header or
 /// the payload's own signature), `.tar` when it is not.
 ///
 /// The guard against a double extension: a stem that already ends
 /// `.tar` loses that tail first, so `artifact.tar` served gzip is
 /// `artifact.tar.gz`, never `artifact.tar.tar.gz` (and never
-/// `artifact.tar.gz.tar` — a `.tar.gz` tail is stripped before the
+/// `artifact.tar.gz.tar` - a `.tar.gz` tail is stripped before the
 /// decision, so naming an already-named artifact is idempotent).
 pub fn artifact_filename(
     artifact: &str,
@@ -88,8 +88,8 @@ mod tests {
     const PLAIN_HEAD: &[u8] = &[0x2d, 0x2d, 0x2d];
 
     // Regression (issue #289, acceptance criterion 6): a gzip-compressed
-    // artifact downloads as `.tar.gz`. Both signals the issue names —
-    // the content-encoding header and the payload's own signature —
+    // artifact downloads as `.tar.gz`. Both signals the issue names -
+    // the content-encoding header and the payload's own signature -
     // count, and either alone is enough (the pitfall: a server that
     // skips the header still serves real gzip bodies).
     #[test]
@@ -112,7 +112,7 @@ mod tests {
     }
 
     // Regression (issue #289, acceptance criterion 6): an uncompressed
-    // tarball keeps the plain `.tar` name — never a gzip lie for a
+    // tarball keeps the plain `.tar` name - never a gzip lie for a
     // payload that is not.
     #[test]
     fn an_uncompressed_artifact_names_tar() {
@@ -149,7 +149,7 @@ mod tests {
     }
 
     // The pitfall guard: a stem that already carries a tar tail is
-    // renamed, not doubled — `.tar` served gzip becomes `.tar.gz`,
+    // renamed, not doubled - `.tar` served gzip becomes `.tar.gz`,
     // and naming an already-named artifact again is idempotent.
     #[test]
     fn the_extension_never_doubles() {

@@ -11,14 +11,14 @@
 //!    disposal job, and an unload that overruns its budget is retired
 //!    rather than left to stall the queue.
 //! 3. **Re-engagement mid-teardown.** A run that comes back in flight
-//!    while its teardown is queued keeps its view and tooling — the
+//!    while its teardown is queued keeps its view and tooling - the
 //!    state is re-read at disposal time, never trusted from the moment
 //!    the teardown was queued.
 //! 4. **The soak.** Two hundred synthetic runs settle, get disposed, and
 //!    the live renderer count returns to the baseline it started at.
 //!
 //! The registry is pure domain data (ADR-0001 D2), so every test drives
-//! the real `update` fold or the real registry — no mocks.
+//! the real `update` fold or the real registry - no mocks.
 
 use spiral_core::app::{update, AppState, Effect, Msg};
 use spiral_core::artifact_registry::{
@@ -132,7 +132,7 @@ fn an_item_that_vanishes_from_the_fold_is_retired_too() {
 
     // The traces were trimmed: the item no longer appears at all. There
     // is no view to keep, so the renderer is owed a teardown just the
-    // same — otherwise a trimmed item leaks forever.
+    // same - otherwise a trimmed item leaks forever.
     let queued = registry.observe(&[view(1, ItemState::Building)], &[], 5);
 
     assert_eq!(queued.len(), 1);
@@ -160,7 +160,7 @@ fn one_settlement_queues_exactly_one_teardown_across_polls() {
     let after = vec![view(1, ItemState::Merged)];
 
     // The next poll re-reads the same settled item. The artifact is
-    // already queued, so the second scan owes nothing — a duplicate
+    // already queued, so the second scan owes nothing - a duplicate
     // teardown would dispose a renderer that no longer exists.
     assert_eq!(registry.observe(&before, &after, 1).len(), 1);
     assert!(registry.observe(&before, &after, 2).is_empty());
@@ -194,7 +194,7 @@ fn one_stuck_unload_is_retired_and_the_next_teardown_still_runs() {
     assert_eq!(queued.len(), 2);
 
     let batch = registry.queued();
-    // The first unload overruns its budget — the renderer hung. It is
+    // The first unload overruns its budget - the renderer hung. It is
     // retired, not left on the queue.
     let outcome = registry.execute(
         &batch[0],
@@ -271,7 +271,7 @@ fn a_run_that_comes_back_in_flight_keeps_its_view_and_tooling() {
     assert_eq!(registry.disposed_count(), 0);
 
     // The artifact is back to Live, so the next real settlement queues
-    // its teardown again — the cancellation did not strand it.
+    // its teardown again - the cancellation did not strand it.
     assert_eq!(registry.get(&item(1)).unwrap().state, ArtifactState::Live);
     let queued = registry.observe(
         &[view(1, ItemState::Building)],
@@ -340,7 +340,7 @@ fn the_items_load_arms_the_settlement_scan() {
     state.artifacts.register(item(1), now);
 
     // The run merges. The load answers, the scan runs, and the teardown
-    // is queued as an effect — the renderer is not disposed on the
+    // is queued as an effect - the renderer is not disposed on the
     // fold's path.
     let token = state.loads.items.begin();
     let effects = update(
@@ -490,7 +490,7 @@ fn soak(runs: usize) -> (ArtifactRegistry, usize) {
     }
     assert_eq!(registry.live_count(), runs);
 
-    // The whole fleet settles in one fold pass — the poll that caught
+    // The whole fleet settles in one fold pass - the poll that caught
     // them all merged.
     let settled = in_flight
         .iter()
@@ -605,7 +605,7 @@ fn a_soak_that_re_engages_half_its_runs_keeps_exactly_those() {
         }
     }
 
-    // Exactly the re-engaged runs are still live — not one more, not
+    // Exactly the re-engaged runs are still live - not one more, not
     // one fewer. The soak's leak check is a count, and it is exact.
     assert_eq!(registry.live_count(), re_engaged.len());
     assert_eq!(live_issues(&registry), re_engaged);

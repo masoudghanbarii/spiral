@@ -1,10 +1,10 @@
-//! spiral_core::skills — the skill and principle definitions with the
+//! spiral_core::skills - the skill and principle definitions with the
 //! selection router (issue #153). The regression tests the issue hands
 //! over, on the committed registry files and on hand-built registries:
 //!
 //!   - the conflation guard: no principle file carries procedural steps
 //!     (the verbs "run", "create", "deploy" and friends) and no skill
-//!     file carries a principle statement — either fails the test;
+//!     file carries a principle statement - either fails the test;
 //!   - the schema rejects a skill with empty selection criteria and a
 //!     skill with empty stop rules (and every other missing field);
 //!   - the unbounded self-improvement gate: a work item with no
@@ -197,7 +197,7 @@ fn no_principle_carries_procedural_steps() {
                 .to_string();
             assert!(
                 !procedural.contains(&lowered.as_str()),
-                "{name}: the statement carries the procedural verb {lowered:?} — \
+                "{name}: the statement carries the procedural verb {lowered:?} - \
                  principles are declarative, not procedures (issue #153, pitfall 1): {}",
                 principle.statement
             );
@@ -217,7 +217,7 @@ fn no_skill_carries_principle_statements() {
         assert!(
             !text.contains("statement"),
             "{name}: a skill carrying a principle statement conflated \
-             (issue #153, pitfall 1) — the strict schema would reject the \
+             (issue #153, pitfall 1) - the strict schema would reject the \
              key, the file must not ship one"
         );
         // The skill side of the conflation guard: a skill with neither
@@ -295,7 +295,7 @@ label = "anything"
         error.contains("stop rules are empty"),
         "the error names the pitfall: {error}"
     );
-    // A stop-rule entry naming no condition rejects too — a rule that
+    // A stop-rule entry naming no condition rejects too - a rule that
     // never fires is no stop rule.
     let text = r#"
 schema = 1
@@ -319,7 +319,7 @@ label = "anything"
 #[test]
 fn self_improvement_halts_when_no_qualifying_improvement_exists() {
     // The committed self-improvement file, routed for an item that
-    // talks about improvement but carries no acceptance criteria — no
+    // talks about improvement but carries no acceptance criteria - no
     // concrete, verifiable improvement criterion, no qualifying work.
     let text = files_under("factory/skills")
         .into_iter()
@@ -400,7 +400,7 @@ fn self_improvement_halts_when_no_qualifying_improvement_exists() {
 fn self_improvement_never_outranks_feature_work_and_stops_after_its_run() {
     let skills = committed();
     // Same item, richer labels: plan-feature's priority (10) is below
-    // self-improvement's (90), so feature labels win the routing —
+    // self-improvement's (90), so feature labels win the routing -
     // an improvement label on a feature item does not displace the
     // feature skill.
     let labels = vec!["enhancement".to_string(), "improvement".to_string()];
@@ -550,7 +550,7 @@ fn an_ambiguous_same_priority_match_is_rejected_never_guessed() {
         "the router rejects, never guesses"
     );
 
-    // The same registry, presented again, rejects again — the ambiguity
+    // The same registry, presented again, rejects again - the ambiguity
     // is in the registry's priorities, not in the input.
     let again = select_skill(
         &skills,
@@ -738,7 +738,7 @@ runs_reached = 10
     let v2 = v1.replace("version = 1", "version = 2");
     let redefined = SkillDefinition::parse(&v2).expect("v2 parses");
     assert_eq!(redefined.version, 2);
-    // The persisted span still reads the old version — the decision
+    // The persisted span still reads the old version - the decision
     // is immutable history, the redefinition changed nothing about it.
     let persisted = parse_line(&line).expect("the span round-trips");
     assert_eq!(persisted.kind, SKILL_DECISION_KIND);

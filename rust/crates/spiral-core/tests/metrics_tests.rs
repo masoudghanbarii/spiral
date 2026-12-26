@@ -15,7 +15,7 @@ fn item(text: &str) -> ItemRef {
     text.parse::<ItemRef>().expect("a valid item ref")
 }
 
-/// One synthetic scorecard — the builder the tests fold their windows
+/// One synthetic scorecard - the builder the tests fold their windows
 /// from. `finished_ts` `None` pairs with `InFlight` (in flight).
 #[allow(clippy::too_many_arguments)]
 fn card(
@@ -120,7 +120,7 @@ fn window() -> Vec<Scorecard> {
             false,
             Some(500.0),
         ),
-        // a/sp#1 run C: shipped once more, 300 s — the newest of the item.
+        // a/sp#1 run C: shipped once more, 300 s - the newest of the item.
         card(
             "a/sp#1",
             "F2",
@@ -174,7 +174,7 @@ fn fleet_metrics_computes_every_field() {
     let metrics = fleet_metrics(&window());
 
     // 6 finished runs, 3 distinct items; all three shipped runs belong
-    // to a/sp#1 — the single shipped item.
+    // to a/sp#1 - the single shipped item.
     assert_eq!(metrics.runs, 6);
     assert_eq!(metrics.items, 3);
     assert_eq!(metrics.items_shipped, 1);
@@ -200,7 +200,7 @@ fn fleet_metrics_computes_every_field() {
         "fail_rate"
     );
     // no change and interrupted (issue #257): the window has neither
-    // class yet — both rates are defined and zero, never hidden behind
+    // class yet - both rates are defined and zero, never hidden behind
     // a null.
     assert_eq!(metrics.no_change_rate, Some(0.0));
     assert_eq!(metrics.interrupted_rate, Some(0.0));
@@ -214,7 +214,7 @@ fn fleet_metrics_computes_every_field() {
     // median of the shipped durations [1000, 500, 300] → 500.
     assert_eq!(metrics.median_duration_s, Some(500.0));
     // The sandbox allocation rates (issue #328): the window records
-    // none — every card is pre-#328-shaped — so both are `null`
+    // none - every card is pre-#328-shaped - so both are `null`
     // (never a defaulted zero), matching the no-sandbox window.
     assert_eq!(metrics.pool_hit_rate, None);
     assert_eq!(metrics.cold_start_rate, None);
@@ -283,7 +283,7 @@ fn pool_hit_and_cold_start_rate_over_recorded_allocations() {
     recorded[1].sandbox_allocation = Some(SandboxAllocation::Warm);
     recorded[3].sandbox_allocation = Some(SandboxAllocation::Cold);
     let metrics = fleet_metrics(&recorded);
-    // 2 warm of the 3 recorded (the other three runs never recorded —
+    // 2 warm of the 3 recorded (the other three runs never recorded -
     // out of both rates, never defaulted to cold).
     assert!(
         near(metrics.pool_hit_rate.expect("rate set"), 2.0 / 3.0),
@@ -364,7 +364,7 @@ fn zero_denominator_rates_are_null() {
     assert_eq!(metrics.first_pass_ci_rate, None);
 }
 
-/// In-flight runs are excluded from every field — counts, rates and the
+/// In-flight runs are excluded from every field - counts, rates and the
 /// median alike (issue #36).
 #[test]
 fn in_flight_runs_are_excluded_from_every_field() {
@@ -388,7 +388,7 @@ fn in_flight_runs_are_excluded_from_every_field() {
 /// The issue #257 classes are non-failure stops: interrupted and
 /// no-change-needed runs stay in the window (an interrupted run "in
 /// flight" forever would hide from every rate) but never count as
-/// failures — they bucket into their own rates instead.
+/// failures - they bucket into their own rates instead.
 #[test]
 fn interrupted_and_no_change_are_stops_never_failures() {
     // Two interrupted runs, one no-change run: three window runs, no
@@ -431,7 +431,7 @@ fn interrupted_and_no_change_are_stops_never_failures() {
     assert!(metrics.no_change_rate.is_some_and(|r| near(r, 1.0 / 3.0)));
     assert!(metrics.interrupted_rate.is_some_and(|r| near(r, 2.0 / 3.0)));
 
-    // An interrupted-only window is rated — never the empty-input shape
+    // An interrupted-only window is rated - never the empty-input shape
     // an in-flight-only window is.
     let only_interrupted = vec![inflight("c/sp#9", "F1"), cards[0].clone()];
     let metrics = fleet_metrics(&only_interrupted);
@@ -482,7 +482,7 @@ fn splits_are_stops_never_failures_and_rate_on_their_own() {
     assert!(metrics.fail_rate.is_some_and(|r| near(r, 1.0 / 3.0)));
     assert!(metrics.split_rate.is_some_and(|r| near(r, 2.0 / 3.0)));
 
-    // A split-only window is rated too — the rate never reads as the
+    // A split-only window is rated too - the rate never reads as the
     // empty-input shape.
     let only_split = vec![cards[0].clone()];
     let metrics = fleet_metrics(&only_split);
@@ -530,7 +530,7 @@ fn even_median_is_the_mean_of_the_middle_two() {
 }
 
 /// A missing `escaped` field deserialises as false (the acceptance
-/// wording) — old scorecards without the field rate as unescaped.
+/// wording) - old scorecards without the field rate as unescaped.
 #[test]
 fn missing_escaped_field_treated_as_false() {
     let without_escaped = serde_json::json!({
@@ -550,7 +550,7 @@ fn missing_escaped_field_treated_as_false() {
 
 /// A pre-#217 scorecard (no `classification` field) parses too (issue
 /// #217): the missing field deserialises as the neutral in-flight
-/// default — never a fabricated failure — while a re-folded card always
+/// default - never a fabricated failure - while a re-folded card always
 /// writes the real one.
 #[test]
 fn missing_classification_field_treated_as_neutral() {
@@ -580,11 +580,11 @@ fn missing_classification_field_treated_as_neutral() {
 #[test]
 fn last_n_items_selects_by_item() {
     let mut cards = window(); // a/sp#1 finishes at 12:00, a/sp#2 at 14:00,
-                              // b/sp#3 at 15:00 — newest items first: b/sp#3, a/sp#2, a/sp#1.
+                              // b/sp#3 at 15:00 - newest items first: b/sp#3, a/sp#2, a/sp#1.
     cards.push(inflight("c/sp#9", "F1")); // never finishes
 
     // The last 2 items: b/sp#3 and a/sp#2 (with both its runs), and no
-    // run of a/sp#1 or c/sp#9 — in input order.
+    // run of a/sp#1 or c/sp#9 - in input order.
     let window = last_n_items(&cards, 2);
     let labels: Vec<String> = window
         .iter()
@@ -592,14 +592,14 @@ fn last_n_items_selects_by_item() {
         .collect();
     assert_eq!(labels, vec!["a/sp#2", "a/sp#2", "b/sp#3"]);
 
-    // A wider window selects a/sp#1 too — every run of every selected
-    // item — but never the never-finished c/sp#9.
+    // A wider window selects a/sp#1 too - every run of every selected
+    // item - but never the never-finished c/sp#9.
     let wide = last_n_items(&cards, 4);
     assert_eq!(wide.len(), cards.len() - 1, "the unfinished item is out");
 
     // n = 0 is none.
     assert!(last_n_items(&cards, 0).is_empty());
-    // n beyond the fleet is every selectable item — the finished ones;
+    // n beyond the fleet is every selectable item - the finished ones;
     // the never-finished item stays out.
     assert_eq!(last_n_items(&cards, 9).len(), cards.len() - 1);
 }
@@ -609,7 +609,7 @@ fn last_n_items_selects_by_item() {
 #[test]
 fn last_n_items_ranks_by_latest_finish() {
     let cards = vec![
-        // a/sp#1: finished at 10:00 and again at 16:00 — the latest of
+        // a/sp#1: finished at 10:00 and again at 16:00 - the latest of
         // everything here.
         card(
             "a/sp#1",
@@ -655,7 +655,7 @@ fn last_n_items_ranks_by_latest_finish() {
         ),
     ];
     // The last 2 items by latest finish: a/sp#1 (16:00) and c/sp#3
-    // (14:00) — b/sp#2's single run is out despite its older finish.
+    // (14:00) - b/sp#2's single run is out despite its older finish.
     let window = last_n_items(&cards, 2);
     let labels: Vec<String> = window
         .iter()
@@ -676,12 +676,12 @@ fn last_n_items_ranks_by_latest_finish() {
 #[test]
 fn by_factory_is_chronological_and_grouped() {
     let pairs = by_factory(&window());
-    // F2's earliest finish is 12:00 and F1's is 10:00 — F1 first, both
+    // F2's earliest finish is 12:00 and F1's is 10:00 - F1 first, both
     // entries carry the factory's own fleet (F1: 3 runs, F2: 3 runs).
     assert_eq!(pairs.len(), 2, "one entry per factory version");
     assert_eq!(pairs[0].0, "F1");
     assert_eq!(pairs[1].0, "F2");
-    // F1: the two shipped runs of a/sp#1 and the parked run of a/sp#2 —
+    // F1: the two shipped runs of a/sp#1 and the parked run of a/sp#2 -
     // finished runs: 3.
     assert_eq!(pairs[0].1.runs, 3);
     assert_eq!(pairs[0].1.items, 2);
@@ -696,7 +696,7 @@ fn by_factory_is_chronological_and_grouped() {
         "mean of 500, 1000"
     );
     // F2: shipped run of a/sp#1, failed run of a/sp#2 and answered run
-    // of b/sp#3 — 3 runs, 3 items, the one shipped item.
+    // of b/sp#3 - 3 runs, 3 items, the one shipped item.
     assert_eq!(pairs[1].1.runs, 3);
     assert_eq!(pairs[1].1.items, 3);
     assert_eq!(pairs[1].1.items_shipped, 1);
@@ -731,7 +731,7 @@ fn by_factory_in_flight_only_group_has_no_entry() {
             false,
             Some(2.0),
         ),
-        // Two in-flight-only factories — and the in-flight run of F2's
+        // Two in-flight-only factories - and the in-flight run of F2's
         // item: every in-flight card stays out of every entry.
         inflight("b/sp#3", "F9"),
         inflight("b/sp#4", "F7"),
@@ -837,7 +837,7 @@ fn by_source_in_flight_only_group_has_no_entry() {
 }
 
 /// The rename regression at the segmentation level (issue #106): a
-/// renamed automation keeps classifying under the same stable identity —
+/// renamed automation keeps classifying under the same stable identity -
 /// its runs (old and post-rename) land in one bucket, though any label
 /// the identity may have carried at ingestion never names the bucket.
 #[test]

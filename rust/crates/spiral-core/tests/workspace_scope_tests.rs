@@ -1,5 +1,5 @@
 //! Workspace-scoped isolation tests (issue #146): sibling isolation, retry
-//! containment, per-run provenance, and the merge confidence gate. Pure —
+//! containment, per-run provenance, and the merge confidence gate. Pure -
 //! no I/O, deterministic.
 
 use serde_json::json;
@@ -24,7 +24,7 @@ fn sp(ts: &str, kind: &str, attrs: serde_json::Value) -> span::Span {
 
 // ── sibling isolation (pitfall 1) ────────────────────────────────────────
 
-/// Two concurrent runs; one's teardown must NOT touch the other — a
+/// Two concurrent runs; one's teardown must NOT touch the other - a
 /// failed run cannot leak state into its sibling.
 #[test]
 fn teardown_of_one_scope_leaves_its_sibling_active() {
@@ -65,7 +65,7 @@ fn teardown_of_one_scope_leaves_its_sibling_active() {
 // ── retry containment (pitfall 2) ────────────────────────────────────────
 
 /// A retry after a focused fix must get a FRESH scope; the failed attempt's
-/// scope must be torn down first — an unterminated parent refuses the
+/// scope must be torn down first - an unterminated parent refuses the
 /// retry, a completed parent lets it through and the fresh scope knows its
 /// parent for traceability.
 #[test]
@@ -119,7 +119,7 @@ fn retry_gets_a_fresh_scope_and_refuses_while_the_parent_lives() {
 // ── per-run provenance (pitfall 3) ───────────────────────────────────────
 
 /// The scope records which model was intended, which actually executed,
-/// and whether a fallback moved it — populated from the chain walk.
+/// and whether a fallback moved it - populated from the chain walk.
 #[test]
 fn provenance_records_intended_executed_and_fallback_reason() {
     let mut reg = ScopeRegistry::new();
@@ -160,7 +160,7 @@ fn provenance_records_intended_executed_and_fallback_reason() {
 // ── merge confidence (pitfall 4) ─────────────────────────────────────────
 
 /// The merge gate blocks when the pull request's head diverged from the
-/// commit that passed verification — unreviewed output cannot land.
+/// commit that passed verification - unreviewed output cannot land.
 #[test]
 fn merge_confidence_blocks_a_diverged_head() {
     let spans = vec![
@@ -271,7 +271,7 @@ fn per_user_scope_isolation() {
     assert_eq!(bob_scopes.len(), 1);
 }
 
-/// A legacy scope (no principal) is accessible to any principal — the
+/// A legacy scope (no principal) is accessible to any principal - the
 /// unattributed-scope fallback.
 #[test]
 fn legacy_scope_no_principal_accessible() {

@@ -1,9 +1,9 @@
-//! spiral-app::discover — what the onboarding flow's Shell and Project
+//! spiral-app::discover - what the onboarding flow's Shell and Project
 //! screens (design system D6, issue #50) wait on: the shells read from
 //! `/etc/shells` plus the operator's `$SHELL`, and the repos found under
 //! the home folder. Both sides run on the app's reader thread
 //! ([`crate::worker`]), never on the window's paint pass; every failure
-//! — no `/etc/shells`, no home, an unreadable directory — is answered
+//! no `/etc/shells`, no home, an unreadable directory - is answered
 //! with the honest empty, never a panic.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ pub const MAX_PROJECT_DEPTH: usize = 3;
 pub const MAX_PROJECTS: usize = 25;
 
 /// The shell rows the Shell screen offers: `/etc/shells`' absolute paths
-/// with `$SHELL` merged in, deduped in offer order — `$SHELL` first when
+/// with `$SHELL` merged in, deduped in offer order - `$SHELL` first when
 /// the file did not name it. The second half of the pair is `$SHELL`
 /// itself, the row preselected.
 pub fn shells() -> (Vec<String>, Option<String>) {
@@ -55,7 +55,7 @@ pub fn parse_shells(list: &str) -> Vec<String> {
 
 /// The repos the home folder holds (issue #50): any directory at most
 /// [`MAX_PROJECT_DEPTH`] levels deep that carries a `Cargo.toml` or a
-/// `.git` — a Rust checkout or a git working copy. Hidden directories
+/// `.git` - a Rust checkout or a git working copy. Hidden directories
 /// are skipped (the home's machinery is not a project) and so are
 /// symlinks (a link tree is somebody else's tree); the rows come back
 /// sorted, deduped and capped at [`MAX_PROJECTS`]. A project root that
@@ -75,7 +75,7 @@ pub fn user_home() -> Option<PathBuf> {
 }
 
 /// Walk one scan level: every child directory is checked as a project
-/// and, deeper, walked again — at most [`MAX_PROJECT_DEPTH`] levels in.
+/// and, deeper, walked again - at most [`MAX_PROJECT_DEPTH`] levels in.
 fn visit_children(dir: &Path, depth: usize, found: &mut std::collections::BTreeSet<String>) {
     if depth > MAX_PROJECT_DEPTH {
         return;

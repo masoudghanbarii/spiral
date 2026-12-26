@@ -119,7 +119,7 @@ fn the_top_contributors_name_the_most_loaded_rows() {
     ];
     let assessment = assess(&rows, MAX_DIFF_LINES_DEFAULT, &[]);
     assert_eq!(assessment.top.len(), TOP_CONTRIBUTORS, "capped");
-    // z-big (400), c-large (160), d-also-large (159) — the peers and
+    // z-big (400), c-large (160), d-also-large (159) - the peers and
     // the small row name nowhere.
     assert_eq!(
         assessment.top,
@@ -134,7 +134,7 @@ fn the_top_contributors_name_the_most_loaded_rows() {
 }
 
 /// A rejected changeset with only zero-line rows names no top
-/// contributor — the note says so instead of an empty list.
+/// contributor - the note says so instead of an empty list.
 #[test]
 fn a_zero_line_only_changeset_names_no_top_contributor() {
     // A binary-only row set measures 0/0 everywhere: accepted against

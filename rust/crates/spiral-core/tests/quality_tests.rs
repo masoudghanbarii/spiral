@@ -1,4 +1,4 @@
-//! The code-quality budget tests (spiral #116): the pure half — the
+//! The code-quality budget tests (spiral #116): the pure half - the
 //! `[quality_budget]` section codec, the enforcement comparison, the
 //! lowered-never-raised ratchet, the drift proposals and the raise span.
 //! The measurement and the command surface are the edge's
@@ -337,7 +337,7 @@ fn a_factory_rejects_an_unknown_or_empty_or_duplicate_metric() {
         .join("\n");
     assert!(all.contains("appears more than once"), "{all}");
 
-    // Zero limits are legal — the zero-tolerance ratchet.
+    // Zero limits are legal - the zero-tolerance ratchet.
     let zero = "[quality_budget]\n[[quality_budget.metrics]]\nname = \"todo_marks\"\nlimit = 0\n";
     assert!(validated_pair(zero).is_ok());
 }
@@ -384,7 +384,7 @@ fn the_raise_span_logs_the_overridden_raise() {
         Some(true)
     );
 
-    // The line round-trips — the store can read the log back.
+    // The line round-trips - the store can read the log back.
     let line = to_line(&span);
     let read = parse_line(&line).expect("the span line reads back");
     assert_eq!(read, span);

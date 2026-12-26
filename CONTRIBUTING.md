@@ -15,7 +15,7 @@ on green.
 ## Feature records
 
 A pull request that changes product code (`rust/`, `scripts/`, `factory/`,
-`design/`, `labels.yml` — exact paths in `docs/features/config.yml`) must add
+`design/`, `labels.yml` - exact paths in `docs/features/config.yml`) must add
 `docs/features/<issue>-<slug>.md` and regenerate the capability index:
 
 ```bash
@@ -37,10 +37,10 @@ has the field table and examples.
 
 ## Architecture and design
 
-- [ADR-0001](docs/adr/0001-software-factory-in-rust.md) — the accepted design.
-- [DESIGN.md](DESIGN.md) — design tokens and the component rules.
-- [docs/capabilities.md](docs/capabilities.md) — what the product can do today.
-- [docs/INDEX.md](docs/INDEX.md) — handoffs and decision records.
+- [ADR-0001](docs/adr/0001-software-factory-in-rust.md) - the accepted design.
+- [DESIGN.md](DESIGN.md) - design tokens and the component rules.
+- [docs/capabilities.md](docs/capabilities.md) - what the product can do today.
+- [docs/INDEX.md](docs/INDEX.md) - handoffs and decision records.
 
 The Rust workspace lives in `rust/`; `scripts/ci.sh` is the single CI entry
 point. Do not weaken a check in `scripts/ci.sh` to make a pull request green.

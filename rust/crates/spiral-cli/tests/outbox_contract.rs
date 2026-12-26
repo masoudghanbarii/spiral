@@ -1,5 +1,5 @@
 //! `spiral outbox` end-to-end (issue #1594): the durable shared outbox
-//! from the operator's side — pairing records, deterministic per-post
+//! from the operator's side - pairing records, deterministic per-post
 //! ids, dispatch over a real store home, shadow-mode recording without
 //! sending, duplicate suppression across restarts, the delivery history
 //! the dashboard reads, and the crash/restart exactly-once contract the
@@ -30,7 +30,7 @@ fn temp_home(label: &str) -> PathBuf {
 }
 
 /// A transport handle the test keeps a second reference to, so the
-/// "restart" below reuses the exact same transport instance — the stub
+/// "restart" below reuses the exact same transport instance - the stub
 /// carries the durable transport state (its seen-set) across the seam.
 struct SharedTransport(Arc<StubTransport>);
 
@@ -522,7 +522,7 @@ fn dispatch_parks_items_and_shadow_mode_records_without_sending() {
     assert_eq!(entries[0]["item"], json!(item));
 
     // Re-dispatch: the same item derives the same post id, so it is a
-    // duplicate — never a second post.
+    // duplicate - never a second post.
     let second = stdout_json(&outbox(
         &home,
         &["dispatch", "--root", home.join("root").to_str().unwrap()],
@@ -618,7 +618,7 @@ fn a_crash_mid_delivery_reposts_exactly_once() {
     // still says pending; the transport has accepted the post. The
     // connector is wrapped in a shared handle so the "restart" below
     // reuses the exact same transport instance (a real restart reuses
-    // the durable transport state — the stub's seen-set — across the
+    // the durable transport state - the stub's seen-set - across the
     // seam).
     let transport = Arc::new(StubTransport::ok());
     let connector = FeishuConnector::new(SharedTransport(Arc::clone(&transport)));
@@ -659,7 +659,7 @@ fn a_crash_mid_delivery_reposts_exactly_once() {
     );
     assert_eq!(transport.send_count(), 2, "the retry did reach the seam");
 
-    // The retry now marks it sent — and the dedup on the log holds even
+    // The retry now marks it sent - and the dedup on the log holds even
     // a full second restart.
     restarted
         .update(&stored.id, &mark_sent(&stored, "2026-12-23T00:01:00+00:00"))

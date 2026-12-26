@@ -1,4 +1,4 @@
-//! spiral_script::value — the JavaScript value the interpreter moves
+//! spiral_script::value - the JavaScript value the interpreter moves
 //! (issue #201). One enum for null, undefined, booleans, doubles,
 //! strings, arrays and objects, with the exact conversions to and
 //! from `serde_json::Value` (the SDK operations speak JSON, the
@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 /// One JavaScript value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsValue {
-    /// `undefined` — a missing property's answer.
+    /// `undefined` - a missing property's answer.
     Undefined,
     /// `null`.
     Null,
@@ -29,7 +29,7 @@ pub enum JsValue {
     /// every read).
     Obj(Vec<(String, JsValue)>),
     /// A host object: the SDK's `spiral`, the `Math` and `JSON`
-    /// helpers, the conversion builtins. Not data — never JSON, and
+    /// helpers, the conversion builtins. Not data - never JSON, and
     /// a script cannot write through one.
     Host(HostRef),
 }
@@ -145,8 +145,8 @@ impl JsValue {
         }
     }
 
-    /// The index read (strings, arrays and objects; anywhere else —
-    /// and any read off the end — the dialect reads `undefined`, the
+    /// The index read (strings, arrays and objects; anywhere else -
+    /// and any read off the end - the dialect reads `undefined`, the
     /// way a JavaScript read surfaces nothing).
     pub fn index(&self, index: &JsValue) -> JsValue {
         match (self, index) {
@@ -256,7 +256,7 @@ impl JsValue {
 
     /// Write a property in place: objects only (arrays, strings,
     /// numbers, booleans and host objects are not writable through
-    /// named properties — the dialect's error says so).
+    /// named properties - the dialect's error says so).
     pub fn write_property(&mut self, name: &str, value: JsValue) -> Result<(), String> {
         match self {
             JsValue::Obj(pairs) => {

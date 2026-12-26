@@ -1,4 +1,4 @@
-//! spiral-app::ui — the three app regions (ADR-0001 A1): the top bar, the
+//! spiral-app::ui - the three app regions (ADR-0001 A1): the top bar, the
 //! left **Fleet** sidebar, the central **Work items** panel and the right
 //! **Inspector**, which exists only while an item is selected. Everything
 //! here paints [`AppState`] and forwards input as messages; nothing in
@@ -47,7 +47,7 @@ const GROUPS: [StateGroup; 4] = [
 /// interaction produced, for [`spiral_core::app::update`].
 pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     // First-run onboarding (design system D6, issue #50): while the flow
-    // holds, its six screens paint the window alone — no top bar, no
+    // holds, its six screens paint the window alone - no top bar, no
     // fleet, no inspector, no palette. Its own screens own the keys
     // ([`crate::onboarding::paint`]).
     if state.onboarding.is_some() {
@@ -91,7 +91,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     // The command palette sits over everything ([A5], issue #31), so it
     // paints last; it forwards its own messages. The agent sheet (issue
-    // #1709) sits over the palette — it is the more specific surface.
+    // #1709) sits over the palette - it is the more specific surface.
     msgs.extend(palette_overlay(state, ui));
     msgs.extend(agent_sheet_overlay(state, ui));
 
@@ -100,7 +100,7 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
 /// The keys the app answers to (issue #1707): one egui key press is
 /// resolved against the declarative registry in
-/// [`crate::keybindings`] — the palette owns its keys while it shows,
+/// [`crate::keybindings`] - the palette owns its keys while it shows,
 /// the agent sheet owns Escape while it shows (issue #1709), the arrows
 /// move the selection and Escape clears it (ADR-0001 A2), and the
 /// global combos (⌘K, ⌘Enter, the MRU tab walks) ride the window scope.
@@ -116,7 +116,7 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
         // The registry resolves every key the app answers to; a press
         // nothing claims (or one a focused text edit owns) produces no
         // message, and egui's own handling keeps it. The per-event
-        // modifiers are the state at the press, not the frame's — a
+        // modifiers are the state at the press, not the frame's - a
         // ⌘⇧T resolved with the frame's flags would miss the shift.
         for event in &input.events {
             if let egui::Event::Key {
@@ -141,12 +141,12 @@ fn keyboard_msgs(state: &AppState, ui: &Ui) -> Vec<Msg> {
 
 /// The top bar: the stream health and the time of the last ingest
 /// (ADR-0001 A1), the live active-agent count (issue #1709), and the
-/// last human action's toast while one is up ([A5], issue #31) — ✓ or
+/// last human action's toast while one is up ([A5], issue #31) - ✓ or
 /// ✗ by how the action leaned, with the outcome or error text exactly as
 /// the worker reported it.
 ///
 /// The count indicator is the always-visible one (pitfall 3): it paints
-/// unconditionally — `—` until the first snapshot lands, never hidden —
+/// unconditionally - `-` until the first snapshot lands, never hidden -
 /// and clicking it opens the agent sheet. The number is the sheet's
 /// count's source: both read `state.running`, one snapshot, so they can
 /// never disagree (pitfall 1).
@@ -159,8 +159,8 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             state.health.last_ingest_ts.as_deref().unwrap_or("none")
         ));
         // The live active-agent count (issue #1709): always visible,
-        // never zero-suppressed — a quiet fleet is a count of zero, not
-        // a missing indicator. `—` only while the first fold is in
+        // never zero-suppressed - a quiet fleet is a count of zero, not
+        // a missing indicator. `-` only while the first fold is in
         // flight, so the operator always sees the slot.
         let count_word = match &state.running {
             Some(snapshot) => format!("{} running", snapshot.count()),
@@ -175,8 +175,8 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             ui.label(format!("{mark} {}", toast.text));
         }
         // The notifications opt-in (issue #298): the checkbox mirrors
-        // the fold's setting, a click forwards the fold message — the
-        // Follow toggle's idiom — and the fold owns the persistence
+        // the fold's setting, a click forwards the fold message - the
+        // Follow toggle's idiom - and the fold owns the persistence
         // and the write-through.
         let mut enabled = state.settings.notifications_enabled;
         if ui.checkbox(&mut enabled, "Notifications").changed()
@@ -189,7 +189,7 @@ fn top_bar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 }
 
 /// The agent sheet (issue #1709): the overlay the top bar's count button
-/// opens, listing the running agents — one row per agent: id, phase,
+/// opens, listing the running agents - one row per agent: id, phase,
 /// run, elapsed. Its lifecycle is the two-phase open (pitfall 2): the
 /// first frame paints the loading placeholder immediately and the
 /// population arrives async, so opening never blocks on the fold; the
@@ -208,7 +208,7 @@ fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     // egui writes the window's open state into `open`: the title-bar ✕
     // flips it to false, and a closed window closes the sheet (pitfall 4's
-    // close side — the late `Msg::RunningLoaded` after this is dropped
+    // close side - the late `Msg::RunningLoaded` after this is dropped
     // by the fold).
     let mut open = true;
     egui::Window::new("Agents")
@@ -238,7 +238,7 @@ fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             ui.separator();
             match sheet {
                 // The loading frame (pitfall 2): painted immediately,
-                // no fold work this frame — the list arrives with the
+                // no fold work this frame - the list arrives with the
                 // answer.
                 AgentSheetState::Loading => {
                     ui.label("Loading the running agents…");
@@ -274,7 +274,7 @@ fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                         ui.colored_label(
                             crate::theme::tokens::WARNING,
                             format!(
-                                "Stream health: {} — the view may be stale",
+                                "Stream health: {} - the view may be stale",
                                 snapshot.stream_health
                             ),
                         );
@@ -290,8 +290,8 @@ fn agent_sheet_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 }
 
 /// The command palette (ADR-0001 A5, issue #31): an overlay area with one
-/// field — the query while the rows show, the staged comment's editor
-/// once steer is staged — and the rows [`palette_matches`] offers, the
+/// field - the query while the rows show, the staged comment's editor
+/// once steer is staged - and the rows [`palette_matches`] offers, the
 /// cursor row marked `▶`. Painting only: the matching, the ranking and
 /// the running all live in the core. Typing forwards a
 /// `Msg::PaletteQuery`, a row click is that row's PaletteMove+PaletteRun,
@@ -380,7 +380,7 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     ui.heading("Fleet");
 
     // The sidebar's filter field (issue #302): it sits at the top of
-    // the sidebar, above everything it narrows — the repo rows and, on
+    // the sidebar, above everything it narrows - the repo rows and, on
     // large fleets, the group tree. It is the field the central panel
     // used to paint, moved (not copied): the window keeps exactly one
     // text field, and it belongs to the thing it filters. Only the
@@ -455,8 +455,8 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     // The live runs (issue #1516): the section the answered daemon
-    // reading drives. A pending, unanswered read renders NOTHING here —
-    // "no exclusions yet" is no render trigger — and once the read has
+    // reading drives. A pending, unanswered read renders NOTHING here -
+    // "no exclusions yet" is no render trigger - and once the read has
     // answered, only the pairings it confirms paint: the fold-only
     // Building rows of the shared store are never asserted as this
     // session's activity.
@@ -468,14 +468,14 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             let state_label = run
                 .state
                 .map(|state| state.as_name().replace('_', " "))
-                .unwrap_or_else(|| "—".into());
+                .unwrap_or_else(|| "-".into());
             let open = state.selected.as_ref() == Some(&run.item) && state.tab == InspectorTab::Run;
             let text = format!(
                 "{glyph} {} · {state_label} · {} · {} · {}",
                 run.item,
                 run.health.word(),
-                run.elapsed.as_deref().unwrap_or("—"),
-                run.agent.as_deref().unwrap_or("—"),
+                run.elapsed.as_deref().unwrap_or("-"),
+                run.agent.as_deref().unwrap_or("-"),
             );
             if ui.selectable_label(open, text).clicked() {
                 msgs.push(Msg::OpenLiveRun {
@@ -490,7 +490,7 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     // The scope (issue #1853): the sidebar's scope/filter resolution
-    // layer lives in `spiral_core::sidebar_scope` — the choices below
+    // layer lives in `spiral_core::sidebar_scope` - the choices below
     // fold into `Msg::SetScope*` / `Msg::ClearScopeKey`, and the
     // work-items view the scope resolves is
     // `sidebar_scope::resolve_sidebar_scope(&state.scope, ..)`, called
@@ -502,7 +502,7 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     // The group tree (issue #302): past the threshold it is the
-    // sidebar's default presentation on the work-items screen — work
+    // sidebar's default presentation on the work-items screen - work
     // items nested `container → workspace → item`, each group node
     // independently collapsible, the collapse set the persisted
     // semantic keys of `Settings::tree_collapsed`. Below the threshold
@@ -597,14 +597,14 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// keys live only here. Every control folds into
 /// [`Msg::SetScopeState`] / [`Msg::SetScopePinnedFirst`]; the "Clear
 /// scope" row removes the keys through [`Msg::ClearScopeKey`], so a
-/// cleared key is *removed* — never rewritten to an empty-string
-/// sentinel — and clearing a never-set key leaves the view
+/// cleared key is *removed* - never rewritten to an empty-string
+/// sentinel - and clearing a never-set key leaves the view
 /// unrestricted.
 ///
 /// The scope's resolution is not here: the work-items panel calls
 /// [`resolve_sidebar_scope`] on the same [`AppState::scope`], and an
-/// unset scope resolves to the null — the plain, unfiltered,
-/// un-ordered list — without any archived exclusion or pinned ordering
+/// unset scope resolves to the null - the plain, unfiltered,
+/// un-ordered list - without any archived exclusion or pinned ordering
 /// running (the skip-work-when-empty contract, in spiral-core).
 fn paint_scope_controls(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     ui.add_space(4.0);
@@ -647,7 +647,7 @@ fn paint_scope_controls(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 }
 
 /// The lifecycle states the sidebar's scope pick offers: the ones the
-/// sidebar's rows speak of — the running/waiting/attention/done groups'
+/// sidebar's rows speak of - the running/waiting/attention/done groups'
 /// members plus the archived state the scope's archived exclusion
 /// contrasts against. The state key filters on the exact
 /// [`ItemState`], so each of these is a distinct choice.
@@ -763,9 +763,9 @@ fn row_label(row: &FleetRow) -> String {
     }
 }
 
-/// The right inspector (ADR-0001 A3, issue #28 — and its two tabs from
+/// The right inspector (ADR-0001 A3, issue #28 - and its two tabs from
 /// [A4], issue #30): the tab row (`Msg::SetTab`), then whichever half is
-/// active — the selected item's trace detail (header, verdicts,
+/// active - the selected item's trace detail (header, verdicts,
 /// scorecards, timeline, two ways out) or the latest run's transcript
 /// ([`run_tab`]). Painting only: every word and every grouping comes
 /// from `spiral_core::app`; which tab is open, what a click means and
@@ -779,7 +779,7 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     };
     // The display label (issue #1673): the item's alias when the table
     // holds one, the item reference itself otherwise. The reference
-    // still travels in `state.selected` — the label is display only.
+    // still travels in `state.selected` - the label is display only.
     ui.label(display_label(&state.aliases, Some(item)));
     ui.horizontal(|ui| {
         if ui.button("Close").clicked() {
@@ -836,7 +836,7 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     if ui.button("Open on GitHub").clicked() {
         // The trace's external issue URL (issue #121) wins when the
         // fold carried one; otherwise the item ref's derived URL stands
-        // in — absence degrades gracefully either way.
+        // in - absence degrades gracefully either way.
         let url: String = match &detail.view.issue_url {
             Some(url) => url.clone(),
             None => github_url(item),
@@ -850,8 +850,8 @@ fn inspector(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// The manual-run row (issue #141): the operator's force-start control,
 /// in the inspector where the item's own trace shows. Everything it
 /// paints comes from the same `force_start::status` read the JSON API
-/// answers — the rules the backend reads (`state.triggers`) decide
-/// visibility, the trace spans decide allowed and disabled — so button
+/// answers - the rules the backend reads (`state.triggers`) decide
+/// visibility, the trace spans decide allowed and disabled - so button
 /// and backend cannot disagree. Visible only while the trigger stands
 /// and the item is in the invocation window (seen, queued or parked
 /// live, plus the in-flight disabled moment); a press forwards
@@ -884,7 +884,7 @@ fn manual_run_row(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut
         (
             "Force-started ✓",
             false,
-            "Queued — the intake picks this run up ahead of the line.",
+            "Queued - the intake picks this run up ahead of the line.",
         )
     } else if status.allowed {
         ("Force start", true, "")
@@ -909,11 +909,11 @@ fn manual_run_row(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut
 
 /// The pending gate's skeleton note (issue #117).
 fn pending_note() -> &'static str {
-    "The final summary is landing — the transcript stays withheld until the archived snapshot is consumed."
+    "The final summary is landing - the transcript stays withheld until the archived snapshot is consumed."
 }
 
 /// The stored summary of a finished run (issue #117): the trace's own
-/// `run_finished` words for the shown run — already ingested, trace
+/// `run_finished` words for the shown run - already ingested, trace
 /// truth, safe to name while the snapshot's transcript is still pending.
 fn stored_run_finished(state: &AppState, run: Option<u64>) -> Option<String> {
     state.detail.as_ref().and_then(|d| {
@@ -928,7 +928,7 @@ fn stored_run_finished(state: &AppState, run: Option<u64>) -> Option<String> {
 /// The Run tab (ADR-0001 A4, issue #30): the latest run's transcript.
 /// The heading names the run and the Follow toggle decides whether the
 /// view stays pinned to the end; before a log is found the tab says
-/// "No transcript for this run.", after, one block per step — each
+/// "No transcript for this run.", after, one block per step - each
 /// block's header and its body in `block_body_view`'s words, long
 /// bodies folded to six lines behind a "Show more". Scrolling up while
 /// following pauses the follow (`Msg::ToggleFollow` resumes it).
@@ -953,7 +953,7 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     ui.horizontal(|ui| {
         ui.heading(heading);
         // The turn-scoped activity indicator (issue #349): what the
-        // *current turn* is doing, folded from that turn's spans — never
+        // *current turn* is doing, folded from that turn's spans - never
         // the run's own status. A step that failed or was rejected
         // settles this row right away, while the execution status still
         // reads `running` (the status only leaves that state on an
@@ -961,13 +961,13 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         // "working" signal on a run that has already stopped.
         activity_badge(run.activity, ui);
         // The working-state indicator (issue #1570): the run's
-        // liveness — derived from span-ingest freshness against the
+        // liveness - derived from span-ingest freshness against the
         // current time, never a stored flag. Working spins, stalled
         // and idle sit still; the glyph says it and the color
         // confirms it (glyph + label, never color alone).
         liveness_badge(run.liveness, ui);
         // The Stop control (issue #1570): only while the selected run
-        // is in-flight — the same read the fold gates a press on
+        // is in-flight - the same read the fold gates a press on
         // (`Msg::StopRun`). A settled run has nothing to stop, so the
         // button is absent, not disabled.
         if spiral_core::app::selected_run_live(state) && ui.button("Stop").clicked() {
@@ -1012,8 +1012,8 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 
     // The finished-run snapshot gate (issue #117): none of a pending
     // (or missing) snapshot's partial replay ever paints. The pending
-    // tab still names what the store already knows — the run's stored
-    // `run_finished` row, fold-computed, trace truth — as the fallback.
+    // tab still names what the store already knows - the run's stored
+    // `run_finished` row, fold-computed, trace truth - as the fallback.
     match run.snapshot {
         Some(SnapshotStatus::Pending) => {
             ui.label(pending_note());
@@ -1024,7 +1024,7 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             return;
         }
         Some(SnapshotStatus::Unavailable) => {
-            ui.label("No archived summary for this run — its snapshot never landed in the store.");
+            ui.label("No archived summary for this run - its snapshot never landed in the store.");
             return;
         }
         _ => {}
@@ -1120,7 +1120,7 @@ fn diff_tab(state: &AppState, ui: &mut Ui, _msgs: &mut Vec<Msg>) {
 /// (pitfall 2).
 fn diff_file_section(file: &DiffFile, _index: usize, ui: &mut Ui) {
     // The file header: kind glyph + path. The glyph carries the kind
-    // alongside the label — color is never the only signal.
+    // alongside the label - color is never the only signal.
     let kind_glyph = match file.kind.as_str() {
         "added" => "+",
         "removed" => "-",
@@ -1138,7 +1138,7 @@ fn diff_file_section(file: &DiffFile, _index: usize, ui: &mut Ui) {
 }
 
 /// Format a relative time from epoch seconds (issue #1567): seconds,
-/// then minutes, then hours — the same words the fleet rows use.
+/// then minutes, then hours - the same words the fleet rows use.
 fn format_relative(epoch: f64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1157,7 +1157,7 @@ fn format_relative(epoch: f64) -> String {
 /// The Run tab's activity indicator (issue #349): a leading glyph and the
 /// resolved activity's stable label.
 ///
-/// The glyph — a spinner only while [`Activity::spinning`] — and the label
+/// The glyph - a spinner only while [`Activity::spinning`] - and the label
 /// both come from the *turn*, never from the run's own status, so a step
 /// that failed or was rejected inside a still-`running` execution paints
 /// its settled outcome instead of a false "working" signal.
@@ -1175,14 +1175,14 @@ fn activity_badge(activity: Activity, ui: &mut Ui) {
 
 /// The Run tab's working-state indicator (issue #1570): the run's
 /// liveness, derived from span-ingest freshness against the current time
-/// — never from a stored flag, so the desktop view and the JSON API's
+/// never from a stored flag, so the desktop view and the JSON API's
 /// `liveness` key can never disagree.
 ///
 /// Glyph + label, never color alone: `Working` spins (`◌`, gold),
-/// `Stalled` sits still (`◌`, error red — the run is in-flight but its
+/// `Stalled` sits still (`◌`, error red - the run is in-flight but its
 /// newest span is older than the freshness window: a hang or a silent
 /// wait, exactly what the operator must see before a Stop decision),
-/// and `Idle` sits still (`○`, muted — nothing timestamps the run).
+/// and `Idle` sits still (`○`, muted - nothing timestamps the run).
 fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mut Ui) {
     let Some(liveness) = liveness else {
         // Nothing selected / not yet ticked: no indicator, not a false
@@ -1191,7 +1191,7 @@ fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mu
     };
     use spiral_core::run_liveness::Liveness;
     let (glyph, color) = match liveness {
-        // ◌ moving — the only spinning state (`spinning()` is the
+        // ◌ moving - the only spinning state (`spinning()` is the
         // predicate the API and every other view read)
         Liveness::Working => ("◌", tokens::GOLD_400),
         // ◌ still but in-flight: the stale-span signal
@@ -1203,13 +1203,13 @@ fn liveness_badge(liveness: Option<spiral_core::run_liveness::Liveness>, ui: &mu
 }
 
 /// The failure panel (issue #193): the Run tab's collapsible diagnostic
-/// above the transcript — the anchored window of the failed run's log
+/// above the transcript - the anchored window of the failed run's log
 /// the item's fold `failure_log` named, read by the worker and
 /// auto-opened on the first slice of a failed item; the other attention
 /// states (parked, rolled back, interrupted, partial) get the panel one
 /// click, and the operator's collapse stays collapsed. The page-back
 /// ("older lines") re-asks the effect ending at the shown window's
-/// start — the full log one window at a time, never the whole file
+/// start - the full log one window at a time, never the whole file
 /// inline. A not-found answer says the log is gone instead of showing
 /// the nothing a silent panel would.
 fn failure_panel(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
@@ -1282,7 +1282,7 @@ fn failure_panel(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 }
 
 /// One transcript block (ADR-0001 A4): the header `block_header` chose
-/// (none for a `text` block — its body speaks), then the body and its
+/// (none for a `text` block - its body speaks), then the body and its
 /// fold button as `block_body_view` decided, forwarding
 /// `Msg::ToggleRunBlockExpanded`.
 fn run_block(state: &AppState, id: u64, block: &Block, ui: &mut Ui, msgs: &mut Vec<Msg>) {
@@ -1362,14 +1362,14 @@ fn scorecards(detail: &ItemDetail, ui: &mut Ui) {
 }
 
 /// The environment-eligibility section (issue #1699): one line per
-/// evaluation the daemon recorded for this item — the verdict inline,
+/// evaluation the daemon recorded for this item - the verdict inline,
 /// the reason code as the stable token, and the observed values for the
 /// hard conditions worth reading. Every line gates on the reason code,
 /// never on the message prose: soft conditions (retryable by
 /// construction) render in WARNING, hard disqualifications in ERROR, and
 /// a superseded record renders weak with a "stale" mark. The fallback
-/// decisions get their own distinct treatment — a `→` arrow line the
-/// verdict lines never use — so a reassignment reads as a different kind
+/// decisions get their own distinct treatment - a `→` arrow line the
+/// verdict lines never use - so a reassignment reads as a different kind
 /// of fact than a verdict. A trace without evaluations says so.
 fn eligibility(detail: &ItemDetail, ui: &mut Ui) {
     use spiral_core::eligibility::Verdict;
@@ -1399,7 +1399,7 @@ fn eligibility(detail: &ItemDetail, ui: &mut Ui) {
         let stale = if evaluation.stale { " · stale" } else { "" };
         let label = format!("{glyph} {env}{reason}{stale}", env = evaluation.environment,);
         ui.colored_label(color, label);
-        // The observed values are display data under the verdict — the
+        // The observed values are display data under the verdict - the
         // lossy-logging guard's payload, readable without parsing JSON.
         for (key, value) in &evaluation.observed {
             ui.colored_label(tokens::TEXT_MUTED, format!("    {key}: {}", value));
@@ -1411,7 +1411,7 @@ fn eligibility(detail: &ItemDetail, ui: &mut Ui) {
 }
 
 /// One fallback decision's line (issue #1699): the distinct visual
-/// treatment — an arrow from the rejected environment (with its reason
+/// treatment - an arrow from the rejected environment (with its reason
 /// code) to the chosen replacement, in INFO. The arrow glyph is the
 /// fallback's signature: verdict lines never use it.
 fn fallback_line(fallback: &spiral_core::eligibility::FallbackDecision, ui: &mut Ui) {
@@ -1426,8 +1426,8 @@ fn fallback_line(fallback: &spiral_core::eligibility::FallbackDecision, ui: &mut
     );
 }
 
-/// The timeline section (ADR-0001 A3): one strong header per run group —
-/// `group_header` decided its words, the run and its outcome — then the
+/// The timeline section (ADR-0001 A3): one strong header per run group -
+/// `group_header` decided its words, the run and its outcome - then the
 /// group's rows in `row_line`'s words, the failures carrying their mark.
 /// Clicking a row folds open its `attrs` JSON, laid out by the core; a
 /// second click folds it away.
@@ -1454,7 +1454,7 @@ fn timeline(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<M
 }
 
 /// The central panel (ADR-0001 A2): the search field, the four group
-/// toggles, and the rows [`visible`] selects — each with its house glyph,
+/// toggles, and the rows [`visible`] selects - each with its house glyph,
 /// item reference, state, run count, retry count and relative age.
 /// Clicking a row forwards a `Msg::Select`, typing forwards a
 /// `Msg::SetQuery`, a toggle forwards a `Msg::SetGroup`; nothing here
@@ -1486,8 +1486,8 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     // The sidebar's scope (issue #1853): the work-items view the scope
-    // resolves. An unset scope resolves to the null — the plain,
-    // unfiltered, un-ordered list — without any archived exclusion or
+    // resolves. An unset scope resolves to the null - the plain,
+    // unfiltered, un-ordered list - without any archived exclusion or
     // pinned ordering running (`resolve_sidebar_scope` decides that in
     // spiral-core, the hot paint path pays nothing). An active scope
     // excludes archived items, applies the repo and state keys and
@@ -1526,7 +1526,7 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     // The grouping (issue #360): with the owner grouping the rows arrive
-    // under collapsible owner sections — the same order the sidebar's
+    // under collapsible owner sections - the same order the sidebar's
     // owner rows use, first appearance, unnamed bucket last. The status
     // grouping (the default) paints the flat list it always did.
     let grouped_by_owner = state.settings.group_by == GroupBy::Owner;
@@ -1576,7 +1576,7 @@ fn work_items(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec<Msg>) {
     let Some(item) = &view.item else { return };
     // The rename editor (issue #1595): while this item's draft is open,
-    // the row paints as a single-line text edit seeded from the draft —
+    // the row paints as a single-line text edit seeded from the draft -
     // Enter submits (through the keybindings gate), Escape cancels (same
     // gate), and a blur or a click elsewhere simply leaves the draft in
     // place until the operator acts. The edit's answer is the draft;
@@ -1652,7 +1652,7 @@ fn row_text(view: &ItemView, state: &AppState) -> String {
     let title = view
         .title
         .as_deref()
-        .map(|title| format!(" — {title}"))
+        .map(|title| format!(" - {title}"))
         .unwrap_or_default();
     format!(
         "{}{title} {} · {} · {} · {} · {}",
@@ -1670,7 +1670,7 @@ fn row_text(view: &ItemView, state: &AppState) -> String {
 /// version, the capability modes with their configured and effective
 /// modes and shadow streaks, the budgets, the metrics of the last 30
 /// items, the metrics per factory version, the improvement experiments
-/// and the top failure signatures — every word straight from the core's
+/// and the top failure signatures - every word straight from the core's
 /// [`spiral_core::app::FactoryView`]; nothing here counts. When the
 /// factory files could not be read or parsed, the screen shows the
 /// validation errors instead. Painting only.
@@ -1792,7 +1792,7 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
         for experiment in &view.experiments {
             ui.label(format!(
-                "{} — issue {} — {} — started {}",
+                "{} - issue {} - {} - started {}",
                 experiment.id,
                 experiment.issue,
                 status_word(experiment.status),
@@ -1808,7 +1808,7 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         }
         for signature in &view.signatures {
             ui.label(format!(
-                "{} — ×{} — {}",
+                "{} - ×{} - {}",
                 signature.signature,
                 signature.count,
                 spiral_core::plural::count_phrase(signature.items.len(), "item", "items"),
@@ -1823,7 +1823,7 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// delete button per row, the current merge-handoff pointers, the
 /// artifact's counts, and the create form (id, event, repo, item,
 /// label, target stage, action) whose submit forwards as
-/// `Msg::SubmitTriggerDraft` — the fold validates, this only paints.
+/// `Msg::SubmitTriggerDraft` - the fold validates, this only paints.
 /// When the rules could not be read, the screen says so; when the
 /// artifact is absent it shows the setup hint (`spiral triggers up`).
 /// Painting only.
@@ -1877,7 +1877,7 @@ fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 }
             });
         if view.rules.is_empty() {
-            ui.label("No rules configured — the default pre-trigger behaviour.");
+            ui.label("No rules configured - the default pre-trigger behaviour.");
         }
 
         // The create form: every field paints the fold's draft.
@@ -1958,7 +1958,7 @@ fn triggers_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 /// The pipelines screen (issue #206): the stored iterative definitions
 /// one row each with their delete, the live loop folds the trace holds
 /// (newest span per pipeline-item-run-loop deciding), and the JSON
-/// form the operator stores a definition with — the fold parses and
+/// form the operator stores a definition with - the fold parses and
 /// validates through the store's own path, the paint only forwards the
 /// edit and submit.
 fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
@@ -2006,7 +2006,7 @@ fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             });
 
         // The live loops fold (issue #206): one row per
-        // (pipeline, item, run, loop) the trace holds — `ran` rows are
+        // (pipeline, item, run, loop) the trace holds - `ran` rows are
         // the in-flight loops, their elapsed time running.
         ui.add_space(8.0);
         ui.heading(format!("Live loops ({})", view.loops.len()));
@@ -2027,11 +2027,11 @@ fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 for live in &view.loops {
                     ui.label(&live.pipeline);
                     ui.label(&live.loop_name);
-                    ui.label(live.item.clone().unwrap_or_else(|| "—".into()));
+                    ui.label(live.item.clone().unwrap_or_else(|| "-".into()));
                     ui.label(
                         live.run
                             .map(|run| run.to_string())
-                            .unwrap_or_else(|| "—".into()),
+                            .unwrap_or_else(|| "-".into()),
                     );
                     ui.label(format!("{}", live.iteration));
                     ui.label(&live.status);
@@ -2066,14 +2066,14 @@ fn pipelines_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 }
 
 /// The automations panel (issue #1650): the factory's declared
-/// automations — verifier runs, release-policy checks, retry and park
-/// rules — one row each with its live state and an edit button, and the
+/// automations - verifier runs, release-policy checks, retry and park
+/// rules - one row each with its live state and an edit button, and the
 /// YAML form the operator creates or edits one with. Painting only: the
 /// view reads in [`Msg::AutomationsLoaded`], the store's read and write
 /// the panel never performs itself. A failed read shows the error with
 /// its retry affordance and keeps the last good rows (pitfall 3); the
 /// editor's draft is one [`AutomationDraft`] on the state, and Escape
-/// reaches [`Msg::CancelAutomationEdit`] only while it is open — the
+/// reaches [`Msg::CancelAutomationEdit`] only while it is open - the
 /// gate lives in the keybinding layer (pitfall 1's siblings, 2 and 3).
 fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     ui.heading("Automations");
@@ -2086,11 +2086,11 @@ fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
     // The read error (pitfall 3): the panel's own read's failure,
     // verbatim, with a Retry affordance that re-issues the load. It is
-    // shown even over a good last view — the error is never masked by
-    // another panel's success — and cleared by the next load's answer.
+    // shown even over a good last view - the error is never masked by
+    // another panel's success - and cleared by the next load's answer.
     if let Some(error) = &view.error {
         // The house error pattern: the error text verbatim, no
-        // hand-set color — the theme owns every color.
+        // hand-set color - the theme owns every color.
         ui.label("The automations read failed:");
         ui.label(error);
         if ui.button("Retry").clicked() {
@@ -2152,7 +2152,7 @@ fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             });
 
         // The editor (issue #1650): the YAML document under edit. The
-        // draft lives on the state — `None` is the closed editor; the
+        // draft lives on the state - `None` is the closed editor; the
         // list shows alone. A create opens an empty document; an edit
         // seeds the automation's current YAML. The submit validates
         // through the fold's one path; a valid one goes out to the
@@ -2198,7 +2198,7 @@ fn automations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
 
 /// The merge-gate screen (issue #235): the committed tripwire (its
 /// mode, its rules one row each with their matchers), the glob-gap
-/// warnings, and the gate's recorded outcomes — the holds, the
+/// warnings, and the gate's recorded outcomes - the holds, the
 /// observations and the evaluated count. Painting only: the view reads
 /// in `Msg::MergeGateLoaded`, the store's read the screen never writes.
 fn merge_gate_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
@@ -2208,11 +2208,11 @@ fn merge_gate_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let msgs = Vec::new();
 
     let Some(view) = &state.merge_gate else {
-        ui.label("No merge-gate view yet — the checkout's factory and the traces read on entry.");
+        ui.label("No merge-gate view yet - the checkout's factory and the traces read on entry.");
         return msgs;
     };
     if view.mode == "off" && view.rules.is_empty() {
-        ui.label("The checkout's factory defines no [merge_gate] rules — the tripwire is off.");
+        ui.label("The checkout's factory defines no [merge_gate] rules - the tripwire is off.");
         // The recorded outcomes may still exist from another checkout.
         if view.holds.is_empty() && view.observations.is_empty() && view.evaluations == 0 {
             return msgs;
@@ -2220,15 +2220,15 @@ fn merge_gate_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     }
 
     ScrollArea::vertical().show(ui, |ui| {
-        // The mode banner: the observe mode names its rehearsal — the
+        // The mode banner: the observe mode names its rehearsal - the
         // promotion decision is the operator's, made by looking here.
         ui.add_space(4.0);
         match view.mode.as_str() {
-            "enforce" => ui.label("Mode: enforce — a fired rule holds the merge."),
+            "enforce" => ui.label("Mode: enforce - a fired rule holds the merge."),
             "observe" => {
-                ui.label("Mode: observe — the gate records what it would catch, and holds nothing.")
+                ui.label("Mode: observe - the gate records what it would catch, and holds nothing.")
             }
-            _ => ui.label("Mode: off — the gate evaluates only when a caller asks."),
+            _ => ui.label("Mode: off - the gate evaluates only when a caller asks."),
         };
 
         // The rules table: one row per committed rule.
@@ -2329,25 +2329,25 @@ fn outcome_rows(id: &str, outcomes: &[MergeGateOutcome], ui: &mut Ui) {
 }
 
 /// The DORA metrics screen (issue #239): the four delivery metrics for
-/// every repository-week the store folds — the panels paint what
+/// every repository-week the store folds - the panels paint what
 /// [`Msg::DoraLoaded`] delivered, nothing here folds.
 fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     ui.heading("DORA metrics");
     let msgs = Vec::new();
 
     let Some(report) = &state.dora else {
-        ui.label("No DORA report yet — the whole trace store folds on entry.");
+        ui.label("No DORA report yet - the whole trace store folds on entry.");
         return msgs;
     };
     if report.rows.is_empty() {
-        ui.label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+        ui.label("No deployments or reverts in the traces yet - run `spiral ingest`.");
         return msgs;
     }
 
     ScrollArea::vertical().show(ui, |ui| {
         // One row per repository-week, core's sort order (repo, then
         // ISO year, then week): the four metrics with the counts they
-        // mediate — rate and medians answer `n/a` through [`duration`]
+        // mediate - rate and medians answer `n/a` through [`duration`]
         // and `format_rate` on their empty populations.
         ui.add_space(4.0);
         ui.heading(format!("Weekly rows ({})", report.rows.len()));
@@ -2369,7 +2369,7 @@ fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 ui.label(duration(row.time_to_restore_median_s));
                 // The incompleteness bucket, one number: lead-time
                 // and restore incompletes plus the unlinked
-                // reverts — the screen links nothing through.
+                // reverts - the screen links nothing through.
                 ui.label(
                     (row.lead_time_incomplete
                         + row.time_to_restore_incomplete
@@ -2380,7 +2380,7 @@ fn dora_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
             }
         });
 
-        // The unlinked reverts: the fold's warnings, verbatim — the
+        // The unlinked reverts: the fold's warnings, verbatim - the
         // excluded-but-counted reverts the operator fixes at the
         // emitter.
         if !report.warnings.is_empty() {
@@ -2405,7 +2405,7 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let msgs = Vec::new();
 
     let Some(view) = &state.integrations else {
-        ui.label("No integrations view yet — the catalog and the delivery health load on entry.");
+        ui.label("No integrations view yet - the catalog and the delivery health load on entry.");
         return msgs;
     };
 
@@ -2413,10 +2413,10 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
         // The posture the operator sees first: what is configured, what
         // is broken, and when the last pass ran.
         if !view.configured {
-            ui.label("No catalog configured — the fan-out is off.");
+            ui.label("No catalog configured - the fan-out is off.");
         } else if let Some(error) = &view.error {
             ui.label(format!(
-                "⚠️ The catalog does not parse — the fan-out stays off: {error}"
+                "⚠️ The catalog does not parse - the fan-out stays off: {error}"
             ));
         } else {
             if let Some(generation) = &view.generation {
@@ -2452,11 +2452,7 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                         let kind = if row.stale {
                             format!(
                                 "{} (stale)",
-                                if row.kind.is_empty() {
-                                    "—"
-                                } else {
-                                    &row.kind
-                                }
+                                if row.kind.is_empty() { "-" } else { &row.kind }
                             )
                         } else if let Some(endpoint) = &row.endpoint {
                             format!("{} → {endpoint}", row.kind)
@@ -2466,15 +2462,15 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                         ui.label(kind);
                         ui.label(match row.rate_per_min {
                             Some(rate) => format!("{rate}/min"),
-                            None => "—".to_string(),
+                            None => "-".to_string(),
                         });
                         ui.label(row.sent.to_string());
                         ui.label(row.failed.to_string());
                         ui.label(row.dropped.to_string());
                         ui.label(row.rate_limited.to_string());
                         ui.label(row.consecutive_failures.to_string());
-                        ui.label(row.last_success_ts.clone().unwrap_or_else(|| "—".into()));
-                        ui.label(row.last_error.clone().unwrap_or_else(|| "—".into()));
+                        ui.label(row.last_success_ts.clone().unwrap_or_else(|| "-".into()));
+                        ui.label(row.last_error.clone().unwrap_or_else(|| "-".into()));
                         ui.end_row();
                     }
                 });
@@ -2503,7 +2499,7 @@ fn integrations_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     msgs
 }
 
-/// One draft field as its editable text — the key names the field.
+/// One draft field as its editable text - the key names the field.
 fn mutable_field<'a>(draft: &'a mut TriggerDraft, key: &str) -> &'a mut String {
     match key {
         "repo" => &mut draft.repo,
@@ -2566,7 +2562,7 @@ fn memory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     let _ = state; // Silence unused warning for now.
 
     ui.heading("Agent Memory");
-    ui.label("Long-term knowledge from prior runs — conventions, fixes, decisions, and failure patterns.");
+    ui.label("Long-term knowledge from prior runs - conventions, fixes, decisions, and failure patterns.");
 
     // TODO: Add memory query UI with repo filter, path filter, category filter.
     // For now, this is a placeholder screen.

@@ -15,11 +15,11 @@
 //!   carries a command/ctrl/alt modifier (the "focus gate"), so typing
 //!   never triggers navigation.
 //!
-//! Pure data and pure functions only — no egui, no I/O — so the whole
+//! Pure data and pure functions only - no egui, no I/O - so the whole
 //! resolution logic is unit-testable (issue #1707).
 //!
 //! Platform conditionality: a [`KeyBinding`] can be marked
-//! [`skip_on_mac`](KeyBinding::skip_on_mac) — the reserved combos
+//! [`skip_on_mac`](KeyBinding::skip_on_mac) - the reserved combos
 //! (⌘-digit, ⌃-digit, ⌘-comma …) the OS and the macOS window manager
 //! own. The app passes its own platform into [`Registry::resolve`];
 //! this module never calls `cfg!` or reads the environment, so the
@@ -56,7 +56,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// Every scope, innermost first — the order [`Registry::resolve`]
+    /// Every scope, innermost first - the order [`Registry::resolve`]
     /// walks when no scope stack is supplied.
     pub const ALL: [Scope; 5] = [
         Scope::TextEdit,
@@ -190,7 +190,7 @@ impl Modifiers {
         command: false,
     };
 
-    /// Does this modifier set match `want` exactly — every flag in
+    /// Does this modifier set match `want` exactly - every flag in
     /// `want` held, and no *other* flag held? Used for whole-modifier
     /// matching (⌘⇧T is Shift+Command, not Shift+Command+Ctrl).
     pub fn matches_logically(self, want: Modifiers) -> bool {
@@ -264,7 +264,7 @@ pub struct KeyBinding<A: Copy + Eq + fmt::Debug + 'static> {
     pub action: A,
     /// Human-readable name, for the help sheet and diagnostics.
     pub label: &'static str,
-    /// When true, the binding is skipped entirely on macOS — the
+    /// When true, the binding is skipped entirely on macOS - the
     /// reserved combos (⌘-digit, ⌘-comma, ⌃-digit…) the OS and the
     /// window manager own there.
     pub skip_on_mac: bool,
@@ -317,7 +317,7 @@ pub enum Resolve<A: Copy + Eq + fmt::Debug + 'static> {
     /// A binding matched the key, but its action is unavailable in the
     /// current context and the press was *not* consumed: the caller
     /// should keep walking outward (or fall back to typing). This is
-    /// the "declined" pattern — an inner scope can see a key it cannot
+    /// the "declined" pattern - an inner scope can see a key it cannot
     /// act on and let the outer scope handle it.
     Declined {
         /// The scope that declined.
@@ -405,7 +405,7 @@ impl<A: Copy + Eq + fmt::Debug + 'static> Registry<A> {
     /// keyboard, innermost (deepest) first. The press is matched
     /// against each scope in order; within a scope the newest binding
     /// wins. A binding that matches but whose `guard` declines does
-    /// not consume the press — resolution continues with the next
+    /// not consume the press - resolution continues with the next
     /// scope. A binding marked [`skip_on_mac`](KeyBinding::skip_on_mac)
     /// is ignored entirely when `macos` is true.
     ///
@@ -434,7 +434,7 @@ impl<A: Copy + Eq + fmt::Debug + 'static> Registry<A> {
                 }
                 // Matched, but the action is unavailable here: decline
                 // and let the outer scopes try. The declined match is
-                // remembered — if every scope declines, the press is
+                // remembered - if every scope declines, the press is
                 // reported as declined (not unbound) so the caller can
                 // tell "nothing claimed it" from "claimed it but chose
                 // not to act".
@@ -463,7 +463,7 @@ impl<A: Copy + Eq + fmt::Debug + 'static> Registry<A> {
 /// `text_edit_focused` is whether a text edit holds the focus right
 /// now; `palette_open` is whether the command palette is showing (its
 /// query field is a text edit, but the palette also owns ⌘K and the
-/// arrow keys, so the gate lifts for it — same rule as the app's
+/// arrow keys, so the gate lifts for it - same rule as the app's
 /// existing `keyboard_msgs` gating).
 pub fn focus_gate_passes(press: Press, text_edit_focused: bool, palette_open: bool) -> bool {
     if !text_edit_focused {
@@ -557,7 +557,7 @@ pub fn default_bindings<A: Copy + Eq + fmt::Debug + 'static>(
 ///   the next entry.
 ///
 /// The history is reset (emptied) when the app opens a tab through a
-/// path that is not a tab switch — a fresh load, a deep link — because
+/// path that is not a tab switch - a fresh load, a deep link - because
 /// then the previous order says nothing about where the operator is
 /// going next.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -598,7 +598,7 @@ impl<T: Copy + Eq> MruHistory<T> {
         self.current
     }
 
-    /// The visit history, most recent first — the current tab is the
+    /// The visit history, most recent first - the current tab is the
     /// front entry. Use [`next`](Self::next) / [`previous`](Self::previous)
     /// to walk to the tabs *other* than the current one.
     pub fn history(&self) -> &[T] {
@@ -607,7 +607,7 @@ impl<T: Copy + Eq> MruHistory<T> {
 
     /// Drop every stale entry: ones the caller says no longer name a
     /// live tab. Returns the entries dropped. The current tab is
-    /// always kept (it is live by definition — the operator is on it).
+    /// always kept (it is live by definition - the operator is on it).
     pub fn prune_stale(&mut self, mut is_live: impl FnMut(&T) -> bool) -> Vec<T> {
         let current = self.current;
         let mut dropped = Vec::new();
@@ -722,7 +722,7 @@ mod tests {
         ));
 
         // The guard declines: the press is not consumed, resolution
-        // continues outward — here there is no outer binding.
+        // continues outward - here there is no outer binding.
         let declined = registry.resolve(
             Press::plain(Key::ArrowRight),
             &[Scope::Screen, Scope::Window],
@@ -797,7 +797,7 @@ mod tests {
         mru.visit("a");
         mru.visit("b");
         mru.visit("c");
-        // The history is the visit order, most recent first — the
+        // The history is the visit order, most recent first - the
         // current tab ("c") is the front entry.
         assert_eq!(mru.history(), &["c", "b", "a"][..]);
         // Revisit "a": it jumps to the front, no duplicate.

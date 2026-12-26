@@ -1,4 +1,4 @@
-//! spiral-app::ipc_validator — IPC sender validation (issue #362): ensures every
+//! spiral-app::ipc_validator - IPC sender validation (issue #362): ensures every
 //! IPC handler validates the sender before executing privileged operations.
 //!
 //! The egui desktop app communicates with the backend over a local bridge. This

@@ -1,7 +1,7 @@
-//! The stream adapter — exhaustive event dispatch with logged fallthrough (issue #1857).
+//! The stream adapter - exhaustive event dispatch with logged fallthrough (issue #1857).
 //!
 //! Parses streaming events into the activity model. **Every event kind must be
-//! handled — a subset-porting mistake limited to text/thinking would leave tool
+//! handled - a subset-porting mistake limited to text/thinking would leave tool
 //! calls invisible.**
 //!
 //! The adapter handles:
@@ -132,7 +132,7 @@ impl StreamAdapter {
                 true
             }
             StreamEvent::Unknown { run_id: _, raw: _ } => {
-                // Logged fallthrough — record that we saw an unknown event
+                // Logged fallthrough - record that we saw an unknown event
                 self.logged_fallthrough = true;
                 false
             }

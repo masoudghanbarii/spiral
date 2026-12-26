@@ -1,4 +1,4 @@
-//! spiral_store::observability — the observability catalog's file-backed
+//! spiral_store::observability - the observability catalog's file-backed
 //! artifacts under the store home (issue #209):
 //!
 //! ```text
@@ -6,7 +6,7 @@
 //!   catalog.json       the parsed, schema-stamped catalog (a
 //!                       credentials-free copy: a destination holds the
 //!                       credential's environment-variable NAME, never a
-//!                       value — the value is read by the fan-out edge
+//!                       value - the value is read by the fan-out edge
 //!                       at push time)
 //!   health.json        the fan-out's delivery health, atomically
 //!                       rewritten after every pass
@@ -38,7 +38,7 @@ const HEALTH_FILE: &str = "health.json";
 const HEALTH_SCHEMA: u64 = 1;
 
 /// The schema stamp the catalog snapshot carries. A snapshot with a
-/// different stamp is never read — the serve boot rewrites it from the
+/// different stamp is never read - the serve boot rewrites it from the
 /// TOML, so the snapshot is disposable like every cache.
 const SNAPSHOT_SCHEMA: u64 = CATALOG_SCHEMA;
 
@@ -77,10 +77,10 @@ pub const CATALOG_ENV: &str = "SPIRAL_OBSERVABILITY_CATALOG";
 /// The cwd catalog file the resolution chain ends on.
 pub const CATALOG_FILE_NAME: &str = "observability.toml";
 
-/// How catalog resolution went: `Absent` (nothing configured — the
+/// How catalog resolution went: `Absent` (nothing configured - the
 /// fan-out is off, no error; the dashboard still shows the empty
 /// integrations panel), `Loaded` (the parsed catalog) or `Failed`
-/// (a file exists but is invalid — the fan-out is off and *stays*
+/// (a file exists but is invalid - the fan-out is off and *stays*
 /// off, and the error is surfaced in the API and the log, never
 /// swallowed: a half-configured catalog must never half-run).
 #[derive(Debug, Clone, PartialEq)]
@@ -131,7 +131,7 @@ pub fn resolve_catalog(explicit: Option<&str>) -> CatalogLoad {
 impl ObservabilityStore {
     /// Open (creating `<home>/observability/` with mode `0700` as
     /// needed, ADR-0001 D12; an existing lax directory is tightened
-    /// back) — the automation store's shape.
+    /// back) - the automation store's shape.
     pub fn open(home: impl Into<PathBuf>) -> io::Result<ObservabilityStore> {
         let home = home.into();
         let dir = home.join(DIR);
@@ -169,7 +169,7 @@ impl ObservabilityStore {
     }
 
     /// Save the parsed catalog snapshot: atomically, owner-only. The
-    /// snapshot is a credentials-free copy by construction — the parse
+    /// snapshot is a credentials-free copy by construction - the parse
     /// guarantees a destination holds only the credential's variable
     /// name, and this file serializes the same struct.
     pub fn save_catalog(&self, catalog: &Catalog) -> io::Result<()> {
@@ -178,7 +178,7 @@ impl ObservabilityStore {
     }
 
     /// The saved catalog snapshot; a snapshot never written (the file
-    /// absent) or carrying an unknown stamp is the empty catalog —
+    /// absent) or carrying an unknown stamp is the empty catalog -
     /// readers never fail on absence, the first serve boot fills the
     /// file. The stamp is read before the full shape: a file a newer
     /// (or older) build wrote is disposable, never a parse error.
@@ -195,7 +195,7 @@ impl ObservabilityStore {
         };
         if unknown_stamp(&text, SNAPSHOT_SCHEMA) {
             // Foreign stamp or none at all: the snapshot is
-            // disposable — never trust it, never fail on it.
+            // disposable - never trust it, never fail on it.
             return Ok(Catalog::empty());
         }
         let catalog: Catalog = serde_json::from_str(&text).map_err(|e| {
@@ -208,7 +208,7 @@ impl ObservabilityStore {
     }
 
     /// Replace the delivery-health file atomically: a fresh `0600`
-    /// file, then `rename` — a reader sees the old file or the new
+    /// file, then `rename` - a reader sees the old file or the new
     /// one, never a half-written snapshot.
     pub fn save_health(&self, health: &HealthFile) -> io::Result<()> {
         let body = serde_json::to_string_pretty(health).expect("the health file is json");
@@ -216,7 +216,7 @@ impl ObservabilityStore {
     }
 
     /// The saved delivery health; a file never written or carrying an
-    /// unknown stamp reads back `None` — the fan-out edge writes the
+    /// unknown stamp reads back `None` - the fan-out edge writes the
     /// first snapshot after its first pass. The stamp is read before
     /// the full shape: a foreign-schema file is disposable, never a
     /// parse error.
@@ -244,7 +244,7 @@ impl ObservabilityStore {
     }
 
     /// The integrations view (issue #209), assembled from the
-    /// resolved catalog and the persisted delivery health — the one
+    /// resolved catalog and the persisted delivery health - the one
     /// assembly the JSON API's payload and the dashboard's screen
     /// share. Fail-soft: the health file that reads back `None` leaves
     /// the counters zeroed; the live catalog's rows merge over the
@@ -400,7 +400,7 @@ fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
 }
 
 /// Whether a stamped file's peeked stamp is missing or not the
-/// expected one — checked before the full shape so a foreign-schema
+/// expected one - checked before the full shape so a foreign-schema
 /// file reads as disposable rather than as a parse error.
 fn unknown_stamp(text: &str, expected: u64) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {

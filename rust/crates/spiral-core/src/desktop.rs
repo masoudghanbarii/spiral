@@ -4,12 +4,12 @@
 //! A *desktop* is a disposable virtual machine an agent run works in:
 //! the run provisions one, builds inside it, and the daemon tears it
 //! down when the run ends. The provider edge is the [`DesktopProvider`]
-//! trait below — the daemon never names a concrete backend (the KVM
+//! trait below - the daemon never names a concrete backend (the KVM
 //! implementation lives behind the `desktop-kvm` feature of
 //! `spiral-cli`), so the default build carries the trait and reports
 //! the host as unsupported instead.
 //!
-//! Purity: ADR-0001 D2 applies to this module — it takes data and
+//! Purity: ADR-0001 D2 applies to this module - it takes data and
 //! returns data; clock, process, filesystem and network access all
 //! live in the daemon side (`spiral-cli::desktop`).
 
@@ -19,11 +19,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 /// The desktops one provider may run at once, and the limits a run
-/// spends against (issue #1561): the factory's budget declaration —
+/// spends against (issue #1561): the factory's budget declaration -
 /// `max_desktops` caps concurrent desktops, `desktop_disk_bytes` the
 /// total disk they may hold, `desktop_boot_deadline_seconds` how long
 /// a boot may take. Zero or absent means "does not apply" (the
-/// ceiling vocabulary), and the scheduler enforces the ceilings — not
+/// ceiling vocabulary), and the scheduler enforces the ceilings - not
 /// the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,7 +118,7 @@ impl fmt::Display for UnsupportedReason {
 
 /// The outcome of a startup capability detection (issue #1561): what
 /// the host offers when something does, the structured cause when it
-/// does not. The daemon logs and serves it verbatim — no inference at
+/// does not. The daemon logs and serves it verbatim - no inference at
 /// request time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -175,8 +175,8 @@ pub struct DesktopHandle {
 }
 
 /// The state a provider reports for a desktop (issue #1561): the
-/// lowercase gh-vocabulary spirit — `provisioning`, `ready`,
-/// `terminated` — plus the boot progress a run watches while waiting.
+/// lowercase gh-vocabulary spirit - `provisioning`, `ready`,
+/// `terminated` - plus the boot progress a run watches while waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopState {
@@ -198,7 +198,7 @@ pub struct DesktopStatus {
 }
 
 /// The provider edge (issue #1561): start, status and stop a
-/// desktop. The daemon programs against this trait only — no call
+/// desktop. The daemon programs against this trait only - no call
 /// site names a concrete backend, so the feature-off build compiles
 /// with the trait and nothing else.
 pub trait DesktopProvider {
@@ -230,7 +230,7 @@ pub trait DesktopProvider {
     fn stop(&self, handle: &DesktopHandle) -> Result<(), DesktopError>;
 }
 
-/// Why a provider call failed (issue #1561) — the structured causes
+/// Why a provider call failed (issue #1561) - the structured causes
 /// the manager and the spans record, never a bare string.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "error", rename_all = "snake_case")]

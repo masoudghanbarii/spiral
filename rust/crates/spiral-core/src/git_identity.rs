@@ -1,15 +1,15 @@
-//! spiral_core::git_identity — the run's git commit identity (issue
+//! spiral_core::git_identity - the run's git commit identity (issue
 //! #291): who the worktree's commits carry as their author and as
 //! their committer, resolved once per run and written into the
 //! worktree's local git config before the agent spawns.
 //!
 //! The gap it closes: a run's commits are authored by whatever the
-//! builder machine's ambient global git config holds — an identity the
+//! builder machine's ambient global git config holds - an identity the
 //! factory never names and the runner never sees. The resolution
 //! spells where the identity comes from, in a fixed precedence:
 //!
 //!   1. the factory definition (`[identity]` table, refined by the
-//!      target's own `identity` override — the factory layer decides
+//!      target's own `identity` override - the factory layer decides
 //!      as a whole; the target's named fields fill the definition's);
 //!   2. the app's settings store (`settings.json`'s `identity` entry);
 //!   3. the fallback: `ambient_global` (the machine's own git config,
@@ -21,10 +21,10 @@
 //!
 //! The four identity fields ([`GitIdentity`]) are the one shared wire
 //! contract: the settings store ([`crate::app::Settings`]) and the
-//! daemon's runner both deserialize through this same struct — never
+//! daemon's runner both deserialize through this same struct - never
 //! a copy that can drift.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The worktree config write lives in spiral-exec (the
 //! agent runner's edge), the settings file read in spiral-cli.
 
@@ -35,7 +35,7 @@ use crate::owners::is_email;
 /// The four identity fields, one struct (issue #291): the author pair
 /// and the committer pair, spelled out. The settings store's `identity`
 /// entry and the daemon's runner configuration deserialize through
-/// this same struct — the wire contract the "shared struct" rule pins
+/// this same struct - the wire contract the "shared struct" rule pins
 /// (the settings layer and the daemon can never see different field
 /// names or shapes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub struct GitIdentity {
 impl GitIdentity {
     /// Whether the four fields form a usable identity: both names
     /// non-empty and both addresses in email form (the committer pair
-    /// defaults to the author pair when left empty — a settings entry
+    /// defaults to the author pair when left empty - a settings entry
     /// that spells only the author still resolves).
     pub fn is_complete(&self) -> bool {
         self.validation_errors().is_empty()
@@ -138,7 +138,7 @@ impl GitIdentity {
 #[serde(rename_all = "snake_case")]
 pub enum IdentityFallback {
     /// The identity falls through to whatever the builder machine's
-    /// global git config names — the run runs exactly as before a
+    /// global git config names - the run runs exactly as before a
     /// resolution existed.
     #[default]
     AmbientGlobal,
@@ -167,7 +167,7 @@ impl IdentityFallback {
     }
 }
 
-/// The factory's `[identity]` table (issue #291) — the definition-wide
+/// The factory's `[identity]` table (issue #291) - the definition-wide
 /// identity, and the shape of a target's own `identity` override.
 /// Every field is optional: a table naming nothing usable falls to the
 /// configured fallback (the next source is the factory layer's
@@ -250,7 +250,7 @@ impl IdentityConfig {
         // The committer pair is named together or not at all.
         if self.committer_name.is_some() != self.committer_email.is_some() {
             errors.push(format!(
-                "factory.toml: {at} identity names one of the committer fields — \
+                "factory.toml: {at} identity names one of the committer fields - \
                  committer_name and committer_email are set together"
             ));
         }
@@ -287,9 +287,9 @@ impl IdentityConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentitySource {
     /// The factory's `[identity]` table (definition-wide or the
-    /// target's own override — both are the factory layer).
+    /// target's own override - both are the factory layer).
     Factory,
-    /// The settings store's `identity` entry — only read when the
+    /// The settings store's `identity` entry - only read when the
     /// factory names no `[identity]` table at all.
     Settings,
 }
@@ -377,14 +377,14 @@ fn factory_layer(
 
 /// The run's identity resolution (issue #291), the fixed precedence:
 ///
-///   1. the factory layer — the definition's `[identity]` table with
+///   1. the factory layer - the definition's `[identity]` table with
 ///      the target's own `identity` fields filling it. A present
 ///      factory table is authoritative: when it spells nothing usable,
 ///      its fallback decides (the settings are never substituted under
 ///      a factory block the operator wrote);
-///   2. the app settings store's `identity` entry — only when the
+///   2. the app settings store's `identity` entry - only when the
 ///      definition names no identity block at all;
-///   3. the configured fallback — `ambient_global` (the pre-#291
+///   3. the configured fallback - `ambient_global` (the pre-#291
 ///      shape) or `error` (the run is refused).
 #[must_use]
 pub fn resolve(
@@ -421,13 +421,13 @@ pub fn resolve(
 
 /// The daemon-startup identity validation (issue #291, step 5): what
 /// makes the runner's identity wiring invalid, one message per defect.
-/// A non-empty answer blocks queueing — the daemon unwires the runner
+/// A non-empty answer blocks queueing - the daemon unwires the runner
 /// and reports the defects, never starts a line whose configured
 /// identity is demanded error and cannot resolve.
 ///
 /// Checked: every block's own well-formedness (the factory-wide table
 /// and each target's override) and the line-level resolution (the
-/// factory-wide table against the settings entry) — a definition whose
+/// factory-wide table against the settings entry) - a definition whose
 /// identity resolves to `Refused` never queues a run.
 pub fn startup_errors(
     factory_wide: Option<&IdentityConfig>,
@@ -450,7 +450,7 @@ pub fn startup_errors(
 }
 
 /// The daemon-startup gate's blocking answer (issue #291, step 5): the
-/// reason queueing is blocked, when it is. Only the demand blocks — a
+/// reason queueing is blocked, when it is. Only the demand blocks - a
 /// line whose own resolution is [`Resolution::Refused`] (a `fallback =
 /// "error"` identity the configuration cannot produce). The per-block
 /// defects without the demand never block queueing: the run-time
@@ -674,7 +674,7 @@ mod tests {
     fn startup_errors_report_every_defective_block_and_a_refusing_line() {
         let mut target = table("ada@example.com");
         target.author_email = Some("nope".to_string());
-        // The half pair: the committer's email gone, the name kept —
+        // The half pair: the committer's email gone, the name kept -
         // the factory-wide table's own defect.
         let mut wide = table("ada@example.com");
         wide.committer_email = None;
@@ -732,7 +732,7 @@ mod tests {
         // the desktop writes deserializes through
         // `spiral_core::app::Settings`, whose `identity` entry is the
         // very `GitIdentity` struct the daemon's runner configuration
-        // carries — never a drifted copy with its own field names.
+        // carries - never a drifted copy with its own field names.
         let text = r#"{
             "onboarding_done": true,
             "identity": {

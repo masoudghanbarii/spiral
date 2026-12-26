@@ -162,7 +162,7 @@ fn a_missing_factory_directory_fails_with_exit_two() {
 #[test]
 fn the_root_flag_has_a_default_and_rejects_unknown_flags() {
     // No --root: the current directory. The test crate runs two levels
-    // below the checkout, where `factory/` does not exist — the command
+    // below the checkout, where `factory/` does not exist - the command
     // must fail cleanly rather than crash.
     let (code, report) = report_of(&run_check(&[]));
     assert_eq!(code, 2);
@@ -216,7 +216,7 @@ fn ingest_stamps_the_real_factory_version_on_its_spans() {
     );
 
     // Every span in the trace store carries the factory version of that
-    // checkout — the same the loader computes for it.
+    // checkout - the same the loader computes for it.
     let (factory, _, version) = load_factory(&checkout).expect("the fake checkout loads");
     assert_eq!(factory.trusted_authors, vec!["masoudghanbarii"]);
     let trace = home
@@ -281,7 +281,7 @@ fn ingest_stamps_the_real_factory_version_on_its_spans() {
 // ------------------------------------------------------- the owner (issue #126)
 
 /// Run `spiral <verb> <args>` with `SPIRAL_HOME`/`HOME` pinned to
-/// `home` — the verbs that read the account directory.
+/// `home` - the verbs that read the account directory.
 fn spiral_with(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_spiral"))
         .args(args)
@@ -309,7 +309,7 @@ fn owner_fixture_root(label: &str, owner: Option<&str>) -> PathBuf {
 #[test]
 fn the_committed_factory_never_touches_the_account_directory() {
     // The committed definition names no owner: the check passes with
-    // the home's directory absent — CI-safe on a runner with no
+    // the home's directory absent - CI-safe on a runner with no
     // accounts (issue #126). `run_check` inherits the test's
     // environment; the empty default home is exactly the case.
     let root = repo_root();
@@ -353,7 +353,7 @@ fn a_factory_whose_owner_resolves_passes_the_check() {
 
 #[test]
 fn an_unresolved_owner_fails_the_check_by_target_name() {
-    // No directory at all: known-but-absent — one error per target,
+    // No directory at all: known-but-absent - one error per target,
     // named `owner directory: target "repo" owner: …` and pointing at
     // the fix (issue #126).
     let home = temp_dir("owner-missing-home");
@@ -461,11 +461,11 @@ fn the_export_of_a_missing_definition_is_one_json_error_line() {
 }
 
 // ---------------------------------------------------- issue #185: the
-// simplified definition — agent defaults, duration timeouts, explicit
+// simplified definition - agent defaults, duration timeouts, explicit
 // run contexts, the legacy renames and the credentials refusal.
 
 /// The committed definition (no legacy keys, no agent block) checks with
-/// exactly the two JSON keys it always had — the `hints` key is a
+/// exactly the two JSON keys it always had - the `hints` key is a
 /// pure addition that appears only when the loader has something to
 /// migrate.
 #[test]
@@ -484,7 +484,7 @@ fn the_committed_definition_check_names_exactly_the_two_keys() {
 }
 
 /// A fixture root built on the inline minimal definition (no
-/// quality budget — the committed one measures the real checkout,
+/// quality budget - the committed one measures the real checkout,
 /// which a temp root cannot satisfy) with `extra` at the root level
 /// (before the first table header) and `trailing` appended after the
 /// last table, where an `[agent]` block belongs.
@@ -605,7 +605,7 @@ fn the_conflicting_timeouts_refuse_the_load() {
     fs::remove_dir_all(&root).ok();
 }
 
-/// The credentials in a definition are omitted on import — the check
+/// The credentials in a definition are omitted on import - the check
 /// stays green, the export carries none of the material, and the
 /// stderr names the omission (the stdout stays pure TOML).
 #[test]

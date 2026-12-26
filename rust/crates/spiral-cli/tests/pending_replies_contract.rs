@@ -5,7 +5,7 @@
 use spiral_cli::serve::PendingReplies;
 
 /// The five regression tests of issue #1605:
-/// 1. Host reply before queue update — no flicker
+/// 1. Host reply before queue update - no flicker
 /// 2. Retry re-sends original id, no duplicate
 /// 3. Submit disabled during send
 /// 4. Selection/focus survive settle/retry
@@ -14,7 +14,7 @@ use spiral_cli::serve::PendingReplies;
 #[test]
 fn regression_01_host_reply_before_queue_update_no_flicker() {
     // The host's confirmation arrives before the queue update: the
-    // record goes straight from sending to confirmed — no intermediate
+    // record goes straight from sending to confirmed - no intermediate
     // flicker.
     let store = PendingReplies::new();
     let (id, corr) = store.submit("agent-alpha", "reply content");
@@ -96,7 +96,7 @@ fn regression_03_submit_disabled_during_send() {
 #[test]
 fn regression_04_selection_focus_survive_settle_retry() {
     // The record's id and correlation key are stable across settle and
-    // retry — the UI's selection and focus survive the state changes.
+    // retry - the UI's selection and focus survive the state changes.
     let store = PendingReplies::new();
     let (id, corr) = store.submit("agent-delta", "stable id");
 
@@ -110,7 +110,7 @@ fn regression_04_selection_focus_survive_settle_retry() {
     assert_eq!(corr, format!("corr-{}", id));
 
     // (Retry would reuse the same id, but we can't test it here without
-    // forcing a timeout — that's covered by regression_02.)
+    // forcing a timeout - that's covered by regression_02.)
 }
 
 #[test]

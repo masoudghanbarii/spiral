@@ -1,4 +1,4 @@
-//! spiral_store::trigger_state — the durable half of the trigger engine
+//! spiral_store::trigger_state - the durable half of the trigger engine
 //! (issue #131): the `triggers/` artifact of the store home, holding the
 //! user-defined trigger rules, the merge handoff pointers, the stage
 //! tables, the dispatch tables with their per-stage-key indexes, and the
@@ -12,7 +12,7 @@
 //!   rules.jsonl                 one TriggerRule per line (the rules table)
 //!   cursors.json                the event pass's per-item positions
 //!   handoff/<owner>__<repo>/<issue>.json    the current handoff pointer
-//!                               per item — written atomically (temp +
+//!                               per item - written atomically (temp +
 //!                               rename), so a pointer update is
 //!                               all-or-nothing (issue #131's pitfall 1)
 //!   stages/<owner>__<repo>/<issue>.json     the current stage per item,
@@ -28,14 +28,14 @@
 //!
 //! Both table lookups are indexed (issue #131's pitfall 3): by
 //! work-item identifier is one file open, by stage key is one index
-//! file's linear read — never a scan of all dispatches (the regression
+//! file's linear read - never a scan of all dispatches (the regression
 //! test proves it on a 10,000-record dataset).
 //!
 //! The migration has both paths, and the contract is exactly the known
-//! pitfall the issue names — **the down path leaves nothing behind**:
+//! pitfall the issue names - **the down path leaves nothing behind**:
 //!
 //!   - [`migrate_up`] creates the artifact (owner-only, ADR-0001 D12),
-//!     writes `schema.json`, and — only when no cursor file exists —
+//!     writes `schema.json`, and - only when no cursor file exists -
 //!     seeds the event pass cursors from the store's history: the
 //!     bootstrap that makes the pass non-retroactive (only events
 //!     ingested after the migration ever fire). Idempotent: an existing
@@ -52,7 +52,7 @@
 //! enabled rules fire, `move_stage` actions land in the stage tables,
 //! and every outcome lands in the dispatch tables with their indexes.
 //! A store without the artifact returns [`PassOutcome::Absent`] and
-//! touches nothing — the feature is strictly opt-in.
+//! touches nothing - the feature is strictly opt-in.
 
 use crate::trace::TraceStore;
 use serde::{Deserialize, Serialize};
@@ -138,7 +138,7 @@ fn item_of_path(store_home: &Path, table: &str, path: &Path) -> Option<ItemRef> 
 
 /// Every item file of a table, depth-first in sorted order, so a walk
 /// is reproducible. Stage-key index files (`_by_stage/`) are not item
-/// files — they never come back in a table walk.
+/// files - they never come back in a table walk.
 fn item_files(store_home: &Path, table: &str) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     collect(store_home.join(DIR).join(table), &mut files)?;
@@ -227,7 +227,7 @@ fn read_lines(path: &Path) -> io::Result<Vec<String>> {
 // ------------------------------------------------------------------- rules
 
 /// The rules table's read: the rules in file order, plus the count of
-/// malformed lines skipped (never fatal — the store reads with
+/// malformed lines skipped (never fatal - the store reads with
 /// tolerance everywhere).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RulesRead {
@@ -292,14 +292,14 @@ pub struct RulePatch {
     pub action: Option<TriggerAction>,
     /// The patch's body extensions (issue #292): `None` keeps the
     /// rule's current extensions, `Some` replaces them with the
-    /// body's verbatim map — the POST is the write's whole statement.
+    /// body's verbatim map - the POST is the write's whole statement.
     pub extensions: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Update one rule by id: the patched rule comes back, or `Ok(None)`
 /// when the id is unknown. Every update passes through
 /// [`TriggerRule::validated`], so a rule moved onto a pull-request
-/// event re-ships with an automatically configured PR scope filter —
+/// event re-ships with an automatically configured PR scope filter -
 /// the same contract creation has (issue #131's pitfall 2).
 pub fn update_rule(
     store_home: &Path,
@@ -323,7 +323,7 @@ pub fn update_rule(
     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
     // The body's opaque extensions replace the rule's when the patch
     // carries any; an extension-free patch keeps the rule's (issue
-    // #292) — the write is additive over the fields it names.
+    // #292) - the write is additive over the fields it names.
     updated.extensions = patch
         .extensions
         .clone()
@@ -391,7 +391,7 @@ pub fn counts(store_home: &Path) -> io::Result<TriggerCounts> {
 
 /// Record one merge's current handoff pointer for an item (issue #131,
 /// pitfall 1): the pointer file is written atomically (temp + rename),
-/// so the pointer update is all-or-nothing — a concurrent reader sees
+/// so the pointer update is all-or-nothing - a concurrent reader sees
 /// either the previous pointer or the new one whole, never a mixture.
 /// The item's second merge replaces the first in place.
 pub fn record_merge(
@@ -430,7 +430,7 @@ pub fn handoff_of(store_home: &Path, item: &ItemRef) -> io::Result<Option<Handof
 }
 
 /// Every current handoff pointer in the artifact, in canonical item
-/// order — the handoff table's whole read, one file open per item.
+/// order - the handoff table's whole read, one file open per item.
 pub fn all_handoffs(store_home: &Path) -> io::Result<Vec<HandoffPointer>> {
     let mut pointers = Vec::new();
     for file in item_files(store_home, HANDOFF)? {
@@ -633,7 +633,7 @@ pub enum AppendStatus {
 
 /// The per-item batched writer of the dispatch tables (issue #131):
 /// the item's existing dispatch ids load once, new records buffer, and
-/// one flush appends them — so a pass with thousands of dispatches
+/// one flush appends them - so a pass with thousands of dispatches
 /// never re-reads the file per record, and the same span never
 /// dispatches the same rule twice.
 struct DispatchSink {
@@ -702,7 +702,7 @@ impl DispatchSink {
 pub struct StageDispatchPage {
     /// The stage's index rows, in append order.
     pub rows: Vec<StageIndexRow>,
-    /// The lines the read actually consumed — a tiny subset of the
+    /// The lines the read actually consumed - a tiny subset of the
     /// whole dispatch tables.
     pub rows_read: usize,
 }
@@ -721,7 +721,7 @@ pub fn dispatches_by_stage(store_home: &Path, stage: Stage) -> io::Result<StageD
 
 // ------------------------------------------------------------------ cursors
 
-/// The event pass's cursors: one position per work item — the newest
+/// The event pass's cursors: one position per work item - the newest
 /// span timestamp the pass processed (`{"schema", "items": {…}}`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PassCursors {
@@ -770,7 +770,7 @@ pub struct UpReport {
 
 /// The up migration (issue #131): create the `triggers/` artifact with
 /// its schema and tables and, when there is no cursor file yet, the
-/// non-retroactivity bootstrap — one cursor per store item at its
+/// non-retroactivity bootstrap - one cursor per store item at its
 /// newest span, so history predating the migration never fires.
 /// Owner-only files and directories (ADR-0001 D12). Idempotent: an
 /// existing artifact is refreshed in place, its rules and cursors
@@ -836,7 +836,7 @@ pub fn migrate_up(store: &TraceStore) -> io::Result<UpReport> {
 }
 
 /// The down migration (issue #131): remove the whole `triggers/`
-/// artifact — every table and index. Idempotent: a second call is
+/// artifact - every table and index. Idempotent: a second call is
 /// `Ok(false)`. Nothing outside the artifact ever referenced into it,
 /// so the revert leaves no orphans anywhere in the store.
 pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
@@ -879,7 +879,7 @@ fn items_of_store(store_home: &Path) -> io::Result<Vec<ItemRef>> {
     Ok(items)
 }
 
-/// The item's newest span timestamp of any kind (the bootstrap cursor —
+/// The item's newest span timestamp of any kind (the bootstrap cursor -
 /// every event is at or before it), by [`ts_key`] order.
 fn newest_span_ts(store: &TraceStore, item: &ItemRef) -> Option<String> {
     store
@@ -912,7 +912,7 @@ pub struct PassReport {
     /// Stage movements performed.
     pub stage_moves: usize,
     /// Dispatches deduped (the same span already dispatched the same
-    /// rule — re-reads stay exact).
+    /// rule - re-reads stay exact).
     pub duplicates: usize,
 }
 
@@ -1062,7 +1062,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A temporary store home, unique per construction (process id +
-    /// counter), removed on drop — even when the test body panics.
+    /// counter), removed on drop - even when the test body panics.
     struct TempHome {
         path: PathBuf,
     }
@@ -1153,7 +1153,7 @@ mod tests {
     /// The migration's contract (issue #131): up creates the artifact
     /// with its schema and every table, bootstraps the pass cursors
     /// from the store's history (non-retroactivity), and down removes
-    /// it whole — a second down is `Ok(false)` and the store keeps
+    /// it whole - a second down is `Ok(false)` and the store keeps
     /// ingesting exactly as before.
     #[test]
     fn migration_up_and_down_round_trip_cleanly_and_ingest_keeps_working() {
@@ -1240,7 +1240,7 @@ mod tests {
     /// The partial-update semantics (issue #207): a `RulePatch`'s
     /// present fields are the update; its omitted fields are the rule's.
     /// The empty patch is a noop, and a one-field patch never resets the
-    /// fields it omitted — the `enabled` flag included, in both
+    /// fields it omitted - the `enabled` flag included, in both
     /// directions (an omitted `enabled` neither clears nor re-enables).
     #[test]
     fn a_rule_patch_omitted_fields_are_left_untouched() {
@@ -1251,7 +1251,7 @@ mod tests {
         let rule = merge_rule("on-merge", "masoudghanbarii/spiral", Stage::Release);
         add_rule(&temp.path, &rule).unwrap();
 
-        // The empty patch: the rule reads back whole — the flag rides.
+        // The empty patch: the rule reads back whole - the flag rides.
         let untouched = update_rule(&temp.path, "on-merge", &RulePatch::default())
             .unwrap()
             .unwrap();
@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(moved.repo, rule.repo);
 
         // The explicit direction still works: a named `enabled` moves
-        // it, and a following empty patch leaves it — off.
+        // it, and a following empty patch leaves it - off.
         let off = RulePatch {
             enabled: Some(false),
             ..RulePatch::default()
@@ -1344,7 +1344,7 @@ mod tests {
         assert_eq!(list_rules(&temp.path).unwrap().rules, vec![second]);
 
         // The delete-all: the table empties, and the pass has nothing
-        // to fire — the pre-trigger behaviour.
+        // to fire - the pre-trigger behaviour.
         assert!(delete_rule(&temp.path, "on-close").unwrap());
         let empty = list_rules(&temp.path).unwrap();
         assert!(empty.rules.is_empty());
@@ -1356,8 +1356,8 @@ mod tests {
     }
 
     /// The handoff pointer's persistence (issue #131, pitfall 1): the
-    /// second merge replaces the first in place — one file, one
-    /// pointer — and the read-back is whole.
+    /// second merge replaces the first in place - one file, one
+    /// pointer - and the read-back is whole.
     #[test]
     fn the_handoff_pointer_replaces_in_place_across_passes() {
         let temp = TempHome::new("handoff");
@@ -1459,7 +1459,7 @@ mod tests {
         assert_eq!(items_on_stage(&temp.path, Stage::Deploy).unwrap().len(), 1);
 
         // The stage-key lookup over transitions: only that stage's
-        // rows, and `rows_read` names how few lines it consumed — the
+        // rows, and `rows_read` names how few lines it consumed - the
         // indexed access, observable.
         let deploy_page = transitions_by_stage(&temp.path, Stage::Deploy).unwrap();
         assert_eq!(deploy_page.rows_read, deploy_page.transitions.len());
@@ -1497,7 +1497,7 @@ mod tests {
 
     /// Dispatch idempotency and the indexed stage lookup (issue #131,
     /// pitfall 3, small scale): a re-run of the same pass dispatches
-    /// nothing new, and the stage-key lookup reads its own index —
+    /// nothing new, and the stage-key lookup reads its own index -
     /// never every dispatch record.
     #[test]
     fn dispatches_dedupe_by_id_and_the_stage_key_reads_its_own_index() {
@@ -1539,7 +1539,7 @@ mod tests {
     }
 
     /// The full pass (issue #131, regressions 6 and 8, store-level):
-    /// two sequential merges — the second handoff replaces the first —
+    /// two sequential merges - the second handoff replaces the first -
     /// the stale PR's closure is skipped, the fresh PR's closure fires,
     /// and the dispatch records show both.
     #[test]
@@ -1648,7 +1648,7 @@ mod tests {
         assert_eq!(stage_of(&temp.path, &item).unwrap(), Some(Stage::Improve));
 
         // The second PR's closure did not get blocked by the first
-        // merge's pointer — the regression the issue calls out.
+        // merge's pointer - the regression the issue calls out.
         assert_eq!(
             handoff_of(&temp.path, &item).unwrap().unwrap().pr,
             2,
@@ -1750,7 +1750,7 @@ mod tests {
 
     /// A cursors file that fails to parse is an error, never a silent
     /// rewind (issue #232): the former `unwrap_or_default` collapsed a
-    /// corrupt read to empty cursors — schema `0`, no items — which
+    /// corrupt read to empty cursors - schema `0`, no items - which
     /// rewound every item's newest-processed timestamp to the store's
     /// dawn and re-read its whole history, silently. The same contract
     /// the single-document artifacts already keep (`handoff_of`,

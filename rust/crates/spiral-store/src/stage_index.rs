@@ -1,21 +1,21 @@
-//! spiral_store::stage_index — the stage-context schema of the trace
+//! spiral_store::stage_index - the stage-context schema of the trace
 //! store and its migration (issue #103).
 //!
 //! The stage-context association is a first-class artifact of the store
 //! home: the `stage_index/` directory with a `schema.json` declaring the
 //! schema (the column set and the index it backs) and one index file per
-//! pipeline stage — every run that touched that stage, ordered like the
+//! pipeline stage - every run that touched that stage, ordered like the
 //! stage query reads it (first touch descending, row-id tiebreaker) and
 //! carrying the run's context (`status`, `touches`, predecessor chain).
 //!
 //! The migration has both paths, and the contract is exactly the known
-//! pitfall the issue names — **no orphaned schema on rollback**:
+//! pitfall the issue names - **no orphaned schema on rollback**:
 //!
 //!   - [`migrate_up`] creates the directory (owner-only, ADR-0001 D12),
 //!     writes `schema.json` and builds every per-stage index file from
-//!     the store; idempotent — a second call rebuilds in place.
-//!   - [`migrate_down`] removes the whole artifact — schema and every
-//!     index file — and is idempotent (`Ok(false)` when absent).
+//!     the store; idempotent - a second call rebuilds in place.
+//!   - [`migrate_down`] removes the whole artifact - schema and every
+//!     index file - and is idempotent (`Ok(false)` when absent).
 //!
 //! The live query path (`stage_store::stage_history`) always scans the
 //! authoritative traces, so the index exists as a materialized view for
@@ -42,7 +42,7 @@ pub const DIR: &str = "stage_index";
 /// The schema declaration inside the artifact.
 const SCHEMA_FILE: &str = "schema.json";
 
-/// Every pipeline stage, in board order — one index file per stage.
+/// Every pipeline stage, in board order - one index file per stage.
 const STAGES: [Stage; 9] = [
     Stage::Intake,
     Stage::Plan,
@@ -128,7 +128,7 @@ pub fn migrate_up(store: &TraceStore) -> io::Result<UpReport> {
     })
 }
 
-/// The down migration (issue #103): remove the stage-context artifact —
+/// The down migration (issue #103): remove the stage-context artifact -
 /// the schema declaration and every index file that references it, the
 /// whole directory. Returns whether the artifact existed; idempotent, so
 /// a second call is `Ok(false)` and there are no orphaned artifacts.

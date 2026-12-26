@@ -2,7 +2,7 @@
 //! (issue #288 step 8): a grant and a denial are appended and read
 //! back with the run id, the credential set name, the action and the
 //! denial reason. Every span that touches the disk carries no secret
-//! value — the door dispenses values through its in-memory calls and
+//! value - the door dispenses values through its in-memory calls and
 //! records only names and reason words.
 
 use spiral_core::credential_scopes::{
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary store home, unique per construction (process id + counter),
-/// removed on drop — even when the test body panics.
+/// removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -63,7 +63,7 @@ fn scopes() -> CredentialScopes {
 }
 
 /// Grant the run's scoped read credential at the window's open, then
-/// attempt a push fill that is not in the scope — one grant record and
+/// attempt a push fill that is not in the scope - one grant record and
 /// one denial record, appended as spans and read back.
 #[test]
 fn grant_and_denial_are_recorded_in_the_trace_store_with_their_fields() {
@@ -78,7 +78,7 @@ fn grant_and_denial_are_recorded_in_the_trace_store_with_their_fields() {
         .expect("the run's grant dispenses the scoped set");
 
     // A use outside the declared scope: the read-only run's helper is
-    // asked for the push credential — refused, recorded.
+    // asked for the push credential - refused, recorded.
     let request = GitCredentialRequest::parse("host=github.com\ndoor=repo_push\n");
     let err = door
         .git_credential_fill(7, &request, "2026-12-17T09:00:30Z")

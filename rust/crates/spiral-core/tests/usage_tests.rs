@@ -1,4 +1,4 @@
-//! spiral_core::usage regressions (issue #283) — the provider-aware
+//! spiral_core::usage regressions (issue #283) - the provider-aware
 //! token normalization into the four disjoint buckets. The two
 //! providers' raw usage bodies differ in the exact ways the issue
 //! names: the OpenAI family includes its detail figures inside the
@@ -11,7 +11,7 @@ use spiral_core::usage::{normalize_usage, TokenBuckets};
 
 /// The buckets stay disjoint with an exact total: the OpenAI family's
 /// detail figures are extracted out of the totals, not added beside
-/// them — the double-counting pitfall of issue #283.
+/// them - the double-counting pitfall of issue #283.
 #[test]
 fn openai_details_are_extracted_not_added() {
     let raw = json!({
@@ -81,7 +81,7 @@ fn anthropic_caches_stay_disjoint() {
 
 /// Two providers, one fold: the disjoint buckets of different raw
 /// spellings sum to the true fleet total (issue #283's hand-computed
-/// expectation — no per-provider correction, no subtraction pass).
+/// expectation - no per-provider correction, no subtraction pass).
 #[test]
 fn mixed_providers_fold_without_double_counting() {
     let openai = normalize_usage(
@@ -118,7 +118,7 @@ fn mixed_providers_fold_without_double_counting() {
 }
 
 /// Subscription spellings and unknown providers report nothing the
-/// normalization can interpret: the buckets stay the visible zeros —
+/// normalization can interpret: the buckets stay the visible zeros -
 /// the blind spot shows, and no figure is guessed (issue #283's
 /// silent-undercount pitfall reads as an exact zero, never a wrong
 /// sum).
@@ -156,8 +156,8 @@ fn unknown_providers_normalize_to_visible_zeros() {
     );
 }
 
-/// A malformed usage body — negative, wrong types, missing fields,
-/// non-numbers — normalizes without panicking and without a negative
+/// A malformed usage body - negative, wrong types, missing fields,
+/// non-numbers - normalizes without panicking and without a negative
 /// bucket; saturation is the boundary's contract.
 #[test]
 fn malformed_reports_never_panic_or_underflow() {

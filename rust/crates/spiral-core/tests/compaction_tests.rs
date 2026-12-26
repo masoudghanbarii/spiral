@@ -1,5 +1,5 @@
 //! compaction tests (issue #3911): the fleet-wide idle-compaction
-//! policy — the thread-wide earliest next run votes, disabled tasks and
+//! policy - the thread-wide earliest next run votes, disabled tasks and
 //! tasks of other threads never vote, the window gates, and every
 //! decision records a span whose reason is readable.
 
@@ -34,7 +34,7 @@ fn thread_decision(
 }
 
 /// The two reuse blockers one by one: a second enabled task due inside
-/// the window keeps the cache even though the triggering task is idle —
+/// the window keeps the cache even though the triggering task is idle -
 /// the fleet's earliest time, never the trigger's own.
 #[test]
 fn a_task_due_inside_the_window_keeps_the_cache_from_another_tasks_trigger() {
@@ -108,7 +108,7 @@ fn a_disabled_task_does_not_block_compaction() {
 }
 
 /// (pitfall two, other-thread half) A task on another thread due soon
-/// does not block this thread's compaction — and its own thread stays
+/// does not block this thread's compaction - and its own thread stays
 /// gated by it.
 #[test]
 fn another_threads_due_task_does_not_block_this_thread() {
@@ -122,8 +122,8 @@ fn another_threads_due_task_does_not_block_this_thread() {
     assert!(!decision.may_proceed());
 }
 
-/// (handoff 4 + 5) The decision recorded as a span: kind, attrs —
-/// thread, window, earliest next run, outcome and the reason text —
+/// (handoff 4 + 5) The decision recorded as a span: kind, attrs -
+/// thread, window, earliest next run, outcome and the reason text -
 /// all in one store-shaped, reader-parsable record.
 #[test]
 fn every_decision_records_a_span_with_its_reason() {

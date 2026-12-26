@@ -1,4 +1,4 @@
-//! spiral_store::intake_admissions — the file side of the event-admission
+//! spiral_store::intake_admissions - the file side of the event-admission
 //! ledger (issue #249): the append-only `intake/admissions.jsonl` log
 //! under the store home, the insert-or-check answering exactly one
 //! admission per event key whatever races, notes folding over the lead
@@ -82,8 +82,8 @@ fn the_first_admission_wins_and_a_redelivery_is_held() {
     );
     assert_eq!(store.admit(&first).unwrap(), AdmissionOutcome::Won);
 
-    // A redelivery on a fresh GUID — new relay, restart-forgotten
-    // window, a user's own re-delivery — holds against the same entry.
+    // A redelivery on a fresh GUID - new relay, restart-forgotten
+    // window, a user's own re-delivery - holds against the same entry.
     let second = record(
         "o/r#7:issues:labeled|1111111111111111",
         "del-b",
@@ -114,8 +114,8 @@ fn a_failed_acknowledgement_keeps_the_event_consumed() {
     let lead = record(key, "del-a", "del-a:0;10", 10.0);
     assert_eq!(store.admit(&lead).unwrap(), AdmissionOutcome::Won);
 
-    // The queued-ack comment failed: the disposition updates — by an
-    // APPEND, never a removal (pitfall 2) — and the event stays
+    // The queued-ack comment failed: the disposition updates - by an
+    // APPEND, never a removal (pitfall 2) - and the event stays
     // consumed: any re-arrival holds against the failed entry.
     let failed = spiral_core::admission::AdmissionRecord {
         event_key: key.to_string(),

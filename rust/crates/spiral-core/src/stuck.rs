@@ -1,10 +1,10 @@
-//! spiral_core::stuck — the stuck-work-item detector (issue #241). The
+//! spiral_core::stuck - the stuck-work-item detector (issue #241). The
 //! temporal dimension of the state fold: an item that sits in a transient
 //! state (building / verifying / review-pending) past its threshold is
 //! stuck, and the detector flags it with a computed elapsed time so the
 //! operator sees the stall before the queue chokes on it.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The periodic sweep calls it with the folded views, the
 //! [stuck] configuration and the current timestamp; the alert emission
 //! (label/comment/webhook) and the span append live in spiral-exec and the
@@ -19,7 +19,7 @@
 //!     elapsed seconds, the threshold it crossed and the reason
 //!     ([`StuckReason::ThresholdExceeded`] or [`StuckReason::Stale`]);
 //!   - [`detect_stuck`], the evaluation: the folded views in, the flagged
-//!     items and the aggregate counters out — including the counts by
+//!     items and the aggregate counters out - including the counts by
 //!     state and by duration bucket the JSON API exposes.
 
 use crate::factory::Factory;
@@ -40,13 +40,13 @@ pub const DEFAULT_STALENESS_MINUTES: u64 = 180;
 pub const DEFAULT_COOLDOWN_MINUTES: u64 = 240;
 /// The default pull-request stall threshold in minutes (issue #212): a
 /// pull request that has been mergeable-but-unmerged this long is
-/// stalled — the CI is green and nobody merged it, or nobody even
+/// stalled - the CI is green and nobody merged it, or nobody even
 /// looked, and nothing in the item's spans says a fix loop or a review
 /// round is moving.
 pub const DEFAULT_PR_STALL_MINUTES: u64 = 30;
 /// The default transient grace in minutes (issue #212): movement inside
-/// this window past the mergeable moment — a CI re-run, a fresh review
-/// round, a fix loop round — reads as a transient stall, not a stuck
+/// this window past the mergeable moment - a CI re-run, a fresh review
+/// round, a fix loop round - reads as a transient stall, not a stuck
 /// one; the alert stays off while the movement is this fresh.
 pub const DEFAULT_PR_GRACE_MINUTES: u64 = 15;
 
@@ -91,7 +91,7 @@ impl StuckBucket {
 
 /// The `[stuck]` configuration table (issue #241): per-state thresholds
 /// (minutes), the staleness window, the cooldown and the default. Every
-/// value optional — absent keeps the defaults above.
+/// value optional - absent keeps the defaults above.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StuckConfig {
     /// The `building` state's threshold, in minutes.
@@ -162,7 +162,7 @@ pub enum StuckReason {
     /// blocked-too-long and building-too-long scenarios all read here).
     ThresholdExceeded,
     /// The item's newest activity is older than the staleness window
-    /// (the stale-branch scenario — no movement while still transient).
+    /// (the stale-branch scenario - no movement while still transient).
     Stale,
 }
 
@@ -195,7 +195,7 @@ pub struct StuckReport {
     pub by_bucket: std::collections::BTreeMap<String, u64>,
 }
 
-/// The threshold seconds of each state from the factory's `[stuck]` table —
+/// The threshold seconds of each state from the factory's `[stuck]` table -
 /// the same defaults the [`StuckConfig`] spells.
 pub fn stuck_config_of(factory: &Factory) -> StuckConfig {
     factory.stuck.clone().unwrap_or_default()
@@ -290,7 +290,7 @@ pub fn detect_stuck(views: &[crate::state::ItemView], cfg: &StuckConfig, now: &s
     }
 }
 
-/// Fold one item's spans (the caller's per-item slices) — exposed for the
+/// Fold one item's spans (the caller's per-item slices) - exposed for the
 /// sweep edges that fold per item before handing views in.
 pub fn fold_item(spans: &[crate::span::Span]) -> crate::state::ItemView {
     fold(spans)
@@ -389,7 +389,7 @@ pub fn aggregate_json(report: &StuckReport) -> Value {
 /// has been mergeable-but-unmerged past the threshold, how long it has
 /// sat there, the thresholds it is measured against, the
 /// [`StallVerdict`] and the newest post-mergeable movement signal the
-/// verdict read — the `Why` the operator sees.
+/// verdict read - the `Why` the operator sees.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrStall {
     /// The pull request number (the item's unresolved newest
@@ -409,7 +409,7 @@ pub struct PrStall {
     /// Transient (being worked, no alert) or stuck (alert).
     pub verdict: StallVerdict,
     /// The newest post-mergeable movement signal, its kind and its age
-    /// in seconds — `None` when nothing in the spans moved the PR past
+    /// in seconds - `None` when nothing in the spans moved the PR past
     /// its mergeable moment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest_signal: Option<(String, i64)>,
@@ -417,7 +417,7 @@ pub struct PrStall {
 
 /// Whether a stalled pull request's stall is being worked (issue #212's
 /// transient half) or has dead-ended (the stuck half): the alert's
-/// verdict — a transient stall gets no alert, a stuck one does.
+/// verdict - a transient stall gets no alert, a stuck one does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StallVerdict {
@@ -464,7 +464,7 @@ fn stall_attr(span: &Span, key: &str) -> Option<String> {
 
 /// The item's still-open pull request: its newest `pr_opened` fact
 /// `(pr, sha, ts)` unless a later `pr_merged` / `pr_closed` fact
-/// resolved it — a resolved pull request is not a stall whatever its
+/// resolved it - a resolved pull request is not a stall whatever its
 /// age. Chronological read, store order kept for ties.
 fn open_pr(spans: &[Span]) -> Option<(u64, Option<String>, String)> {
     let mut opened: Option<(u64, Option<String>, String)> = None;
@@ -491,7 +491,7 @@ fn open_pr(spans: &[Span]) -> Option<(u64, Option<String>, String)> {
 
 /// The pull-request stall detector (issue #212, handoff 1): the item's
 /// spans, the stall threshold and grace (seconds), the current instant
-/// in; the flagged [`PrStall`] out, or `None` — no open PR, no
+/// in; the flagged [`PrStall`] out, or `None` - no open PR, no
 /// mergeable moment, or an age still inside the threshold.
 ///
 /// The mergeable clock starts at the newest green check (`ci_completed`

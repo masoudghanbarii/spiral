@@ -1,5 +1,5 @@
 # The principle registry (issue #153): one principle per file, one short
-# paragraph each, declarative statements only — context the agents are
+# paragraph each, declarative statements only - context the agents are
 # injected with, never a procedure to follow. Parsed and validated against
 # the schema in spiral-core::skills at startup (`spiral factory check`);
 # versioned with the factory definition, since every file under factory/

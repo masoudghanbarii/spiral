@@ -1,15 +1,15 @@
-//! spiral_core::diff_guard — the diff-size guardrail (issue #243). A
+//! spiral_core::diff_guard - the diff-size guardrail (issue #243). A
 //! run the empty-run gate (issue #177) and the anti-churn gate (issue
 //! #180) both let through has produced a diff; this gate asks the size
 //! question: is the changeset within the operator's reviewable budget?
 //! A coding agent off the rails produces changesets no reviewer can
-//! carry and full CI cannot afford — the guard refuses them before the
+//! carry and full CI cannot afford - the guard refuses them before the
 //! pipeline ever opens a pull request (the run's failure record makes
 //! the fold fail the item, so the ingest pass never publishes).
 //!
 //! The gate never reads a repository. Its input is one list of
-//! [`ChangeRow`] — the per-path numstat the runner took of the run's
-//! worktree diff (`spiral-exec`'s `worktree_numstat`) — and the
+//! [`ChangeRow`] - the per-path numstat the runner took of the run's
+//! worktree diff (`spiral-exec`'s `worktree_numstat`) - and the
 //! configuration the factory carries: the counted-lines ceiling (the
 //! `[diff_guard]` table's `max_diff_lines`, or 2000) with per-target
 //! overrides, and the glob paths whose mechanical churn (lock files,
@@ -21,16 +21,16 @@
 //! The verdict ([`Assessment`]) answers `assess`'s call: the counted
 //! total, the applied ceiling, whether the changeset is accepted, the
 //! top contributors among the counted rows, and the applied exclusion
-//! globs — every piece the failure message and the span name, so an
+//! globs - every piece the failure message and the span name, so an
 //! operator reads why without digging through logs (pitfall 3).
 //!
 //! The span ([`diff_size_exceeded_span`]) rides
-//! [`crate::runner::runner_span`]'s shape — routed item/run, stage
-//! `build`, source `spiral` — and the reason constant
+//! [`crate::runner::runner_span`]'s shape - routed item/run, stage
+//! `build`, source `spiral` - and the reason constant
 //! ([`DIFF_SIZE_EXCEEDED_REASON`]) is the signature detail the fold,
 //! the scorecards and the analysis engine read (`crate::signatures`).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the matcher is the [`crate::ci::glob_match`] the
 //! factory's other globs share.
 
@@ -46,7 +46,7 @@ pub const MAX_DIFF_LINES_DEFAULT: u64 = 2_000;
 
 /// The exclusion globs a factory without the table's `exclude_paths`
 /// runs under (issue #243 handoff): the common lock and snapshot
-/// patterns, spelled as full paths — root and nested — in the
+/// patterns, spelled as full paths - root and nested - in the
 /// [`crate::ci::glob_match`] semantics. A diff line behind one of these
 /// is mechanical churn the count never sees.
 pub const EXCLUDE_PATHS_DEFAULT: &[&str] = &[
@@ -80,7 +80,7 @@ pub const DIFF_SIZE_EXCEEDED_REASON: &str = "diff-size";
 pub const TOP_CONTRIBUTORS: usize = 3;
 
 /// One path's measured change (issue #243): the two counts one numstat
-/// row carries — added and deleted lines. Binary files measure `0/0`:
+/// row carries - added and deleted lines. Binary files measure `0/0`:
 /// they count a changed file, never reviewable lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeRow {
@@ -101,7 +101,7 @@ impl ChangeRow {
 }
 
 /// The guard's verdict on one changeset (issue #243): every piece the
-/// failure message and the span name — the counted total (behind the
+/// failure message and the span name - the counted total (behind the
 /// applied exclusions), the ceiling judged against, whether the
 /// changeset is accepted, the top contributors among the counted rows
 /// and the exclusion globs the count actually applied.
@@ -127,7 +127,7 @@ pub struct Assessment {
 impl Assessment {
     /// The failure's note line (issue #243 handoff 5): the actual count,
     /// the configured threshold, the top contributors and the applied
-    /// exclusions — actionable, never a generic error code. The runner
+    /// exclusions - actionable, never a generic error code. The runner
     /// comment and the span's `note` both read it.
     pub fn exceeding_note(&self) -> String {
         let top = if self.top.is_empty() {
@@ -141,7 +141,7 @@ impl Assessment {
         };
         format!(
             "the changeset measured {counted} changed lines, above the configured limit \
-             {limit} — top contributors: {top} — the count excluded: {excluded}",
+             {limit} - top contributors: {top} - the count excluded: {excluded}",
             counted = self.counted,
             limit = self.limit,
             top = top,
@@ -168,7 +168,7 @@ fn spelled_excludes(excludes: &[String]) -> String {
 pub struct GuardConfig {
     /// The counted-lines ceiling when the target named no override.
     pub max_diff_lines: u64,
-    /// The exclusion globs (the effective list — a table's list, empty
+    /// The exclusion globs (the effective list - a table's list, empty
     /// or the module's default).
     pub exclude_paths: Vec<String>,
     /// The per-target ceilings, keyed `owner/name` (issue #243 handoff
@@ -258,13 +258,13 @@ pub fn assess(rows: &[ChangeRow], max_diff_lines: u64, excludes: &[String]) -> A
 
 /// `diff_size_exceeded` (issue #243): the gate's verdict on a run whose
 /// changeset it refused. Appended after the gate's judge runs (after
-/// the build, before anything could publish) — the fold flips a
+/// the build, before anything could publish) - the fold flips a
 /// `Building` item `Failed` (the empty-run and anti-churn precedent),
 /// so the ingest pass never opens, verifies, reviews or merges on an
 /// oversized branch. Routed: `repo`/`issue` → the item, `run_id` → the
 /// run. `attrs` keep `reason` (the literal `diff-size` signature), the
 /// `counted` total, the `limit` judged against, the applied
-/// `excluded` globs, the top contributors and a `note` — the failure's
+/// `excluded` globs, the top contributors and a `note` - the failure's
 /// message line (the signature's detail reads the note).
 pub fn diff_size_exceeded_span(
     item: &ItemRef,

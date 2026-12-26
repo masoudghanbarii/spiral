@@ -78,4 +78,4 @@ if (failures.length) {
   for (const f of failures) console.error(`  - ${f}`);
   process.exit(1);
 }
-console.log(`validate: ok — ${todos} TODO(s) flagged as warnings`);
+console.log(`validate: ok - ${todos} TODO(s) flagged as warnings`);

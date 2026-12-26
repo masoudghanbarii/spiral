@@ -1,4 +1,4 @@
-//! spiral's worker delivery bounds (issue #175) — the pure side. The
+//! spiral's worker delivery bounds (issue #175) - the pure side. The
 //! admission gate skips a webhook payload whose serialized bytes cross
 //! `[delivery_limits]`'s ceiling (the runner's half of the bound lives
 //! in spiral-exec's loop tests); the serializer's escape control keeps
@@ -74,7 +74,7 @@ fn an_undersize_payload_queues_with_the_bound_armed() {
 
 #[test]
 fn the_absent_table_arms_the_default_bound() {
-    // No `[delivery_limits]` table: the module default (1 MiB) judges —
+    // No `[delivery_limits]` table: the module default (1 MiB) judges -
     // a 2 MiB body never queues, an existing factory needs no edit.
     let factory = factory_with(None);
     let big = issues_opened_with(&"x".repeat(2 * 1_048_576));
@@ -107,7 +107,7 @@ fn the_zero_bound_disables_the_gate() {
 fn the_del_control_char_serializes_raw() {
     // serde_json only escapes what valid JSON requires: the quote, the
     // backslash and the control chars under 0x20. DEL (0x7F) rides
-    // raw — a payload of DELs costs two bytes per character on the
+    // raw - a payload of DELs costs two bytes per character on the
     // wire, never a six-byte escape.
     let value = serde_json::json!("\u{007f}\u{007f}\u{007f}");
     let wire = serde_json::to_vec(&value).expect("it serializes");
@@ -120,7 +120,7 @@ fn the_del_control_char_serializes_raw() {
 fn the_control_char_worst_case_stays_within_the_sane_factor() {
     // The escape's ceiling: each control char under 0x20 grows to a
     // six-byte `\u00xx` escape, so a payload of them costs 6 bytes per
-    // character. The bound is measured on the serialized bytes — this
+    // character. The bound is measured on the serialized bytes - this
     // test pins that ceiling: no character class can inflate a string
     // beyond six times its character count, so a payload under the
     // bound serialized also stays under it.

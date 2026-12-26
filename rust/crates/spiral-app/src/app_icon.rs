@@ -1,17 +1,17 @@
-//! spiral-app::app_icon — the icon eframe stamps on the Dock (and ⌘-Tab)
+//! spiral-app::app_icon - the icon eframe stamps on the Dock (and ⌘-Tab)
 //! while the app runs (issue #228).
 //!
 //! A packaged run already shows the design-system icon: `Info.plist` and
 //! `Spiral.icns` in the `.app` bundle (`scripts/bundle-macos.sh`, issue #32)
 //! are what the Dock reads while the app is closed. But eframe also *sets*
 //! the running process's macOS Dock icon itself, from the window's viewport
-//! icon — and when the run is a bare binary (`cargo run -p spiral-app`,
+//! icon - and when the run is a bare binary (`cargo run -p spiral-app`,
 //! ADR-0001 A1) with none set, it substitutes its default egui icon. The
 //! dock logo therefore "weirdly changes" the moment the window opens: the
 //! spiral while the app is closed, a foreign mark while it runs.
 //!
 //! The viewport icon below is the design system's own app icon (design
-//! system D5), the 512 px member of `design/assets/AppIcon.iconset` — the
+//! system D5), the 512 px member of `design/assets/AppIcon.iconset` - the
 //! same plate the bundle ships, so one logo holds in every state: closed,
 //! dev run and bundle run. Read once, from bytes, no file system, no new
 //! dependency: eframe decodes PNGs natively (`eframe::icon_data`).
@@ -21,14 +21,14 @@ use std::sync::Arc;
 use egui::IconData;
 
 /// The app icon, PNG bytes: the 512 px member of the design system's macOS
-/// icon set (design system D5) — the full logo, spiral over the square, on
+/// icon set (design system D5) - the full logo, spiral over the square, on
 /// the dark plate, identical to what `scripts/bundle-macos.sh` puts in the
 /// `.app` bundle.
 pub const APP_ICON_PNG: &[u8] =
     include_bytes!("../../../../design/assets/AppIcon.iconset/icon_512x512.png");
 
 /// The decoded app icon for the viewport, or `None` when the decode fails
-/// (then eframe falls back to its default icon — the old behaviour stays
+/// (then eframe falls back to its default icon - the old behaviour stays
 /// in place rather than a broken window).
 #[must_use = "the icon is set on a window, not used"]
 pub fn icon() -> Option<Arc<IconData>> {

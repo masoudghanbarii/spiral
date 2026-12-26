@@ -49,8 +49,8 @@ fn provision(repo: &str, hook_id: u64, ledger: &mut HookLedger, now: f64) {
     }
 }
 
-/// The round trip: the whole record — hook, secret ciphertext, claim,
-/// workspaces, delivery — survives a save and a load byte for byte, and
+/// The round trip: the whole record - hook, secret ciphertext, claim,
+/// workspaces, delivery - survives a save and a load byte for byte, and
 /// the document stays owner-only (ADR-0001 D12).
 #[test]
 fn ledger_round_trips_owner_only() {
@@ -92,7 +92,7 @@ fn ledger_round_trips_owner_only() {
     assert!(!text.contains(&new_signing_secret("store-key", 100.0)));
 }
 
-/// A missing file is an empty ledger; a corrupt file degrades to one —
+/// A missing file is an empty ledger; a corrupt file degrades to one -
 /// the reader never crashes, and the next save rebuilds the document.
 #[test]
 fn missing_or_corrupt_ledger_degrades_to_empty() {
@@ -112,7 +112,7 @@ fn missing_or_corrupt_ledger_degrades_to_empty() {
 }
 
 /// Issue #108 handoff 11: concurrent provisioning and cleanup. Two
-/// workers drive the store at once — each of their repository-API calls
+/// workers drive the store at once - each of their repository-API calls
 /// (faked here with a sleep) runs *outside* the short claim
 /// transaction, so their cycles interleave and both finish in bounded
 /// turns with no contention and a coherent final ledger.
@@ -144,7 +144,7 @@ fn concurrent_provisioning_and_cleanup_never_content() {
                 .expect("tx");
             match plan {
                 ProvisionPlan::Create { .. } => {
-                    // The repository call — slow, unguarded: this is the
+                    // The repository call - slow, unguarded: this is the
                     // window the guard must never cover.
                     std::thread::sleep(Duration::from_micros(30));
                     let key = "worker-a";
@@ -172,7 +172,7 @@ fn concurrent_provisioning_and_cleanup_never_content() {
                 }
             }
         }
-        u64::MAX // never landed — the test fails below
+        u64::MAX // never landed - the test fails below
     });
     let b = store.clone();
     let worker_b = std::thread::spawn(move || {
@@ -233,7 +233,7 @@ fn concurrent_provisioning_and_cleanup_never_content() {
 }
 
 /// The short claim transaction's window is exactly one cycle: the gate
-/// is process-local, so two queued writes see each other's results —
+/// is process-local, so two queued writes see each other's results -
 /// the second's `with_ledger` reads what the first saved.
 #[test]
 fn short_claim_transactions_see_each_others_writes() {

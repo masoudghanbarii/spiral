@@ -1,7 +1,7 @@
 //! Tests for `spiral_core::action_catalog` (issue #207): the shared
 //! table's completeness and one-time construction, the mode/budget/
 //! scope/gate dispatch matrix, the merge-gate token, and the naming.
-//! Everything runs in memory — no store, no clock, no network (ADR-0001
+//! Everything runs in memory - no store, no clock, no network (ADR-0001
 //! D2, D7).
 
 use spiral_core::action_catalog::{
@@ -19,7 +19,7 @@ fn item() -> ItemRef {
     "masoudghanbarii/spiral#26".parse().expect("a item ref")
 }
 
-/// A `set_status` whose target is `repo` — the Mutation prober of the
+/// A `set_status` whose target is `repo` - the Mutation prober of the
 /// matrix tests.
 fn set_status(repo: &str) -> Action {
     Action::SetStatus {
@@ -32,7 +32,7 @@ fn set_status(repo: &str) -> Action {
     }
 }
 
-/// A `publish_release` — the one merge-class action.
+/// A `publish_release` - the one merge-class action.
 fn publish_release(repo: &str) -> Action {
     Action::PublishRelease {
         repo: repo.to_string(),
@@ -154,7 +154,7 @@ fn shadow_records_the_rehearsal_and_performs_nothing() {
         .authorize(&set_status(REPO), &run, InvocationPath::GuardedMerge)
         .expect("shadow records");
     assert!(!granted.perform && granted.record);
-    // ...and so does the merge-class action — the D10 promotion
+    // ...and so does the merge-class action - the D10 promotion
     // evidence rides shadow records of every class.
     let granted = catalog
         .authorize(&publish_release(REPO), &run, InvocationPath::GuardedMerge)
@@ -191,7 +191,7 @@ fn a_cancelled_run_is_refused_before_any_effect() {
 fn a_cancelling_or_finished_run_moves_nothing() {
     let catalog = ActionCatalog::new();
     // The closing gate (issue #202): a cancelling or finished run
-    // performs no further mutations — a late-arriving item move (the
+    // performs no further mutations - a late-arriving item move (the
     // set_status here) and the merge-class actions refuse, before any
     // effect, in every mode.
     for mode in [Mode::Off, Mode::Shadow, Mode::On] {
@@ -209,7 +209,7 @@ fn a_cancelling_or_finished_run_moves_nothing() {
             "the stable reason name the denial spans carry"
         );
     }
-    // A merge-class action from a closed run seals the same way — the
+    // A merge-class action from a closed run seals the same way - the
     // closing gate sits before the mode match, so the ordinary-path
     // seal never has to fire.
     let run = RunContext::new(Mode::On).closing();
@@ -218,7 +218,7 @@ fn a_cancelling_or_finished_run_moves_nothing() {
         .is_err());
 
     // Read-only keeps observing (the budget's semantics): a finished
-    // run's observation still records — nothing moves, the evidence
+    // run's observation still records - nothing moves, the evidence
     // stays readable.
     let verifier = Action::RunVerifier {
         item: item(),
@@ -247,7 +247,7 @@ fn the_cancelled_check_takes_the_run_out_before_the_closing_gate() {
     assert_eq!(
         catalog.authorize(&set_status(REPO), &run, InvocationPath::GuardedMerge),
         Err(Denial::Cancelled),
-        "the run never got past cancelled — that reason names it"
+        "the run never got past cancelled - that reason names it"
     );
 }
 
@@ -323,7 +323,7 @@ fn an_exhausted_budget_denies_mutations_but_keeps_observations() {
 #[test]
 fn the_merge_gate_seals_the_ship_action_from_every_path_but_one() {
     let catalog = ActionCatalog::new();
-    // Ordinary path: sealed under every gate state — the loopback and
+    // Ordinary path: sealed under every gate state - the loopback and
     // the ordinary run code cannot ship by accident.
     let open = RunContext::new(Mode::On).with_gate_open();
     assert_eq!(
@@ -368,7 +368,7 @@ fn the_merge_token_requires_the_full_dispatch_grant() {
     assert!(catalog
         .open_merge_gate(&publish_release(REPO), &run)
         .is_err());
-    // A non-performing mode earns nothing either — no token issues
+    // A non-performing mode earns nothing either - no token issues
     // from a dispatch that cannot perform.
     for mode in [Mode::Off, Mode::Shadow] {
         assert!(catalog

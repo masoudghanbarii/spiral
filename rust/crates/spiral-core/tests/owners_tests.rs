@@ -1,4 +1,4 @@
-//! `spiral_core::owners` — the owner identity resolution's regressions
+//! `spiral_core::owners` - the owner identity resolution's regressions
 //! (issue #126): the email shape (the portable spelling an `owner`
 //! must carry), the opaque-id rejection with its "use an email"
 //! guidance, the directory's five conditions resolved in order and
@@ -103,7 +103,7 @@ fn the_refusals_carry_the_use_an_email_guidance() {
 fn the_resolver_answers_every_condition_in_order() {
     let directory = directory();
 
-    // The happy path: the identity carries the id and the email — and
+    // The happy path: the identity carries the id and the email - and
     // the email is the spelling it keeps.
     let identity = directory.resolve("who@example.com").expect("who resolves");
     assert_eq!(identity.account_id, 1);

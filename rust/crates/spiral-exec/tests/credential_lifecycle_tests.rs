@@ -1,4 +1,4 @@
-//! spiral-exec::credential_lifecycle's tests (issue #214): fakes only —
+//! spiral-exec::credential_lifecycle's tests (issue #214): fakes only -
 //! no test touches the network (ADR-0001 D2). The authority is a
 //! scripted fake, the clock is a parameter on every step, so the whole
 //! lifecycle is deterministic: the issue's agent handoff, one
@@ -54,7 +54,7 @@ impl From<Scripted> for IssuedGrant {
 /// The scripted authority (no test touches the network, ADR-0001 D2):
 /// each `issue` / `refresh` pops the next entry; an exhausted script
 /// answers a status-0 transport failure (the classifier's anti-wipe
-/// default — transient). Revocations are recorded.
+/// default - transient). Revocations are recorded.
 struct FakeAuthority {
     issues: Mutex<VecDeque<Result<Scripted, (u16, String)>>>,
     refreshes: Mutex<VecDeque<Result<Scripted, (u16, String)>>>,
@@ -449,7 +449,7 @@ fn the_resync_sequence_gives_up_after_the_attempt_bound() {
         m.refresh(now);
         now += resync_backoff(m.resync().attempts).max(1.0);
     }
-    // The schedule is exhausted and reports `INFINITY` — the runner
+    // The schedule is exhausted and reports `INFINITY` - the runner
     // surfaces the persistent state instead of retrying forever. The
     // tokens stand (the runner is pointed at re-authorization, never
     // silently wiped).
@@ -651,7 +651,7 @@ fn a_write_only_startup_credential_dies_at_the_doorstep() {
 fn the_read_only_boundary_refuses_an_over_scoped_grant() {
     // The request is narrowed at the wire, but the authority
     // over-issues a write scope into the grant: the grant is refused
-    // and the stored credential is untouched — the write never
+    // and the stored credential is untouched - the write never
     // reaches the read-only repository's credential (issue #214,
     // handoff 6).
     let authority = FakeAuthority::with_refreshes(vec![Ok(grant(
@@ -804,7 +804,7 @@ fn recovery_waits_for_the_inflight_tool_call() {
     let id = tools.begin();
     assert!(tools.anything_in_flight());
     assert_eq!(tools.decision(), RecoveryDecision::Wait);
-    // The call completes: recovery may proceed — exactly once.
+    // The call completes: recovery may proceed - exactly once.
     assert!(tools.complete(id));
     assert_eq!(tools.decision(), RecoveryDecision::Proceed);
 }
@@ -821,7 +821,7 @@ fn recovery_cancels_the_inflight_call_cleanly_before_retrying() {
         RecoveryDecision::CancelledCallDiscardAndProceed
     );
     assert!(!tools.anything_in_flight());
-    // … and a completed-after-cancel result commits nothing — the
+    // … and a completed-after-cancel result commits nothing - the
     // effect is never duplicated.
     assert!(!tools.complete(id), "a cancelled call commits nothing");
     assert_eq!(tools.decision(), RecoveryDecision::Proceed);

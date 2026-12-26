@@ -1,4 +1,4 @@
-//! Credential/session security layer (issue #296) — the pure policy core
+//! Credential/session security layer (issue #296) - the pure policy core
 //! behind the sealed credential store and the serve API's bearer-token
 //! gate. Like [`crate::credential_scopes`] and [`crate::authz`] this module
 //! makes decisions only: it receives bytes and strings, returns decisions,
@@ -9,38 +9,38 @@
 //!
 //! What lives here:
 //!
-//! - [`CredentialStore`] — the store contract the issue names: store,
+//! - [`CredentialStore`] - the store contract the issue names: store,
 //!   retrieve, delete, list and a generation counter, implementable at
 //!   any edge. The reference implementation is
 //!   `spiral-store::credentials_secure` (the sealed-at-rest index); the
 //!   trait itself is pure. [`CredentialStore::generation_current`] is the
 //!   stale-process gate: a caller holding an old generation must re-read.
-//! - [`SessionToken`] — an issued session credential: opaque id, issue
+//! - [`SessionToken`] - an issued session credential: opaque id, issue
 //!   and expiry instants, the credential generation it was minted
 //!   against, and a revocation flag. [`SessionManager::validate`] is the
 //!   single gate: a token whose secret does not compare equal in
 //!   constant time never validates, an expired token never validates, a
 //!   token minted against a stale generation never validates, and a
 //!   revoked token never validates.
-//! - [`SessionManager`] — issue, validate, rotate, revoke, and
+//! - [`SessionManager`] - issue, validate, rotate, revoke, and
 //!   generation-bump operations. The TTL cap is absolute: no call can
 //!   ever mint a token live for more than [`MAX_TTL_SECONDS`] (15
 //!   minutes), regardless of what the caller asks for.
-//! - [`BearerForm`] / [`parse_bearer`] — how the serve edge reads the
+//! - [`BearerForm`] / [`parse_bearer`] - how the serve edge reads the
 //!   `Authorization: Bearer` header: the master credential or a
 //!   `token_id:secret` session pair.
-//! - [`MigrationPlan`] / [`migration_plan`] — the plaintext-to-sealed
+//! - [`MigrationPlan`] / [`migration_plan`] - the plaintext-to-sealed
 //!   migration verdict: whether the plan is safe and what it must leave
 //!   behind (never a plaintext copy).
-//! - [`CredentialAccessPath`] / [`sandbox_decide`] — the desktop-sandbox
+//! - [`CredentialAccessPath`] / [`sandbox_decide`] - the desktop-sandbox
 //!   posture for credential access: after migration only the sealed
 //!   store path is permitted; a direct file read or an environment
 //!   lookup of a credential value is refused.
 //! - The rendered-content boundary: [`RENDER_SANDBOX_CSP`],
-//!   [`wrap_untrusted_html`] and [`sanitize_untrusted_text`] — the strict
+//!   [`wrap_untrusted_html`] and [`sanitize_untrusted_text`] - the strict
 //!   shape agent-generated content must take wherever it is painted, and
 //!   [`session_cookie_set`], the session cookie the serve edge may hand
-//!   out (HttpOnly, SameSite=Strict, TTL-bounded) — never sufficient for
+//!   out (HttpOnly, SameSite=Strict, TTL-bounded) - never sufficient for
 //!   authentication by itself.
 //!
 //! Token comparison is constant-time ([`session_token_eq`]): the serve
@@ -58,10 +58,10 @@ use sha2::{Digest, Sha256};
 pub const MAX_TTL_SECONDS: u64 = 15 * 60;
 
 /// The default session lifetime when the caller does not choose one:
-/// 15 minutes — the cap itself. Shorter than the cap is always allowed.
+/// 15 minutes - the cap itself. Shorter than the cap is always allowed.
 pub const DEFAULT_TTL_SECONDS: u64 = MAX_TTL_SECONDS;
 
-/// The session cookie's name — the one the serve edge sets alongside a
+/// The session cookie's name - the one the serve edge sets alongside a
 /// minted session. It rides `HttpOnly`, `SameSite=Strict` and a capped
 /// `Max-Age` ([`session_cookie_set`]), and it is never sufficient for
 /// authentication by itself: the middleware always requires the bearer
@@ -82,7 +82,7 @@ pub const RENDER_SANDBOX_CSP: &str = "default-src 'none'; script-src 'none';\
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenRejection {
     /// The token is not one this manager issued (unknown id or a wrong
-    /// secret — the two are refused identically so a wrong secret never
+    /// secret - the two are refused identically so a wrong secret never
     /// learns whether its guess matched a real id).
     Unknown,
     /// The token's expiry instant has passed.
@@ -154,7 +154,7 @@ pub fn session_token_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// The SHA-256 hex digest of `input` — the sealing transform the edges
+/// The SHA-256 hex digest of `input` - the sealing transform the edges
 /// apply to presented secrets before comparing them against stored ones.
 pub fn seal_digest(input: &str) -> String {
     let mut hasher = Sha256::new();
@@ -170,7 +170,7 @@ pub fn seal_digest(input: &str) -> String {
 /// Parse an RFC 3339 UTC instant into a comparable Unix-seconds value.
 /// Accepts the strict shape the session gate speaks (`2026-12-18T12:00:00Z`,
 /// optionally with fractional seconds) and nothing else: a security
-/// comparison must never reinterpret an offset — the repo's other
+/// comparison must never reinterpret an offset - the repo's other
 /// RFC 3339 readers ([`crate::scorecard::rfc3339_utc_to_epoch`]) accept
 /// offsets for sort keys; this one refuses them on purpose. Pure: the
 /// string is compared, no clock is read.
@@ -277,11 +277,11 @@ pub enum BearerForm<'a> {
     /// `Bearer <token>`, an empty token, or a session pair missing
     /// either half.
     Malformed,
-    /// `Bearer <token>` naming the master credential — the value the
+    /// `Bearer <token>` naming the master credential - the value the
     /// operator's environment holds. The edge compares it to its
     /// configured secret in constant time.
     Master(&'a str),
-    /// `Bearer <token_id>:<secret>` — a minted session pair. Only ids
+    /// `Bearer <token_id>:<secret>` - a minted session pair. Only ids
     /// starting `sess-` are session ids; anything else stays
     /// [`BearerForm::Master`] so an operator's master value may take any
     /// shape.
@@ -329,7 +329,7 @@ pub fn parse_bearer(value: Option<&str>) -> BearerForm<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialStoreError {
     /// The caller held a generation the store no longer enforces. The
-    /// caller must re-read the store at its current generation — the
+    /// caller must re-read the store at its current generation - the
     /// issue's stale-tab/stale-process gate.
     StaleGeneration {
         /// The generation the caller cached.
@@ -338,10 +338,10 @@ pub enum CredentialStoreError {
         current: u64,
     },
     /// The store's master key is not available from the environment
-    /// (unset or empty) — the store cannot seal or open anything.
+    /// (unset or empty) - the store cannot seal or open anything.
     KeyUnavailable(String),
     /// An underlying store error (bad JSON, an I/O failure), carrying
-    /// the location — never credential material.
+    /// the location - never credential material.
     Io(String),
 }
 
@@ -378,13 +378,13 @@ impl std::fmt::Display for CredentialStoreError {
 ///
 /// The trait is pure: it names the operations a store must answer; the
 /// implementations own the I/O. The reference implementation is the
-/// sealed-at-rest index in `spiral-store::credentials_secure` — the
+/// sealed-at-rest index in `spiral-store::credentials_secure` - the
 /// secret bytes are never readable at rest, which is what the acceptance
 /// criterion means by "OS-level secure storage, not plaintext": the
 /// platform's secret-store APIs are not reachable from this workspace
 /// without the crates D13 forbids, so the design falls back exactly as
 /// the issue's handoff permits ("on unsupported platforms, fall back to
-/// a file with 0600 permissions") — a file whose every secret byte is
+/// a file with 0600 permissions") - a file whose every secret byte is
 /// sealed under an environment-held master key.
 pub trait CredentialStore {
     /// Seal and store `secret` under `key`, creating or replacing the
@@ -394,11 +394,11 @@ pub trait CredentialStore {
 
     /// Retrieve the secret stored under `key` (`Ok(None)` when the key
     /// is unknown). A sealing store returns the unsealed secret to the
-    /// caller — the caller's process, in memory, never a file.
+    /// caller - the caller's process, in memory, never a file.
     fn retrieve(&self, key: &str) -> Result<Option<String>, CredentialStoreError>;
 
     /// Atomically delete the entry under `key`: whether the entry
-    /// existed and is now gone. A delete is also a generation event —
+    /// existed and is now gone. A delete is also a generation event -
     /// a process holding the pre-delete generation fails
     /// [`CredentialStore::generation_current`] and must re-read.
     fn delete(&mut self, key: &str) -> Result<bool, CredentialStoreError>;
@@ -415,7 +415,7 @@ pub trait CredentialStore {
     /// The stale-process gate (issue #296, handoff item 5): a caller
     /// holding `held` may keep using its cached answer only while the
     /// store still enforces that generation. A mismatch forces a
-    /// re-read — exactly the "old tab restoring a deleted credential"
+    /// re-read - exactly the "old tab restoring a deleted credential"
     /// defense.
     fn generation_current(&self, held: u64) -> Result<bool, CredentialStoreError> {
         Ok(self.generation()? == held)
@@ -453,7 +453,7 @@ impl SessionManager {
     /// UTC), against the current generation.
     ///
     /// The TTL cap is absolute: a request for more than
-    /// [`MAX_TTL_SECONDS`] is clamped, never honoured — the acceptance
+    /// [`MAX_TTL_SECONDS`] is clamped, never honoured - the acceptance
     /// criterion is "no TTL longer than 15 minutes is **ever** issued",
     /// which a rejection could not guarantee if callers retried with a
     /// larger value. `ttl_seconds` of 0 clamps to 1 second so a token is
@@ -519,7 +519,7 @@ impl SessionManager {
     /// in constant time, the token is not revoked, its generation is
     /// current, and `now` is at or before `expires_at`. The checks run
     /// in that order so a wrong secret learns nothing about a real
-    /// token's state — the answer to any difference is plain
+    /// token's state - the answer to any difference is plain
     /// [`TokenRejection::Unknown`].
     pub fn validate(
         &self,
@@ -567,7 +567,7 @@ impl SessionManager {
     /// Rotate one token: revoke the replaced one and issue its
     /// replacement against the current generation, live from `now`
     /// (RFC 3339 UTC). `None` when the replaced id is unknown or already
-    /// revoked — a rotation never resurrects anything.
+    /// revoked - a rotation never resurrects anything.
     pub fn rotate_token(&mut self, replaced: &str, now: &str) -> Option<SessionToken> {
         if !self.revoke(replaced) {
             return None;
@@ -577,7 +577,7 @@ impl SessionManager {
 
     /// Rotate the whole session generation: every held token is revoked
     /// and the credential generation moves one step. Tokens issued
-    /// before the rotation are stale from the next `validate` onward —
+    /// before the rotation are stale from the next `validate` onward -
     /// the acceptance criterion "a stale generation causes retrieval
     /// failure". Returns the number of tokens this call revoked.
     pub fn rotate(&mut self) -> usize {
@@ -593,7 +593,7 @@ impl SessionManager {
     }
 
     /// Bump the credential generation without revoking held tokens
-    /// explicitly — they become stale by generation mismatch alone.
+    /// explicitly - they become stale by generation mismatch alone.
     pub fn bump_generation(&mut self) {
         self.generation += 1;
     }
@@ -622,7 +622,7 @@ impl SessionManager {
     }
 
     /// Drop revoked tokens from the store (housekeeping at the edge;
-    /// validation semantics are unchanged — revoked tokens never
+    /// validation semantics are unchanged - revoked tokens never
     /// validate either way). Returns the count dropped.
     pub fn prune_revoked(&mut self) -> usize {
         let before = self.tokens.len();
@@ -630,7 +630,7 @@ impl SessionManager {
         before - self.tokens.len()
     }
 
-    /// The sealed (digest) form of every held token's secret — what the
+    /// The sealed (digest) form of every held token's secret - what the
     /// persistence edge may write to disk. Plaintext secrets never pass
     /// through this method's return value; the edge hands the plaintext
     /// to `issue_with_id` once and stores the result.
@@ -662,7 +662,7 @@ pub struct MigrationPlan {
     /// successful migration (acceptance: "no plaintext credentials on
     /// disk after migration").
     pub plaintext_survived: bool,
-    /// The credential generation the migration landed on — the session
+    /// The credential generation the migration landed on - the session
     /// layer bumps to this so tokens minted before the migration are
     /// stale (acceptance: "stale generation causes retrieval failure").
     pub new_generation: u64,
@@ -699,7 +699,7 @@ pub fn migration_plan(
 /// decides, the desktop edge enforces).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialAccessPath {
-    /// The sealed store (`spiral_store::credentials_secure`) — the only
+    /// The sealed store (`spiral_store::credentials_secure`) - the only
     /// permitted path after migration.
     SealedStore,
     /// A direct file read of a credential path.
@@ -741,7 +741,7 @@ pub fn sandbox_decide(path: CredentialAccessPath) -> SandboxVerdict {
     }
 }
 
-/// Escape a string for HTML text and attribute contexts — the exact set
+/// Escape a string for HTML text and attribute contexts - the exact set
 /// the dashboard's renderer uses (&, <, >, ", '), the minimum an
 /// untrusted value needs before it may travel inside markup.
 pub fn escape_html(text: &str) -> String {
@@ -763,7 +763,7 @@ pub fn escape_html(text: &str) -> String {
 /// policy requires (issue #296, handoff item 4): no same-origin access
 /// (`sandbox` with no allow-* tokens means no scripts, no forms, no
 /// storage, no same-origin), the strict [`RENDER_SANDBOX_CSP`], and the
-/// body itself escaped into `srcdoc`. The frame can reach nothing — not
+/// body itself escaped into `srcdoc`. The frame can reach nothing - not
 /// the parent, not the network, not the sealed store's origin.
 pub fn wrap_untrusted_html(markup: &str) -> String {
     format!(
@@ -798,7 +798,7 @@ pub fn sanitize_untrusted_text(text: &str) -> String {
                 };
             } else {
                 // Parameters (0x20..=0x3F) ride the sequence, waiting
-                // for the final byte (0x40..=0x7E) — any other byte
+                // for the final byte (0x40..=0x7E) - any other byte
                 // ends it (a mis-encoded sender's, included).
                 let b = c as u32;
                 if !(('\u{20}' as u32)..=('\u{3f}' as u32)).contains(&b) {
@@ -823,7 +823,7 @@ pub fn sanitize_untrusted_text(text: &str) -> String {
 }
 
 /// The `Set-Cookie` value for one minted session (issue #296): the id
-/// only — never the secret — under the fixed attributes the policy
+/// only - never the secret - under the fixed attributes the policy
 /// allows: `HttpOnly` (no script reach), `SameSite=Strict` (no
 /// cross-site ride-along), `Path=/` and a `Max-Age` clamped to the
 /// session cap. The cookie is a convenience hint for same-site
@@ -847,7 +847,7 @@ mod tests {
             .expect("issue");
         assert_eq!(t.expires_at, "2026-12-18T12:15:00Z");
         // And via the explicit-id entry point: even `u64::MAX` lands on
-        // the cap — the "no longer TTL ever issued" guarantee.
+        // the cap - the "no longer TTL ever issued" guarantee.
         let t2 = m
             .issue_with_id("x", "s", "2026-12-18T12:00:00Z", u64::MAX)
             .expect("issue");
@@ -871,7 +871,7 @@ mod tests {
             m.rejection("tok", "wrong", "2026-12-18T12:00:30Z"),
             Some(TokenRejection::Unknown)
         );
-        // Revoked — a wrong secret still learns nothing beyond "unknown".
+        // Revoked - a wrong secret still learns nothing beyond "unknown".
         m.revoke("tok");
         assert_eq!(
             m.rejection("tok", "sec", "2026-12-18T12:00:30Z"),
@@ -894,7 +894,7 @@ mod tests {
             })
         );
         // Expired and revoked and stale at once: revocation names
-        // first — it is the explicit fact; staleness is the implicit one.
+        // first - it is the explicit fact; staleness is the implicit one.
         let mut m3 = SessionManager::new();
         m3.issue_with_id("t3", "s3", "2026-12-18T12:00:00Z", 5)
             .expect("issue");
@@ -1011,7 +1011,7 @@ mod tests {
             parse_rfc3339_utc_secs("2026-12-18T12:00:00.250Z"),
             Some(1_797_595_200)
         );
-        // Rejections: garbage, missing Z, offset reinterpreted shapes —
+        // Rejections: garbage, missing Z, offset reinterpreted shapes -
         // the gate speaks one shape only.
         assert!(parse_rfc3339_utc_secs("not-a-time").is_none());
         assert!(parse_rfc3339_utc_secs("2026-12-18T12:00:00").is_none());
@@ -1072,7 +1072,7 @@ mod tests {
         assert!(wrapped.contains("script-src &#39;none&#39;"));
         assert!(wrapped.contains("connect-src &#39;none&#39;"));
         assert!(wrapped.contains("frame-ancestors &#39;none&#39;"));
-        // The body is escaped into the attribute — the markup never
+        // The body is escaped into the attribute - the markup never
         // executes, in the frame or outside it.
         assert!(wrapped.contains("&lt;script&gt;"));
         assert!(!wrapped.contains("<script>"));
@@ -1094,7 +1094,7 @@ mod tests {
     }
 }
 
-/// A plain in-memory implementation of [`CredentialStore`] — the pure
+/// A plain in-memory implementation of [`CredentialStore`] - the pure
 /// tests' store and the sealed store's semantic oracle. Every write
 /// bumps the generation, every delete bumps it, retrieval returns the
 /// stored value or nothing.

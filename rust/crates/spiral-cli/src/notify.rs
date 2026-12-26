@@ -1,19 +1,19 @@
-//! spiral_cli::notify — the attention-event watcher (issue #298): the
+//! spiral_cli::notify - the attention-event watcher (issue #298): the
 //! thread `spiral serve` runs beside its request loop. Every
 //! [`WATCH_INTERVAL_SECONDS`] it reads the trace store and its own
 //! state, appends every newly detected attention event to the
-//! notifications log — the fallback channel (`spiral_store::
-//! notifications`), the record `GET /api/notifications` serves — and,
+//! notifications log - the fallback channel (`spiral_store::
+//! notifications`), the record `GET /api/notifications` serves - and,
 //! when and only when the operator opted in, sends the desktop
 //! notification. The opt-in lives in the user-state store (issue
 //! #297's `app` namespace, key [`spiral_core::notifications::
 //! OPT_IN_KEY`]), written by the app's settings toggle through the
 //! console credential's own map: the watcher fails closed on any
-//! unreadable store — off is the default and the silent reading.
+//! unreadable store - off is the default and the silent reading.
 //!
 //! The native send is a process spawn, no new dependency (ADR-0001
 //! D13): macOS `osascript display notification`, Linux `notify-send`,
-//! every other platform — and every failure of those two — falls back
+//! every other platform - and every failure of those two - falls back
 //! to the log the event is already in. A native failure never stops
 //! the watcher.
 
@@ -43,7 +43,7 @@ pub struct Tick {
 }
 
 /// The watcher's loop: seed the registry from what the store already
-/// holds (a restart is quiet — issue #298), then one bounded tick
+/// holds (a restart is quiet - issue #298), then one bounded tick
 /// every interval. Errors at every seam answer as an empty tick and
 /// the loop carries on; the watcher never exits the serve process.
 pub fn watch(home: PathBuf) -> ! {
@@ -60,7 +60,7 @@ pub fn watch(home: PathBuf) -> ! {
     }
 }
 
-/// One tick: detect, log — always — and notify, opt-in only. The
+/// One tick: detect, log - always - and notify, opt-in only. The
 /// `native` parameter is the desktop backend's seam: production hands
 /// [`send_native`], tests hand a spy, so the opt-in's effect is
 /// observable without a notification center.
@@ -81,7 +81,7 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
     };
     report.detected = events.len();
 
-    // The fallback channel: every event lands, opt-in or not —
+    // The fallback channel: every event lands, opt-in or not -
     // `GET /api/notifications` serves this record, and a watcher whose
     // log append failed still goes home with its registry current.
     match spiral_store::notifications::append_events(home, &events) {
@@ -91,7 +91,7 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
 
     // The loud channel, the opt-in's only effect (issue #298): off by
     // default, read from the store on every tick, and a refused or
-    // missing backend is the log — never a panic.
+    // missing backend is the log - never a panic.
     if opt_in(home) {
         for event in &events {
             if native(event.title(), &event.body()) {
@@ -105,8 +105,8 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
 /// The opt-in's reading (issue #298): true only when the console
 /// identity's user-state map (issue #297's `app` namespace) carries
 /// [`spiral_core::notifications::OPT_IN_KEY`] as a JSON `true`. Every
-/// failure path — no store, unreadable map, a missing key, any other
-/// value — answers false: the watcher must not exist without the
+/// failure path - no store, unreadable map, a missing key, any other
+/// value - answers false: the watcher must not exist without the
 /// permission it has.
 fn opt_in(home: &Path) -> bool {
     spiral_store::user_state::UserStateStore::open(home)
@@ -130,7 +130,7 @@ fn opt_in(home: &Path) -> bool {
 
 /// The native desktop notification, the process-spawn edge (ADR-0001
 /// D13: no notification crates on the list). `true` says the backend
-/// accepted — the exit status, never a guarantee the user saw it.
+/// accepted - the exit status, never a guarantee the user saw it.
 /// Every other platform answers false; the log channel already holds
 /// the event.
 #[must_use]
@@ -168,7 +168,7 @@ pub fn send_native(title: &str, body: &str) -> bool {
 }
 
 /// The AppleScript string literal: backslash and double quote are the
-/// whole escape grammar — the item names and the failure notes are
+/// whole escape grammar - the item names and the failure notes are
 /// attacker-shaped here, so nothing else survives a handcrafted body.
 /// Compiled everywhere so the tests can pin the grammar; only the
 /// macOS backend's spawn reads it.

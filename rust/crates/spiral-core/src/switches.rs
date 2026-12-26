@@ -1,43 +1,43 @@
-//! spiral_core::switches — the atomic model-source switch (issue #199).
+//! spiral_core::switches - the atomic model-source switch (issue #199).
 //!
 //! A workspace's model source is the `provider/model` entry a run's first
 //! attempt dispatches with. Until now the only knob was the factory's
-//! `models.chain` head, read at process start — changing it meant an
+//! `models.chain` head, read at process start - changing it meant an
 //! edit and a restart, with no transaction boundary and no visibility
 //! into what the change would touch.
 //!
 //! This module is the pure half of the switch capability:
 //!
-//!   - the canonical flag ([`flag_enabled_env`]): one source — env
-//!     `SPIRAL_FLAG_MODEL_SOURCE_SWITCH` — both the JSON API layer and
+//!   - the canonical flag ([`flag_enabled_env`]): one source - env
+//!     `SPIRAL_FLAG_MODEL_SOURCE_SWITCH` - both the JSON API layer and
 //!     the daemon/worker paths read, so a flag-off deployment rejects
 //!     the operation everywhere, not just on one layer;
-//!   - the plan ([`plan`]): what one switch request touches — the
+//!   - the plan ([`plan`]): what one switch request touches - the
 //!     automations that convert, the ones the owner policy holds back,
-//!     the queued and in-flight work that references the source —
+//!     the queued and in-flight work that references the source -
 //!     computed from data the caller read, writing nothing;
 //!   - the effective chain ([`effective_chain`]): where the switch
-//!     lands at execution time — the chain a run pass dispatches with;
+//!     lands at execution time - the chain a run pass dispatches with;
 //!   - the stamps ([`span_model_source_switched`],
 //!     [`span_model_source_rolled_back`], [`span_model_source_fleet`]):
 //!     the transition spans the trace fold surfaces on affected work
 //!     items and their timelines.
 //!
-//! Pure: takes data and returns data. The durable half — the staging
-//! journal, the one atomic commit, the stamp reconciliation — lives in
+//! Pure: takes data and returns data. The durable half - the staging
+//! journal, the one atomic commit, the stamp reconciliation - lives in
 //! `spiral_store::switch_store` (ADR-0001 D2).
 //!
 //! ## The two gates
 //!
 //! A switch is legal only when both gates open:
 //!
-//! 1. the **flag** — env `SPIRAL_FLAG_MODEL_SOURCE_SWITCH` values
+//! 1. the **flag** - env `SPIRAL_FLAG_MODEL_SOURCE_SWITCH` values
 //!    `1`/`true`/`on` (any case; absent or anything else is off). The
 //!    environment variable IS the canonical flag store: every layer
 //!    resolves it through exactly [`flag_enabled_env`] or its
 //!    parameterised twin [`flag_enabled_from`], so no layer can hold a
 //!    private, stale notion of it;
-//! 2. the **enrollment** — the factory manifest's `[switch]` table
+//! 2. the **enrollment** - the factory manifest's `[switch]` table
 //!    (`enrolled = true`, validated alongside the targets and budgets).
 //!    A workspace not enrolled never switches, even flag-on.
 //!
@@ -47,11 +47,11 @@
 //! leave with the switch **only when their owner resolves** against the
 //! account directory (an active, connected human). An ownerless
 //! (orphaned) or unresolvable automation keeps its pinned source
-//! untouched and is reported `blocked` — never silently converted, and
+//! untouched and is reported `blocked` - never silently converted, and
 //! never a whole-workspace hard stop: the owned rest proceeds. The
 //! operator sees the blocked list in every preview and confirmation and
 //! settles those by hand (fix the owner, or convert manually) when
-//! ready. An automation that pins nothing follows the workspace head —
+//! ready. An automation that pins nothing follows the workspace head -
 //! the head switch carries it with no conversion of its own.
 
 use crate::automation::LiveAutomation;
@@ -74,7 +74,7 @@ pub const FLAG_NAME: &str = "model_source_switch";
 /// The canonical flag store (issue #199): this environment variable,
 /// read by every layer through [`flag_enabled_env`] /
 /// [`flag_enabled_from`]. `1`/`true`/`on` (any case) open it; anything
-/// else — including unset — keeps it off.
+/// else - including unset - keeps it off.
 pub const FLAG_ENV: &str = "SPIRAL_FLAG_MODEL_SOURCE_SWITCH";
 
 /// Whether one value read from [`FLAG_ENV`] turns the flag on.
@@ -91,7 +91,7 @@ pub fn flag_enabled_from(env: impl Fn(&str) -> Option<String>) -> bool {
     env(FLAG_ENV).is_some_and(|value| value_is_on(&value))
 }
 
-/// The flag as the process environment states it — the one read both
+/// The flag as the process environment states it - the one read both
 /// the API layer and the daemon/worker paths share (issue #199).
 pub fn flag_enabled_env() -> bool {
     flag_enabled_from(|key| std::env::var(key).ok())
@@ -164,13 +164,13 @@ pub struct Impact {
     /// Work items whose queued or in-flight runs began on the source's
     /// model (the queue snapshot the caller read).
     pub queued_in_flight: Vec<String>,
-    /// `true` when at least one automation is blocked — the operator
+    /// `true` when at least one automation is blocked - the operator
     /// decision point the owner policy asks for.
     pub blocked_any: bool,
 }
 
 impl Impact {
-    /// The impact of one planned switch. No I/O, no writes — the
+    /// The impact of one planned switch. No I/O, no writes - the
     /// read-only contract holds by construction.
     pub fn of(plan: &SwitchPlan) -> Impact {
         Impact {
@@ -218,7 +218,7 @@ pub struct SwitchPlan {
 /// The reasons a plan refuses, each named; `Display` carries the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchError {
-    /// The canonical flag is off — every layer independently rejects
+    /// The canonical flag is off - every layer independently rejects
     /// the operation when it is (issue #199).
     FlagOff,
     /// The workspace manifest is not enrolled for switching.
@@ -262,7 +262,7 @@ fn parse_model_ref(source: &str) -> bool {
 }
 
 /// The plan for one switch request, computed from the caller's reads.
-/// The flag arrives resolved — [`flag_enabled_env`] is the one
+/// The flag arrives resolved - [`flag_enabled_env`] is the one
 /// resolver, and every layer (API route, store operation, worker path)
 /// passes what it read, so no layer can hold a private stale notion.
 /// The flag is checked first, before anything else (issue #199).
@@ -338,7 +338,7 @@ pub fn effective_automation_source<'a>(
 }
 
 /// The chain a run pass dispatches with (issue #199): the recorded
-/// source first — head position — when the workspace is enrolled and
+/// source first - head position - when the workspace is enrolled and
 /// the flag is on, then the rest of the factory chain deduplicated and
 /// order-stable. Any gate closed (or no recorded source) leaves the
 /// factory chain exactly as it was: a flag-off worker can never change
@@ -369,7 +369,7 @@ pub fn effective_chain(
 
 /// One committed transition's identity: enough for the spans and the
 /// idempotence check a re-delivered confirm performs. The clock is
-/// outside the id's seed — a replayed confirm stamps no second span.
+/// outside the id's seed - a replayed confirm stamps no second span.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Transition {
     /// `switch` or `rollback`.
@@ -447,7 +447,7 @@ pub fn span_model_source_transition(
 }
 
 /// The fleet-level record of a transition: item-less (the `_fleet`
-/// day file), carrying the conversion list the switch committed — the
+/// day file), carrying the conversion list the switch committed - the
 /// one audit row the affected items' stamps do not duplicate.
 pub fn span_model_source_fleet(
     ts: &str,
@@ -586,8 +586,8 @@ mod tests {
 
     #[test]
     fn the_flag_reads_only_its_own_values() {
-        // `1`/`true`/`on`, any case, trimmed. Absent — or anything
-        // else ("yes", "0", "") — is off.
+        // `1`/`true`/`on`, any case, trimmed. Absent - or anything
+        // else ("yes", "0", "") - is off.
         let read = |value: &str| flag_enabled_from(|_| Some(value.to_string()));
         assert!(read("1") && read("true") && read("TRUE") && read("On") && read(" 1 "));
         assert!(!read("0") && !read("yes") && !read(""));
@@ -658,7 +658,7 @@ mod tests {
         );
         assert!(planned.blocked.is_empty());
         // The unset recorded source (the head was the source): `from`
-        // names the fact the operator planned against — None.
+        // names the fact the operator planned against - None.
         assert_eq!(planned.from, None);
         assert_eq!(planned.to, "prov/beta:cloud");
     }
@@ -696,7 +696,7 @@ mod tests {
             "orphaned reason, {:?}",
             orphaned.action
         );
-        // Leg 2: directory None — every owner-carrying automation is
+        // Leg 2: directory None - every owner-carrying automation is
         // unattended, fail-closed.
         let planned = plan(&inputs(true, None, &autos, None), "prov/beta:cloud", true).unwrap();
         assert_eq!(planned.blocked.len(), 3, "no directory: all blocked");
@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(switched.id, again.id, "same facts, same id");
         assert_eq!(switched.id, "switch:*->prov/new:cloud:v7");
         assert_eq!(switched.kind(), SWITCHED_KIND);
-        // The unset `from` renders `*`, never "" — the id stays
+        // The unset `from` renders `*`, never "" - the id stays
         // unambiguous next to the empty default-model entry.
         let rollback = Transition::new("rollback", Some("prov/new:cloud"), None, 8);
         assert_eq!(rollback.id, "rollback:prov/new:cloud->*:v8");
@@ -811,13 +811,13 @@ mod tests {
             switched.attrs.get("transition_id").and_then(|v| v.as_str()),
             Some(transition.id.as_str())
         );
-        // Determinism: the same facts stamp the same span — a re-drain
+        // Determinism: the same facts stamp the same span - a re-drain
         // of the same pending list is the trace store's Duplicate, no
         // second row.
         let replay =
             span_model_source_transition("2026-12-08T12:00:00Z", &item, "fac0", &transition);
         assert_eq!(switched.id, replay.id);
-        // A different item (or timestamp shape) is a different row —
+        // A different item (or timestamp shape) is a different row -
         // the id is per-item, the transition shared.
         let other = crate::span::ItemRef {
             owner: "octo".to_string(),

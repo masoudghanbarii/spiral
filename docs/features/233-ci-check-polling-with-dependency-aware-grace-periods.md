@@ -16,4 +16,4 @@ prerequisite check is pending or in progress, so an aggregator check whose
 prerequisite jobs are still running can never expire the window; the clock
 only burns once everything registered is terminal. An expiry (or a concluded
 check failure) marks the run as failed with the reason, and every step
-records a `ci_poll` span — an expiry its `ci_grace_expired` span.
+records a `ci_poll` span - an expiry its `ci_grace_expired` span.

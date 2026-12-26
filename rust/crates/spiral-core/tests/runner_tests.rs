@@ -1,8 +1,8 @@
 //! The runner's paired-fixture parity test (issue #41): one fixture of
-//! daemon JSONL records, each record turned into a span twice — through
+//! daemon JSONL records, each record turned into a span twice - through
 //! [`spiral_core::ingest_daemon`] (what the ingest folds today) and
 //! through [`spiral_core::runner`]'s constructors (what the Rust runner
-//! builds) — must fold to the same item states and score the same
+//! builds) - must fold to the same item states and score the same
 //! scorecards. A run's trail reads the same whichever runner produced
 //! it.
 //!
@@ -21,7 +21,7 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::fold;
 
 // The factory version both sides stamp; fold and scorecards read it but
-// only through equality — one shared value is what matters.
+// only through equality - one shared value is what matters.
 const VERSION: &str = "v0.2.0";
 const TS: [&str; 10] = [
     "2026-12-10T20:56:55Z", // run 1 start
@@ -63,7 +63,7 @@ fn daemon_records() -> Vec<String> {
         r#"{{"ts":"{}","kind":"run_finished","run_id":1,"status":"success","model":"beta","session":"ses_b1","duration_s":185.0}}"#,
         TS[4]
     ));
-    // Run 2 (issue 7): the only model hit its limit — a timeout. Its
+    // Run 2 (issue 7): the only model hit its limit - a timeout. Its
     // watchdog warned once at 10 minutes in flight.
     lines.push(format!(
         r#"{{"ts":"{}","kind":"run_started","run_id":2,"repo":"octo/spiral","issue":7,"event":"issue_comment","action":"created","models":["alpha"],"log":"20261210T220030Z-run2-spiral-i7.log"}}"#,
@@ -200,7 +200,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     assert_eq!(daemon_spans.len(), rust_spans.len());
 
     // Fold parity: the item's spans (what lands in the item file on
-    // both sides — neither runner's `run_finished` carries an item).
+    // both sides - neither runner's `run_finished` carries an item).
     let daemon_item: Vec<_> = daemon_spans
         .iter()
         .filter(|s| s.item.is_some())
@@ -213,7 +213,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
         .collect();
     let daemon_fold = fold(&daemon_item);
     let rust_fold = fold(&rust_item);
-    // The children's `id` is the naming span's own id — and the id and
+    // The children's `id` is the naming span's own id - and the id and
     // source differ by design between the two producers (ingest hashes
     // its own key; the runner stamps `spiral`), exactly as the
     // structural loop above notes. Every other child field is the
@@ -240,7 +240,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     assert_eq!(daemon_scores, rust_scores);
 }
 
-/// The fold's own reading of the fixture — the item keeps `Building`
+/// The fold's own reading of the fixture - the item keeps `Building`
 /// through a success (the `run_finished` is item-less by design, the
 /// verifier's verdict is what closes) and still reads its retry count.
 #[test]
@@ -270,7 +270,7 @@ fn the_fixture_folds_to_the_states_the_daemon_led() {
     assert_eq!(run2.run, 2);
     assert_eq!(run2.fallbacks, 1);
     assert_eq!(run2.model.as_deref(), Some("alpha"));
-    // Issue #217: run 2 hit its timeout limit — the finish spells
+    // Issue #217: run 2 hit its timeout limit - the finish spells
     // `timeout`, and the classifier reads the kill as the interrupted
     // stop it is: a non-failure stop, never a build failure.
     assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Interrupted);

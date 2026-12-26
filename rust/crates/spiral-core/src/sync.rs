@@ -1,4 +1,4 @@
-//! spiral_core::sync — the durable Git sync source (issue #182).
+//! spiral_core::sync - the durable Git sync source (issue #182).
 //!
 //! Spiral observes GitHub through webhooks and bounded polling; neither is
 //! durable by itself. This module is the pure half of the sync source: the
@@ -8,38 +8,38 @@
 //! **claim/generation fencing** of sync attempts, the pure **lock-order**
 //! assertion, and the **reconciliation** bounds and classification that
 //! recover open PR rows after downtime. The file side lives in
-//! `spiral_store::sync`, the pass edge in `spiral-exec`'s reconcile module —
+//! `spiral_store::sync`, the pass edge in `spiral-exec`'s reconcile module -
 //! nothing here does I/O, touches a clock or spawns (ADR-0001 D2); time
 //! arrives as epoch-second parameters and the Git host's answers as data.
 //!
 //! The contracts of the issue, as types:
 //!
-//!   - [`SyncSource`] — the versioned record: `schema`, `generation`,
+//!   - [`SyncSource`] - the versioned record: `schema`, `generation`,
 //!     `cursor`, the active [`SyncClaim`]. Every mutation is one committed
 //!     write in the store; a rolled-back write leaves attempt state exactly
 //!     as before (the store's atomic-rewrite contract).
-//!   - [`SyncClaim`] with [`CLAIM_TIMEOUT_S`] — the two-minute house
+//!   - [`SyncClaim`] with [`CLAIM_TIMEOUT_S`] - the two-minute house
 //!     timeout (issue #108's claim shape); [`complete_attempt`] fences the
 //!     completion on holder, expiry and generation, so an expired claim or
 //!     a stale worker can never write results.
-//!   - [`InboxEvent`] and [`coalesce`] — the durable inbox's rows and the
+//!   - [`InboxEvent`] and [`coalesce`] - the durable inbox's rows and the
 //!     push coalescing: a binding's queued pushes collapse to the latest
 //!     head while a started attempt's queue position and active claim stand.
-//!   - [`EnqueueBatch`] — batched enqueue only: one flush covers a burst
+//!   - [`EnqueueBatch`] - batched enqueue only: one flush covers a burst
 //!     window's events; there is no per-event write path (the store's
 //!     `enqueue_batch` is the only way rows enter an inbox).
-//!   - [`check_lock_order`] — the binding-then-source assertion every
+//!   - [`check_lock_order`] - the binding-then-source assertion every
 //!     both-locks path must pass; the order is annotated in the binding
 //!     source (`schema.json`'s `lock_order` field, the [`LOCK_ORDER`] doc).
 //!   - [`SyncBinding::eligible`] / [`member_count`] / [`resolve_credential`]
-//!     — the service-actor registry filters everything: an app or bot
+//!     the service-actor registry filters everything: an app or bot
 //!     identity never answers a credential lookup, a member count or a
 //!     token resolution.
-//!   - [`ReconcileBounds`], [`classify_row_error`] and [`next_backoff`] —
+//!   - [`ReconcileBounds`], [`classify_row_error`] and [`next_backoff`] -
 //!     the named row-error classes, the rate-limit backoff and the bounds
 //!     the reconciliation pass reads; the pass decisions themselves are
 //!     `crate::reconcile`'s (issue #258's pure layer: `reconcile_prs`,
-//!     bounded, idempotent, unreachable rows never transitions) — this
+//!     bounded, idempotent, unreachable rows never transitions) - this
 //!     module adds the durable source, the inbox, the fencing, the lock
 //!     order and the actor registry, and the pass edge wires the two
 //!     together.
@@ -60,7 +60,7 @@ pub const SYNC_SCHEMA: u64 = 1;
 pub const CLAIM_TIMEOUT_S: f64 = 120.0;
 
 /// The durable inbox's burst window, in seconds (issue #182): enqueue
-/// flushes ride this window — one write per window, never one per event.
+/// flushes ride this window - one write per window, never one per event.
 pub const BURST_WINDOW_S: f64 = 30.0;
 
 /// The reconciliation gap (the bounded schedule): a pass that ran earlier
@@ -70,7 +70,7 @@ pub const BURST_WINDOW_S: f64 = 30.0;
 pub const RECONCILE_GAP_S: f64 = 900.0;
 
 /// The reconciliation bounds' defaults (issue #182): a binding's page per
-/// pass and the per-pass cap — a full-repo sweep is split across passes
+/// pass and the per-pass cap - a full-repo sweep is split across passes
 /// via the state's position cursor, never one unbounded read.
 pub const RECONCILE_PAGE: usize = 10;
 pub const RECONCILE_CAP: usize = 25;
@@ -89,11 +89,11 @@ pub const LOCK_ORDER: &str = "binding-then-source";
 /// One lock of the sync artifact, in the order [`check_lock_order`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockKind {
-    /// The binding-level lock — the binding table's writers take this
+    /// The binding-level lock - the binding table's writers take this
     /// first, and every code path that continues to a source lock takes it
     /// first too (never the reverse; a deadlock is one bad path away).
     Binding,
-    /// A sync source's lock — one per binding's source record.
+    /// A sync source's lock - one per binding's source record.
     Source,
 }
 
@@ -131,11 +131,11 @@ pub fn check_lock_order(taken: &[LockKind]) -> Result<(), LockOrderError> {
 }
 
 /// The binding definition (issue #182): one Git repository the factory
-/// syncs, its credential **reference** (the key id — the row never holds
+/// syncs, its credential **reference** (the key id - the row never holds
 /// secret material, ADR-0001 D12), and the service-actor registry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncBinding {
-    /// The repository, `owner/name` — the table's key.
+    /// The repository, `owner/name` - the table's key.
     pub repo: String,
     /// The credential's key id this binding syncs with. A reference only:
     /// no token, password or fingerprint rides the binding.
@@ -143,11 +143,11 @@ pub struct SyncBinding {
     /// The managed service actors (apps, automation identities, bots) of
     /// the binding: excluded from every credential enumeration, member
     /// count and token lookup (`eligible`, [`member_count`],
-    /// [`resolve_credential`]) — an identity in this set never answers as
+    /// [`resolve_credential`]) - an identity in this set never answers as
     /// a member.
     #[serde(default)]
     pub actors: BTreeSet<String>,
-    /// The binding definition's version — bumped by every mutation, the
+    /// The binding definition's version - bumped by every mutation, the
     /// read-modify-write counter the store's row lock races against.
     #[serde(default)]
     pub version: u64,
@@ -169,7 +169,7 @@ impl SyncBinding {
     }
 
     /// The members eligible behind the actor filter: everything of
-    /// `members` that is not a registered service actor (issue #182 —
+    /// `members` that is not a registered service actor (issue #182 -
     /// actors never answer as members). Order preserved, duplicates kept
     /// (the caller's list's shape; the filter only removes).
     pub fn eligible<'a>(&self, members: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
@@ -180,7 +180,7 @@ impl SyncBinding {
     }
 
     /// The credential reference for `member`'s token resolution (issue
-    /// #182): a service actor refuses — phantom identities are exactly
+    /// #182): a service actor refuses - phantom identities are exactly
     /// what the registry exists to keep out.
     pub fn resolve_credential(&self, member: &str) -> Result<&str, SyncError> {
         if self.actors.contains(member) {
@@ -246,7 +246,7 @@ impl SyncClaim {
 }
 
 /// The webhook event type's row kind (issue #182): the pushes the inbox
-/// coalesces, the pull-request events, everything else — a pure read
+/// coalesces, the pull-request events, everything else - a pure read
 /// every enqueue caller shares, so the row kinds spell one vocabulary.
 pub fn event_kind_of(event: &str) -> InboxEventKind {
     match event {
@@ -265,7 +265,7 @@ pub struct InboxEvent {
     pub seq: u64,
     /// The delivery GUID (the host's id), the row's dedup key.
     pub delivery: String,
-    /// The webhook's event type (`push`, `pull_request`, …) — the
+    /// The webhook's event type (`push`, `pull_request`, …) - the
     /// rejudging reads it back (a replay judges the row's body).
     #[serde(default)]
     pub event: String,
@@ -274,7 +274,7 @@ pub struct InboxEvent {
     pub action: Option<String>,
     /// The event kind.
     pub kind: InboxEventKind,
-    /// For pushes, the head the push carries — the coalescing key's
+    /// For pushes, the head the push carries - the coalescing key's
     /// payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -319,7 +319,7 @@ impl InboxEvent {
 
 /// One inbound event's kind (issue #182): the pushes the webhook queue
 /// exists for, the PR/pull-request events, and everything else received
-/// (they queue too — the queue positions stay dense).
+/// (they queue too - the queue positions stay dense).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InboxEventKind {
@@ -331,7 +331,7 @@ pub enum InboxEventKind {
 /// One event the batched enqueue's caller hands in (the burst window's
 /// row shape, issue #182): the delivery id, the webhook's event type and
 /// action, the row's kind, the push head and the body. Never token
-/// material — a body is a JSON webhook payload (the host's own, the
+/// material - a body is a JSON webhook payload (the host's own, the
 /// judgment of which follows processing, and a replay re-judges from).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRowInput {
@@ -377,27 +377,27 @@ impl SourceRowInput {
     }
 }
 
-/// The **versioned sync source record** (issue #182) — one per configured
+/// The **versioned sync source record** (issue #182) - one per configured
 /// Git binding, the whole durable state of the binding's sync plane in one
 /// document: schema, generation counter, event-log cursor, the active
 /// claim, and the durable inbox's rows and next position. Every mutation
 /// rewrites the record in **one committed write** (temp + rename), so a
 /// rolled-back or half-crashed write leaves the record exactly as before:
 /// no half-written attempt rows, no advanced cursor, no half-consumed
-/// inbox — the transaction discipline the issue asks for, with no
+/// inbox - the transaction discipline the issue asks for, with no
 /// cross-file dance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncSource {
     /// The record's schema ([`SYNC_SCHEMA`]).
     pub schema: u64,
     /// The generation counter (issue #182): every takeover of the
-    /// attempt advances it, and completions fence on it — a displaced or
+    /// attempt advances it, and completions fence on it - a displaced or
     /// expired worker's write is refused, never half-applied.
     pub generation: u64,
     /// The event-log cursor (issue #182): the last inbox sequence the
     /// consumption flush processed.
     pub cursor: u64,
-    /// The record's version — bumped by every committed mutation, the
+    /// The record's version - bumped by every committed mutation, the
     /// optimistic counter the row lock races against.
     pub version: u64,
     /// The active claim, if an attempt is running.
@@ -427,7 +427,7 @@ impl SyncSource {
     }
 
     /// Whether the record is a schema this build knows (a future record
-    /// is not one the store may re-write — it refuses, never overwrites).
+    /// is not one the store may re-write - it refuses, never overwrites).
     pub fn is_current(&self) -> bool {
         self.schema == SYNC_SCHEMA
     }
@@ -439,7 +439,7 @@ impl SyncSource {
 }
 
 /// Why an attempt's completion was refused: the caller's claim is no
-/// longer the one that started the attempt — expired, displaced, or the
+/// longer the one that started the attempt - expired, displaced, or the
 /// generation moved underneath it. Nothing about the newer holder leaks;
 /// the caller only learns to try again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -456,12 +456,12 @@ impl std::error::Error for StaleClaim {}
 /// Take over the source's attempt (issue #182): under the source lock the
 /// pure side answers the claim the caller may run under. A fresh foreign
 /// claim refuses; a stale or absent claim is taken and `generation`
-/// advances — which is exactly the fence that invalidates the displaced
+/// advances - which is exactly the fence that invalidates the displaced
 /// worker's later completion.
 ///
 /// The takeover also **anchors** the currently queued rows to the new
 /// generation (`attempt` set): the queue positions and active claims of a
-/// started attempt stand thereafter — coalescing never drops or moves a
+/// started attempt stand thereafter - coalescing never drops or moves a
 /// row a live attempt has anchored, and the attempt processes exactly the
 /// rows it anchored. The record comes back mutated but uncommitted: the
 /// store's one write commits it.
@@ -499,7 +499,7 @@ pub struct AttemptFence {
 }
 
 /// Complete the attempt (issue #182): the fence is revalidated at
-/// completion time — the record's claim must still be the caller's,
+/// completion time - the record's claim must still be the caller's,
 /// unexpired, and the generation must not have moved. A stale worker's
 /// write is refused with the record untouched.
 pub fn complete_attempt(
@@ -538,7 +538,7 @@ pub fn release_claim(source: &SyncSource) -> SyncSource {
 }
 
 /// Drop `consumed` sequences from the record's inbox and advance the
-/// cursor to their high-water mark (issue #182 — cursor and inbox move in
+/// cursor to their high-water mark (issue #182 - cursor and inbox move in
 /// one committed write). The rows keep their order; `next_seq` never
 /// rewinds.
 pub fn consume_rows(source: &SyncSource, consumed: &[u64]) -> SyncSource {
@@ -553,7 +553,7 @@ pub fn consume_rows(source: &SyncSource, consumed: &[u64]) -> SyncSource {
 }
 
 /// Append one batch (issue #182): the rows join the record's inbox with
-/// contiguous positions, deduplicated by delivery id in queue order —
+/// contiguous positions, deduplicated by delivery id in queue order -
 /// the same delivery twice is the host's retry, not a second event. The
 /// caller commits the result as one write.
 pub fn enqueue(source: &SyncSource, deliveries: &[String], now: f64) -> Vec<InboxEvent> {
@@ -599,7 +599,7 @@ pub fn enqueue_applied(source: &SyncSource, appended: Vec<InboxEvent>) -> SyncSo
 }
 
 /// Stamp a batch's row with the event facts (the webhook's event type
-/// and action, the kind, the head, the body) — the enqueue's caller
+/// and action, the kind, the head, the body) - the enqueue's caller
 /// fills the row once, within the same flush, so the durable row exists
 /// before any processing of the event reads it.
 pub fn stamp(mut row: InboxEvent, input: &SourceRowInput) -> InboxEvent {
@@ -612,14 +612,14 @@ pub fn stamp(mut row: InboxEvent, input: &SourceRowInput) -> InboxEvent {
 }
 
 /// Coalesce the record's queued pushes (issue #182): among the **unanchored**
-/// push rows, only the latest head survives — an older push whose head a
+/// push rows, only the latest head survives - an older push whose head a
 /// newer push superseded is dropped, so a burst of pushes syncs once, not
 /// once per row. A headless push has nothing to supersede with and never
 /// drops; non-push rows never coalesce.
 ///
 /// The queue position and active claims of a started attempt stand: rows
 /// the attempt anchored (`attempt` set) are never dropped or moved, and
-/// their heads are never overwritten — an in-flight attempt's head stands
+/// their heads are never overwritten - an in-flight attempt's head stands
 /// even when a newer push arrived mid-attempt. Survivors keep their order
 /// and positions; `next_seq` (the position future events take) is a
 /// high-water mark coalescing never rewinds.
@@ -655,7 +655,7 @@ pub fn coalesce(source: &SyncSource) -> SyncSource {
 
 /// Why one reconciliation row's host read has no authoritative answer,
 /// named (issue #182): the issue requires deleted repositories and
-/// removed PRs to **surface as sync errors, and named ones** — the
+/// removed PRs to **surface as sync errors, and named ones** - the
 /// reconciliation layer (`crate::reconcile::RowError`) already refuses to
 /// transition unreachable rows; this classification only names the row's
 /// class for the `sync_error` span the edge records, so the operator sees
@@ -663,7 +663,7 @@ pub fn coalesce(source: &SyncSource) -> SyncSource {
 ///
 /// gh's message is the only channel the distinctions ride on: a rate-limit
 /// phrase names backoff (`rate_limited`), "not found"/404 names a
-/// removal, and everything else is transport — a row with no
+/// removal, and everything else is transport - a row with no
 /// authoritative answer is never misread as a closure of any kind
 /// (`crate::reconcile`'s `PrAction::Error` semantics are untouched here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,7 +693,7 @@ impl SyncRowClass {
 /// Classify one failed row read (issue #182). `reason` is
 /// [`crate::reconcile::RowError::Unreachable`]'s reason string; a gh
 /// "not found" on a *row* read names the PR, on a *binding* read the
-/// repository — `row_read` says which the pass made.
+/// repository - `row_read` says which the pass made.
 pub fn classify_row_error(reason: &str, row_read: bool) -> SyncRowClass {
     let text = reason.to_ascii_lowercase();
     if text.contains("rate limit") {
@@ -756,7 +756,7 @@ impl Default for ReconcileBounds {
 
 /// The span kinds of the sync plane (issue #182), appended by the edges
 /// that run it. `sync_enqueued` is one span per batched flush (the
-/// batch's audit line — a burst writes one span, never N); the attempt
+/// batch's audit line - a burst writes one span, never N); the attempt
 /// ledger is `started`/`completed`/`aborted` (the aborted line names the
 /// stale fence's refusal); the pass's audit line is `sync_reconciled`; a
 /// surfaced row error is `sync_error`. The convergence facts are the
@@ -765,7 +765,7 @@ impl Default for ReconcileBounds {
 pub const SYNC_SOURCE: &str = "sync";
 
 /// One `sync_enqueued` span (a fleet-level line): the flush's one audit
-/// record — the batch's row count and its seq range, `batched` true
+/// record - the batch's row count and its seq range, `batched` true
 /// whenever the flush carried more than one row.
 pub fn sync_enqueued_span(
     repo: &str,
@@ -846,7 +846,7 @@ pub fn sync_error_span(
     span
 }
 
-/// The error reason's bound (ADR-0001 D12's hygiene shape — the record
+/// The error reason's bound (ADR-0001 D12's hygiene shape - the record
 /// names a class and short detail, never a body): a gh message's first
 /// 200 characters, one line.
 fn class_reason_budget(reason: &str) -> String {
@@ -861,7 +861,7 @@ fn class_reason_budget(reason: &str) -> String {
 }
 
 /// The common span shape of this module: stage `run` (the plane the sync
-/// passes run in — the reactor's own stage), source `sync`, fleet-level
+/// passes run in - the reactor's own stage), source `sync`, fleet-level
 /// unless the caller stamps the item (the convergence facts carry the
 /// item; the audit lines do not).
 fn sync_span(kind: &str, ts: &str, factory: &str, attrs: Map<String, Value>) -> Span {

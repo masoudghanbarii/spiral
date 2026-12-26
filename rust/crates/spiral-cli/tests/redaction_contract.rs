@@ -1,13 +1,13 @@
 //! Redaction contract tests (issue #304): a live dashboard on an
 //! ephemeral loopback port serves a fixture trace store whose spans and
-//! run-log line carry a secret-shaped token — every free-form surface
+//! run-log line carry a secret-shaped token - every free-form surface
 //! renders the `[REDACTED]` placeholder, never the secret:
 //!
-//! * `GET /api/workitems` — the JSON payloads' boundary redaction;
-//! * `GET /api/runs/{item}/logs` — the text/plain run-transcript route,
+//! * `GET /api/workitems` - the JSON payloads' boundary redaction;
+//! * `GET /api/runs/{item}/logs` - the text/plain run-transcript route,
 //!   whose fixture log line carries the raw secret on disk and must
 //!   arrive scrubbed;
-//! * the trace store itself — an appended span whose free-form fields
+//! * the trace store itself - an appended span whose free-form fields
 //!   carry the secret is stored redacted (the write-path choke), so the
 //!   download route's already-redacted content is exactly what a read
 //!   returns.
@@ -131,7 +131,7 @@ fn start_server(home: &str) -> u16 {
     port
 }
 
-/// One loopback GET: (status, body, headers) — the server_contract
+/// One loopback GET: (status, body, headers) - the server_contract
 /// round-trip, without any panicking call form.
 fn get(port: u16, path: &str) -> (u16, String, HashMap<String, String>) {
     let mut stream = match TcpStream::connect(("127.0.0.1", port)) {
@@ -200,7 +200,7 @@ fn the_workitems_route_renders_its_secret_redacted() {
         headers
     );
     assert!(!body.contains("Q1w2E3r4T5y6"), "the body: {body:?}");
-    // The document stays parseable JSON — redaction cannot corrupt it.
+    // The document stays parseable JSON - redaction cannot corrupt it.
     let payload: Option<serde_json::Value> = serde_json::from_str(&body).ok();
     assert!(payload.is_some(), "the body parses: {body:?}");
     let payload = payload.unwrap_or(serde_json::Value::Null);

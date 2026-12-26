@@ -1,4 +1,4 @@
-//! Stage-action catalog contract tests (issue #188) — the pure half:
+//! Stage-action catalog contract tests (issue #188) - the pure half:
 //! the stage vocabulary and its fold mapping, the caller authority
 //! (the active-run model, the superseded revocation, the scope cover),
 //! the option-typed update fields (omitted = keep), the guarded merge
@@ -132,7 +132,7 @@ fn the_fold_moves_closes_and_reopens_and_ignores_shadow() {
 
 // ------------------------------------------------------------- authority
 
-/// The authority model: the item's newest run — its active run — is
+/// The authority model: the item's newest run - its active run - is
 /// the caller a move may act for; an older (superseded) caller's
 /// authority is revoked, an unknown run is unknown, an item with no
 /// run has no caller, and a scope-less credential is out of scope.
@@ -150,7 +150,7 @@ fn the_authority_model_refuses_stale_unknown_and_scoped_callers() {
         sa::authorize_scoped(&it, &view, 7, &["move:*".to_string()]),
         Ok(())
     );
-    // The superseded caller is revoked — a retry's older run never
+    // The superseded caller is revoked - a retry's older run never
     // double-advances the item.
     assert_eq!(
         sa::authorize_scoped(&it, &view, 3, &["move:*".to_string()]),
@@ -373,7 +373,7 @@ fn a_no_op_move_is_refused_and_a_fielded_one_moves() {
 
 // -------------------------------------------------------- guarded merge
 
-/// The guarded merge gate (issue #188): no passing verdict, no merge —
+/// The guarded merge gate (issue #188): no passing verdict, no merge -
 /// and the raw merge is reachable by no action name at all.
 #[test]
 fn the_merge_gate_holds_without_a_passing_verdict() {
@@ -426,7 +426,7 @@ fn the_merge_gate_holds_without_a_passing_verdict() {
         .any(|action| action.name == "raw_merge"));
 }
 
-/// Merging under a passing verdict passes the gate — the plan answers
+/// Merging under a passing verdict passes the gate - the plan answers
 /// with the append recipe, the fold answers merged.
 #[test]
 fn a_passing_verdict_merges_through_the_plan() {
@@ -523,8 +523,8 @@ fn ts_to_s(ts: &str) -> f64 {
 
 // ----------------------------------------------------------------- hooks
 
-/// The enter/leave automation hooks fire in order — leave first, then
-/// enter — and a non-stage current state fires leave hooks for none.
+/// The enter/leave automation hooks fire in order - leave first, then
+/// enter - and a non-stage current state fires leave hooks for none.
 #[test]
 fn the_hooks_fire_leave_then_enter_in_order() {
     let fires = sa::hook_firing(sa::TargetStage::Merged, Some(ItemState::Verifying));
@@ -603,7 +603,7 @@ fn the_shadow_mode_records_the_decision_without_an_effect() {
 // ------------------------------------------------------------------ plan
 
 /// The plan's order: mode off refuses first, then authority, then the
-/// optimistic from-stage, then admission — each refusal its own typed
+/// optimistic from-stage, then admission - each refusal its own typed
 /// reason (the API spells them).
 #[test]
 fn the_plan_refuses_in_its_check_order() {
@@ -612,7 +612,7 @@ fn the_plan_refuses_in_its_check_order() {
         fact("r1", "2026-12-16T10:00:00Z", &it, 1, "queued"),
         fact("r2", "2026-12-16T10:01:00Z", &it, 2, "run_started"),
     ];
-    // Mode off first — even a good request is refused.
+    // Mode off first - even a good request is refused.
     let request = sa::MoveRequest {
         item: it.clone(),
         to: sa::TargetStage::Verifying,
@@ -673,7 +673,7 @@ fn the_plan_refuses_in_its_check_order() {
         Some("building")
     );
     // The optimistic from-stage: a stale expectation is refused (the
-    // caller expected queued, the run_started moved it to building —
+    // caller expected queued, the run_started moved it to building -
     // the item moved under the caller).
     let expected = sa::MoveRequest {
         expected_from: Some(sa::TargetStage::Queued),
@@ -781,7 +781,7 @@ fn the_plan_applies_the_cooldown() {
 // ---------------------------------------------------------------- catalog
 
 /// The catalog is built once and reused: every call hands back the
-/// same static — never a per-request rebuild (the hot-path pitfall).
+/// same static - never a per-request rebuild (the hot-path pitfall).
 #[test]
 fn the_catalog_is_built_once_and_reused() {
     assert!(std::ptr::eq(sa::catalog(), sa::catalog()));

@@ -1,20 +1,20 @@
-//! `spiral metrics` — the fleet-metrics command (ADR-0001 D8.2, issue
+//! `spiral metrics` - the fleet-metrics command (ADR-0001 D8.2, issue
 //! #36).
 //!
 //! `spiral metrics [--last <n>] [--by-factory]` reads every item of the
 //! trace store, folds its runs into scorecards and prints one JSON
-//! object — the hill-climbing loop's numbers over the finished runs
+//! object - the hill-climbing loop's numbers over the finished runs
 //! only:
 //!
-//!   - `{"metrics": {...}}` — the [`FleetMetrics`] of the whole fleet,
+//!   - `{"metrics": {...}}` - the [`FleetMetrics`] of the whole fleet,
 //!   - with `--by-factory`, one object per factory version under
 //!     `"by_factory"`: `{"factory": …, "runs": …, …}`, in chronological
 //!     order of each version's earliest finished run.
 //!
 //! `--last <n>` narrows the window to the `n` items that finished most
-//! recently (by item, not by run — every run of a selected item counts).
+//! recently (by item, not by run - every run of a selected item counts).
 //! `GET /api/metrics` (issue #36) returns exactly
-//! `{"metrics": {...}, "by_factory": [...]}` for the same store — the
+//! `{"metrics": {...}, "by_factory": [...]}` for the same store - the
 //! same numbers, computed here once for both surfaces. The command is
 //! read-only: unlike `spiral score` it appends no spans.
 
@@ -83,12 +83,12 @@ pub fn run(flags: &[String]) -> i32 {
 /// The metrics payload (issue #36) the CLI prints and
 /// `GET /api/metrics` returns: `{"metrics": {...}}`, plus
 /// `{"by_factory": [...]}` with `--by-factory`, and the always-present
-/// `{"by_source": [...]}` (issue #106 — the parity contract of
+/// `{"by_source": [...]}` (issue #106 - the parity contract of
 /// `metrics_contract` pins CLI and API to the same object, so the
 /// source dimension is unconditional like `delivery_quality`) and
 /// `{"delivery_quality": ...}`. `last` is the `--last`
 /// window (`None`: the whole trace store). A store problem is an
-/// error — the caller presents it (the CLI exits 1, the API answers
+/// error - the caller presents it (the CLI exits 1, the API answers
 /// with an `error` key).
 pub fn metrics_payload(
     home: &str,
@@ -141,7 +141,7 @@ pub fn metrics_payload(
         std::path::PathBuf::from(home)
     })
     .map_err(|e| format!("trace store: {e}"))?;
-    // The batch fetch (issue #179): the whole fleet in one pass — the
+    // The batch fetch (issue #179): the whole fleet in one pass - the
     // same spans in the same order, minus the per-item queries.
     let spans = match store.read_all_items() {
         Ok(batch) => batch
@@ -156,7 +156,7 @@ pub fn metrics_payload(
     let summary = spiral_core::delivery::delivery_quality_summary(&rows);
     metrics.insert("delivery_quality".into(), summary);
     // The session-cache hit/miss rows (issue #1777): the CLI prints an
-    // empty array — it holds no cache, so the parity contract's
+    // empty array - it holds no cache, so the parity contract's
     // `cache` key is present and equal on both surfaces.
     metrics.insert("cache".into(), serde_json::json!([]));
     Ok(Value::Object(metrics))
@@ -173,7 +173,7 @@ pub fn cache_stats_payload(cache: Option<&spiral_store::session_cache::SessionCa
     }
 }
 
-/// Score every item of the trace store — one [`Scorecard`] per run, the
+/// Score every item of the trace store - one [`Scorecard`] per run, the
 /// store file's item ref authoritative (the spans of a run may include
 /// runless ones that carry no ref). Every run, in flight included: the
 /// metrics drop them.
@@ -210,7 +210,7 @@ fn extract_usage_entries(scorecards: &[Scorecard]) -> Vec<UsageEntry> {
     let mut entries = Vec::new();
 
     for card in scorecards {
-        // Skip in-flight runs — they have no final usage data.
+        // Skip in-flight runs - they have no final usage data.
         if card.outcome == spiral_core::scorecard::Outcome::InFlight {
             continue;
         }
@@ -234,8 +234,8 @@ fn extract_usage_entries(scorecards: &[Scorecard]) -> Vec<UsageEntry> {
         entries.push(UsageEntry {
             source_id,
             model,
-            cost: 0.0, // Placeholder — real implementation would extract from spans
-            tokens: 0, // Placeholder — real implementation would extract from spans
+            cost: 0.0, // Placeholder - real implementation would extract from spans
+            tokens: 0, // Placeholder - real implementation would extract from spans
             priced,
         });
     }

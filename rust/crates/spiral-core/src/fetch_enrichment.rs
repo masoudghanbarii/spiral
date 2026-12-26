@@ -1,4 +1,4 @@
-//! spiral_core::fetch_enrichment — extract requested URLs from fetch tool calls.
+//! spiral_core::fetch_enrichment - extract requested URLs from fetch tool calls.
 //!
 //! This module implements the enrichment pass that extracts URLs from
 //! tool call arguments (specifically fetch-like operations), preserving

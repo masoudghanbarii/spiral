@@ -1,4 +1,4 @@
-//! spiral_store::intake_claims — the cross-definition intake registry's
+//! spiral_store::intake_claims - the cross-definition intake registry's
 //! file side (issue #127): the append-only JSONL claim log under the
 //! store home, the single source of truth for which pipeline
 //! definition claimed which incoming event.
@@ -12,7 +12,7 @@
 //! One line is one `{"key":…,"definition":…,"ts":…}` record, appended
 //! once and never rewritten and never removed: removing a claim would
 //! silently hand its events to whoever claims next, so the registry
-//! has no removal — a re-claim appends nothing, and the first record
+//! has no removal - a re-claim appends nothing, and the first record
 //! for a key stays the authority whatever any definition declares
 //! later. Reader-side tolerance applies like every JSONL store here:
 //! malformed lines are skipped, never fatal.
@@ -71,7 +71,7 @@ impl IntakeClaimStore {
         self.home.join(INTAKE).join(CLAIMS)
     }
 
-    /// Every claim record of the log, in file order — the order the
+    /// Every claim record of the log, in file order - the order the
     /// claims were appended in, and so the order the registry's
     /// authority reads from. Malformed lines are skipped (reader-side
     /// tolerance); a log that does not exist yet is zero claims.
@@ -90,12 +90,12 @@ impl IntakeClaimStore {
 
     /// Claim `key` for `definition`: consult, append when unclaimed,
     /// re-read and answer with the authoritative claimant ([`spiral_core::intake_registry::IntakeRegistry`]
-    /// semantics — the first record for a key wins). Two daemons
+    /// semantics - the first record for a key wins). Two daemons
     /// claiming in the same burst see one `Won` and one `Held`, each
     /// answered with the true claimant either way.
     pub fn claim(&self, key: &str, definition: &str, ts: &str) -> io::Result<ClaimOutcome> {
         // The consult first: a record already holding the key decides
-        // — no write, no verdict from memory alone.
+        // - no write, no verdict from memory alone.
         let registry = IntakeRegistry::from_claims(self.claims()?);
         if let Some(claimant) = registry.claimant(key) {
             return Ok(ClaimOutcome::Held {
@@ -106,7 +106,7 @@ impl IntakeClaimStore {
         // answer by who led the file for the key. A racing writer's
         // record between the consult and the append sits before our
         // line in the file, so theirs is the authority; no racing
-        // writer, and our own line leads — the claim is ours.
+        // writer, and our own line leads - the claim is ours.
         self.append_record(key, definition, ts)?;
         let first = self
             .claims()?

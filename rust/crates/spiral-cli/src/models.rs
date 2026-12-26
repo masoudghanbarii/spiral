@@ -1,17 +1,17 @@
-//! `spiral models plan` — the resolved dispatch plan of a factory's
+//! `spiral models plan` - the resolved dispatch plan of a factory's
 //! model configuration (issue #254). The chain a run walks is not the
 //! chain `factory.toml` declares but its resolution: portable refs,
 //! priorities deduplicated, every entry stamped with the funding route
 //! it dispatches through, an explicit selection standing alone. This
-//! command prints that resolution as one JSON line — the operator's
-//! read of what the fleet will dispatch — without touching any store:
+//! command prints that resolution as one JSON line - the operator's
+//! read of what the fleet will dispatch - without touching any store:
 //!
 //!   {"ok": true, "explicit": null, "plan": [{"model":
 //!    "ollama-cloud/glm-5.3-flash:cloud", "route": "subscription",
 //!    "origin": "primary"}, ...]}
 //!
 //! `--model <text>` resolves as the explicit selection: the one
-//! entry that stands, the chain not walked — a selection that
+//! entry that stands, the chain not walked - a selection that
 //! resolves to nothing is an error in the same line, never a silent
 //! fallback. A definition that loads not, or a chain that does not
 //! resolve, prints `{"ok": false, "errors": [...]}` and exits 2 (the
@@ -27,7 +27,7 @@
 //!    "models": ["qwen3:8b", ...], "probed_at": 1765..., "error": null}]}
 //!
 //! A provider that fails probes still answers its row with
-//! `reachable: false` and the error's words — the dead endpoint is
+//! `reachable: false` and the error's words - the dead endpoint is
 //! reported, never dropped. The exit code stays 0: a dead provider is
 //! a fact the operator reads, not a failure of this command.
 
@@ -179,7 +179,7 @@ fn providers(flags: &[String]) -> i32 {
 }
 
 /// The real body, split for the tests: the probed provider list as one
-/// JSON line, exit 0 — a dead provider is a fact, not a failure of this
+/// JSON line, exit 0 - a dead provider is a fact, not a failure of this
 /// command. A definition that loads not prints `{"ok": false,
 /// "errors"}`, exit 2 (the same shape `plan` answers).
 fn providers_body(root: &Path) -> i32 {
@@ -247,7 +247,7 @@ mod tests {
     }
 
     /// A definition without a `[[providers]]` table: the discovery read
-    /// answers the empty list, exit 0 — nothing to probe.
+    /// answers the empty list, exit 0 - nothing to probe.
     #[test]
     fn the_empty_provider_list_answers_the_empty_list() {
         let dir = tempfile::tempdir().unwrap();
@@ -266,7 +266,7 @@ mod tests {
              release = \"tag\"\ncd = false\n",
         );
         // providers_body prints to stdout; the exit code is the
-        // contract the serve API mirrors — the line shape is asserted
+        // contract the serve API mirrors - the line shape is asserted
         // through the JSON the caller prints, not captured here.
         assert_eq!(providers_body(dir.path()), 0);
     }

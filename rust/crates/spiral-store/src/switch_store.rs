@@ -1,12 +1,12 @@
-//! spiral_store::switch_store — the durable half of the workspace
+//! spiral_store::switch_store - the durable half of the workspace
 //! model-source switch (issue #199), under the store home:
 //!
 //! ```text
 //! switch/
 //!   state.json     the committed state (schema-stamped, serde_json,
-//!                  0600, written tmp+rename — ADR-0001 D12)
+//!                  0600, written tmp+rename - ADR-0001 D12)
 //!   staging.json   the transaction journal: the complete next state,
-//!                  written BEFORE the commit — the commit itself is
+//!                  written BEFORE the commit - the commit itself is
 //!                  the one atomic rename of this document over
 //!                  `state.json`, so a crash leaves either the old or
 //!                  the new state, never half of one, and a later
@@ -27,20 +27,20 @@
 //!
 //! ## The transaction (the issue #199 atomicity criterion)
 //!
-//! `confirm` is one bounded sequence — snapshot → staging → rename:
+//! `confirm` is one bounded sequence - snapshot → staging → rename:
 //!
-//! 1. the flag gate FIRST — [`SwitchStoreError::FlagOff`] before any
+//! 1. the flag gate FIRST - [`SwitchStoreError::FlagOff`] before any
 //!    read or write. The store layer enforces it independently (the
 //!    API layer gates its routes separately); a flag-off deployment
 //!    rejects the operation on both, and neither layer can be told
 //!    "on" by the other;
 //! 2. under the row lock, an interrupted transaction is completed by
 //!    the same atomic rename (the journal IS the next committed
-//!    state) — the crash-mid-transaction recovery is uniform;
+//!    state) - the crash-mid-transaction recovery is uniform;
 //! 3. the pre-state is saved to `snapshot.json` BEFORE any mutation;
 //!    a failure anywhere before the rename (the injected-failure test
 //!    makes the snapshot write itself fail) leaves `state.json`
-//!    byte-identical — the saved snapshot intact, exactly what the
+//!    byte-identical - the saved snapshot intact, exactly what the
 //!    rollback consumes;
 //! 4. the commit is one atomic `rename`: the journal over the state,
 //!    after which the journal is gone. A crash lands on exactly one
@@ -49,13 +49,13 @@
 //!    (`model_source_switched` / `model_source_rolled_back` spans the
 //!    trace fold surfaces on their timelines), best-effort inline,
 //!    with `SwitchStore::drain_stamps` the reconciliation pass for
-//!    anything left — the trace store's own span-id dedup makes every
+//!    anything left - the trace store's own span-id dedup makes every
 //!    re-drain a no-op.
 //!
 //! Re-confirming an already-committed switch is idempotent (issue
 //! #199): the repeat answers from the committed document's own
-//! history — the same transition, the same revision, the same
-//! conversions and blocked rows — and writes nothing.
+//! history - the same transition, the same revision, the same
+//! conversions and blocked rows - and writes nothing.
 //!
 //! Conversions are stored as an **overlay** (`SwitchState::converted`)
 //! rather than rewritten into the automation state document: a switch
@@ -108,7 +108,7 @@ const HISTORY_MAX: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchState {
     pub schema: u64,
-    /// Bumped on every mutation — the optimistic-concurrency counter,
+    /// Bumped on every mutation - the optimistic-concurrency counter,
     /// also the transition ids' revision seed (the automation store's
     /// pattern, issue #101).
     pub revision: u64,
@@ -117,7 +117,7 @@ pub struct SwitchState {
     pub source: Option<String>,
     /// The conversion overlay (issue #199): the automations a
     /// committed switch converted, each with the pinned source it
-    /// left — the rollback's exact restore value. The owner policy's
+    /// left - the rollback's exact restore value. The owner policy's
     /// blocked automations are never here.
     #[serde(default)]
     pub converted: Vec<AutomationConversion>,
@@ -157,7 +157,7 @@ impl SwitchState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingStamp {
     pub transition_id: String,
-    /// `switch` or `rollback` — the span kind resolves from it.
+    /// `switch` or `rollback` - the span kind resolves from it.
     pub direction: String,
     pub item: ItemRef,
 }
@@ -166,14 +166,14 @@ pub struct PendingStamp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SwitchStoreError {
     /// The canonical flag is off. The store raises it BEFORE any read
-    /// or write — the store layer's own enforcement (issue #199: the
+    /// or write - the store layer's own enforcement (issue #199: the
     /// API layer rejects independently, and a flag-off deployment
     /// rejects on both, however the call arrived).
     FlagOff,
     /// The row lock is held by an in-flight (fresh) writer.
     Busy(String),
     /// The recorded source the request planned from no longer is the
-    /// on-disk one (the state moved under the plan) — re-preview.
+    /// on-disk one (the state moved under the plan) - re-preview.
     /// Nothing was written.
     Stale(String),
     /// The operation is illegal in this state: not enrolled, nothing
@@ -215,7 +215,7 @@ fn io_error(e: impl std::fmt::Display, what: &str) -> SwitchStoreError {
 
 /// Everything one confirm needs: the factory-side facts (enrollment,
 /// chain, automations, directory), the queue snapshot, and the
-/// recorded source the caller planned from — the stale guard's
+/// recorded source the caller planned from - the stale guard's
 /// comparison base (`None` = the state was unset: the chain head was
 /// the source).
 #[derive(Debug, Clone)]
@@ -248,7 +248,7 @@ pub struct SwitchOutcome {
     pub revision: u64,
     /// The automations the operation converted (the overlay it left).
     pub converted: Vec<AutomationConversion>,
-    /// The automations the owner policy held back — untouched,
+    /// The automations the owner policy held back - untouched,
     /// reported (issue #199; the replay answers from the committed
     /// document's own record).
     pub blocked: Vec<AutomationImpact>,
@@ -257,7 +257,7 @@ pub struct SwitchOutcome {
     /// Stamps left behind for a later [`SwitchStore::drain_stamps`].
     pub pending: usize,
     /// `true` when the call replayed an already-committed switch and
-    /// wrote nothing — the idempotent second confirm (issue #199).
+    /// wrote nothing - the idempotent second confirm (issue #199).
     pub idempotent: bool,
 }
 
@@ -269,7 +269,7 @@ pub struct Snapshot {
     /// The document `state.json` held before the confirm staged
     /// anything.
     pub pre: SwitchState,
-    /// The revision the confirm wrote — the committed state's
+    /// The revision the confirm wrote - the committed state's
     /// revision while this snapshot is current.
     pub post_revision: u64,
 }
@@ -289,7 +289,7 @@ impl SwitchStore {
         Self::open_with_lease(home, STALE_LOCK_AFTER)
     }
 
-    /// [`SwitchStore::open`] with an explicit lock lease — the test
+    /// [`SwitchStore::open`] with an explicit lock lease - the test
     /// seam for reclaim behavior without waiting a full minute.
     pub fn open_with_lease(
         home: impl Into<PathBuf>,
@@ -344,7 +344,7 @@ impl SwitchStore {
         Ok(self.read_state()?.unwrap_or_else(SwitchState::empty))
     }
 
-    /// The committed state at `home`, read WITHOUT creating anything —
+    /// The committed state at `home`, read WITHOUT creating anything -
     /// the read-only peek the preview route uses, where [`SwitchStore::open`]'s
     /// first-run directory creation would itself be a write against the
     /// preview's zero-write contract (issue #199). A store never written
@@ -387,8 +387,8 @@ impl SwitchStore {
     /// apply, computed from data the caller read fresh. The row lock
     /// is not taken, no document is opened for writing, and an
     /// interrupted transaction is NOT reconciled (that would be a
-    /// write; the mutating operations reconcile instead). Errors —
-    /// flag off, not enrolled, a malformed target — return `Err` with
+    /// write; the mutating operations reconcile instead). Errors -
+    /// flag off, not enrolled, a malformed target - return `Err` with
     /// the filesystem untouched: the zero-write contract holds on
     /// every path, which the byte-identical regression test proves.
     pub fn preview(
@@ -409,7 +409,7 @@ impl SwitchStore {
         loop {
             match fs::create_dir(self.lock_path()) {
                 // No marker file: the directory's own mtime is the
-                // freshness signal — there is no setup window for a
+                // freshness signal - there is no setup window for a
                 // waiter to misread as staleness.
                 Ok(()) => {
                     return Ok(RowLock {
@@ -448,7 +448,7 @@ impl SwitchStore {
 
     /// An interrupted transaction, recovered (under the caller's
     /// lock): completing it is the same atomic rename the confirm
-    /// performed. Nothing else may precede it — a mutating path that
+    /// performed. Nothing else may precede it - a mutating path that
     /// ran over the pre-transaction state while a journal stands would
     /// be exactly the non-uniformity the issue forbids.
     fn recover_staging(&self) -> Result<(), SwitchStoreError> {
@@ -471,7 +471,7 @@ impl SwitchStore {
     }
 
     /// The atomic state write: private-mode temp + `fs::rename`
-    /// (ADR-0001 D12) — a crash leaves the state document entirely old
+    /// (ADR-0001 D12) - a crash leaves the state document entirely old
     /// or entirely new, never half of one.
     fn persist_state(&self, state: &SwitchState) -> Result<(), SwitchStoreError> {
         let body = serde_json::to_string(state)
@@ -515,7 +515,7 @@ impl SwitchStore {
         factory_version: &str,
         request: &ConfirmRequest,
     ) -> Result<SwitchOutcome, SwitchStoreError> {
-        // The gate FIRST — the store layer's own rejection (issue
+        // The gate FIRST - the store layer's own rejection (issue
         // #199), before any lock, read or write.
         if !flag_enabled_env() {
             return Err(SwitchStoreError::FlagOff);
@@ -534,7 +534,7 @@ impl SwitchStore {
 
         // The idempotent replay (issue #199): already at the requested
         // source, the repeat returns the committed result and writes
-        // nothing — no new revision, no second snapshot, no second
+        // nothing - no new revision, no second snapshot, no second
         // span.
         if current.source.as_deref() == Some(request.to.as_str()) {
             if let Some(transition) = current
@@ -569,7 +569,7 @@ impl SwitchStore {
             )));
         }
 
-        // The plan against fresh data — the same refusal semantics the
+        // The plan against fresh data - the same refusal semantics the
         // preview shows (the same-source check included). Pure: no
         // writes have happened and none will before the snapshot
         // stages.
@@ -628,7 +628,7 @@ impl SwitchStore {
         // The overlay merge (confirm paths): this switch's conversions
         // replace whatever overlay entries named the same automations;
         // entries for automations elsewhere keep (an earlier switch
-        // converted them to a source this switch does not touch — the
+        // converted them to a source this switch does not touch - the
         // rollback restores the whole document exactly, so the merge
         // is confined to the committed document's lifetime).
         let switching: Vec<String> = plan.conversions.iter().map(|c| c.name.clone()).collect();
@@ -649,7 +649,7 @@ impl SwitchStore {
         // 1. The save point BEFORE any mutation: the pre-state,
         //    atomically. A failure here (the injected-failure test
         //    makes the write itself fail) aborts with `state.json`
-        //    byte-identical — the saved snapshot intact, exactly what
+        //    byte-identical - the saved snapshot intact, exactly what
         //    the rollback consumes.
         let snapshot = Snapshot {
             pre: current.clone(),
@@ -663,7 +663,7 @@ impl SwitchStore {
         //    completes the transaction by the same rename.
         self.persist_staging(&next)?;
 
-        // 3. The commit — one atomic rename. `state.json` now holds
+        // 3. The commit - one atomic rename. `state.json` now holds
         //    the next state and the journal is gone; a crash lands on
         //    exactly one side of it, never between
         //    (crash-mid-transaction uniformity, issue #199).
@@ -705,9 +705,9 @@ impl SwitchStore {
     /// The rollback (issue #199): restore the saved snapshot exactly,
     /// stamp `model_source_rolled_back` on every affected item, then
     /// release the snapshot. The flag gate and the row lock apply as
-    /// on every mutation; a store without a snapshot — or with a
+    /// on every mutation; a store without a snapshot - or with a
     /// snapshot matching neither the committed state nor the state it
-    /// preceded — refuses, never guesses.
+    /// preceded - refuses, never guesses.
     pub fn rollback(
         &self,
         factory_version: &str,
@@ -730,7 +730,7 @@ impl SwitchStore {
         let matches_committed = snapshot.post_revision == current.revision;
         // A switch that failed before its commit (the snapshot stands,
         // the state never moved): the restore is the same document
-        // under a fresh revision — the cleanup half of "a failed
+        // under a fresh revision - the cleanup half of "a failed
         // switch leaves the saved snapshot intact, and the rollback
         // succeeds" (issue #199).
         let matches_pre = snapshot.pre.revision == current.revision;
@@ -751,7 +751,7 @@ impl SwitchStore {
 
         // The restore value is exactly the snapshot's pre-state under a
         // fresh revision: the overlay converts back to the pinned
-        // values and the source returns to what it was — `None`
+        // values and the source returns to what it was - `None`
         // included.
         let mut next = snapshot.pre.clone();
         next.schema = SCHEMA_VERSION;
@@ -805,8 +805,8 @@ impl SwitchStore {
     // -------------------------------------------------------------- stamps
 
     /// The reconciliation pass (issue #199): every pending stamp is
-    /// appended to the trace store — the store's own span-id dedup
-    /// makes a re-drain a no-op — and the drained ones are cleared. A
+    /// appended to the trace store - the store's own span-id dedup
+    /// makes a re-drain a no-op - and the drained ones are cleared. A
     /// stamp whose append failed stays pending.
     pub fn drain_stamps(&self, factory_version: &str) -> Result<usize, SwitchStoreError> {
         let _lock = self.acquire_lock()?;
@@ -814,7 +814,7 @@ impl SwitchStore {
         self.append_pending_locked(factory_version)
     }
 
-    /// The pending stamps' append, WITHOUT the lock — the caller holds
+    /// The pending stamps' append, WITHOUT the lock - the caller holds
     /// it (confirm and rollback drain inline inside their transaction's
     /// lock; [`SwitchStore::drain_stamps`] is the standalone pass).
     fn append_pending_locked(&self, factory_version: &str) -> Result<usize, SwitchStoreError> {
@@ -829,7 +829,7 @@ impl SwitchStore {
             let Some(transition) = state.history.iter().find(|t| t.id == stamp.transition_id)
             else {
                 // A history-trimmed stamp: the append is deterministic,
-                // but the kind must come from the record — drop it
+                // but the kind must come from the record - drop it
                 // rather than write a span with a wrong kind.
                 drained += 1;
                 continue;
@@ -871,7 +871,7 @@ fn stamp_list(queued: &[ItemRef], transition: &Transition) -> Vec<PendingStamp> 
         .collect()
 }
 
-/// The (possibly absent) plan a snapshot's pre-state committed under —
+/// The (possibly absent) plan a snapshot's pre-state committed under -
 /// the rollback's fleet record renders the committed conversions from
 /// the pre-history's last switch when the state carries them.
 fn plan_of_snapshot(snapshot: &Snapshot) -> SwitchPlan {
@@ -903,7 +903,7 @@ fn now_rfc3339() -> String {
 }
 
 /// Map the pure layer's refusal onto the store error shape (nothing
-/// wrote — the plan is computed from reads alone).
+/// wrote - the plan is computed from reads alone).
 fn preview_error(error: &spiral_core::switches::SwitchError) -> SwitchStoreError {
     match error {
         spiral_core::switches::SwitchError::FlagOff => SwitchStoreError::FlagOff,
@@ -930,8 +930,8 @@ fn enforce_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
 }
 
 /// Private-mode temp + atomic rename (ADR-0001 D12): the one write
-/// primitive this store uses, so every document — state, journal,
-/// snapshot — is crash-atomic on its own.
+/// primitive this store uses, so every document - state, journal,
+/// snapshot - is crash-atomic on its own.
 fn write_private_atomic(path: &Path, body: &str) -> Result<(), SwitchStoreError> {
     use std::io::Write;
     let temp = path.with_extension("tmp");
@@ -954,7 +954,7 @@ fn write_private_atomic(path: &Path, body: &str) -> Result<(), SwitchStoreError>
     Ok(())
 }
 
-/// The row lock's release: the directory's removal — a crash releases
+/// The row lock's release: the directory's removal - a crash releases
 /// it for free (the automation store's convention).
 struct RowLock {
     path: PathBuf,

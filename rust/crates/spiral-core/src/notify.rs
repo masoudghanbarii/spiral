@@ -1,4 +1,4 @@
-//! spiral_core::notify — the notification dispatcher (issue #2021).
+//! spiral_core::notify - the notification dispatcher (issue #2021).
 //!
 //! A dispatcher that subscribes to work-item state transitions and emits
 //! delivery events into the trace store. The dispatcher resolves recipients
@@ -11,7 +11,7 @@
 //!   - Only real delivery failures consume attempts
 //!   - Budget exhausted parks rather than vanishes
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::ItemRef;

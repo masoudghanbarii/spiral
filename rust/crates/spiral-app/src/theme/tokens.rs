@@ -1,4 +1,4 @@
-//! spiral-app::theme::tokens — the design tokens of [`design/tokens.json`] as
+//! spiral-app::theme::tokens - the design tokens of [`design/tokens.json`] as
 //! Rust constants (issue #47, ADR-0001 D15). Hand-written, but the `tests`
 //! below compare every constant against the JSON file and fail on drift, so
 //! the file stays the single source of truth (DESIGN.md).
@@ -11,11 +11,11 @@ use egui::{Color32, Shadow};
 
 /// `ground`: app background, darkest surface.
 pub const GROUND: Color32 = Color32::from_rgb(0x09, 0x09, 0x0B);
-/// `surface1`: first surface step — panels, cards.
+/// `surface1`: first surface step - panels, cards.
 pub const SURFACE_1: Color32 = Color32::from_rgb(0x0F, 0x0F, 0x12);
-/// `surface2`: second surface step — raised rows, popovers.
+/// `surface2`: second surface step - raised rows, popovers.
 pub const SURFACE_2: Color32 = Color32::from_rgb(0x16, 0x16, 0x1A);
-/// `surface3`: third surface step — overlays, dialogs.
+/// `surface3`: third surface step - overlays, dialogs.
 pub const SURFACE_3: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x24);
 /// `border`: default hairline between surfaces.
 pub const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x31);
@@ -31,7 +31,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8A, 0x87, 0x7E);
 pub const GOLD_100: Color32 = Color32::from_rgb(0xFF, 0xE0, 0x8A);
 /// `gold300`: hover states on gold accents.
 pub const GOLD_300: Color32 = Color32::from_rgb(0xFF, 0xD3, 0x4D);
-/// `gold400`: the gold — focus ring, Building, primary accents.
+/// `gold400`: the gold - focus ring, Building, primary accents.
 pub const GOLD_400: Color32 = Color32::from_rgb(0xFF, 0xC2, 0x1A);
 /// `gold500`: gold fills, pressed gold buttons.
 pub const GOLD_500: Color32 = Color32::from_rgb(0xF5, 0xA8, 0x00);
@@ -81,77 +81,77 @@ pub const FONT_MONO: &str = "JetBrains Mono";
 
 // ------------------------------------------------------------ type sizes ---
 
-/// `type.display`: 32/36, weight 700 — one big title per view.
+/// `type.display`: 32/36, weight 700 - one big title per view.
 pub const TYPE_DISPLAY_SIZE: f32 = 32.0;
 pub const TYPE_DISPLAY_LINE: f32 = 36.0;
 pub const TYPE_DISPLAY_WEIGHT: u16 = 700;
-/// `type.title`: 22/28, weight 700 — section and panel titles.
+/// `type.title`: 22/28, weight 700 - section and panel titles.
 pub const TYPE_TITLE_SIZE: f32 = 22.0;
 pub const TYPE_TITLE_LINE: f32 = 28.0;
 pub const TYPE_TITLE_WEIGHT: u16 = 700;
-/// `type.heading`: 16/22, weight 600 — headers inside panels.
+/// `type.heading`: 16/22, weight 600 - headers inside panels.
 pub const TYPE_HEADING_SIZE: f32 = 16.0;
 pub const TYPE_HEADING_LINE: f32 = 22.0;
 pub const TYPE_HEADING_WEIGHT: u16 = 600;
-/// `type.body`: 14/20, weight 400 — default reading text.
+/// `type.body`: 14/20, weight 400 - default reading text.
 pub const TYPE_BODY_SIZE: f32 = 14.0;
 pub const TYPE_BODY_LINE: f32 = 20.0;
 pub const TYPE_BODY_WEIGHT: u16 = 400;
-/// `type.label`: 12/16, weight 500 — labels, badges, toggles.
+/// `type.label`: 12/16, weight 500 - labels, badges, toggles.
 pub const TYPE_LABEL_SIZE: f32 = 12.0;
 pub const TYPE_LABEL_LINE: f32 = 16.0;
 pub const TYPE_LABEL_WEIGHT: u16 = 500;
-/// `type.code`: 13/20, weight 400 — code spans, ids, logs.
+/// `type.code`: 13/20, weight 400 - code spans, ids, logs.
 pub const TYPE_CODE_SIZE: f32 = 13.0;
 pub const TYPE_CODE_LINE: f32 = 20.0;
 pub const TYPE_CODE_WEIGHT: u16 = 400;
-/// `type.caption`: 11/14, weight 500 — captions, timestamps.
+/// `type.caption`: 11/14, weight 500 - captions, timestamps.
 pub const TYPE_CAPTION_SIZE: f32 = 11.0;
 pub const TYPE_CAPTION_LINE: f32 = 14.0;
 pub const TYPE_CAPTION_WEIGHT: u16 = 500;
 
 // ----------------------------------------------------------------- space ---
 
-/// `space.s1`: 4 — icon-to-label gaps.
+/// `space.s1`: 4 - icon-to-label gaps.
 pub const SPACE_1: f32 = 4.0;
-/// `space.s2`: 8 — inside controls and list rows.
+/// `space.s2`: 8 - inside controls and list rows.
 pub const SPACE_2: f32 = 8.0;
-/// `space.s3`: 12 — between related controls.
+/// `space.s3`: 12 - between related controls.
 pub const SPACE_3: f32 = 12.0;
-/// `space.s4`: 16 — inside panels, default padding.
+/// `space.s4`: 16 - inside panels, default padding.
 pub const SPACE_4: f32 = 16.0;
-/// `space.s5`: 24 — between panels and groups.
+/// `space.s5`: 24 - between panels and groups.
 pub const SPACE_5: f32 = 24.0;
-/// `space.s6`: 32 — page gutters, section spacing.
+/// `space.s6`: 32 - page gutters, section spacing.
 pub const SPACE_6: f32 = 32.0;
-/// `space.s7`: 48 — largest separation between regions.
+/// `space.s7`: 48 - largest separation between regions.
 pub const SPACE_7: f32 = 48.0;
 
 // --------------------------------------------------------------- radius ---
 
-/// `radius.sm`: 4 — tags, badges, inputs.
+/// `radius.sm`: 4 - tags, badges, inputs.
 pub const RADIUS_SM: f32 = 4.0;
-/// `radius.md`: 8 — buttons, knobs, list rows.
+/// `radius.md`: 8 - buttons, knobs, list rows.
 pub const RADIUS_MD: f32 = 8.0;
-/// `radius.lg`: 12 — panels, cards, menus, windows.
+/// `radius.lg`: 12 - panels, cards, menus, windows.
 pub const RADIUS_LG: f32 = 12.0;
-/// `radius.xl`: 16 — dialogs, floating overlays.
+/// `radius.xl`: 16 - dialogs, floating overlays.
 pub const RADIUS_XL: f32 = 16.0;
 
 // --------------------------------------------------------------- control ---
 
-/// `control.heightSm`: 28 — compact rows, small toggles.
+/// `control.heightSm`: 28 - compact rows, small toggles.
 pub const CONTROL_HEIGHT_SM: f32 = 28.0;
-/// `control.heightMd`: 36 — default buttons, inputs, selects.
+/// `control.heightMd`: 36 - default buttons, inputs, selects.
 pub const CONTROL_HEIGHT_MD: f32 = 36.0;
-/// `control.heightLg`: 44 — primary buttons.
+/// `control.heightLg`: 44 - primary buttons.
 pub const CONTROL_HEIGHT_LG: f32 = 44.0;
-/// `control.minTouch`: 44 — minimum touch target, anywhere.
+/// `control.minTouch`: 44 - minimum touch target, anywhere.
 pub const CONTROL_MIN_TOUCH: f32 = 44.0;
 
 // ------------------------------------------------------------- elevation ---
 
-/// `elevation.focus.ringWidth`: 3 — the ring [`crate::theme::gold_glow`]
+/// `elevation.focus.ringWidth`: 3 - the ring [`crate::theme::gold_glow`]
 /// draws.
 pub const ELEVATION_FOCUS_RING_WIDTH: f32 = 3.0;
 
@@ -178,21 +178,21 @@ pub const FLOATING_SHADOW: Shadow = Shadow {
 
 // ---------------------------------------------------------------- motion ---
 
-/// `motion.fastMs`: 90 — hovers, presses, toggles.
+/// `motion.fastMs`: 90 - hovers, presses, toggles.
 pub const MOTION_FAST_MS: u64 = 90;
-/// `motion.baseMs`: 160 — general UI transitions.
+/// `motion.baseMs`: 160 - general UI transitions.
 pub const MOTION_BASE_MS: u64 = 160;
-/// `motion.slowMs`: 280 — panel reveals, view changes.
+/// `motion.slowMs`: 280 - panel reveals, view changes.
 pub const MOTION_SLOW_MS: u64 = 280;
 /// `motion.easeOut`: the one curve; no bounce anywhere.
 pub const MOTION_EASE_OUT: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
-/// `motion.spinnerMs`: 1600 — small spiral spin loop.
+/// `motion.spinnerMs`: 1600 - small spiral spin loop.
 pub const MOTION_SPINNER_MS: u64 = 1600;
-/// `motion.revealMs`: 1800 — spiral mark reveal animation.
+/// `motion.revealMs`: 1800 - spiral mark reveal animation.
 pub const MOTION_REVEAL_MS: u64 = 1800;
-/// `motion.glowMs`: 2400 — slow glow pulse on live elements.
+/// `motion.glowMs`: 2400 - slow glow pulse on live elements.
 pub const MOTION_GLOW_MS: u64 = 2400;
-/// `motion.helixLoopMs`: 9000 — helix animation loop.
+/// `motion.helixLoopMs`: 9000 - helix animation loop.
 pub const MOTION_HELIX_LOOP_MS: u64 = 9000;
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! spiral_core::error_classification — structured classification of
+//! spiral_core::error_classification - structured classification of
 //! failed HTTP responses (issue #123). The daemon and the fleet's
 //! HTTP edges (`spiral-exec`'s sandbox provider, the intake's relay
 //! stream) currently surface raw error bodies: a firewall's HTML 403
@@ -9,41 +9,41 @@
 //!
 //!   - [`classify`] inspects a failed response by status code, content
 //!     type and a bounded prefix of the body ([`HTML_SNIFF_PREFIX`])
-//!     and produces a [`ClassifiedError`] — the [`ErrorClass`]
+//!     and produces a [`ClassifiedError`] - the [`ErrorClass`]
 //!     variant, the original status code as a `u16`, a concise
 //!     human-readable message and an optional target identifier;
-//!   - [`classify_transport`] classifies the no-response failures —
+//!   - [`classify_transport`] classifies the no-response failures -
 //!     curl exit classes such as `curl_exit_7` (connect refused) and
-//!     `curl_exit_28` (timeout) — into the same shape;
+//!     `curl_exit_28` (timeout) - into the same shape;
 //!   - [`ClassifiedError::to_attrs`] is the structured field set the
 //!     span emission paths merge into their spans (`class`, `status`,
 //!     `message`, `target`), replacing any raw body content;
 //!   - `to_attrs`' `error_source` field (issue #256) attributes the
 //!     failure's plane: provider quota (429, quota- or credit-named
 //!     bodies), platform billing (402 billing-named bodies), provider
-//!     application error — a provider-side quota refusal is never
+//!     application error - a provider-side quota refusal is never
 //!     misread as the platform's own billing refusing to pay;
 //!   - `to_attrs`' `provider_detail` field (issue #256) preserves the
 //!     original non-HTML error body's bounded opening, so root-cause
-//!     work reads the provider's own words — HTML page bodies stay
+//!     work reads the provider's own words - HTML page bodies stay
 //!     discarded at the boundary.
 //!
 //! The six pitfalls of the issue are contracts here:
 //!
 //!   * firewall/WAF blocks and gateway errors get distinct, specific
-//!     messages — never a catch-all "request failed";
-//!   * an HTML error page is never mistaken for an application error —
+//!     messages - never a catch-all "request failed";
+//!   * an HTML error page is never mistaken for an application error -
 //!     the content type and the body prefix decide, and the page body
 //!     is discarded before any message exists;
 //!   * a 403 with an HTML body is an [`ErrorClass::InfrastructureBlock`]
 //!     (the load balancer decided), a 403 with a JSON body is an
-//!     [`ErrorClass::AuthError`] (the API decided) — the content type
+//!     [`ErrorClass::AuthError`] (the API decided) - the content type
 //!     disambiguates them;
 //!   * the original status code rides on every classification as a
 //!     typed `status` field, so retry logic, metrics and dashboards
 //!     can act on it.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The message never embeds a byte of the response
 //! body.
 
@@ -52,7 +52,7 @@ use serde_json::{Map, Value};
 use crate::span::{span_id, Span, Stage};
 
 /// How much of the body the HTML sniff may read, in bytes (issue
-/// #123: "the first 256 bytes"). A bounded prefix — a huge HTML page
+/// #123: "the first 256 bytes"). A bounded prefix - a huge HTML page
 /// is never read whole, and an API error is judged by its opening
 /// bytes, not by a stray tag deep inside it.
 pub const HTML_SNIFF_PREFIX: usize = 256;
@@ -60,12 +60,12 @@ pub const HTML_SNIFF_PREFIX: usize = 256;
 // ------------------------------------------------------------- classes
 
 /// The attribution of one failed run step (issue #256): which plane owns
-/// the failure. The provider's quota and credit errors — the AI API's
-/// own throttling, exhausted credits, expired subscriptions — must never
+/// the failure. The provider's quota and credit errors - the AI API's
+/// own throttling, exhausted credits, expired subscriptions - must never
 /// be misread as the platform's own billing refusing to pay, and both are
 /// distinct from the provider's application refusing the call and from
 /// the agent's own failure. The spelling is the `error_source` field
-/// failure spans carry — snake_case so dashboards aggregate by it.
+/// failure spans carry - snake_case so dashboards aggregate by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorSource {
     /// The provider throttled the call or ran out of credit/quota:
@@ -78,7 +78,7 @@ pub enum ErrorSource {
     /// The provider's application refused or failed for any other
     /// reason (permission, capacity, its own faults).
     ProviderError,
-    /// The agent itself failed (its exit code, its own action record) —
+    /// The agent itself failed (its exit code, its own action record) -
     /// the classification of non-HTTP agent exits.
     AgentError,
 }
@@ -97,7 +97,7 @@ impl ErrorSource {
 
 /// The quota/credit markers the bodies of quota and credit errors name
 /// (issue #256). Matched case-insensitively against the bounded body
-/// prefix — providers spell them in JSON messages and prose alike. A
+/// prefix - providers spell them in JSON messages and prose alike. A
 /// substring of a provider's error text decides attribution, never a
 /// substring of an HTML page (page bodies are discarded first).
 const QUOTA_MARKERS: [&str; 8] = [
@@ -113,7 +113,7 @@ const QUOTA_MARKERS: [&str; 8] = [
 
 /// The billing/subscription markers of a platform-facing billing
 /// refusal (issue #256): the platform's billing plane speaks these,
-/// without the quota spelling — a quota match wins over these any day.
+/// without the quota spelling - a quota match wins over these any day.
 const BILLING_MARKERS: [&str; 5] = [
     "subscription",
     "upgrade your plan",
@@ -124,7 +124,7 @@ const BILLING_MARKERS: [&str; 5] = [
 
 /// The quota/credit marker an agent attempt's (bounded) output names,
 /// or `None` (issue #158): the first marker the taxonomy recognises,
-/// matched case-insensitively over the text the caller brings — the
+/// matched case-insensitively over the text the caller brings - the
 /// probe the runner's chain walk reads on every failed attempt, the
 /// quota-aware retry's class decision taken from the provider's own
 /// words. Pure text in, pure text out.
@@ -144,7 +144,7 @@ pub const PROVIDER_DETAIL_PREFIX: usize = 256;
 /// The original provider error, as far as the detail field keeps it
 /// (issue #256): the body's bounded opening, lossy-UTF-8, control
 /// characters dropped (a diagnostic record, not a byte copy), an HTML
-/// page body always `None` — a firewall page explains nothing about the
+/// page body always `None` - a firewall page explains nothing about the
 /// provider's error. Empty bodies yield `None`.
 pub fn provider_detail(content_type: Option<&str>, body: &[u8]) -> Option<String> {
     if is_html_response(content_type, body) || body.is_empty() {
@@ -199,11 +199,11 @@ fn infer_error_source(status: u16, content_type: Option<&str>, body: &[u8]) -> E
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorClass {
     /// An infrastructure-level block: a firewall, WAF or edge proxy
-    /// denied the request before it reached the application — the
+    /// denied the request before it reached the application - the
     /// classic HTML 403 page from a load balancer.
     InfrastructureBlock,
     /// A gateway or load balancer answered with its own error (502,
-    /// 503, 504 — or their HTML error pages): the hop failed, the
+    /// 503, 504 - or their HTML error pages): the hop failed, the
     /// application may never have seen the request.
     GatewayError,
     /// The provider throttled the request (429).
@@ -222,7 +222,7 @@ pub enum ErrorClass {
 }
 
 impl ErrorClass {
-    /// The variant's name, the structured `class` field spans carry —
+    /// The variant's name, the structured `class` field spans carry -
     /// snake_case so dashboards can aggregate by it without quoting.
     pub fn name(self) -> &'static str {
         match self {
@@ -241,7 +241,7 @@ impl ErrorClass {
 /// One classified failure: the class, the original HTTP status code
 /// (`0` when no answer ever arrived), a concise message that never
 /// embeds body content, the optional target identifier (an
-/// endpoint category or host label — never the full URL when the
+/// endpoint category or host label - never the full URL when the
 /// caller's contract keeps URLs out of spans), the attribution of
 /// which plane failed (issue #256) and the body's bounded provider
 /// detail (issue #256).
@@ -260,7 +260,7 @@ pub struct ClassifiedError {
     /// platform billing, provider application error.
     pub source: ErrorSource,
     /// The original provider error's opening bytes (issue #256): the
-    /// bounded, control-stripped body prefix root-cause work reads —
+    /// bounded, control-stripped body prefix root-cause work reads -
     /// `None` for HTML page bodies (a firewall page explains nothing),
     /// empty answers and transport failures.
     pub provider_detail: Option<String>,
@@ -269,7 +269,7 @@ pub struct ClassifiedError {
 // ---------------------------------------------------------- HTML sniff
 
 /// The HTML markers the body prefix is sniffed for: an opening angle
-/// bracket followed by a common HTML tag (issue #123). Lowercased —
+/// bracket followed by a common HTML tag (issue #123). Lowercased -
 /// the sniff compares against a lowercase prefix.
 const HTML_MARKERS: [&str; 13] = [
     "<!doctype",
@@ -290,7 +290,7 @@ const HTML_MARKERS: [&str; 13] = [
 /// Whether the response looks like an HTML page: its content type
 /// names `text/html`, or its first [`HTML_SNIFF_PREFIX`] bytes carry
 /// an HTML marker. The content type is inspected case-insensitively
-/// and only by its media type — a `; charset=utf-8` suffix is noise.
+/// and only by its media type - a `; charset=utf-8` suffix is noise.
 pub fn is_html_response(content_type: Option<&str>, body: &[u8]) -> bool {
     if let Some(ct) = content_type {
         if ct.to_ascii_lowercase().split(';').any(|part| {
@@ -320,13 +320,13 @@ pub fn is_html_body(body: &[u8]) -> bool {
 // ------------------------------------------------------------ classify
 
 /// Classify one failed HTTP response (issue #123): status code in, the
-/// `Content-Type` header (or `None`) in, the body in — one
+/// `Content-Type` header (or `None`) in, the body in - one
 /// [`ClassifiedError`] out. Callers only classify non-2xx responses
 /// and refused redirects; a 2xx or a 3xx handed here still yields a
 /// classification, but the edge layers decline to call it.
 ///
 /// The message embeds the status code and the target context, and
-/// never a byte of the body — HTML pages are recognised and their
+/// never a byte of the body - HTML pages are recognised and their
 /// content is discarded at the classification boundary itself.
 pub fn classify(
     status: u16,
@@ -358,49 +358,49 @@ pub fn classify(
     let message = match (html, class) {
         (true, ErrorClass::GatewayError) => message(
             format!(
-                "gateway error: HTTP {status} — the gateway or load balancer answered with its \
+                "gateway error: HTTP {status} - the gateway or load balancer answered with its \
                  own error page; the page body is discarded"
             ),
             target,
         ),
         (true, ErrorClass::InfrastructureBlock) => message(
             format!(
-                "infrastructure block: HTTP {status} — a firewall/WAF page answered before the \
+                "infrastructure block: HTTP {status} - a firewall/WAF page answered before the \
                  application; the page body is discarded"
             ),
             target,
         ),
         (true, _) => message(
             format!(
-                "request failed: HTTP {status} — an error page (HTML) arrived where the \
+                "request failed: HTTP {status} - an error page (HTML) arrived where the \
                  application's answer was expected; the page body is discarded"
             ),
             target,
         ),
         (false, ErrorClass::GatewayError) => message(
-            format!("gateway error: HTTP {status} — the gateway or an upstream hop failed"),
+            format!("gateway error: HTTP {status} - the gateway or an upstream hop failed"),
             target,
         ),
         (false, ErrorClass::InfrastructureBlock) => message(
             format!(
-                "infrastructure block: HTTP {status} — the request was denied at the edge before \
+                "infrastructure block: HTTP {status} - the request was denied at the edge before \
                  the application was reached"
             ),
             target,
         ),
         (false, ErrorClass::RateLimited) => message(
-            format!("rate limited: HTTP {status} — the provider throttled the request"),
+            format!("rate limited: HTTP {status} - the provider throttled the request"),
             target,
         ),
         (false, ErrorClass::AuthError) => message(
             format!(
-                "auth error: HTTP {status} — the API refused the credentials or permissions \
+                "auth error: HTTP {status} - the API refused the credentials or permissions \
                  (application-level, not a firewall)"
             ),
             target,
         ),
         (false, ErrorClass::ServerInternal) => message(
-            format!("server error: HTTP {status} — the provider's application failed"),
+            format!("server error: HTTP {status} - the provider's application failed"),
             target,
         ),
         (false, ErrorClass::Timeout) => {
@@ -410,7 +410,7 @@ pub fn classify(
             message(format!("connection refused: HTTP {status}"), target)
         }
         (false, ErrorClass::Unknown) => message(
-            format!("request failed: HTTP {status} — unclassified response"),
+            format!("request failed: HTTP {status} - unclassified response"),
             target,
         ),
     };
@@ -435,7 +435,7 @@ fn message(base: String, target: Option<&str>) -> String {
 
 /// Classify the no-response failures: the transport-level classes the
 /// edges already speak (`curl_exit_7`, `curl_exit_28`,
-/// `stream_closed`, …). No HTTP answer existed — the classification
+/// `stream_closed`, …). No HTTP answer existed - the classification
 /// carries `status = 0`.
 pub fn classify_transport(transport_class: &str, target: Option<&str>) -> ClassifiedError {
     let class = match transport_class {
@@ -465,7 +465,7 @@ pub fn classify_transport(transport_class: &str, target: Option<&str>) -> Classi
             target,
         ),
         _ => message(
-            format!("request failed: HTTP status 0 — no answer ever arrived ({transport_class})"),
+            format!("request failed: HTTP status 0 - no answer ever arrived ({transport_class})"),
             target,
         ),
     };
@@ -475,7 +475,7 @@ pub fn classify_transport(transport_class: &str, target: Option<&str>) -> Classi
         message,
         target: target.map(str::to_string),
         // No answer ever arrived: nothing the provider said can be
-        // quoted back — the attribution is the provider's, though; the
+        // quoted back - the attribution is the provider's, though; the
         // call it failed was the provider's to serve.
         source: ErrorSource::ProviderError,
         provider_detail: None,
@@ -497,7 +497,7 @@ impl ClassifiedError {
             attrs.insert("target".into(), Value::String(target.clone()));
         }
         // The failure's plane (issue #256): provider quota vs platform
-        // billing vs provider application error — dashboards aggregate
+        // billing vs provider application error - dashboards aggregate
         // by it instead of reading a message.
         attrs.insert(
             "error_source".into(),
@@ -505,7 +505,7 @@ impl ClassifiedError {
         );
         // The original provider error's bounded detail (issue #256):
         // preserved only when the body was a non-HTML application
-        // answer — the record a root-cause read expands.
+        // answer - the record a root-cause read expands.
         if let Some(detail) = &self.provider_detail {
             attrs.insert("provider_detail".into(), Value::String(detail.clone()));
         }
@@ -518,7 +518,7 @@ impl ClassifiedError {
 /// A fleet-level `http_error` span carrying the classification: the
 /// class, the status code and the concise message as structured
 /// `attrs`, and never a byte of any response body. Time, identity and
-/// factory version are the caller's — the core takes no clock
+/// factory version are the caller's - the core takes no clock
 /// (ADR-0001 D2).
 pub fn http_error_span(classified: &ClassifiedError, ts: &str, factory: &str) -> Span {
     let attrs = classified.to_attrs();

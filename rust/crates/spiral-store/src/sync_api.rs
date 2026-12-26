@@ -1,9 +1,9 @@
-//! spiral_store::sync_api — the mobile companion sync API for incremental
+//! spiral_store::sync_api - the mobile companion sync API for incremental
 //! record sync (issue #1582). Provides cursor-based pagination over runtime
 //! records so mobile devices can sync efficiently without re-fetching the full
 //! list.
 //!
-//! The sync API is pure: it takes data and returns data — no I/O, no clock, no
+//! The sync API is pure: it takes data and returns data - no I/O, no clock, no
 //! spawning. The actual persistence and HTTP layer will use these primitives.
 
 use chrono::{DateTime, Utc};

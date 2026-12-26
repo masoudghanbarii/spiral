@@ -1,4 +1,4 @@
-//! spiral_exec::review_refresh — the review-history reconciliation's two
+//! spiral_exec::review_refresh - the review-history reconciliation's two
 //! execution points (issue #204). The fetched review history is the
 //! authoritative reviewer decision; the webhook-recorded review events
 //! are hints only; a failed lookup is an unknown decision that routes to
@@ -9,11 +9,11 @@
 //!     request's paginated, submission-ordered review history, the
 //!     recorded negative hints reconciled against it, one
 //!     `review_snapshot` span appended to the item's trace for the state
-//!     fold. A failed lookup records the unknown fold — never an
+//!     fold. A failed lookup records the unknown fold - never an
 //!     approval, never a gate verdict.
 //!   - [`refresh_task_reviewer_state`], the background refresh after a
 //!     run completes (wired into [`crate::runner`]'s `run_one`): the
-//!     same read for the item's task-level reviewer state — the decision
+//!     same read for the item's task-level reviewer state - the decision
 //!     lives in the task's trace (the state fold reads it), not just in
 //!     one run's output. The snapshot span's id folds its content, so an
 //!     unchanged history re-read appends nothing.
@@ -56,7 +56,7 @@ fn recorded_hints(spans: &[Span]) -> Vec<ReviewHint> {
 
 /// The fold of one lookup of `pr`'s review history, hints reconciled: a
 /// successful read folds in ascending submission order (the API's own
-/// order); a failed read is the unknown fold — corroborates nothing,
+/// order); a failed read is the unknown fold - corroborates nothing,
 /// routes to retry, never an approval or block.
 fn fold_lookup(gh: &dyn GitHub, repo: &str, pr: u64, hints: &[ReviewHint]) -> ReviewFold {
     let folded = match gh.pr_reviews(repo, pr) {
@@ -68,7 +68,7 @@ fn fold_lookup(gh: &dyn GitHub, repo: &str, pr: u64, hints: &[ReviewHint]) -> Re
 
 /// One review-history read (issue #204): the item, the repo and pull
 /// request, the run that triggered it when one exists, and the span's
-/// clock and factory version — everything besides the store and the
+/// clock and factory version - everything besides the store and the
 /// GitHub adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotContext<'a> {
@@ -91,7 +91,7 @@ pub struct SnapshotContext<'a> {
 /// request's review history, reconcile the recorded hints, append the
 /// `review_snapshot` span the state fold reads. A failed lookup appends
 /// the unknown snapshot (dedupes by id across repeats); everything here
-/// is an observation — the verifier's own verdict is untouched either
+/// is an observation - the verifier's own verdict is untouched either
 /// way.
 pub fn collect_snapshot(store: &TraceStore, gh: &dyn GitHub, read: &SnapshotContext<'_>) {
     let spans = store.read_item(read.item).spans;
@@ -114,7 +114,7 @@ pub fn collect_snapshot(store: &TraceStore, gh: &dyn GitHub, read: &SnapshotCont
 /// task-level reviewer decision re-read from the review history. The
 /// item's pull request comes off its own trace (the newest PR-numbered
 /// span's `attrs.pr`); no pull request, no refresh. The run number rides
-/// the span when one exists. A failed lookup records unknown — the id
+/// the span when one exists. A failed lookup records unknown - the id
 /// dedupes, so an unchanging failure writes once.
 pub fn refresh_task_reviewer_state(
     store: &TraceStore,
@@ -143,7 +143,7 @@ pub fn refresh_task_reviewer_state(
 }
 
 /// The pull request the item's trace carries (the newest PR-numbered
-/// span wins); `None` when the item has no pull request yet — the
+/// span wins); `None` when the item has no pull request yet - the
 /// refresh has nothing to read.
 fn task_pr(store: &TraceStore, item: &ItemRef) -> Option<u64> {
     store.read_item(item).spans.iter().rev().find_map(|span| {

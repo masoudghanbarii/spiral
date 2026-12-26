@@ -1,7 +1,7 @@
-//! spiral_core::failed_step — which step of a failed run failed (issue
+//! spiral_core::failed_step - which step of a failed run failed (issue
 //! #212). The failure taxonomy (issues #257/#217) already separates an
 //! interrupted or no-change stop from a real failure; what it never
-//! named is the failing step — the operator (and the revise round the
+//! named is the failing step - the operator (and the revise round the
 //! feedback loop builds) had to page through the run's logs to find
 //! whether the edit, the command or the tool call went wrong. This
 //! module reads that name off the run's own spans, in one pure
@@ -9,21 +9,21 @@
 //!
 //! Precedence, newest-first where it counts:
 //!
-//!   * the `run_finished`'s own `failed_step` attribute — the emitter
+//!   * the `run_finished`'s own `failed_step` attribute - the emitter
 //!     names the failing step when it knows it;
 //!   * the newest `action_failed` span of the run with a failed status
-//!     (issue #151) — its `failed_step`, its `step`, its `action`, or
+//!     (issue #151) - its `failed_step`, its `step`, its `action`, or
 //!     plainly `action_failed`;
 //!   * the measured gates the fold flips a `Building` item on (issue
 //!     #177's `empty_run`, issue #180's `anti_churn`, issue #243's
-//!     `diff_size_exceeded`) — the gate name is the step;
+//!     `diff_size_exceeded`) - the gate name is the step;
 //!   * a fail finish with no finer evidence is `run_finished`.
 //!
 //! A retried round's fresh failure outranks its first round's (the
 //! newest failed action wins), and an empty change list reads as the
 //! gate that reported it (`empty_run`), never as silence.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::Span;
@@ -52,7 +52,7 @@ fn step_of_attrs(attrs: &serde_json::Map<String, Value>) -> Option<String> {
 }
 
 /// The failing step of one run's spans; `None` when no failure evidence
-/// is in them. The slice is one of borrowed span refs — the fold's
+/// is in them. The slice is one of borrowed span refs - the fold's
 /// chronological spans and the scorecard's windowed run spans pass
 /// their windows without re-owning them.
 pub fn failed_step(spans: &[&Span]) -> Option<String> {

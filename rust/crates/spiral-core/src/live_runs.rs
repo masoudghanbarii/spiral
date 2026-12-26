@@ -1,4 +1,4 @@
-//! spiral_core::live_runs — the Fleet sidebar's live-run section (issue
+//! spiral_core::live_runs - the Fleet sidebar's live-run section (issue
 //! #1516): the in-flight runs the desktop asserts, and the fallback chain
 //! an open action walks to reach a run's live pane.
 //!
@@ -7,17 +7,17 @@
 //! - **A live row is only ever a CONFIRMED pairing.** The sidebar never
 //!   paints a fold-only row: a work item whose fold reads Building or
 //!   Verifying with no answered daemon reading behind it could be this
-//!   viewing session's activity or another reader's — the section asserts
+//!   viewing session's activity or another reader's - the section asserts
 //!   only what the session's own daemon read confirms, item plus run
 //!   ([`rows`]). The read must have ANSWERED first (pitfall 1, of
 //!   #1516): a pending, unanswered read is treated as "no exclusions
-//!   yet" — which renders nothing, because an in-flight read can confirm
+//!   yet" - which renders nothing, because an in-flight read can confirm
 //!   nothing and a fold-only list would claim it all.
 //! - **An open never drops, never duplicates, never panics** ([`landing`],
 //!   [`OpenLanding`]). Resolving a click's destination walks the chain:
 //!   a live pane this window owns resumes; a pane another live window
 //!   owns routes there; a stale reference (closed, or its window gone)
-//!   falls back to the run record — the destination is always a valid one.
+//!   falls back to the run record - the destination is always a valid one.
 
 use std::collections::BTreeSet;
 
@@ -35,7 +35,7 @@ pub struct LiveRunRow {
     /// The run number the pairing confirmed.
     pub run: u64,
     /// The state the fold gives the item (`None` while the fold has no
-    /// view of it yet — the pairing is still the confirmation).
+    /// view of it yet - the pairing is still the confirmation).
     pub state: Option<crate::state::ItemState>,
     /// Run health, the one liveness derivation every view reads.
     pub health: Liveness,
@@ -50,13 +50,13 @@ pub struct LiveRunRow {
 /// The daemon reading is the gate: `state.desk.daemon` is the session's
 /// read of the issue agent's own registry, and:
 ///
-/// - `None` — a pending, unanswered read ("no exclusions yet") — renders
+/// - `None` - a pending, unanswered read ("no exclusions yet") - renders
 ///   NOTHING. The fold's in-flight-looking items stay unasserted: a read
 ///   in flight confirms nothing, so the sidebar displays no rows.
-/// - `Some(snapshot)` — the read answered: one row per run the pairing
+/// - `Some(snapshot)` - the read answered: one row per run the pairing
 ///   confirms, joined with the fold's view for its state, health and
 ///   agent. A fold-only Building item the pairing does not confirm is
-///   never a row — activity another reader owns never shows.
+///   never a row - activity another reader owns never shows.
 ///
 /// The order is `started` first: the longest-running lead the section.
 pub fn rows(state: &AppState) -> Vec<LiveRunRow> {
@@ -112,10 +112,10 @@ pub enum OpenLanding {
 /// the window the click landed in, `live` the windows painting right
 /// now. The chain:
 ///
-/// 1. no owner — a fresh open: the run record;
-/// 2. this window's own pane — resume;
-/// 3. a live window's pane — route there;
-/// 4. an owner whose window is gone (a stale reference) — the record,
+/// 1. no owner - a fresh open: the run record;
+/// 2. this window's own pane - resume;
+/// 3. a live window's pane - route there;
+/// 4. an owner whose window is gone (a stale reference) - the record,
 ///    in this window: the fallback lands, it does not drop.
 pub fn landing(owner: Option<&str>, here: &str, live: &BTreeSet<String>) -> OpenLanding {
     match owner {
@@ -187,7 +187,7 @@ mod tests {
 
     // ------------------------------------------------ pitfall 1, #1516
 
-    /// An ownership read that never resolves renders no rows — and no
+    /// An ownership read that never resolves renders no rows - and no
     /// foreign run appears at any point: the fold's Building items stay
     /// unasserted while the answer has not arrived.
     #[test]
@@ -230,7 +230,7 @@ mod tests {
     }
 
     /// The fold's state is the row's state, corrected where the live run
-    /// has outrun the fold's word — the fold is the data model, never a
+    /// has outrun the fold's word - the fold is the data model, never a
     /// parallel one.
     #[test]
     fn a_confirmed_row_reads_the_folds_corrected_state() {
@@ -246,7 +246,7 @@ mod tests {
 
     /// An item the pairing confirms but the fold has no view of yet is
     /// still a row: the pairing is the confirmation; the state reads as
-    /// an honest "—" until the fold catches up.
+    /// an honest "-" until the fold catches up.
     #[test]
     fn a_confirmed_run_without_a_fold_view_is_still_a_row() {
         let state = answered_state(Vec::new(), vec![live_run(1516, 2227, NOW - 150)], NOW);
@@ -272,7 +272,7 @@ mod tests {
 
     // -------------------------------------------- pitfall 2 and 3, #1516
 
-    /// Pitfall 2: the live pane is deleted between render and click — the
+    /// Pitfall 2: the live pane is deleted between render and click - the
     /// open falls back to the run record: no panic, not a no-op.
     #[test]
     fn a_stale_pane_reference_falls_back_to_the_run_record() {
@@ -291,7 +291,7 @@ mod tests {
             "the pane closed; its reference is gone"
         );
         // The click on the row again: the stale reference lands on the
-        // run record — selected, the Run tab, and the tail ask.
+        // run record - selected, the Run tab, and the tail ask.
         state.run.run = Some(2227); // the detail's newest run, as the fold holds it
         let effects = update(&mut state, open);
         assert!(
@@ -314,7 +314,7 @@ mod tests {
         );
     }
 
-    /// Pitfall 3: a second window owns the pane — the open routes there,
+    /// Pitfall 3: a second window owns the pane - the open routes there,
     /// the route is not dropped and not duplicated in this window.
     #[test]
     fn a_pane_owned_by_another_window_routes_the_open_there() {
@@ -348,7 +348,7 @@ mod tests {
     }
 
     /// The routed window vanished since the open: the reference is
-    /// stale, and the fallback takes it — the record opens HERE, the
+    /// stale, and the fallback takes it - the record opens HERE, the
     /// route is never dropped.
     #[test]
     fn a_route_to_a_window_that_is_gone_falls_back_to_the_record() {
@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(
             landing(Some("gone"), "main", &two),
             OpenLanding::Record,
-            "an owner whose window is gone: the record — never a drop"
+            "an owner whose window is gone: the record - never a drop"
         );
         assert_eq!(
             landing(Some("gone"), "main", &windows(&[])),

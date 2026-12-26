@@ -1,4 +1,4 @@
-//! spiral-cli — the edge of the workspace (ADR-0001 D2): the `spiral`
+//! spiral-cli - the edge of the workspace (ADR-0001 D2): the `spiral`
 //! binary, CLI parsing, the loopback dashboard and all of its file I/O.
 //!
 //! `serve` is the loopback HTTP server (all I/O lives here; the pure logic

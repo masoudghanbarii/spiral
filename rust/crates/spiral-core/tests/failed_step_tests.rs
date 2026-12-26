@@ -1,4 +1,4 @@
-//! failed-step tests (issue #212): one regression per precedence row —
+//! failed-step tests (issue #212): one regression per precedence row -
 //! the finish's own naming, the newest failed action, the measured
 //! gates, the plain fail-finish fallback and the no-evidence `None`.
 //! Pure fakes; hand-stamped timestamps.
@@ -29,7 +29,7 @@ fn step(spans: &[Span]) -> Option<String> {
     failed_step(&refs)
 }
 
-/// The `run_finished`'s own `failed_step` attribute reads first —
+/// The `run_finished`'s own `failed_step` attribute reads first -
 /// whichever kind named it, the newest finish wins.
 #[test]
 fn the_finish_owns_failed_step() {
@@ -112,7 +112,7 @@ fn measured_gates_name_the_step() {
     }
 }
 
-/// A fail finish with no finer evidence is `run_finished` — the trace
+/// A fail finish with no finer evidence is `run_finished` - the trace
 /// says a failure happened, no more.
 #[test]
 fn a_bare_fail_finish_is_the_fallback() {
@@ -139,7 +139,7 @@ fn the_freshest_failure_wins() {
             "run_finished",
             json!({"status": "failed"}),
         ),
-        // The second round's red — the newest failed action.
+        // The second round's red - the newest failed action.
         sp(
             "2026-12-14T09:10:00Z",
             "action_failed",

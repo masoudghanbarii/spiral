@@ -1,40 +1,40 @@
-//! spiral_core::contract — the schema-versioned API contract (issue #292)
+//! spiral_core::contract - the schema-versioned API contract (issue #292)
 //! between the components that speak Spiral's JSON: the loopback server of
 //! `spiral serve`, the desktop app, the dashboard and the runner.
 //!
 //! Every request and response body carries a `schema_version` field; the
 //! server answers in the version the negotiation fixes, and a client that
-//! omits the field reads as version 1 — the envelope is additive, so
+//! omits the field reads as version 1 - the envelope is additive, so
 //! pre-#292 consumers round-trip unchanged. A body a future client sends
 //! at a version the server does not support is refused with a clear
 //! capability-mismatch error, never silently mis-read.
 //!
 //! The pieces and their jobs:
 //!
-//!   - [`SCHEMA_FIELD`], [`SCHEMA_VERSION`], [`HIGHEST_SCHEMA_VERSION`] —
+//!   - [`SCHEMA_FIELD`], [`SCHEMA_VERSION`], [`HIGHEST_SCHEMA_VERSION`] -
 //!     the envelope's field name and the server-side version bounds;
-//!   - [`SchemaError`] — a nameable refusal: an unsupported version
+//!   - [`SchemaError`] - a nameable refusal: an unsupported version
 //!     (requested above what the server speaks), an invalid one, or a
 //!     route no registry entry carries;
-//!   - [`negotiated_version`] / [`extract_version`] — the version read
+//!   - [`negotiated_version`] / [`extract_version`] - the version read
 //!     out of a request body's envelope field;
-//!   - [`RouteSchema`], [`route_schema`], [`endpoint_fields`] — the
+//!   - [`RouteSchema`], [`route_schema`], [`endpoint_fields`] - the
 //!     schema registry: the named fields each POST route accepts at the
 //!     negotiated version;
-//!   - [`ClassifiedBody`] / [`classify_body`] — the one field gate every
+//!   - [`ClassifiedBody`] / [`classify_body`] - the one field gate every
 //!     request workflow shares: version extraction plus the split of the
 //!     body into the route's named fields and the opaque `extensions`
 //!     map (an unknown-to-this-version field is accepted and persisted,
 //!     not rejected and not dropped);
-//!   - [`seal`] / [`sealed_version`] — the envelope the server stamps on
+//!   - [`seal`] / [`sealed_version`] - the envelope the server stamps on
 //!     every JSON response body;
-//!   - [`CapabilityManifest`], [`Negotiation`], [`negotiate`] — the
+//!   - [`CapabilityManifest`], [`Negotiation`], [`negotiate`] - the
 //!     capability manifest a component publishes (the factory
-//!     definition's modes and budgets feed the server's — see
+//!     definition's modes and budgets feed the server's - see
 //!     [`CapabilityManifest::from_factory`]) and the handshake that
 //!     fixes the intersection of two manifests.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The HTTP edge lives in `spiral-cli::serve` (ADR-0001
 //! D2); the persistence of extensions rides the existing records (the
 //! trigger rule record and the span record).
@@ -50,15 +50,15 @@ use std::fmt;
 pub const SCHEMA_FIELD: &str = "schema_version";
 /// The key the record carries the request's opaque extensions under
 /// (issue #292): a request body's keys outside the route's named
-/// fields persist as the record's `extensions` — on the trigger rule
-/// verbatim, on the span records as the one `attrs` entry — accepted,
+/// fields persist as the record's `extensions` - on the trigger rule
+/// verbatim, on the span records as the one `attrs` entry - accepted,
 /// never stripped and never rejected.
 pub const EXTENSIONS_FIELD: &str = "extensions";
 /// The schema version of the contract this build speaks: the additive
 /// envelope, the capability handshake and the registry's v1 field sets.
 pub const SCHEMA_VERSION: u64 = 1;
 /// The highest schema version the server side accepts. A client whose
-/// envelope asks for more is refused with [`SchemaError::Unsupported`] —
+/// envelope asks for more is refused with [`SchemaError::Unsupported`] -
 /// a version boundary the client can read, not a silent mismatch.
 pub const HIGHEST_SCHEMA_VERSION: u64 = 1;
 
@@ -141,7 +141,7 @@ pub fn extract_version(fields: &Map<String, Value>) -> Result<u64, SchemaError> 
 /// The registered schema of one POST route (issue #292): the named
 /// fields a request body carries at a schema version. The names are the
 /// contract; a field outside them is an opaque
-/// [`ClassifiedBody::extensions`] entry at the same version — accepted
+/// [`ClassifiedBody::extensions`] entry at the same version - accepted
 /// and persisted, not rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteSchema {
@@ -154,7 +154,7 @@ pub struct RouteSchema {
 }
 
 /// The schema registry (issue #292): every POST route's field set, keyed
-/// by the request path. A body builder does not name its fields — it
+/// by the request path. A body builder does not name its fields - it
 /// names its route, and this table's entry at the negotiated version
 /// governs what is a named field and what an opaque extension. One
 /// entry per route today (the v1 sets); a future additive version
@@ -236,7 +236,7 @@ const REGISTRY: &[RouteSchema] = &[
 ];
 
 /// The registry's entry for a route at a negotiated schema version: the
-/// largest registered version at or below the negotiated one — the
+/// largest registered version at or below the negotiated one - the
 /// additive read, a version above every registration folds back to the
 /// newest entry the route carries. `None` for an unregistered route.
 #[must_use]
@@ -248,7 +248,7 @@ pub fn route_schema(route: &str, version: u64) -> Option<&'static RouteSchema> {
 }
 
 /// The named fields of a route's request body at the negotiated version
-/// — the one list every body builder shares. `None` for an unregistered
+/// the one list every body builder shares. `None` for an unregistered
 /// route.
 #[must_use]
 pub fn endpoint_fields(route: &str, version: u64) -> Option<&'static [&'static str]> {
@@ -257,7 +257,7 @@ pub fn endpoint_fields(route: &str, version: u64) -> Option<&'static [&'static s
 
 /// A request body classified at a negotiated schema version (issue
 /// #292): the version the envelope fixed, the route's named fields, and
-/// the body's remaining keys — opaque extensions, accepted and
+/// the body's remaining keys - opaque extensions, accepted and
 /// persisted, never stripped and never rejected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassifiedBody {
@@ -276,8 +276,8 @@ pub struct ClassifiedBody {
 
 /// The one field gate every POST workflow shares (issue #292): version
 /// extraction, the registry lookup for `route` at the negotiated
-/// version, and the named/extension split. Every refusal is nameable —
-/// an unsupported or invalid version, an unregistered route — so a
+/// version, and the named/extension split. Every refusal is nameable -
+/// an unsupported or invalid version, an unregistered route - so a
 /// shared body builder cannot silently change the set of fields a
 /// workflow sends.
 pub fn classify_body(
@@ -308,7 +308,7 @@ pub fn classify_body(
 
 /// The server's seal over one JSON response body (issue #292): the
 /// envelope field, stamped with the body's schema version. A body that
-/// already names an integer version keeps its own — the negotiation
+/// already names an integer version keeps its own - the negotiation
 /// endpoint stamps the negotiated version itself. A non-object body
 /// passes through unchanged (no such API response exists today; the
 /// seal would wrap it and break its shape).
@@ -337,7 +337,7 @@ pub fn sealed_version(body: &Value) -> Option<u64> {
 /// The capabilities one component publishes (issue #292): the feature
 /// flags and route-optional fields it supports. The factory definition's
 /// modes and budgets feed the server's manifest
-/// ([`CapabilityManifest::from_factory`]) — the daemon run-configuration
+/// ([`CapabilityManifest::from_factory`]) - the daemon run-configuration
 /// schema the manifest carries; a component that ships a new capability
 /// flag lists it here, and the handshake picks it up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -346,7 +346,7 @@ pub struct CapabilityManifest {
     /// `spiral-runner`, the dashboard, …).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub component: String,
-    /// The schema version the component speaks — the envelope version
+    /// The schema version the component speaks - the envelope version
     /// its requests are built at and its responses are stamped with.
     /// Zero (a manifest without the field) reads as the default v1.
     #[serde(default)]
@@ -360,7 +360,7 @@ pub struct CapabilityManifest {
     /// Per route (its request path), the optional body fields the
     /// component supports, sorted. The handshake intersects these per
     /// route; a manifest that names no route for a route the server
-    /// carries keeps that route's registered fields — the v1 floor that
+    /// carries keeps that route's registered fields - the v1 floor that
     /// leaves every pre-#292 consumer entitled to the fields it already
     /// sends.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -383,7 +383,7 @@ impl CapabilityManifest {
     /// The server-side manifest populated from the factory definition
     /// (issue #292): every non-`off` `[modes]` capability ships as a
     /// `capability.<name>=<mode>` flag, every `[budgets]` key as
-    /// `budget.<key>=<value>` — the daemon run-configuration schema — on
+    /// `budget.<key>=<value>` - the daemon run-configuration schema - on
     /// top of the contract floor, and every schema-registry route
     /// publishes its named fields as the v1 floor. A factory that
     /// cannot be read folds to the minimal manifest: the manifest is a
@@ -394,7 +394,7 @@ impl CapabilityManifest {
         let mut manifest = CapabilityManifest::minimal(component);
         // The schema registry's routes (issue #292): the server
         // publishes every registered route together with its named
-        // fields — the v1 floor the handshake keeps for a client that
+        // fields - the v1 floor the handshake keeps for a client that
         // names the route nothing new, and the advertisement GET
         // /api/manifest serves. Build-level, not factory-level: the
         // routes are this build's, with or without a readable factory.
@@ -408,7 +408,7 @@ impl CapabilityManifest {
             return manifest;
         };
         // The `[modes]` table serialized: every non-`off` capability
-        // ships as `capability.<name>=<mode>` — a stage a future factory
+        // ships as `capability.<name>=<mode>` - a stage a future factory
         // grows appears here without this module learning its name.
         if let Ok(Value::Object(modes)) = serde_json::to_value(factory.modes) {
             for (name, mode) in modes {
@@ -422,7 +422,7 @@ impl CapabilityManifest {
             }
         }
         // The `[budgets]` table serialized: every budget as
-        // `budget.<key>=<effective value>` — the defaults included, so
+        // `budget.<key>=<effective value>` - the defaults included, so
         // the manifest advertises the values the daemon enforces, not
         // the ones the file happens to spell.
         if let Ok(Value::Object(budgets)) = serde_json::to_value(factory.budgets) {
@@ -465,8 +465,8 @@ fn contract_capabilities() -> BTreeSet<String> {
 }
 
 /// The outcome of the negotiation handshake (issue #292): the schema
-/// version both sides settle on, the capabilities they share, and — per
-/// route — the optional fields a subsequent request may carry.
+/// version both sides settle on, the capabilities they share, and - per
+/// route - the optional fields a subsequent request may carry.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Negotiation {
     /// The negotiated envelope version: the lower of the two sides'
@@ -481,7 +481,7 @@ pub struct Negotiation {
     /// does (the server cannot have promised a route it did not
     /// publish).
     pub optional_fields: BTreeMap<String, BTreeSet<String>>,
-    /// The client's capabilities the server does not support, sorted —
+    /// The client's capabilities the server does not support, sorted -
     /// a visible mismatch, never a silent drop: requests must not send
     /// these until the server learns them.
     pub unsupported: BTreeSet<String>,
@@ -527,7 +527,7 @@ pub fn negotiate(server: &CapabilityManifest, client: &CapabilityManifest) -> Ne
                 .cloned()
                 .collect::<BTreeSet<_>>(),
             // The route the client does not name: the client is entitled
-            // to the server's optional fields — the v1 floor that keeps
+            // to the server's optional fields - the v1 floor that keeps
             // every pre-#292 consumer's fields.
             (Some(server_set), None) => server_set.clone(),
             (None, Some(_)) => BTreeSet::new(),
@@ -604,7 +604,7 @@ mod contract_tests {
     }
 
     /// The classifier: the envelope field is extracted, named fields go
-    /// to `fields`, every other key to `extensions` — nothing dropped,
+    /// to `fields`, every other key to `extensions` - nothing dropped,
     /// nothing rejected.
     #[test]
     fn classifier_splits_named_and_extensions() {
@@ -629,7 +629,7 @@ mod contract_tests {
         assert!(!classified.extensions.contains_key(SCHEMA_FIELD));
     }
 
-    /// The classifier refuses an unsupported version before the split —
+    /// The classifier refuses an unsupported version before the split -
     /// the clear capability mismatch, never a silent field drop.
     #[test]
     fn classifier_refuses_unsupported_version() {
@@ -684,7 +684,7 @@ mod contract_tests {
         assert!(manifest.supports("budget.max_pending=12"));
         assert!(manifest.supports("budget.cooldown_seconds=420"));
         assert!(!manifest.supports("budget.script_seconds=7"));
-        // The registry's routes publish their named fields — the server
+        // The registry's routes publish their named fields - the server
         // side's v1 floor, whatever the fixture carried (issue #292).
         assert_eq!(
             manifest.optional_fields.get("/api/triggers"),
@@ -712,7 +712,7 @@ mod contract_tests {
     /// The handshake: the intersection of capabilities; a route both
     /// sides name intersects per route; a route only the server names
     /// keeps the server's set; a client-only flag lands in
-    /// `unsupported` — read and visible.
+    /// `unsupported` - read and visible.
     #[test]
     fn negotiate_intersects_both_sides() {
         let mut server = CapabilityManifest::minimal("spiral-serve");

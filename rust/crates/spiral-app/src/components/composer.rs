@@ -1,7 +1,7 @@
-//! spiral-app::components::composer — the instruction composer with an
+//! spiral-app::components::composer - the instruction composer with an
 //! inert suggestion layer (issue #1954): ghost text the operator accepts
 //! with one dedicated key gesture (Tab), and a pointer that may only
-//! focus and place the caret — never insert.
+//! focus and place the caret - never insert.
 //!
 //! The rule the whole module exists for: composer text flows into
 //! agent-facing commands, and there is no undo for an already-dispatched
@@ -10,7 +10,7 @@
 //! key-only. Suggestions paint as non-interactive ghost text
 //! ([`suggestion_rect`] is the region), the widget never registers a
 //! clickable-accept surface, and `pointer` events in the composer are
-//! routed to the text editor alone — clicks in the suggestion region
+//! routed to the text editor alone - clicks in the suggestion region
 //! focus and position the caret, nothing more.
 //!
 //! [`Composer::undo`] reverts an accepted-but-unsent suggestion before
@@ -20,7 +20,7 @@
 use egui::Ui;
 
 /// The key that accepts the pending suggestion. Deliberately not
-/// Enter — Enter submits.
+/// Enter - Enter submits.
 pub const ACCEPT_KEY: egui::Key = egui::Key::Tab;
 
 /// One composer: the operator's text, the suggestion layer, and the
@@ -59,8 +59,8 @@ pub struct Undo {
     pub text: String,
 }
 
-/// Fold the composer's pointer input (issue #1954): a click anywhere —
-/// including over the suggestion region — focuses and places the caret
+/// Fold the composer's pointer input (issue #1954): a click anywhere -
+/// including over the suggestion region - focuses and places the caret
 /// and never touches the text. There is no pointer path into
 /// [`Composer::accept`], so there is nothing here to keep in sync with
 /// it: this is the routing rule made explicit for the tests.
@@ -108,7 +108,7 @@ impl Composer {
 
     /// Revert the last accepted suggestion (issue #1954): the composer
     /// text goes back to what it was before the accept. With nothing to
-    /// undo — or after a submission cleared the buffer — it does
+    /// undo - or after a submission cleared the buffer - it does
     /// nothing.
     pub fn undo(&mut self) {
         if let Some(undo) = self.undo.take() {
@@ -117,7 +117,7 @@ impl Composer {
     }
 
     /// Submission: the composer text goes out, and with it the undo
-    /// buffer (issue #1954 — after the send there is nothing left to
+    /// buffer (issue #1954 - after the send there is nothing left to
     /// revert).
     pub fn submit(&mut self) -> String {
         self.undo = None;
@@ -133,7 +133,7 @@ impl Composer {
 
 /// The suggestion offered for `text`: the approval phrase the composer
 /// suggests while the operator's text still names one. Kept deliberately
-/// small and pure — the matching rules are the core's business once the
+/// small and pure - the matching rules are the core's business once the
 /// palette's real agent-facing vocabulary lands; the contract this
 /// module owns is that whatever comes back is inert until a key accepts
 /// it.
@@ -143,7 +143,7 @@ fn suggestion_for(text: &str) -> Option<Suggestion> {
         return None;
     }
     // The pending hint only when the typed text is a prefix of, or a
-    // word inside, the suggestion's own words — a whole suggestion that
+    // word inside, the suggestion's own words - a whole suggestion that
     // is already fully typed is not "pending".
     if trimmed.eq_ignore_ascii_case("approve") {
         return Some(Suggestion {
@@ -160,7 +160,7 @@ fn suggestion_for(text: &str) -> Option<Suggestion> {
 /// [`egui::Response`] with a click behaviour: [`suggestion_response`]
 /// is the widget's registered surface and it carries no interaction.
 ///
-/// Returns the messages the host should fold — currently only the undo
+/// Returns the messages the host should fold - currently only the undo
 /// request, since the accept gesture is a key the host's own input
 /// routing owns (it must stay in the key layer, not the paint layer, so
 /// the accept path is provably keyboard-only).
@@ -180,7 +180,7 @@ pub fn paint(state: &mut Composer, ui: &mut Ui) -> Vec<ComposerMsg> {
 
     if let Some(suggestion) = &state.suggestion {
         // Inert ghost text: a dimmed label with no interactivity of any
-        // kind — no button, no response that takes a click. The pending
+        // kind - no button, no response that takes a click. The pending
         // state is named so the operator can see what the key would do
         // before pressing it.
         ui.label(egui::RichText::new(format!("{}  ({})", suggestion.text, suggestion.hint)).weak());

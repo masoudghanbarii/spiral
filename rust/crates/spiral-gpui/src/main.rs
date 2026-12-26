@@ -170,11 +170,11 @@ struct Shell {
     /// The armed stop: (run, issue issue, click instant unix seconds).
     stop_armed: Option<(u64, u64, u64)>,
     /// The newest outcome of a desk action, said beside the Inspector
-    /// (issue #3949): `(ok, text, the unix seconds it stops after)` — it
+    /// (issue #3949): `(ok, text, the unix seconds it stops after)` - it
     /// goes away in its own row once its time has passed.
     notice: Option<(bool, String, u64)>,
     /// The payload this process was launched with (issue #1517), held
-    /// until the first ingest lands — navigation needs the row list —
+    /// until the first ingest lands - navigation needs the row list -
     /// then applied.
     pending_payload: Option<NotificationPayload>,
     /// The log the Inspector's item is followed through (issue #3783).
@@ -1286,7 +1286,7 @@ impl Shell {
     }
 }
 
-/// The assign/run-next/stop state machine (issue #3783). One target only —
+/// The assign/run-next/stop state machine (issue #3783). One target only -
 /// the Inspector's item; one action in flight at a time; a second click on
 /// an in-flight action is inert.
 impl Shell {
@@ -1331,7 +1331,7 @@ impl Shell {
 
     /// Navigate to a notification's deep-link (issue #1517): resolve the
     /// payload, request the foreground (raise, with the attention
-    /// fallback when the OS blocks it — a failed raise never aborts the
+    /// fallback when the OS blocks it - a failed raise never aborts the
     /// navigation), and land the window on the route. The seam is the
     /// notify module's `handle_click`; the raise is GPUI's app
     /// activation, the attention fallback is the osascript frontmost
@@ -1714,11 +1714,11 @@ fn palette_actions(
 /// the single-instance marker so the staleness deadline never fires
 /// under a live app, then take a forwarded payload, or a plain second
 /// launch's raise request (issue #3944), if one waits. Runs on the
-/// background executor beside every ingest tick — both are cheap file
+/// background executor beside every ingest tick - both are cheap file
 /// reads and writes.
 fn poll_handoff() -> HandoffPoll {
     let paths = notify::HandoffPaths::new(&spiral_home());
-    // The marker is only refreshed when this process claimed it —
+    // The marker is only refreshed when this process claimed it -
     // `startup_handoff` in `main` is the only claimant, and a
     // forwarded launch exits before the window opens.
     if notify::instance_alive(&paths) {
@@ -1773,7 +1773,7 @@ fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
 /// Healthy means the newest span arrived within the feed's stale window
 /// ([`core_desk::FEED_STALE_SECONDS`]): reading an old store is not a
 /// live feed (issue #3951). A store that reads and holds nothing yet is
-/// still one — nothing can be stale there, and the row list says so.
+/// still one - nothing can be stale there, and the row list says so.
 fn feed_is_fresh(age: Option<u64>) -> bool {
     match age {
         Some(age) => age <= core_desk::FEED_STALE_SECONDS,
@@ -1799,7 +1799,7 @@ impl Render for Shell {
             // The window may close between the click and its handling.
             let _ = weak.update(cx, |this, cx| this.act(action, window, cx));
         });
-        // A field's line: what it holds, and where its caret stands —
+        // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
         let search = |field| {
             let text = self.field_text(field).to_string();
@@ -1954,7 +1954,7 @@ impl Render for Shell {
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
             .track_focus(&self.root_focus)
-            // While a field types — a search, the prompt, the palette —
+            // While a field types - a search, the prompt, the palette -
             // the Edit menu's keys are the field's (issue #3947).
             .when(self.field.is_some() || self.palette_open, |root| {
                 root.key_context("TextField")
@@ -2368,7 +2368,7 @@ fn main() {
         spiral_home(),
     );
     // The single-instance handshake (issue #1517, #3944): a fresh
-    // launch checks whether an instance is up — when one is, its
+    // launch checks whether an instance is up - when one is, its
     // payload is forwarded, or with no payload the running window is
     // asked to come forward, and this process exits without a window;
     // when none is (the marker is missing, stale, or names a process
@@ -2386,7 +2386,7 @@ fn main() {
     // single-instance: `startup_handoff` writes it, the ingest loop
     // refreshes it every tick (`poll_handoff`), and a fresh process
     // reads it before it opens a window. The shell does not need the
-    // paths — the poller rebuilds them from the spiral home — so the
+    // paths - the poller rebuilds them from the spiral home - so the
     // result here is only the decision.
     match notify::startup_handoff(&paths, payload.as_ref()) {
         Ok(notify::Handoff::Forwarded | notify::Handoff::FocusRequested) => return,
@@ -2402,7 +2402,7 @@ fn main() {
     // window and no way back.
     let app = application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
     // Issue #3945: a Dock or Finder launch of the running app reopens
-    // the window — or raises it when one is already up. (Closing the
+    // the window - or raises it when one is already up. (Closing the
     // last window quits, so this mostly covers an app that is up but
     // has nothing in front.)
     app.on_reopen(|cx| {
@@ -2536,7 +2536,7 @@ mod tests {
     #[gpui::test]
     fn an_empty_command_line_keeps_the_unsent_prompt(cx: &mut TestAppContext) {
         // Issue #3948: a draft in the agent prompt, the Terminal's
-        // command line empty, one ⌘↵ — the draft must be where the
+        // command line empty, one ⌘↵ - the draft must be where the
         // conversation opens, and nothing may be sent.
         cx.update(gpui_component::init);
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));

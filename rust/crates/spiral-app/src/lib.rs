@@ -1,4 +1,4 @@
-//! spiral-app — the Spiral desktop app (ADR-0001 A1, issue #24): a window
+//! spiral-app - the Spiral desktop app (ADR-0001 A1, issue #24): a window
 //! title "Spiral", dark theme, with a left **Fleet** sidebar, a central
 //! **Work items** panel, a right **Inspector** when an item is selected,
 //! and a top bar showing the stream health and the time of the last
@@ -35,7 +35,7 @@ pub mod ipc_validator;
 /// of every shortcut, the scope stack the state implies, and the
 /// resolution from one egui key press to the messages it produces.
 pub mod keybindings;
-/// The six first-run onboarding screens (issue #50): paint only — a
+/// The six first-run onboarding screens (issue #50): paint only - a
 /// `Vec<Msg>` out, never a state change here.
 pub mod onboarding;
 pub mod theme;

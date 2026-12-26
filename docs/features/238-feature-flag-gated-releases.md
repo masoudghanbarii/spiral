@@ -10,7 +10,7 @@ date: 2026-12-15
 The factory's `[flags]` table now separates merge from release. A pull
 request that changes user-facing behavior must declare its gate with a
 `Flags:` line in its body; an undeclared or off-convention change parks
-the run — the merge never lands in the trace, so the item is never
+the run - the merge never lands in the trace, so the item is never
 released and the issue stays open. A declared merge records a
 `flag_evaluated` companion that says whether the flag was dark when the
 change landed; the behavior stays invisible until its name is added to

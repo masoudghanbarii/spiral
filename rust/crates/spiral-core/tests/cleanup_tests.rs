@@ -1,4 +1,4 @@
-//! cleanup tests (issue #3916): one regression per acceptance row — a
+//! cleanup tests (issue #3916): one regression per acceptance row - a
 //! throwing stream step cannot stop later steps, the transport release
 //! survives failing stream and cache steps, the runner never panics and
 //! logs exactly one record per failed step, and the canonical order is
@@ -184,7 +184,7 @@ fn the_canonical_order_is_code_not_array_position() {
     let record: Record = Rc::new(RefCell::new(Vec::new()));
     let log: Log = Rc::new(RefCell::new(Vec::new()));
     let mut runner = CleanupRunner::new();
-    // The transport release registered first, the stream key last —
+    // The transport release registered first, the stream key last -
     // exactly the reversed shape the acceptance names: the order must
     // come from the phases, never from the array position.
     for (phase, name) in [

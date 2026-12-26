@@ -77,7 +77,7 @@ fn the_fallback_lands_labeled_and_visible() {
 }
 
 // The workspace's default (issue #208): the repo's own override first,
-// the workspace-wide default second, `None` for neither — two
+// the workspace-wide default second, `None` for neither - two
 // workspaces with different configured agents sharing one automation
 // each resolve their own runner.
 #[test]
@@ -150,7 +150,7 @@ fn access_is_scoped_to_declared_members() {
             principal: "stranger@example.com".to_string(),
         })
     );
-    // An undeclared name never restricts — the pre-#208 automations'
+    // An undeclared name never restricts - the pre-#208 automations'
     // fleets and the labeled fallback stay reachable.
     assert_eq!(
         authorize_fleet(&fleet("secret", &["owner@example.com"]), "other", None),
@@ -193,7 +193,7 @@ fn the_selector_memoizes_fleet_reads() {
     assert_eq!(selector.lookups, 1, "one read answers both automations");
     assert_eq!(*queried.borrow(), vec!["shared-fleet".to_string()]);
 
-    // An undeclared name keeps its miss — memoized too.
+    // An undeclared name keeps its miss - memoized too.
     assert_eq!(selector.authorize("mystery", None), Ok(()));
     assert_eq!(selector.authorize("mystery", None), Ok(()));
     assert_eq!(selector.lookups, 2);
@@ -248,7 +248,7 @@ fn the_selections_read_the_factory() {
 
 // The fallback resolution through the selections (issue #208): a
 // factory with no fleets and no selections resolves every repo to the
-// labeled fallback and restricts nothing — the pre-#208 factories
+// labeled fallback and restricts nothing - the pre-#208 factories
 // dispatch exactly as before, only now visibly.
 #[test]
 fn an_undeclared_factory_still_resolves_and_never_restricts() {
@@ -274,7 +274,7 @@ fn an_undeclared_factory_still_resolves_and_never_restricts() {
 }
 
 // The compile-time guarantee (issue #208): a target that names a
-// restricted fleet without an owner fails `validate` — the dispatch's
+// restricted fleet without an owner fails `validate` - the dispatch's
 // principal must exist at the dispatch, not be discovered missing mid
 // run.
 #[test]
@@ -292,7 +292,7 @@ fn a_restricted_selection_needs_its_target_owner() {
 }
 
 // The typo guarantee (issue #208): a selection that names no declared
-// fleet fails `validate` — a fleet typo is a configuration error,
+// fleet fails `validate` - a fleet typo is a configuration error,
 // never a silent reassignment at dispatch.
 #[test]
 fn an_undeclared_selection_is_a_configuration_error() {
@@ -308,7 +308,7 @@ fn an_undeclared_selection_is_a_configuration_error() {
     );
 }
 
-// The round-trip (issue #208): the new sections survive the export —
+// The round-trip (issue #208): the new sections survive the export -
 // `parse(to_toml(f))` equals `f`.
 #[test]
 fn the_runner_sections_survive_the_round_trip() {
@@ -322,7 +322,7 @@ fn the_runner_sections_survive_the_round_trip() {
 }
 
 // Fleet hygiene (issue #208): an empty name, a repeated name, an
-// opaque member id — each named, never silently accepted.
+// opaque member id - each named, never silently accepted.
 #[test]
 fn fleet_declarations_hygiene() {
     let errors = validate(
@@ -349,7 +349,7 @@ fn fleet_declarations_hygiene() {
 
 // The fleet's concurrent-run ceiling (issue #184): the declaration
 // parses, the clean cap validates through, and a zero cap is refused
-// — an honest configuration error, never a silent dead fleet.
+// - an honest configuration error, never a silent dead fleet.
 #[test]
 fn the_fleet_declaration_reads_its_cap_and_validates() {
     let parsed = factory(

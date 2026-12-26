@@ -1,4 +1,4 @@
-//! spiral_core::delivery_gaps — the gap-to-improvement-issue loop for the
+//! spiral_core::delivery_gaps - the gap-to-improvement-issue loop for the
 //! delivery-quality sweep (spiral #92, wiring the audit's H1 lineage):
 //! each failed delivery gate opens exactly ONE `factory-improvement`
 //! issue per (issue, gate) pair, idempotent.
@@ -12,7 +12,7 @@
 //!     the edge (`spiral-cli`) should still open;
 //!   - [`delivery_gap_key`], the identity of one gap.
 //!
-//! Pure: takes the verdict gaps and returns the issue texts — the `gh`
+//! Pure: takes the verdict gaps and returns the issue texts - the `gh`
 //! effect lives in `spiral-cli` (edge) behind the sweep's mode `on`.
 
 use crate::delivery::{DeliveryGap, DeliveryVerdict};
@@ -38,7 +38,7 @@ pub fn gap_issue_marker(key: &str) -> String {
 /// The gap issue's title: repo, issue number, the gate.
 pub fn gap_issue_title(verdict: &DeliveryVerdict, gap: &DeliveryGap) -> String {
     format!(
-        "delivery-quality gap: {}#{}/{} — {}",
+        "delivery-quality gap: {}#{}/{} - {}",
         verdict.repo,
         verdict.issue,
         gap.gate.as_str(),
@@ -52,7 +52,7 @@ pub fn gap_issue_body(verdict: &DeliveryVerdict, gap: &DeliveryGap) -> String {
     let recheck = format!("gh api repos/{}/commits/master", verdict.repo);
     format!(
         "{}\n\n**Delivery Quality Score:** {}/{} for {}#{}.\n\n**The failed gate:** \
-         {}\n\n**Recheck:** `{}` — the DQS sweep re-runs on the next push; this issue \
+         {}\n\n**Recheck:** `{}` - the DQS sweep re-runs on the next push; this issue \
          closes when the sweep reports the gate green.\n\nThis issue is idempotent by the \
          marker above: the sweep never re-opens it while it stays open.\n",
         gap_issue_marker(&key),

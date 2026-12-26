@@ -1,4 +1,4 @@
-//! spiral_core::ci — the CI pipeline optimizer (issue #118): the diff
+//! spiral_core::ci - the CI pipeline optimizer (issue #118): the diff
 //! classifier and CI job selector that sit between the daemon's
 //! pull-request creation step and its CI-wait step.
 //!
@@ -12,7 +12,7 @@
 //! CI-wait behaviour of a code-only diff is exactly what it was).
 //!
 //!   - The path rules live in `factory.toml`'s `[ci]` table
-//!     ([`crate::factory::Ci`]) — versioned and auditable with the rest
+//!     ([`crate::factory::Ci`]) - versioned and auditable with the rest
 //!     of the definition (ADR-0001 D9). A path matching no rule is
 //!     unclassified, and an unclassified path folds its diff to
 //!     `mixed`: full CI (fail closed).
@@ -20,7 +20,7 @@
 //!     (issue #118 pitfall 1): security scan configs, secret detection
 //!     rules and compliance check definitions often live beside other
 //!     config files, and the diff that touches any of them folds to
-//!     `mixed` — full CI — whatever the rest of the diff looks like.
+//!     `mixed` - full CI - whatever the rest of the diff looks like.
 //!     [`classify`] enforces that fold; [`classify_raw`] reports the
 //!     pre-fold classification (`security_sensitive_config`) for the
 //!     audit trail.
@@ -44,7 +44,7 @@
 //! definition file, and `factory`'s `validate` keeps treating them
 //! exactly as it did.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the changed paths and the merge-tree file lists are
 //! the caller's.
 
@@ -125,19 +125,19 @@ fn segment_chars(pattern: &[char], segment: &[char]) -> bool {
 
 /// One path's touch category (issue #118), serialised in snake_case.
 /// `SecuritySensitive` marks a path on the `[ci]` `security_paths`
-/// allowlist — the diff that touches one always folds to full CI.
+/// allowlist - the diff that touches one always folds to full CI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathCategory {
     /// Application code: the tests, the integration and e2e suites and
     /// every behavioural check apply.
     Code,
-    /// Configuration: dependency pins, feature flags, tokens, prompts —
+    /// Configuration: dependency pins, feature flags, tokens, prompts -
     /// build verification and security scans apply; the behavioural
     /// suites do not.
     Config,
     /// The workspace manifest: the files that declare check identifiers
-    /// and build targets — every verification job applies, plus the
+    /// and build targets - every verification job applies, plus the
     /// post-merge manifest validation.
     WorkspaceManifest,
     /// A security-sensitive configuration path (the allowlist): full CI
@@ -157,7 +157,7 @@ impl PathCategory {
 }
 
 /// The category of one changed path: `Some` when a `[ci]` rule lists it,
-/// `None` when it matches no rule — and an unclassified path folds its
+/// `None` when it matches no rule - and an unclassified path folds its
 /// diff to `mixed` (full CI; fail closed, ADR-0001 D14). Precedence is
 /// security allowlist, then manifest, then code, then config, so a path
 /// two lists share answers the stricter category.
@@ -176,7 +176,7 @@ pub fn category_of(rules: &Ci, path: &str) -> Option<PathCategory> {
 }
 
 /// The changed paths sitting on the security allowlist (issue #118
-/// pitfall 1), in the order they came in — the audit trail's allowlist
+/// pitfall 1), in the order they came in - the audit trail's allowlist
 /// hits. Empty means the diff touches no allowlisted path.
 pub fn allowlist_hits(rules: &Ci, paths: &[String]) -> Vec<String> {
     paths
@@ -187,7 +187,7 @@ pub fn allowlist_hits(rules: &Ci, paths: &[String]) -> Vec<String> {
 }
 
 /// True when one of the changed paths declares a check identifier or a
-/// build target — the workspace manifest, by `[ci]` `manifest_paths`.
+/// build target - the workspace manifest, by `[ci]` `manifest_paths`.
 /// This is what arms the post-merge manifest validation, for
 /// manifest-only diffs and for mixed diffs that touch a manifest alike.
 pub fn manifest_touched(rules: &Ci, paths: &[String]) -> bool {
@@ -201,15 +201,15 @@ pub fn manifest_touched(rules: &Ci, paths: &[String]) -> bool {
 /// The classification of one diff (issue #118), serialised in
 /// snake_case:
 ///
-///   - `code_only` — application code alone: full CI runs,
-///   - `config_only` — configuration alone: build verification and
+///   - `code_only` - application code alone: full CI runs,
+///   - `config_only` - configuration alone: build verification and
 ///     security scans run; integration and e2e tests are skipped,
-///   - `workspace_manifest_only` — the workspace manifest alone: every
+///   - `workspace_manifest_only` - the workspace manifest alone: every
 ///     verification job runs, plus the post-merge manifest validation,
-///   - `security_sensitive_config` — the pre-allowlist fold of a diff
+///   - `security_sensitive_config` - the pre-allowlist fold of a diff
 ///     whose paths are all allowlisted; [`classify`] never returns it,
-///     [`classify_raw`] does — the enforced classification is `mixed`,
-///   - `mixed` — everything else, including any diff that touches a
+///     [`classify_raw`] does - the enforced classification is `mixed`,
+///   - `mixed` - everything else, including any diff that touches a
 ///     security allowlist path, an unclassified path, or two or more
 ///     categories: full CI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -266,7 +266,7 @@ pub fn classify_raw(rules: &Ci, paths: &[String]) -> Classification {
 }
 
 /// The enforced classification (issue #118): the raw fold with the
-/// security allowlist applied — every diff touching an allowlisted path
+/// security allowlist applied - every diff touching an allowlisted path
 /// is `mixed`, so the optimizer can never narrow a security-sensitive
 /// change's CI. An empty path list and any diff with an unclassified
 /// path are `mixed` too. This is what [`plan`] uses.
@@ -289,7 +289,7 @@ pub enum CiJob {
     /// Build verification: the compile-and-unit-check pass (the fast
     /// checks of `scripts/ci.sh`).
     Build,
-    /// The security scans: secret detection, dependency audit — the
+    /// The security scans: secret detection, dependency audit - the
     /// checks that must never be skipped by a config-only path filter
     /// (issue #118 pitfall 1).
     SecurityScan,
@@ -315,7 +315,7 @@ impl CiJob {
     }
 }
 
-/// The full CI job set — the jobs of a code-only change today, and the
+/// The full CI job set - the jobs of a code-only change today, and the
 /// set every classification must degrade to when in doubt (ADR-0001
 /// D14: full on the pull request). The post-merge manifest validation
 /// is not part of it: it arms only on a manifest change.
@@ -329,7 +329,7 @@ pub const FULL_CI_JOBS: [CiJob; 4] = [
 /// The plan the daemon dispatches: which jobs run, which it skips, and
 /// whether a post-merge manifest validation follows the merge. The
 /// skipped list names exactly the jobs a code-only change would have
-/// run but this classification does not — the audit trail of the CI
+/// run but this classification does not - the audit trail of the CI
 /// minutes saved (issue #118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiPlan {
@@ -347,7 +347,7 @@ pub struct CiPlan {
 impl CiPlan {
     /// Whether the plan is full CI: every job of [`FULL_CI_JOBS`] runs
     /// (the post-merge validation may still be added on top). A
-    /// code-only change plans full CI from any ruleset — the behaviour
+    /// code-only change plans full CI from any ruleset - the behaviour
     /// the CI-wait step knows today.
     pub fn is_full_ci(&self) -> bool {
         FULL_CI_JOBS.iter().all(|job| self.selected.contains(job))
@@ -363,7 +363,7 @@ impl CiPlan {
 ///   - everything else (code-only, security-sensitive, mixed): full CI.
 ///
 /// `manifest_touched` arms the post-merge validation for mixed diffs
-/// that carry a manifest change too — a manifest may hide inside a
+/// that carry a manifest change too - a manifest may hide inside a
 /// code-heavy diff, and the validation still has to confirm the new
 /// identifiers resolve post-merge.
 pub fn select_jobs(classification: Classification, manifest_touched: bool) -> CiPlan {
@@ -392,7 +392,7 @@ pub fn select_jobs(classification: Classification, manifest_touched: bool) -> Ci
 }
 
 /// The classifier and the selector in one step (issue #118 handoff 1/3):
-/// the changed file paths in, the job plan out — classification,
+/// the changed file paths in, the job plan out - classification,
 /// selected and skipped jobs, and the post-merge arm. The enforced
 /// classification ([`classify`]) decides, so a diff touching a security
 /// allowlist path plans full CI whatever else it touched.
@@ -407,7 +407,7 @@ pub fn plan(rules: &Ci, paths: &[String]) -> CiPlan {
 /// The workspace members declared in a `Cargo.toml` text (issue #118):
 /// the build targets the `[workspace]` table names, in file order. A
 /// member may be a glob (`crates/*`), and the matcher resolves it like
-/// any other declared identifier. Unparsable text declares nothing —
+/// any other declared identifier. Unparsable text declares nothing -
 /// the caller reads that as a failed resolution against a broken
 /// manifest, which is exactly what the post-merge validation is for.
 pub fn workspace_members(manifest_text: &str) -> Vec<String> {
@@ -427,10 +427,10 @@ pub fn workspace_members(manifest_text: &str) -> Vec<String> {
 /// The declared check identifiers that resolve to nothing on the merged
 /// tree (issue #118 pitfall 3). An identifier resolves when the glob it
 /// carries matches one of the resolvable paths exactly, or when it
-/// matches one of the resolvable paths' directories — so
+/// matches one of the resolvable paths' directories - so
 /// `crates/spiral-core` (a workspace member, a build target)
 /// resolves through the files it holds, and `crates/*` resolves
-/// through the member directories — while a typo'd member or a renamed
+/// through the member directories - while a typo'd member or a renamed
 /// rule path matches nothing. Empty means every declared identifier
 /// resolved: the post-merge verification passes.
 pub fn unresolved_identifiers(declared: &[String], resolvable: &[String]) -> Vec<String> {
@@ -464,10 +464,10 @@ fn jobs_json(jobs: &[CiJob]) -> serde_json::Value {
     json!(jobs.iter().map(|job| job.as_str()).collect::<Vec<_>>())
 }
 
-/// `ci_classified` — the diff classification decision (issue #118
+/// `ci_classified` - the diff classification decision (issue #118
 /// handoff 6): the enforced classification, the changed paths, and the
 /// security allowlist hits that folded it. Stage `verify`, source
-/// `spiral` — the decisions the CI system is dispatched from.
+/// `spiral` - the decisions the CI system is dispatched from.
 pub fn classified_span(
     item: Option<ItemRef>,
     run: Option<u64>,
@@ -499,7 +499,7 @@ pub fn classified_span(
     )
 }
 
-/// `ci_jobs_selected` — the job selection the daemon dispatches (issue
+/// `ci_jobs_selected` - the job selection the daemon dispatches (issue
 /// #118 handoff 6): the selected and skipped jobs, whether the plan is
 /// full CI, and whether the post-merge manifest validation is armed.
 pub fn jobs_selected_span(
@@ -538,7 +538,7 @@ pub fn jobs_selected_span(
     )
 }
 
-/// Both decision spans in order — `ci_classified`, then
+/// Both decision spans in order - `ci_classified`, then
 /// `ci_jobs_selected` (issue #118 handoff 6). The id of each carries the
 /// item, the kind and the timestamp, so re-planning one pull request in
 /// one second appends one pair and the store drops the duplicates the
@@ -568,7 +568,7 @@ pub fn decision_spans(
     ]
 }
 
-/// `ci_postmerge_verified` / `ci_postmerge_failed` — the post-merge
+/// `ci_postmerge_verified` / `ci_postmerge_failed` - the post-merge
 /// manifest validation's verdict (issue #118 handoff 5): verified when
 /// every declared check identifier of the merged manifest resolves,
 /// failed otherwise, with the unresolved identifiers named in `attrs`.

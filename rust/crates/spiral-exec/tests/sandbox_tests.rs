@@ -1,7 +1,7 @@
 //! spiral-exec's fleet sandbox regression tests (issue #122): one test
 //! per known pitfall, plus the lifecycle manager's and the runner's
 //! end-to-end shapes. The remote provider rides the
-//! [`FakeHttpTransport`]; the manager rides the [`FakeProvider`] —
+//! [`FakeHttpTransport`]; the manager rides the [`FakeProvider`] -
 //! no test spawns a process or touches the network (ADR-0001 D2).
 //!
 //! The six pitfalls under regression guard:
@@ -61,7 +61,7 @@ fn item() -> ItemRef {
     ITEM.parse().expect("owner/repo#issue")
 }
 
-/// One queued job, `payload` empty — the fakes never look inside.
+/// One queued job, `payload` empty - the fakes never look inside.
 fn job(queued_epoch: f64) -> IntakeJob {
     IntakeJob {
         item: item(),
@@ -189,7 +189,7 @@ fn labeled_spec(key: &str) -> SandboxSpec {
 // (issue #123: the provider edge classifies before anything surfaces.)
 
 /// A 403 with an HTML body (an edge proxy's WAF page) and a 403 with a
-/// JSON body (the API's own answer) are different classes — the
+/// JSON body (the API's own answer) are different classes - the
 /// content type decides, the body never surfaces either way.
 #[test]
 fn the_infrastructure_403_and_the_api_403_classify_differently() {
@@ -247,7 +247,7 @@ fn the_infrastructure_403_and_the_api_403_classify_differently() {
 }
 
 /// A 502 carried on a full gateway error page classifies as a gateway
-/// error with a specific message — the page's HTML never appears in
+/// error with a specific message - the page's HTML never appears in
 /// the error's Display (and therefore never in a warning or a log).
 #[test]
 fn an_html_gateway_page_classifies_as_a_gateway_error() {
@@ -320,7 +320,7 @@ fn a_redirect_is_refused_without_forwarding_the_credential() {
         matches!(err, SandboxError::Redirect { code: 302 }),
         "{err:?}"
     );
-    // Create: refused too, and — critically — not retried into a
+    // Create: refused too, and - critically - not retried into a
     // follow-up request.
     let spec = labeled_spec("sandbox-r7-1");
     let err = provider.create(&spec).expect_err("a 302 is refused");
@@ -348,7 +348,7 @@ fn a_redirect_is_refused_without_forwarding_the_credential() {
 // ------------------------------------------------ pitfall 4: retries
 
 /// A retried create reuses the one idempotency key: a timed-out
-/// attempt and a 5xx both retry with the same key and the same body —
+/// attempt and a 5xx both retry with the same key and the same body -
 /// the provider can dedupe on it and never provisions twice.
 #[test]
 fn a_retried_create_reuses_the_idempotency_key() {
@@ -404,8 +404,8 @@ fn a_retried_create_reuses_the_idempotency_key() {
     assert_eq!(requests[1].body, requests[2].body);
 }
 
-/// A create that fails for a reason no retry can fix — a redirect, or a
-/// 4xx verdict — fails immediately, without spending its retries.
+/// A create that fails for a reason no retry can fix - a redirect, or a
+/// 4xx verdict - fails immediately, without spending its retries.
 #[test]
 fn a_create_fails_fast_when_retries_cannot_help() {
     // 4xx: the provider's verdict on the request itself.
@@ -450,10 +450,10 @@ fn a_create_fails_fast_when_retries_cannot_help() {
 
 // ------------------------------------------------ pitfall 3: secrets
 
-/// An error body that echoes the credential — as a bearer header, as
-/// `token=`, as JSON — surfaces **classified**, never as body text:
+/// An error body that echoes the credential - as a bearer header, as
+/// `token=`, as JSON - surfaces **classified**, never as body text:
 /// since issue #123 the response body is replaced by its summary at
-/// construction, so not even the sanitized fragment survives — no
+/// construction, so not even the sanitized fragment survives - no
 /// form of the token survives anywhere a log would see.
 #[test]
 fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
@@ -499,8 +499,8 @@ fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
 
 // ------------------------------------------------ pitfall 1: filtering
 
-/// The labels ride the URL server-side — on every page, cursor page
-/// included — never a fetch-then-filter. The URL also never names the
+/// The labels ride the URL server-side - on every page, cursor page
+/// included - never a fetch-then-filter. The URL also never names the
 /// credential.
 #[test]
 fn listings_filter_server_side_on_every_page() {
@@ -564,7 +564,7 @@ fn listings_filter_server_side_on_every_page() {
 
 // ------------------------------------------------ pitfall 5: cursors
 
-/// A pagination cursor that repeats aborts the walk with an error —
+/// A pagination cursor that repeats aborts the walk with an error -
 /// it never spins. The abort happens on the request that would have
 /// re-walked a seen page: two pages made, then the error.
 #[test]
@@ -661,7 +661,7 @@ fn a_page_cap_stops_an_endless_listing() {
 
 /// The validated log export (issue #194): a host whose lease carries a
 /// log scope stamps the `sandbox_created` span with it, rides it on
-/// the lease and labels the sandbox with it — the pointer an operator
+/// the lease and labels the sandbox with it - the pointer an operator
 /// and a post-mortem walk from a run to the host's exported logs.
 #[test]
 fn a_lease_with_a_log_scope_stamps_it_onto_the_created_span_and_labels() {
@@ -846,7 +846,7 @@ fn the_fleet_ttl_policy_sizes_a_run_against_mid_task_expiry() {
 }
 
 /// `runtime_from_fleet` degrades to `None` when the credential
-/// environment variable is unset — the runs never depend on the pool,
+/// environment variable is unset - the runs never depend on the pool,
 /// and the credential is read from the environment only.
 #[test]
 fn an_unreadable_credential_leaves_the_fleet_off() {
@@ -863,7 +863,7 @@ fn an_unreadable_credential_leaves_the_fleet_off() {
 
 /// The full run with a live sandbox: the lease opens before the
 /// attempt, a heartbeat rides between the attempts, and the teardown
-/// reclaims after the run's outcome — the runner's own trail is
+/// reclaims after the run's outcome - the runner's own trail is
 /// untouched by any of it.
 #[test]
 fn the_runner_leases_heartbeats_and_reclaims_a_live_sandbox() {
@@ -947,7 +947,7 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
             "begin".to_string(),
             "lease:sb-fake-1".to_string(),
             "heartbeat".to_string(),
-            // The teardown key follows the finish's status spelling —
+            // The teardown key follows the finish's status spelling -
             // the limit kill is the interrupted stop (issue #217).
             "teardown:interrupted".to_string()
         ],
@@ -957,7 +957,7 @@ fn a_timed_out_run_still_reclaims_its_sandbox() {
 
 /// A pool that cannot provision is a benoted failure and nothing more:
 /// the run proceeds on the local worktree, exactly as it would have
-/// without the fleet — no second begin, no teardown of a lease that
+/// without the fleet - no second begin, no teardown of a lease that
 /// never existed.
 #[test]
 fn a_failed_provision_degrades_the_run_to_no_sandbox() {
@@ -996,7 +996,7 @@ fn a_failed_provision_degrades_the_run_to_no_sandbox() {
 /// The lifecycle manager end-to-end through the runner's own `run_one`:
 /// one create with the run-tied idempotency key and the fleet's
 /// resources, spans for the created and destroyed sandbox, and the
-/// destroy call for the same id — all over the fake provider.
+/// destroy call for the same id - all over the fake provider.
 #[test]
 fn the_runner_drives_the_lifecycle_manager_end_to_end() {
     let fake = Arc::new(
@@ -1079,7 +1079,7 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
         Some("7"),
         "the run's label, the janitor's filter"
     );
-    // The sandbox trail: created, (healthy beat — nothing), destroyed.
+    // The sandbox trail: created, (healthy beat - nothing), destroyed.
     assert_eq!(
         sandbox_kinds(&store),
         vec![
@@ -1095,7 +1095,7 @@ fn the_runner_drives_the_lifecycle_manager_end_to_end() {
     );
     // The run's own record names the log scope (issue #194): the
     // attribute rides `run_started`, the navigation from run to host
-    // logs — alongside the sandbox_created stamp it derives from.
+    // logs - alongside the sandbox_created stamp it derives from.
     let started = store
         .read_item(&item())
         .spans
@@ -1129,7 +1129,7 @@ fn sandbox_status(
 // ------------------------------------------------- throttled pulls (#205)
 
 /// The fleet's rate limit, hand-built: the 429 the classified provider
-/// error carries — the exact shape the resilience layer parks on
+/// error carries - the exact shape the resilience layer parks on
 /// (issue #205).
 fn rate_limited() -> SandboxError {
     SandboxError::Status {
@@ -1170,7 +1170,7 @@ fn pull_coordinator(
     PullCoordinator::new(manager, policy)
 }
 
-/// A run's begin that hits the fleet's 429 parks the run — never
+/// A run's begin that hits the fleet's 429 parks the run - never
 /// degrades it: the outcome names the stable throttle reason and the
 /// window, the trail carries the classified error span and nothing of
 /// the run itself, and the dequeue's gate names the throttle too
@@ -1221,7 +1221,7 @@ fn the_rate_limited_pull_throttles_the_run_instead_of_degrading() {
         outcome.never_started().is_some(),
         "the run's pull is throttled, it never started"
     );
-    // The trail: the provision's classified error span — and nothing
+    // The trail: the provision's classified error span - and nothing
     // of the run itself (no run_started, no sandbox_created, no
     // labels, no comment).
     let spans = store.read_item(&item()).spans;
@@ -1254,7 +1254,7 @@ fn the_rate_limited_pull_throttles_the_run_instead_of_degrading() {
 }
 
 /// The serve loop's throttled burst (issue #205 a, c, d): the first
-/// run's 429 opens the window and parks its job — the second job pops
+/// run's 429 opens the window and parks its job - the second job pops
 /// inside the window and parks without asking the fleet again (skipped
 /// in the window, the remaining seconds named); when the window has
 /// passed the loop re-dispatches both from the side line (their run
@@ -1286,11 +1286,11 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
         .expect("the item");
     queue.push(second);
 
-    // s1: the first job's gate (open) — s2: its t0, the begin's 429 —
-    // s3: the park's tick (the window due is tick.ceil + 2) — s4: the
-    // loop-top probe before the window passes — s5: the second job's
-    // gate (the window, named in remaining seconds) — s6: the probe
-    // past both dues (the resume, the burst span) — then the resumed
+    // s1: the first job's gate (open) - s2: its t0, the begin's 429 -
+    // s3: the park's tick (the window due is tick.ceil + 2) - s4: the
+    // loop-top probe before the window passes - s5: the second job's
+    // gate (the window, named in remaining seconds) - s6: the probe
+    // past both dues (the resume, the burst span) - then the resumed
     // runs' stamps and the tail the spins repeat.
     let mut now = clock(&[
         1000.0, 1000.0, 1000.5, 1001.0, 1001.0, 1003.0, 1003.0, 1100.0, 1105.0, 1150.0, 1155.0,
@@ -1328,7 +1328,7 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
 
     // The first item's trail: the 429's classified error, its park
     // (the stable reason, the full window, the first rung), and the
-    // resumed run's create — no second error.
+    // resumed run's create - no second error.
     let first_spans = store.read_item(&item()).spans;
     let first_errors: Vec<&_> = first_spans
         .iter()
@@ -1365,8 +1365,8 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
         "the resumed run started and recorded"
     );
 
-    // The second item's trail: parked inside the window — the
-    // remaining seconds, not the whole window (issue #205 d) — and a
+    // The second item's trail: parked inside the window - the
+    // remaining seconds, not the whole window (issue #205 d) - and a
     // resumed run of its own, no error of any class.
     let second_spans = store
         .read_item(
@@ -1405,7 +1405,7 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
     );
 
     // The burst summary (issue #205 a): exactly one `sandbox_burst`
-    // span — on the first resumed run's trail, naming both parks, the
+    // span - on the first resumed run's trail, naming both parks, the
     // reason and the waited seconds, with the park's run id kept.
     let bursts: Vec<&_> = second_spans
         .iter()
@@ -1451,19 +1451,19 @@ fn kinds_of(spans: &[spiral_core::span::Span]) -> Vec<String> {
 
 // ------------------------------------------------ sandbox allocation (#328)
 
-/// Pitfall 1 — the two modes are **distinguishable**: a warm hand-out
+/// Pitfall 1 - the two modes are **distinguishable**: a warm hand-out
 /// (the pool's inventory already held a sandbox for the item) and a
 /// cold provision (the pool was empty) stamp different
 /// `sandbox_allocation` values on their `sandbox_created` spans, and
 /// the warm path never calls create. The mode is the manager's own
-/// recorded fact — never inferred from timing or state after the fact.
+/// recorded fact - never inferred from timing or state after the fact.
 #[test]
 fn a_warm_handout_and_a_cold_provision_are_distinguishable_on_the_spans() {
     let item = item();
     let now = 1_765_000_000.0;
 
     // The warm run: the pool's inventory already holds a running
-    // sandbox for the item's labels — the begin hands it out with no
+    // sandbox for the item's labels - the begin hands it out with no
     // create call at all.
     let warm_fake = Arc::new(
         FakeProvider::new()
@@ -1516,7 +1516,7 @@ fn a_warm_handout_and_a_cold_provision_are_distinguishable_on_the_spans() {
         warm_fake.calls()
     );
 
-    // The cold run: the pool's inventory is empty — the begin
+    // The cold run: the pool's inventory is empty - the begin
     // provisions and stamps the create cold.
     let cold_fake = Arc::new(FakeProvider::new().with_create_fallback("sb-cold"));
     let cold_store = store("alloc-cold");
@@ -1557,7 +1557,7 @@ fn a_warm_handout_and_a_cold_provision_are_distinguishable_on_the_spans() {
     );
 
     // The two spans never agree: the warm run's record says warm, the
-    // cold run's says cold — the pitfall a timing inference would fall
+    // cold run's says cold - the pitfall a timing inference would fall
     // into is exactly what the recorded attribute rules out.
     assert_ne!(
         warm_created
@@ -1571,9 +1571,9 @@ fn a_warm_handout_and_a_cold_provision_are_distinguishable_on_the_spans() {
     );
 }
 
-/// Pitfall 2 — the mode is **event-driven**: the value rides the
+/// Pitfall 2 - the mode is **event-driven**: the value rides the
 /// manager's own `sandbox_created` span (the pool's event at hand-out
-/// time), and a reader — the state fold — picks it up from that span's
+/// time), and a reader - the state fold - picks it up from that span's
 /// attrs alone. Nothing polls the provider, and no timestamp or state
 /// string is reinterpreted after the fact.
 #[test]
@@ -1606,7 +1606,7 @@ fn the_allocation_mode_rides_the_event_span_not_a_polled_reading() {
     };
     let calls_after_begin = fake.calls().len();
 
-    // The fold over the stored spans carries the mode — the same
+    // The fold over the stored spans carries the mode - the same
     // reader the dashboard's item timeline rides.
     let spans = trace.read_item(&item).spans;
     let mut by_item = std::collections::BTreeMap::new();
@@ -1632,7 +1632,7 @@ fn the_allocation_mode_rides_the_event_span_not_a_polled_reading() {
         calls_after_teardown
     );
 
-    // A second begin after the pool emptied stamps cold — the mode is
+    // A second begin after the pool emptied stamps cold - the mode is
     // decided per event, from the provider's answer at that moment,
     // never carried over from the previous run's reading.
     let empty = Arc::new(FakeProvider::new().with_create_fallback("sb-next"));
@@ -1662,9 +1662,9 @@ fn the_allocation_mode_rides_the_event_span_not_a_polled_reading() {
     );
 }
 
-/// Pitfall 3 — a **missing or unparseable mode stays unknown**: a span
+/// Pitfall 3 - a **missing or unparseable mode stays unknown**: a span
 /// without the attribute (a pre-#328 trace, or a sandbox-less run)
-/// leaves the item without an allocation — the view and the scorecard
+/// leaves the item without an allocation - the view and the scorecard
 /// never default to warm or cold. An unparseable value keeps the last
 /// carried mode rather than inventing one.
 #[test]
@@ -1690,7 +1690,7 @@ fn a_missing_or_unparseable_allocation_never_invents_a_mode() {
     );
 
     // An unparseable value keeps the last-carried mode: warm first,
-    // then a garbage stamp — the view still reads warm, never `None`
+    // then a garbage stamp - the view still reads warm, never `None`
     // and never a guess.
     let warm = spiral_exec::sandbox::sandbox_span(
         "sandbox_created",

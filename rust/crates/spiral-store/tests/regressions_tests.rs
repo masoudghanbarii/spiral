@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary store home, unique per construction (process id + counter),
-/// removed on drop — even when the test body panics.
+/// removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -112,8 +112,8 @@ fn a_line_is_written_with_its_criteria_and_sha() {
     assert!(value.get("sha").is_none(), "no sha, no field");
 }
 
-/// The same `(cause, kind, evidence)` offered again — a second linking
-/// pass always is — writes nothing (issue #35 acceptance: a pass run
+/// The same `(cause, kind, evidence)` offered again - a second linking
+/// pass always is - writes nothing (issue #35 acceptance: a pass run
 /// twice appends one line per link).
 #[test]
 fn a_repeat_of_cause_kind_evidence_writes_nothing() {

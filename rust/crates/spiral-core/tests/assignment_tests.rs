@@ -1,4 +1,4 @@
-//! `spiral_core::assignment` — the rotation layer's regressions
+//! `spiral_core::assignment` - the rotation layer's regressions
 //! (issue #107). Every known pitfall of the issue gets a dedicated
 //! test: empty selections refused with state untouched, no blocking
 //! turn-taking (the durable layer's busy test lives beside it in
@@ -141,7 +141,7 @@ fn a_stale_snapshot_is_refused_before_any_rewrite() {
     assert_eq!(
         stale.to_string(),
         "stale rotation snapshot refused: the mutation names revision 3 \
-         but the state is at revision 4 — reread and resubmit"
+         but the state is at revision 4 - reread and resubmit"
     );
     assert_eq!(state.revision(), 4);
     assert_eq!(state.members().len(), 4);
@@ -214,7 +214,7 @@ fn a_disconnected_member_is_skipped_and_none_eligible_refuses_without_recording(
     assert!(matches!(refusal, AssignmentError::EmptyRotation));
     assert!(
         state.seen.is_empty(),
-        "an unassignable delivery is not recorded — a later retry assigns normally"
+        "an unassignable delivery is not recorded - a later retry assigns normally"
     );
 
     // One member reconnects: the same delivery (never recorded) now
@@ -288,7 +288,7 @@ fn a_duplicate_taskless_delivery_joins_no_reservation_twice() {
 fn a_taskless_run_shares_its_reserved_turn_with_the_first_real_task() {
     let mut state = three_members();
 
-    // The warm-up borrows the next real task's agent — the pointer
+    // The warm-up borrows the next real task's agent - the pointer
     // never moves, the turn stays reserved.
     let warm = state.taskless_agent("warm-up").expect("members exist");
     assert_eq!(warm.map(|a| a.agent_id), Some("a".into()));
@@ -384,7 +384,7 @@ fn the_seen_ring_stays_bounded_and_evicts_the_oldest() {
 
 /// The eviction order is FIFO by first-seen insertion, never LRU: a
 /// duplicate delivery is skipped and NOT re-recorded, so re-seeing an
-/// old delivery does not refresh its place — the oldest is evicted even
+/// old delivery does not refresh its place - the oldest is evicted even
 /// if it was just re-seen. (Documented posture, issue #107: the ring is
 /// a duplicate guard sized far beyond any realistic redelivery window,
 /// not a recency cache.)
@@ -414,7 +414,7 @@ fn eviction_is_fifo_by_first_seen_not_lru() {
     );
     assert_eq!(state.seen.len(), SEEN_CAPACITY, "duplicates take no slot");
 
-    // One more delivery evicts d0 — the FIFO victim — even though d0
+    // One more delivery evicts d0 - the FIFO victim - even though d0
     // was just re-seen. (An LRU would have kept d0 and evicted d1.)
     state.next_task_agent("fresh").expect("members exist");
     assert!(
@@ -448,7 +448,7 @@ fn eviction_is_fifo_by_first_seen_not_lru() {
 
 /// A duplicate delivery inside a filling sequence consumes no ring
 /// slot: the ring's contents follow the distinct deliveries only, so
-/// capacity counts distinct events — mixed duplicates never shrink the
+/// capacity counts distinct events - mixed duplicates never shrink the
 /// effective window.
 #[test]
 fn duplicates_in_a_filling_sequence_take_no_slot() {
@@ -551,7 +551,7 @@ fn the_taskless_reservation_stamps_the_turn_its_task_confirms() {
 }
 
 /// A dead reservation falls back to the plain scan and still takes
-/// exactly one numbered turn — never two, never the dead member's.
+/// exactly one numbered turn - never two, never the dead member's.
 #[test]
 fn a_dead_reservation_falls_back_and_still_takes_one_turn() {
     let mut state = three_members();
@@ -577,7 +577,7 @@ fn a_dead_reservation_falls_back_and_still_takes_one_turn() {
 /// the counter at zero and the next dispatch is numbered one.
 #[test]
 fn a_pre_210_rotation_document_loads_with_the_counter_at_zero() {
-    // The old shape: members, pointer, revision, ring — no `turn`.
+    // The old shape: members, pointer, revision, ring - no `turn`.
     let body = serde_json::json!({
         "members": [
             {"agent_id": "a", "credential": "cred-a", "subscription_connected": true},

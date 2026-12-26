@@ -7,7 +7,7 @@ date: 2026-12-18
 ---
 # Credential and session security for the served dashboard
 
-Spiral's dashboard can now run gated by a bearer token: setting `AGENT_DASHBOARD_AUTH_TOKEN` arms a middleware that answers 401 with a named reason code (missing, malformed, unknown, expired, revoked, stale_generation) on every API route unless the request carries the master token or a minted session pair — the page and favicon stay public, and an untokenized start serves exactly as before.
+Spiral's dashboard can now run gated by a bearer token: setting `AGENT_DASHBOARD_AUTH_TOKEN` arms a middleware that answers 401 with a named reason code (missing, malformed, unknown, expired, revoked, stale_generation) on every API route unless the request carries the master token or a minted session pair - the page and favicon stay public, and an untokenized start serves exactly as before.
 
 The master holder mints opaque session tokens at `POST /api/auth/sessions` (a 15-minute maximum lifetime, the secret handed out exactly once, constant-time compares only) and revokes them at `POST /api/auth/sessions/revoke`; a minted session id may also ride a hardening cookie, which by itself never authenticates a request.
 

@@ -1,4 +1,4 @@
-//! spiral-app::shell — the eframe `App` that couples the pure
+//! spiral-app::shell - the eframe `App` that couples the pure
 //! `spiral_core::app` state to the world. `eframe::App::logic` runs once
 //! per pass (and while the window is hidden): it sends one `Msg::Tick`
 //! with the wall clock, applies the reader thread's answers and forwards
@@ -23,7 +23,7 @@ use crate::worker;
 /// [`spiral_core::app::LOAD_INTERVAL_SECONDS`].
 const REPAINT_AFTER: Duration = Duration::from_millis(500);
 
-/// The window the app opens with: title and size, and — when it decodes —
+/// The window the app opens with: title and size, and - when it decodes -
 /// the design-system app icon as the viewport icon (issue #228). eframe
 /// stamps that icon on the running process's macOS Dock tile; without it
 /// the dock logo "weirdly changes" to eframe's default egui icon the
@@ -59,7 +59,7 @@ struct Shell {
     to_fold: Sender<Msg>,
     /// The app's home ($SPIRAL_HOME, on macOS the default
     /// `~/Library/Application Support/spiral`, elsewhere `~/.spiral`):
-    /// the settings file lives here (issue #50) — the one file
+    /// the settings file lives here (issue #50) - the one file
     /// onboarding ever writes, written on this thread so the reader
     /// stays read-only (ADR-0001 D15).
     home: PathBuf,
@@ -81,7 +81,7 @@ pub fn run() -> eframe::Result {
             // Dark theme, whatever the operating system's taste.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             // The design-system theme (issue #47): fonts, surfaces,
-            // tokens — applied once, right here, at startup.
+            // tokens - applied once, right here, at startup.
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(Shell::new()))
         }),
@@ -92,7 +92,7 @@ impl Shell {
     /// The initial state plus the reader thread holding the other ends of
     /// both channels. The thread reads the store home (`$SPIRAL_HOME`, on
     /// macOS the default `~/Library/Application Support/spiral`,
-    /// elsewhere `~/.spiral`); when it dies — it should not — the app
+    /// elsewhere `~/.spiral`); when it dies - it should not - the app
     /// keeps running, it just stops refreshing. The settings file is read
     /// here, once, before anything paints: `Msg::SettingsLoaded` decides
     /// through the fold whether a first launch opens on onboarding
@@ -108,7 +108,7 @@ impl Shell {
 
         // The guarded store initialization (issue #290): where a store
         // home already stands, open it and run the schema migrations
-        // under startup recovery — a stale schema (a home an older
+        // under startup recovery - a stale schema (a home an older
         // build wrote) is classified, backed up and rebuilt exactly
         // once, so the window opens where the bare open would leave a
         // crash. A first launch with no home yet skips the guard
@@ -181,11 +181,11 @@ impl Shell {
     }
 
     /// Carry one effect out ([A5], issue #31): opening a URL belongs to
-    /// the window — the context hands it to the operating system's
+    /// the window - the context hands it to the operating system's
     /// browser, no thread and no gh call; writing the settings file
-    /// belongs here too (issue #50) — one small write on the window
+    /// belongs here too (issue #50) - one small write on the window
     /// thread, the reader never touching a file it opens; the folder
-    /// open belongs here as well (issue #1695) — one `open`/`xdg-open`
+    /// open belongs here as well (issue #1695) - one `open`/`xdg-open`
     /// call, the verdict straight into the fold; while everything else
     /// goes to the reader thread (load reads on it, human actions
     /// through its gh client).
@@ -195,7 +195,7 @@ impl Shell {
             Effect::OpenFolder { command_id, path } => {
                 // The desktop-control verdict (issue #1695): the
                 // serve process queued this folder for a live desktop
-                // host — this one — and the folder opens in the
+                // host - this one - and the folder opens in the
                 // foreground, here on the window thread: `open` on
                 // macOS, `xdg-open` elsewhere, the same OS edge
                 // [`Effect::OpenUrl`] rides. The fold toasts the
@@ -275,7 +275,7 @@ impl eframe::App for Shell {
     }
 }
 
-/// The current unix time in whole seconds — the one clock read in this
+/// The current unix time in whole seconds - the one clock read in this
 /// crate, and the only time the core ever receives. A clock before the
 /// epoch reads as `0` instead of panicking.
 fn now_secs() -> u64 {
@@ -287,7 +287,7 @@ fn now_secs() -> u64 {
 
 /// The host machine's name for the desktop-control channel (issue
 /// #1695): `/etc/hostname` first, then the `HOSTNAME`/`HOST`
-/// environment. Unreadable (a container without either) is `None` —
+/// environment. Unreadable (a container without either) is `None` -
 /// the fold's `desktop_host_name` falls back to `desktop`. The read
 /// lives here, the window thread's business; the fold stays pure.
 fn host_name() -> Option<String> {
@@ -305,7 +305,7 @@ fn host_name() -> Option<String> {
 }
 
 /// Open one folder in the operating system's file manager, in the
-/// foreground (issue #1695): `open` on macOS, `xdg-open` elsewhere —
+/// foreground (issue #1695): `open` on macOS, `xdg-open` elsewhere -
 /// the same OS edge [`Effect::OpenUrl`] rides, one call on the window
 /// thread. The verdict is the command's exit: the folder is open on
 /// success, the error text is the failure's words.
@@ -359,7 +359,7 @@ mod tests {
         // The live token is per-process and never 0 (issue #362); a
         // shell holding 0 is exactly the unvalidated sender the gate
         // exists for. init_token is first-call-wins, so calling it here
-        // only guarantees the live token is already set — the token 0
+        // only guarantees the live token is already set - the token 0
         // can never match it.
         crate::ipc_validator::init_token();
         let (shell, effects_rx) = shell_with_token(0);

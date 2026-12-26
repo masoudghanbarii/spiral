@@ -1,4 +1,4 @@
-//! spiral-app::components::primary_button — the gold call-to-action
+//! spiral-app::components::primary_button - the gold call-to-action
 //! (issue #48): `gold400` fill, `onGold` text, 44px (control.heightLg),
 //! radius md; hover `gold300`, pressed `gold500`; disabled surface2 with
 //! muted text. A plain paint: data in ([`egui::Ui`] + label), [`egui::Response`]

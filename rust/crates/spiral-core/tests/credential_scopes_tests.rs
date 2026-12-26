@@ -1,7 +1,7 @@
-//! spiral_core::credential_scopes — the credential door's contracts
+//! spiral_core::credential_scopes - the credential door's contracts
 //! (issue #288). Fakes only: the windows compare caller-supplied
 //! instants (the module keeps no clock), the vault stays in memory,
-//! and nothing here touches a filesystem, a process or a socket —
+//! and nothing here touches a filesystem, a process or a socket -
 //! step 9's "no test writes a credential value to disk, no test passes
 //! a credential as a command-line argument" holds by construction.
 
@@ -44,7 +44,7 @@ fn scopes() -> CredentialScopes {
 }
 
 /// A broker whose vault holds a value for every credential the policy
-/// names — values in memory only.
+/// names - values in memory only.
 fn broker() -> CredentialBroker {
     let mut door = CredentialBroker::new(scopes());
     door.hold("agent_read", CredentialId::RepoRead, "read-token")
@@ -60,7 +60,7 @@ fn broker() -> CredentialBroker {
 
 /// A grant dispenses the run's declared scope, keyed by set; a revoke
 /// invalidates every grant for the run; and a later grant for the same
-/// run is the explicit typed denial — never an empty credential.
+/// run is the explicit typed denial - never an empty credential.
 #[test]
 fn a_revoked_window_denies_the_late_grant_explicitly() {
     let mut door = broker();
@@ -81,7 +81,7 @@ fn a_revoked_window_denies_the_late_grant_explicitly() {
         }
         other => panic!("expected the explicit ScopeEnded denial, got {other:?}"),
     }
-    // The denial is recorded — and no error message ever carries the
+    // The denial is recorded - and no error message ever carries the
     // token value (issue #288: no credential in an error message).
     let trail = door.audit();
     assert!(trail.iter().any(|r| r.run == 7
@@ -135,9 +135,9 @@ fn holds_land_in_memory_and_replace_by_slot() {
 
 // --------------------------------------------- step 3: env sanitizer
 
-/// The base environment's credential-bearing variables — GH_TOKEN,
+/// The base environment's credential-bearing variables - GH_TOKEN,
 /// GITHUB_TOKEN, API_SECRET, and the wider markers KEY/PASSWORD/
-/// CREDENTIAL in any case — are stripped, then exactly the granted
+/// CREDENTIAL in any case - are stripped, then exactly the granted
 /// set is injected.
 #[test]
 fn the_sanitizer_strips_the_parents_secrets_then_injects_only_the_scoped_set() {
@@ -158,7 +158,7 @@ fn the_sanitizer_strips_the_parents_secrets_then_injects_only_the_scoped_set() {
     let grant = door.begin(2, "build", T0, T60).expect("the run scopes");
 
     let env = sanitize_environment(&base, &grant);
-    // Only the scoped set is injected — under the namespaced pair.
+    // Only the scoped set is injected - under the namespaced pair.
     assert_eq!(
         env.get("SPIRAL_CRED_REPO_READ").map(String::as_str),
         Some("read-token")
@@ -277,7 +277,7 @@ fn a_cross_host_redirect_drops_the_authorization_headers() {
     assert!(door
         .redirect_allowed(9, CredentialId::RepoRead, "GitHub.com", T30)
         .expect("in-scope host"));
-    // Outside the allowlist: refused — explicitly false, and logged.
+    // Outside the allowlist: refused - explicitly false, and logged.
     let allowed = door
         .redirect_allowed(9, CredentialId::RepoRead, "evil.example.net", T30)
         .expect("the window still covers the use");
@@ -377,14 +377,14 @@ fn a_transition_never_broadens() {
 // ----------------------------------------- step 7: fail-closed windows
 
 /// A grant arriving after the window closed is the explicit typed
-/// denial with the closed reason — not an empty credential, not a
+/// denial with the closed reason - not an empty credential, not a
 /// default, not silence. Late children fail closed (issue #288).
 #[test]
 fn a_window_that_ended_denies_the_late_use() {
     let mut door = broker();
     door.begin(6, "build", T0, T30).expect("the run scopes");
 
-    // Before the open — the explicit not-open verdict.
+    // Before the open - the explicit not-open verdict.
     door.begin(8, "build", T45, T60)
         .expect("the staged run scopes");
     let err = door
@@ -392,7 +392,7 @@ fn a_window_that_ended_denies_the_late_use() {
         .expect_err("the window has not opened");
     assert!(matches!(err, DoorError::NotOpen(8)));
 
-    // At/after the end — the explicit closed verdict, with the reason.
+    // At/after the end - the explicit closed verdict, with the reason.
     let err = door
         .grant(6, "agent_read", T45)
         .expect_err("the window has closed");
@@ -517,12 +517,12 @@ fn an_unknown_credential_identifier_is_rejected_at_parse() {
 }
 
 /// The parser rejects a factory whose `runs` value names a credential
-/// set the section never defines (issue #288 step 9) — a string map,
+/// set the section never defines (issue #288 step 9) - a string map,
 /// so the refusal lands in `validate`, with the config path named.
 #[test]
 fn a_run_naming_an_undefined_set_is_a_configuration_error() {
     let text = factory_text("[credential_scopes]\nruns = { build = \"ghost\" }\n");
-    let factory = Factory::parse(&text).expect("parses — the maps are strings until validate");
+    let factory = Factory::parse(&text).expect("parses - the maps are strings until validate");
     let invariants = Invariants::parse(INVARIANTS_OK).expect("the invariants parse");
     let errors = validate(&factory, &invariants).expect_err("the ghost set is refused");
     let joined = errors.join("\n");
@@ -560,7 +560,7 @@ fn a_set_that_can_travel_nowhere_is_refused() {
 // ------------------------------------------- step 8: the audit spans
 
 /// Every decision renders as a valid v1 span carrying the run id, the
-/// credential set name, the action and — for denials — the reason;
+/// credential set name, the action and - for denials - the reason;
 /// a grant carries no denial reason. (The at-rest half of this is the
 /// spiral-store test; nothing here touches the disk either.)
 #[test]

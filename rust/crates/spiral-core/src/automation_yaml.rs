@@ -1,4 +1,4 @@
-//! spiral_core::automation_yaml — a minimal, dependency-free YAML subset
+//! spiral_core::automation_yaml - a minimal, dependency-free YAML subset
 //! reader/writer for automation documents (issue #101). ADR-0001 D13
 //! forbids third-party YAML crates, so the declarative layer owns a small
 //! block-style parser instead: nested mappings, block sequences, flow
@@ -8,7 +8,7 @@
 //! `parse → serialize → parse` must be an identity for every document the
 //! schema accepts. Explicit `0`, explicit `false`, explicit `null` and an
 //! absent key are four different documents and stay four different
-//! documents — that is why zero and false are never collapsed and why an
+//! documents - that is why zero and false are never collapsed and why an
 //! absent key is the *absence* of the key, never a default.
 
 use serde::{Deserialize, Serialize};
@@ -19,11 +19,11 @@ use std::fmt;
 pub enum Yaml {
     /// `null`, `~`, or an empty value.
     Null,
-    /// `true` / `false` — distinct from `0` and from `"true"` (issue #101).
+    /// `true` / `false` - distinct from `0` and from `"true"` (issue #101).
     Bool(bool),
-    /// An integer scalar — `0` stays an integer, not a bool (issue #101).
+    /// An integer scalar - `0` stays an integer, not a bool (issue #101).
     Int(i64),
-    /// A float scalar — `1.5`, `-0.25`, `1e3`.
+    /// A float scalar - `1.5`, `-0.25`, `1e3`.
     Float(f64),
     /// A string scalar (plain, single- or double-quoted).
     Str(String),
@@ -469,7 +469,7 @@ fn flow_at(chars: &[char], start: usize, line: usize) -> Result<(Yaml, usize), Y
         }
         let value;
         if opener == '{' {
-            // `key: value` — the colon may be adjacent to the key.
+            // `key: value` - the colon may be adjacent to the key.
             let mut end = index;
             let mut in_single = false;
             let mut in_double = false;
@@ -811,7 +811,7 @@ fn quote_text(s: &str) -> String {
                     .replace('\t', "\\t")
             )
         } else {
-            // Newlines: single-quote and keep the literal — the only
+            // Newlines: single-quote and keep the literal - the only
             // multi-line strings in the schema are none, but be honest.
             format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
         }

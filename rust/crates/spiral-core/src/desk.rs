@@ -180,7 +180,7 @@ pub struct Desk {
     /// The Fleet sidebar's search text.
     pub agent_query: String,
     /// The work items whose run drill-down is open (issue #1545), keyed
-    /// by item — the list re-orders between ingests, so indices are no
+    /// by item - the list re-orders between ingests, so indices are no
     /// key, and the full item ref keeps two repos' issue numbers apart.
     pub expanded: BTreeSet<ItemRef>,
 }

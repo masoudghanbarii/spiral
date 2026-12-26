@@ -1,4 +1,4 @@
-//! spiral_store::retry_store — the durable half of the quota-aware
+//! spiral_store::retry_store - the durable half of the quota-aware
 //! step retry's checkpoint-and-requeue (issue #158), under the store
 //! home, the mirror of the checkpoint store's layout:
 //!
@@ -9,8 +9,8 @@
 //! ```
 //!
 //! The record is written once at the pause and rewritten exactly at
-//! its endings — the resume, the cancel and the expiry stamp their
-//! end — the checkpoint store's whole write window: a temp file and
+//! its endings - the resume, the cancel and the expiry stamp their
+//! end - the checkpoint store's whole write window: a temp file and
 //! an atomic rename-into-place, so a reader never meets a
 //! half-written record and an interrupted writer leaves the previous
 //! record entirely intact. The requeue-across-restart contract reads
@@ -46,7 +46,7 @@ impl std::fmt::Display for RetryStoreError {
             RetryStoreError::Schema(found) => {
                 write!(
                     f,
-                    "unknown retry record schema {found} — the record is not read"
+                    "unknown retry record schema {found} - the record is not read"
                 )
             }
             RetryStoreError::Io(message) => write!(f, "{message}"),
@@ -69,7 +69,7 @@ impl RetryStore {
         let dir = home.join(DIR);
         fs::create_dir_all(&dir)?;
         // The directory the store owns stays owner-only (ADR-0001
-        // D12); an existing directory keeps whatever it already had —
+        // D12); an existing directory keeps whatever it already had -
         // the mode set is a best-effort on creation, never a chmod
         // pass on open.
         #[cfg(unix)]
@@ -120,7 +120,7 @@ impl RetryStore {
 
     /// Reads one record by token: `None` when no record of the token
     /// exists. A schema-stamped-otherwise record is refused
-    /// (`Schema`) — fail-closed, the rotation precedent.
+    /// (`Schema`) - fail-closed, the rotation precedent.
     pub fn load(&self, token: &str) -> Result<Option<RetryCheckpoint>, RetryStoreError> {
         let path = self.path(token);
         let text = match fs::read_to_string(&path) {
@@ -133,7 +133,7 @@ impl RetryStore {
 
     /// Every record in the store, in `read_dir` order (the listing
     /// order is the directory's; callers that display sort). Records
-    /// of unknown schema are skipped, never reset and never listed —
+    /// of unknown schema are skipped, never reset and never listed -
     /// the fail-closed precedent, one honest record at a time.
     pub fn list(&self) -> Result<Vec<RetryCheckpoint>, RetryStoreError> {
         let entries = match fs::read_dir(&self.dir) {
@@ -176,7 +176,7 @@ fn parse_record(text: &str) -> Result<RetryCheckpoint, RetryStoreError> {
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The home a caller names relative (tests mostly resolve
-/// `SPIRAL_HOME`) — kept for the trace store's parity of shape.
+/// `SPIRAL_HOME`) - kept for the trace store's parity of shape.
 pub fn retry_path(home: &Path, token: &str) -> PathBuf {
     home.join(DIR).join(format!("{token}.json"))
 }

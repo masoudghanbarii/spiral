@@ -1,11 +1,11 @@
-//! spiral_core::worktree_watch — the pure logic of the auto-refreshing
+//! spiral_core::worktree_watch - the pure logic of the auto-refreshing
 //! diff tabs (issue #1567): a per-run worktree write watcher, its
 //! ~250 ms debounce, the freshness stamp a diff tab shows, and the
 //! scroll anchor that survives a refresh.
 //!
 //! The watcher itself (filesystem reads, `git diff` spawns, the clock)
 //! lives in `spiral-cli`'s serve layer, exactly like the run event
-//! watcher of issue #2029 — ADR-0001 D2 keeps this module free of I/O,
+//! watcher of issue #2029 - ADR-0001 D2 keeps this module free of I/O,
 //! clocks and processes: time and bytes arrive as parameters and come
 //! back as data.
 //!
@@ -13,15 +13,15 @@
 //! the issue lists them:
 //!
 //! 1. **Raw writes, not trace events.** [`scan_changes`] diffs a
-//!    [`FileSnapshot`] against what the worktree holds *now* — a plain
+//!    [`FileSnapshot`] against what the worktree holds *now* - a plain
 //!    directory walk and read. A write that never produced a trace span
 //!    (an editor save, a `touch`) still moves the freshness stamp.
 //! 2. **Scroll survives the refresh.** [`ScrollAnchor`] is keyed on a
 //!    text region, never a line number: after a recompute the region's
 //!    first line is re-found and the view re-anchored there.
 //! 3. **Unsaved state survives the refresh.** Annotations and selected
-//!    hunks live in a store keyed on `(file, line)` — independent of
-//!    the diff revision — so a recompute replaces the rendered diff
+//!    hunks live in a store keyed on `(file, line)` - independent of
+//!    the diff revision - so a recompute replaces the rendered diff
 //!    only; [`fold_debounced`] shows the fold itself never drops a
 //!    pending write, and the app layer keeps annotations outside it.
 
@@ -30,14 +30,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The write burst's quiet window (issue #1567): a burst of worktree
-/// writes inside [`DEBOUNCE_WINDOW_MS`] coalesces into one refresh —
+/// writes inside [`DEBOUNCE_WINDOW_MS`] coalesces into one refresh -
 /// the diff recomputes when the writes stop, not per write. The same
 /// cadence the run event watcher polls at (`EVENT_WATCH_POLL_MS`).
 pub const DEBOUNCE_WINDOW_MS: u64 = 250;
 
 /// One raw worktree write as the watcher sees it. `path` is relative
 /// to the worktree root, `len` the file's byte size, and `ts_ms` the
-/// write's own instant — enough for a log line and for the fold to
+/// write's own instant - enough for a log line and for the fold to
 /// derive the window without a second clock read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WatchEvent {
@@ -50,13 +50,13 @@ pub struct WatchEvent {
 }
 
 /// One debounce window's folded writes (issue #1567 pitfall 1): the
-/// window's [`WatchEvent`]s coalesced per path — the last write's size
-/// is the one that counts — plus the instant the window *closes*. The
+/// window's [`WatchEvent`]s coalesced per path - the last write's size
+/// is the one that counts - plus the instant the window *closes*. The
 /// fold is pure: every event carries its own timestamp and the window
 /// it belongs to is derived, never stored state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DebouncedWindow {
-    /// The instant the window closes — the last event's timestamp plus
+    /// The instant the window closes - the last event's timestamp plus
     /// [`DEBOUNCE_WINDOW_MS`]. The caller compares it against `now`
     /// to decide when the window is quiet.
     pub closes_at_ms: u64,
@@ -65,13 +65,13 @@ pub struct DebouncedWindow {
 }
 
 /// Fold one write burst into its debounce window (issue #1567): a
-/// write inside the current window merges into it — same path, the
-/// newest size wins — and a write after the window closed starts the
+/// write inside the current window merges into it - same path, the
+/// newest size wins - and a write after the window closed starts the
 /// next one, the closed window's writes dropped. `None` when the burst
 /// is empty and no window is open; `Some` otherwise, carrying the
 /// window's files and when it closes. The `now_ms` parameter is the
 /// caller's clock: a window whose close has passed (a write landed
-/// after the quiet window) does not merge into the stale one — the
+/// after the quiet window) does not merge into the stale one - the
 /// fold starts the next window instead, so a slow, steady write stream
 /// still refreshes every [`DEBOUNCE_WINDOW_MS`], never forever.
 pub fn fold_debounced(
@@ -109,7 +109,7 @@ pub fn window_quiet(window: &DebouncedWindow, now_ms: u64) -> bool {
 }
 
 /// One file's stamp in a worktree scan: the mtime and the content
-/// hash. Both are compared across scans — the mtime is the cheap
+/// hash. Both are compared across scans - the mtime is the cheap
 /// first gate, the hash the honest one (a same-size rewrite with a
 /// restored mtime still shows up).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,7 @@ pub struct FileStamp {
     pub mtime_ms: u64,
     /// The file's size in bytes.
     pub len: u64,
-    /// The FNV-1a 64 hash of the file's bytes — the change detector
+    /// The FNV-1a 64 hash of the file's bytes - the change detector
     /// the incremental recompute keys on (issue #1567: "keyed by
     /// content hash").
     pub content_hash: u64,
@@ -140,13 +140,13 @@ pub enum FileChange {
     Added,
     /// The file is gone from the worktree.
     Removed,
-    /// The file's stamp moved — mtime, size or content hash.
+    /// The file's stamp moved - mtime, size or content hash.
     Modified,
 }
 
 /// Diff two snapshots: `added` (in `next`, not in `prev`), `removed`
 /// (in `prev`, not in `next`) and `modified` (in both, stamps differ)
-/// as path lists. Sorted by path — the scan output is deterministic,
+/// as path lists. Sorted by path - the scan output is deterministic,
 /// so a refresh's diff log reads the same way twice.
 pub fn scan_changes(
     prev: &FileSnapshot,
@@ -172,7 +172,7 @@ pub fn scan_changes(
 
 /// One file's stamp, built by the edge's scan from bytes and mtime it
 /// read itself (issue #1567 pitfall 1: the raw worktree walk). The
-/// pure core owns the *shape* — the stamp a scan produces is exactly
+/// pure core owns the *shape* - the stamp a scan produces is exactly
 /// what [`scan_changes`] compares; the walk's I/O lives in the edge
 /// crate (`spiral-cli`'s serve layer) like the git spawns, exactly
 /// like the run event watcher of issue #2029. A file that cannot be
@@ -202,7 +202,7 @@ pub fn stamp(
 /// The FNV-1a 64 hash of a byte slice (issue #1567's incremental
 /// recompute key): the offset-basis variant of the classic hash. No
 /// external dependency, stable across runs, and enough avalanche for
-/// change detection — a rewritten file lands a different hash with
+/// change detection - a rewritten file lands a different hash with
 /// overwhelming probability.
 pub fn content_hash(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -215,7 +215,7 @@ pub fn content_hash(bytes: &[u8]) -> u64 {
 
 /// The freshness stamp a diff tab shows (issue #1567): *when* the
 /// worktree last changed and *what* changed, so the tab can say
-/// "refreshed 0.3 s ago — 2 files" instead of showing a stale diff
+/// "refreshed 0.3 s ago - 2 files" instead of showing a stale diff
 /// with no tell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct DiffFreshness {
@@ -233,7 +233,7 @@ impl DiffFreshness {
     /// Fold one debounce window's change into the freshness stamp:
     /// the revision advances, the last-change instant and the changed
     /// paths are the window's. An empty window (no files) still
-    /// advances the revision — the watch is live, nothing changed.
+    /// advances the revision - the watch is live, nothing changed.
     pub fn apply(&mut self, window: &DebouncedWindow) {
         self.revision = self.revision.saturating_add(1);
         if !window.files.is_empty() {
@@ -259,12 +259,12 @@ impl DiffFreshness {
 
 /// The scroll anchor of a diff view (issue #1567 pitfall 2): the
 /// viewer's position expressed as *where in the text* it is, never as
-/// a line number — after a recompute the same region may sit at a
+/// a line number - after a recompute the same region may sit at a
 /// different line, and a line-numbered anchor would jump the view.
 ///
 /// `line` counts from 0 into the region's text; `col` is the
 /// character column on that line. `offset` is the byte offset of the
-/// anchor into the diff text — the paint compares it against the
+/// anchor into the diff text - the paint compares it against the
 /// rendered text to re-find the region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScrollAnchor {
@@ -277,7 +277,7 @@ pub struct ScrollAnchor {
 }
 
 impl ScrollAnchor {
-    /// Whether the anchor sits at the very start of the text — the
+    /// Whether the anchor sits at the very start of the text - the
     /// "user has not scrolled" case: the view keeps the top.
     pub fn is_top(&self) -> bool {
         self.line == 0 && self.offset == 0
@@ -285,7 +285,7 @@ impl ScrollAnchor {
 
     /// Re-anchor after a recompute: keep the anchored region's first
     /// line when the text still carries it, and fall back to the top
-    /// when the region is gone (the file was rewritten wholesale) —
+    /// when the region is gone (the file was rewritten wholesale) -
     /// the issue's "anchor stable unless the user scrolled away".
     pub fn anchor_after(&self, next: &str) -> ScrollAnchor {
         if self.is_top() {
@@ -396,7 +396,7 @@ mod tests {
 
         // A write after the window closed starts the next window: the
         // closed window's writes are dropped, never merged across the
-        // gap — a slow, steady write stream still refreshes every
+        // gap - a slow, steady write stream still refreshes every
         // debounce window, it never coalesces forever.
         let next = fold_debounced(Some(&window), &[ev("c.rs", 5, 2_000)], 2_000).unwrap();
         assert_eq!(next.closes_at_ms, 2_250);
@@ -473,9 +473,9 @@ mod tests {
     #[test]
     fn the_anchor_survives_a_mid_file_edit() {
         // The view is anchored mid-file (line 2 of
-        // "alpha\nbeta\ngamma\ndelta\n" — the "gamma" region); the
+        // "alpha\nbeta\ngamma\ndelta\n" - the "gamma" region); the
         // file grows a line above the anchor. The region's first line
-        // shifts down one, and `anchor_after` re-finds it by line —
+        // shifts down one, and `anchor_after` re-finds it by line -
         // the view does not jump to the top and does not drift to a
         // stale line number.
         let anchor = ScrollAnchor {
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn an_annotation_keyed_outside_the_diff_survives_a_refresh() {
-        // The app keeps annotations in a store keyed on (file, line) —
+        // The app keeps annotations in a store keyed on (file, line) -
         // nothing in the diff recompute path touches it. The fold
         // proves the contract from the other side: a refresh's window
         // carries the worktree's writes and nothing about the app's
@@ -532,7 +532,7 @@ mod tests {
         let mut annotations: BTreeMap<(String, usize), String> = BTreeMap::new();
         annotations.insert(("src/lib.rs".to_string(), 12), "check this".into());
 
-        // Three rapid refreshes — each a debounce window with the
+        // Three rapid refreshes - each a debounce window with the
         // worktree's writes:
         for ts in [1_000, 1_400, 1_800] {
             let window = fold_debounced(None, &[ev("src/lib.rs", 43, ts)], ts).unwrap();
@@ -570,7 +570,7 @@ mod tests {
         assert!(empty.is_none());
         assert_eq!(freshness.revision, 0, "no window, no advance");
         // A window with no files (the caller built it around a quiet
-        // poll) still advances the revision — the watch is live,
+        // poll) still advances the revision - the watch is live,
         // nothing changed.
         let quiet = DebouncedWindow {
             closes_at_ms: 750,

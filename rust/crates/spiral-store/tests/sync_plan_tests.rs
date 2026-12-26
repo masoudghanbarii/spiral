@@ -29,7 +29,7 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
     dir
 }
 
-/// The test's store handle: `TraceStore::open` spelled with `panic!` —
+/// The test's store handle: `TraceStore::open` spelled with `panic!` -
 /// the quality ratchet (issue #116) counts only the `.unwrap` and
 /// `.expect` spellings, and the committed budget absorbs none of this
 /// test file's store openers.
@@ -109,7 +109,7 @@ fn generated_attempt_ids_are_unique_and_parseable() {
 }
 
 /// The split pass equals the fused pass: same counts, the same span in
-/// the store, the same cursor discipline, idempotent replan — and the
+/// the store, the same cursor discipline, idempotent replan - and the
 /// plan's attempt id is parseable (issue #198's correlation seam).
 #[test]
 fn planned_pass_equals_the_fused_pass() {
@@ -156,7 +156,7 @@ fn planned_pass_equals_the_fused_pass() {
 
     // The rotation shape (a cursor behind the file): the same line is
     // re-planned, and the apply's append drops it as a duplicate
-    // (ADR-0001 D4) — the overlap is safe, not double-counted.
+    // (ADR-0001 D4) - the overlap is safe, not double-counted.
     fs_write(
         "reset the cursor",
         &home.join("split/cursors/daemon.json"),
@@ -174,7 +174,7 @@ fn planned_pass_equals_the_fused_pass() {
 }
 
 /// The lock-free promise under fire (issue #198): a live writer churning
-/// appends into the store cannot fail or stall the planner — reads take
+/// appends into the store cannot fail or stall the planner - reads take
 /// no lock a writer holds. Every plan that lands is a valid plan.
 #[test]
 fn planning_survives_a_concurrent_writer() {
@@ -211,8 +211,8 @@ fn planning_survives_a_concurrent_writer() {
 
 /// Owner-eligibility resolves through the lock-free path (issue #198):
 /// with the rotation's row lock (`assignment/lock`) held by another
-/// holder — the mutation path's own flock, the one a stuck dispatcher
-/// parks a fleet on — the eligibility plan still answers, correctly.
+/// holder - the mutation path's own flock, the one a stuck dispatcher
+/// parks a fleet on - the eligibility plan still answers, correctly.
 #[test]
 fn eligibility_plans_without_the_row_lock() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -283,7 +283,7 @@ fn plan_errors_carry_the_attempt_id_and_the_io_kind() {
         Some(attempt.clone()),
         "the failing pass is attempt-tagged: 26 parseable characters"
     );
-    // The safe message never leaks the cause; the detail does — and the
+    // The safe message never leaks the cause; the detail does - and the
     // attempt id is in both.
     assert!(
         !failure.error.safe_message().contains("not json"),
@@ -316,13 +316,13 @@ fn plan_errors_carry_the_attempt_id_and_the_io_kind() {
 
 /// The bounded-read cap (issue #220's pitfall, preserved through the
 /// split): a pass driven with an exact-multiple cap reads exactly that
-/// many complete lines per window and resumes — progress is bounded,
+/// many complete lines per window and resumes - progress is bounded,
 /// memory is bounded, no record is lost.
 #[test]
 fn the_cap_keeps_the_pass_bounded_and_safe() {
     let (home, daemon) = prepared();
     // Two distinct records in the live log (the span id derives from the
-    // record bytes: same bytes, same id, one append — so the second
+    // record bytes: same bytes, same id, one append - so the second
     // record differs).
     const SECOND: &str = r#"{"ts":"2026-12-16T09:00:05+00:00","kind":"run_started","run_id":9,"repo":"o/r","issue":198,"event":"issues","action":"opened"}"#;
     let both = format!("{PASS}\n{SECOND}\n");
@@ -359,7 +359,7 @@ fn the_cap_keeps_the_pass_bounded_and_safe() {
 }
 
 /// The plan type is data (issue #198): a plan that is never applied has
-/// written nothing — the store stays as it was, the cursors unread.
+/// written nothing - the store stays as it was, the cursors unread.
 #[test]
 fn an_applied_never_plan_writes_nothing() {
     let (home, daemon) = prepared();
@@ -377,7 +377,7 @@ fn an_applied_never_plan_writes_nothing() {
         !home.join("cursors").join("daemon.json").exists(),
         "planning writes no cursor"
     );
-    // And nothing of the store home was touched but the appends' side —
+    // And nothing of the store home was touched but the appends' side -
     // no cursor directory was created by the plan either way.
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&daemon);

@@ -1,7 +1,7 @@
-//! spiral_core::flags — the feature-flag gate (issue #238): merge is not
+//! spiral_core::flags - the feature-flag gate (issue #238): merge is not
 //! release. A factory that declares `[flags]` holds every **user-facing**
 //! pull request behind at least one named flag, and a flag with no
-//! configuration anywhere evaluates **off** — dark. A merge can land,
+//! configuration anywhere evaluates **off** - dark. A merge can land,
 //! pass CI and release while the feature it carries stays invisible until
 //! the policy's `enabled` list (the auditable flip site) names it.
 //!
@@ -11,7 +11,7 @@
 //!     the globs that decide which changed paths user-facing behavior
 //!     is (`user_paths`, minus `exempt_paths`), the naming convention a
 //!     flag name must match (`naming`), the required-gate switch
-//!     (`require`) and the flags already flipped on (`enabled` — the
+//!     (`require`) and the flags already flipped on (`enabled` - the
 //!     deliberate, auditable release action: one edit of `factory.toml`
 //!     per flip). `auto_flip` declares when a merged dark flag becomes
 //!     *due* for its flip; the due state is computed, never applied.
@@ -21,7 +21,7 @@
 //!     true` config file. [`FlagRegistry::evaluate`] is the one
 //!     function agents import; absent means `false`.
 //!   - the declaration contract ([`parse_declared_flags`]): the builder
-//!     declares its gates in the pull-request body — one `Flags:`
+//!     declares its gates in the pull-request body - one `Flags:`
 //!     line per pull request, comma-separated names.
 //!   - the verdict ([`gating_verdict`]): no user-facing paths means
 //!     not gated-anything (the merge records as before); user-facing
@@ -30,12 +30,12 @@
 //!     declaration or an off-convention name are `Ungated` (the reason
 //!     says which).
 //!   - the spans: [`span_flag_gate_parked`] (the park the ingest appends
-//!     when a merge or an open pull request fails the gate — the
+//!     when a merge or an open pull request fails the gate - the
 //!     `pr_merged` fact does not follow until the pull request names a
 //!     flag) and [`span_flag_evaluated`] (the merge-time audit: the
 //!     flag, whether it is dark, and the auto-flip policy's number).
 //!
-//! Like the whole core: no I/O, no clock — time is a parameter.
+//! Like the whole core: no I/O, no clock - time is a parameter.
 
 use crate::ci::glob_match;
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -50,7 +50,7 @@ use serde_json::{json, Map, Value};
 /// issue stays open until the pull request declares a gate.
 pub const FLAG_GATE_PARKED: &str = "flag_gate_parked";
 /// The span kind the ingest appends with a gated merge (`pr_merged`
-/// companion): the flag evaluated at merge time — the darkness record,
+/// companion): the flag evaluated at merge time - the darkness record,
 /// so a later flip reads as deliberate against it.
 pub const FLAG_EVALUATED: &str = "flag_evaluated";
 
@@ -67,7 +67,7 @@ pub const DECLARATION_PREFIX: &str = "flags:";
 
 /// The `[flags]` table of `factory.toml` (issue #238): the feature-flag
 /// gate's policy, versioned and auditable with the rest of the
-/// definition (ADR-0001 D9). Absent means the gate is off — every merge
+/// definition (ADR-0001 D9). Absent means the gate is off - every merge
 /// records exactly as before, the pre-#238 behavior for existing
 /// factories.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +75,7 @@ pub const DECLARATION_PREFIX: &str = "flags:";
 pub struct FlagPolicy {
     /// Globs of user-facing paths: a pull request whose diff changes
     /// one is user-facing and must name a gate. An empty list names
-    /// nothing — the gate would never fire, which `validate` refuses
+    /// nothing - the gate would never fire, which `validate` refuses
     /// while `require` is on.
     #[serde(default)]
     pub user_paths: Vec<String>,
@@ -85,7 +85,7 @@ pub struct FlagPolicy {
     #[serde(default)]
     pub exempt_paths: Vec<String>,
     /// The naming convention: a glob a flag name must match to count as
-    /// a valid declaration. `None` (or empty) accepts every name — the
+    /// a valid declaration. `None` (or empty) accepts every name - the
     /// default for an existing factory adding `[flags]` without a
     /// convention yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +97,7 @@ pub struct FlagPolicy {
     pub enabled: Vec<String>,
     /// When `true`, the gate bites: an ungated user-facing pull request
     /// parks the run. `false` keeps the gate observable (the verdicts
-    /// still compute; nothing holds) — the promotion ladder the modes
+    /// still compute; nothing holds) - the promotion ladder the modes
     /// follow (ADR-0001 D10) in one switch.
     #[serde(default)]
     pub require: bool,
@@ -122,7 +122,7 @@ pub struct AutoFlip {
 }
 
 /// Whether a merged flag is due for its flip (issue #238): `released`
-/// and `now` are RFC 3339 UTC stamps (a `due` verdict consumes both —
+/// and `now` are RFC 3339 UTC stamps (a `due` verdict consumes both -
 /// the caller reads the release's fact timestamp and the pass's time).
 /// `true` no earlier than `after_release_minutes` past the release, and
 /// never before it.
@@ -145,8 +145,8 @@ fn epoch_of(ts: &str) -> Option<f64> {
 // ---------------------------------------------------------------- registry
 
 /// The runtime registry (issue #238): the flag values one configuration
-/// source carries. The evaluation contract is strict — **absent means
-/// off** — so an empty registry (no configuration at all: the default)
+/// source carries. The evaluation contract is strict - **absent means
+/// off** - so an empty registry (no configuration at all: the default)
 /// keeps every feature dark, and a feature shipped with no registry
 /// entry anywhere can never be user-visible from its merge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,9 +170,9 @@ impl FlagRegistry {
         registry
     }
 
-    /// The environment source: `SPIRAL_FLAG_<NAME>` — the flag name
+    /// The environment source: `SPIRAL_FLAG_<NAME>` - the flag name
     /// upper-cased (a key of the spelling the environment wants, the
-    /// flag name itself lower-cased back) — with a truthy value
+    /// flag name itself lower-cased back) - with a truthy value
     /// (`true`, `1`, `on`, `yes`) turning it on. A variable of another
     /// spelling never enters.
     pub fn from_env(vars: &[(String, String)]) -> Self {
@@ -211,7 +211,7 @@ impl FlagRegistry {
 
     /// The runtime evaluation (issue #238, the one function agents
     /// and the daemon import): `true` only when this configuration
-    /// source explicitly carries `on` for `name` — absent means off,
+    /// source explicitly carries `on` for `name` - absent means off,
     /// always.
     pub fn evaluate(&self, name: &str) -> bool {
         self.enabled.get(name).copied().unwrap_or(false)
@@ -237,7 +237,7 @@ fn truthy(value: &str) -> bool {
 }
 
 /// `SPIRAL_FLAG_<KEY>`'s answer as the flag name: the key lower-cased,
-/// nothing folded — `SPIRAL_FLAG_ONBOARDING_V2_TEST` names
+/// nothing folded - `SPIRAL_FLAG_ONBOARDING_V2_TEST` names
 /// `onboarding_v2_test`, and the declaration contract reads the flag
 /// name exactly as it is spelled in the pull request.
 fn env_key_to_flag_name(key: &str) -> String {
@@ -347,7 +347,7 @@ pub enum Verdict {
     NoUserFacingChange,
     /// The change is gated: `flag` names the first declaration that
     /// satisfies the convention, `dark` is its runtime state (a flag
-    /// the registry has no `true` for is dark — the merge released the
+    /// the registry has no `true` for is dark - the merge released the
     /// change invisible until the flip).
     Gated {
         /// The flag the change gates behind.
@@ -403,7 +403,7 @@ pub fn gating_verdict(
 
 /// The `flag_gate_parked` span (issue #238): the ingest appends it when
 /// a pull request with a user-facing diff fails the gate. The id is
-/// seeded from the item, the PR number and the reason — the ts is not
+/// seeded from the item, the PR number and the reason - the ts is not
 /// in it, so a re-parked pass appends no second span (the store drops
 /// the repeat). `paths` is the comma-joined user-facing list the
 /// verdict carried.
@@ -454,7 +454,7 @@ pub struct FlagAudit {
     pub auto_flip_minutes: Option<u64>,
 }
 
-/// The `flag_evaluated` span (issue #238): the gated merge's audit —
+/// The `flag_evaluated` span (issue #238): the gated merge's audit -
 /// the flag the change gates behind, whether it is dark (off) at merge
 /// time, and the auto-flip policy's number when one is declared. The
 /// release stays separate from the merge: a dark span documents the
@@ -490,7 +490,7 @@ pub fn span_flag_evaluated(
     )
 }
 
-/// Whether a span is the flag gate's at all — the ingest fold's and the
+/// Whether a span is the flag gate's at all - the ingest fold's and the
 /// app's filter.
 pub fn is_flag_span(span: &Span) -> bool {
     span.source == SOURCE && matches!(span.kind.as_str(), FLAG_GATE_PARKED | FLAG_EVALUATED)

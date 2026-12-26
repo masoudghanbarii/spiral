@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Decider:** repo owner
 - **Backlog:** [`docs/adr/0001/issues/`](0001/issues/) (one file per issue, opened on GitHub in waves)
-- **Reference flow:** the target flow for one pipeline (the Mermaid asset was removed from the public tree — local topology)
+- **Reference flow:** the target flow for one pipeline (the Mermaid asset was removed from the public tree - local topology)
 
 ## 1. Context
 
@@ -350,8 +350,8 @@ End to end, for one change: issue, builder run, pull request, `ci.yml` (full) an
 
 A pull request that changes user-facing behavior is held behind a named, defaulted-off flag, so an agent merge can land green and still ship nothing users can see until the flag is deliberately flipped.
 
-- **The policy is factory code.** The gate's settings are the `[flags]` table of `factory.toml` (D9): the `user_paths` globs that make a diff user-facing, `exempt_paths` subtracted from them, the `naming` glob a flag name must match, `require` (off = observe, the same promotion shape as D10), and `enabled` — the single auditable site of every flip, one deliberate edit per release.
-- **The declaration is the pull request.** The builder declares its gates with one `Flags:` line in the pull-request body, comma-separated names. A user-facing diff that declares nothing, or names something off the convention, parks the run (issue #238): a `flag_gate_parked` span records the hold, no `pr_merged` fact follows, and the item never reaches the release — so the issue stays open, the same no-close path the daemon guarantees (#16).
+- **The policy is factory code.** The gate's settings are the `[flags]` table of `factory.toml` (D9): the `user_paths` globs that make a diff user-facing, `exempt_paths` subtracted from them, the `naming` glob a flag name must match, `require` (off = observe, the same promotion shape as D10), and `enabled` - the single auditable site of every flip, one deliberate edit per release.
+- **The declaration is the pull request.** The builder declares its gates with one `Flags:` line in the pull-request body, comma-separated names. A user-facing diff that declares nothing, or names something off the convention, parks the run (issue #238): a `flag_gate_parked` span records the hold, no `pr_merged` fact follows, and the item never reaches the release - so the issue stays open, the same no-close path the daemon guarantees (#16).
 - **Flags evaluate strictly: absent means off.** The registry reads the policy's `enabled` list, `SPIRAL_FLAG_<NAME>` environment variables, or a `name = <bool>` config file; an empty registry (the default) keeps every feature dark, and a feature whose flag is configured nowhere can never become visible from its own merge.
 - **The darkness is audited.** A gated merge appends a `flag_evaluated` companion to its `pr_merged` fact recording the flag and whether it was dark at merge time. The release audit trail answers "when did this turn on?" with the trace's dark-merge record plus the `factory.toml` diff that flipped it. `auto_flip` only computes when a flip is due; no flip is ever automatic.
 - **The gate is opt-in per definition.** A factory with no `[flags]` table folds exactly as before, so existing definitions need no edit and the gate cannot appear uninvited.

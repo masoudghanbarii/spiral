@@ -1,4 +1,4 @@
-# Master Feature Inventory — All Four Harnesses
+# Master Feature Inventory - All Four Harnesses
 
 Exhaustive feature inventory compiled from source-level analysis of opencode, oh-my-pi, openclaw, and jcode repositories. Every tool, CLI subcommand, config option, provider, and capability has been catalogued.
 
@@ -136,7 +136,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Scriptable auth (print-auth-url, callback-url) | Two-step auth for remote/SSH | ❌ | ❌ | ❌ | ✅ |
 | Extra request body fields | Inject custom fields into API requests | ❌ | ❌ | ❌ | ✅ |
 
-## 4. Tools — File Operations
+## 4. Tools - File Operations
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -168,7 +168,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Open file in editor | Open file in external editor | ✅ | ❌ | ❌ | ✅ |
 | Side panel | Display file/content in side panel | ❌ | ❌ | ❌ | ✅ |
 
-## 5. Tools — Code Execution & Runtime
+## 5. Tools - Code Execution & Runtime
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -184,7 +184,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Embedded bash (brush) | In-process bash engine | ❌ | ✅ | ❌ | ❌ |
 | Code mode / sandbox | Sandboxed code execution | ✅ | ❌ | ❌ | ❌ |
 
-## 6. Tools — Code Intelligence
+## 6. Tools - Code Intelligence
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -203,7 +203,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | DAP threads / stack | Inspect threads and call stack | ❌ | ✅ | ❌ | ❌ |
 | Security scan | Native security review / Codex Security | ❌ | ✅ | ❌ | ❌ |
 
-## 7. Tools — Web & Search
+## 7. Tools - Web & Search
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -225,7 +225,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | TTS (text-to-speech) | Generate speech from text | ❌ | ✅ | ✅ | ❌ |
 | STT (speech-to-text) | Transcribe speech to text | ❌ | ✅ | ✅ | ✅ |
 
-## 8. Tools — GitHub / Git
+## 8. Tools - GitHub / Git
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -240,7 +240,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Actions run-watch | Watch GitHub Actions runs | ❌ | ✅ | ❌ | ❌ |
 | Conflict resolution | Resolve merge conflicts via URLs | ❌ | ✅ | ❌ | ❌ |
 
-## 9. Tools — Memory
+## 9. Tools - Memory
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -259,7 +259,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Session search | RAG search over previous sessions | ❌ | ❌ | ❌ | ✅ |
 | Conversation search | Search within current conversation | ❌ | ❌ | ❌ | ✅ |
 
-## 10. Tools — Coordination & Planning
+## 10. Tools - Coordination & Planning
 
 | Feature | Description | opencode | oh-my-pi | openclaw | jcode |
 |---|---|:---:|:---:|:---:|:---:|
@@ -358,7 +358,7 @@ Exhaustive feature inventory compiled from source-level analysis of opencode, oh
 | Session catchup | Reconnect and replay missed messages | ❌ | ❌ | ❌ | ✅ |
 | Restart snapshot | Snapshot for hot reload | ❌ | ❌ | ❌ | ✅ |
 | Memorable session names | Name sessions for easy resume | ❌ | ❌ | ❌ | ✅ |
-| `/fresh` — reset stream state | Clear stale prompt cache without losing transcript | ❌ | ✅ | ❌ | ❌ |
+| `/fresh` - reset stream state | Clear stale prompt cache without losing transcript | ❌ | ✅ | ❌ | ❌ |
 
 ## 15. Context Management & Compaction
 

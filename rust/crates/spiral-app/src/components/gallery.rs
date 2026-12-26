@@ -1,6 +1,6 @@
-//! spiral-app::components::gallery — the living catalog of the kit
-//! (issue #48): every component in every demanded state — default, hover,
-//! pressed, disabled, focus — with captions that echo each component's
+//! spiral-app::components::gallery - the living catalog of the kit
+//! (issue #48): every component in every demanded state - default, hover,
+//! pressed, disabled, focus - with captions that echo each component's
 //! model state, which is how the kittest tests observe behaviour.
 //!
 //! [`gallery_ui`] paints one page over a `GalleryState` and takes no
@@ -103,7 +103,7 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
     // previews force the state, so each is visible in a screenshot and
     // reachable by its own label.
     ui.heading("Button states");
-    caption(ui, "Hover, pressed, disabled, focus — per tint.");
+    caption(ui, "Hover, pressed, disabled, focus - per tint.");
     for (word, force) in [("hover", Force::Hover), ("pressed", Force::Pressed)] {
         caption(ui, word);
         ui.horizontal(|row| {
@@ -132,7 +132,7 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
             preview(row, "Danger disabled", ButtonTint::Danger, Force::None);
         });
     });
-    caption(ui, "Focus — the ring is the control's own.");
+    caption(ui, "Focus - the ring is the control's own.");
     ui.horizontal(|row| {
         let focused = [
             ("Primary", ButtonTint::Primary),
@@ -240,19 +240,19 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
         ui,
         &format!("Reduced motion: {}", on_off(state.reduced_motion)),
     );
-    caption(ui, "Spinner — one turn in 1600 ms, 16 to 96 px");
+    caption(ui, "Spinner - one turn in 1600 ms, 16 to 96 px");
     ui.horizontal(|row| {
         loading::spiral_spinner(row, 16.0);
         loading::spiral_spinner(row, 48.0);
         loading::spiral_spinner(row, 96.0);
     });
-    caption(ui, "Reveal — 1800 ms sweep, fading out at 2800 ms");
+    caption(ui, "Reveal - 1800 ms sweep, fading out at 2800 ms");
     loading::spiral_reveal(ui, 96.0);
-    caption(ui, "Glow — idle, 2400 ms breath with the gold halo");
+    caption(ui, "Glow - idle, 2400 ms breath with the gold halo");
     loading::spiral_glow(ui, 96.0);
-    caption(ui, "Progress — the kit bar with its 24 px rider");
+    caption(ui, "Progress - the kit bar with its 24 px rider");
     loading::spiral_progress_bar(ui, 0.37);
-    caption(ui, "Helix — 9 s: spin, tilt, ride, fade");
+    caption(ui, "Helix - 9 s: spin, tilt, ride, fade");
     loading::helix_loader(ui);
 
     // ----------------------------------------------------------- toggles
@@ -300,7 +300,7 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
     toast(ui, "The release is live.", &mut state.toast_open);
 }
 
-/// Every [`ItemState`], in declaration order — one chip each.
+/// Every [`ItemState`], in declaration order - one chip each.
 const ALL_STATES: [ItemState; 12] = [
     ItemState::Seen,
     ItemState::Queued,
@@ -335,7 +335,7 @@ fn on_off(checked: bool) -> &'static str {
     }
 }
 
-/// The private `--gallery` app: pure state, no channels — the kit paints
+/// The private `--gallery` app: pure state, no channels - the kit paints
 /// and reacts by itself.
 #[derive(Default)]
 struct Gallery {
@@ -345,7 +345,7 @@ struct Gallery {
 /// Open the gallery window (`spiral-app --gallery`).
 pub fn run_gallery() -> eframe::Result {
     let mut viewport = ViewportBuilder::default()
-        .with_title("Spiral — component gallery")
+        .with_title("Spiral - component gallery")
         .with_inner_size(vec2(900.0, 800.0));
     // Same dock icon as the app window (issue #228): one logo in every
     // entry point, closed, dev run and bundle run.
@@ -361,7 +361,7 @@ pub fn run_gallery() -> eframe::Result {
         options,
         Box::new(|cc| {
             // Dark theme, whatever the operating system's taste, and the
-            // design-system theme — exactly once, like the shell.
+            // design-system theme - exactly once, like the shell.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(Gallery::default()))

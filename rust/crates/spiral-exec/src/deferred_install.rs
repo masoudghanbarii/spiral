@@ -1,4 +1,4 @@
-//! spiral-exec::deferred_install — deferred tool installation (issue #341).
+//! spiral-exec::deferred_install - deferred tool installation (issue #341).
 //!
 //! Two-tier strategy: first check a local artifact cache directory,
 //! then fall back to a package registry. If neither source is available,

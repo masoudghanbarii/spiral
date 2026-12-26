@@ -1,4 +1,4 @@
-//! spiral_core::pr_import — pull-request import with line owner
+//! spiral_core::pr_import - pull-request import with line owner
 //! selection (issue #196).
 //!
 //! Items that arrive as pull requests instead of issues never had a
@@ -10,18 +10,18 @@
 //!   - [`PrCandidate`], one open pull request as the import sees it;
 //!   - [`select_line`], the owner's selection: the line the PR routes
 //!     onto is named explicitly (or defaulted only when the definition
-//!     declares exactly one line) and is validated to EXIST — a
+//!     declares exactly one line) and is validated to EXIST - a
 //!     typo'd line is a named rejection, never a silent reroute;
 //!   - [`ImportPlan`], the chosen mapping: the work item the trace
 //!     store folds (`owner/repo#<pr>`), the line it carries and the
 //!     rendered line-automation id stamp;
 //!   - [`import_queued_span`], the import as a D4 span: a `queued`
 //!     span carrying the line identity and the import attribution, so
-//!     the state fold already understands it — the item enters at
+//!     the state fold already understands it - the item enters at
 //!     [`crate::state::ItemState::Queued`] exactly as the intake's own
 //!     enqueues do.
 //!
-//! Pure: takes data and returns data — no I/O, no clock; time is
+//! Pure: takes data and returns data - no I/O, no clock; time is
 //! passed in (ADR-0001 D2).
 
 use crate::factory::{render_line_template, Factory, Target};
@@ -30,7 +30,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// One open pull request, as the fetch presents it. The identity is
-/// the PR number under its repo — the work item the trace folds.
+/// the PR number under its repo - the work item the trace folds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PrCandidate {
     /// The pull request number.
@@ -51,11 +51,11 @@ pub struct PrCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum ImportError {
-    /// The owner chose a line the definition does not declare — the
+    /// The owner chose a line the definition does not declare - the
     /// available lines ride the error, so every surface answers with
     /// the same choice list.
     UnknownLine { chosen: String, lines: Vec<String> },
-    /// No line was named and the definition declares several — the
+    /// No line was named and the definition declares several - the
     /// owner's selection is the point, so an ambiguous definition
     /// never picks on its own. The lines ride the error.
     NoLineChosen { lines: Vec<String> },
@@ -77,7 +77,7 @@ impl std::fmt::Display for ImportError {
             }
             ImportError::NoLineChosen { lines } => write!(
                 f,
-                "no line named and the definition declares {} — choose one explicitly
+                "no line named and the definition declares {} - choose one explicitly
                  (lines: {})",
                 lines.len(),
                 lines.join(", ")
@@ -96,7 +96,7 @@ pub struct ImportPlan {
     /// item ref spelling every later span (run, verdict, merge) keeps.
     pub item: crate::span::ItemRef,
     /// The line (the definition's `owner/name` target) the PR routes
-    /// onto — the owner's selection.
+    /// onto - the owner's selection.
     pub line: String,
     /// The line's rendered automation id, the per-line stamp the
     /// parameterized template resolves to. `None` when the line stamps
@@ -104,7 +104,7 @@ pub struct ImportPlan {
     pub line_automation_id: Option<String>,
 }
 
-/// The lines the definition declares, in file order — the choice list
+/// The lines the definition declares, in file order - the choice list
 /// every selection surface shows.
 pub fn declared_lines(factory: &Factory) -> Vec<String> {
     factory
@@ -117,7 +117,7 @@ pub fn declared_lines(factory: &Factory) -> Vec<String> {
 /// Resolve the owner's line selection (issue #196): `choice` names the
 /// line by its `owner/name`; the definition must declare exactly that
 /// target. `None` defaults only when the definition declares exactly
-/// one line — one line, one answer; several lines need an owner's
+/// one line - one line, one answer; several lines need an owner's
 /// pick, and the refusal names them all.
 pub fn select_line<'a>(
     factory: &'a Factory,
@@ -145,7 +145,7 @@ pub fn select_line<'a>(
 
 /// Plan the import of one pull request onto the owner's chosen line
 /// (issue #196): the item ref, the line, and the rendered automation
-/// id — every refusal above is a named [`ImportError`], never a
+/// id - every refusal above is a named [`ImportError`], never a
 /// default route. The rendering is the parameterization pitfall's
 /// answer: the same template on two lines resolves through each
 /// line's own `line` parameter, so two lines sharing one automation
@@ -199,8 +199,8 @@ fn apply_attribution(span: &mut crate::span::Span, candidate: &PrCandidate) {
     span.creator_identity = Some(candidate.author.clone());
 }
 
-/// The import as a D4 span (issue #196): a `queued` span — the state
-/// fold's own enqueue spelling — carrying the line identity
+/// The import as a D4 span (issue #196): a `queued` span - the state
+/// fold's own enqueue spelling - carrying the line identity
 /// (`attrs.line`, `attrs.line_automation_id`), the PR facts
 /// (`pr`, `branch`, `head_sha`, `title`, `author`) and the import's
 /// attribution. The fold accepts a work item seeded from a PR
@@ -250,7 +250,7 @@ mod tests {
 
     /// A two-target definition both lines shared (pitfall a, issue
     /// #196): two lines, one parameterized line-automation-id template
-    /// between them — the exact shape where a literal id would misroute
+    /// between them - the exact shape where a literal id would misroute
     /// the second line's work onto the first line's automations.
     fn two_line_factory() -> Factory {
         Factory::parse(
@@ -311,7 +311,7 @@ mod tests {
         let target = select_line(&solo, None).expect("one line needs no pick");
         assert_eq!(target.repo, "octo/solo");
 
-        // Two lines: no default — the owner's pick is the point.
+        // Two lines: no default - the owner's pick is the point.
         let both = two_line_factory();
         let error = select_line(&both, None).expect_err("two lines are ambiguous");
         assert!(
@@ -320,14 +320,14 @@ mod tests {
             "the ambiguity names the choice list: {error}"
         );
 
-        // A typo is a refusal with the same list — never a reroute.
+        // A typo is a refusal with the same list - never a reroute.
         let error = select_line(&both, Some("octo/wrong")).expect_err("unknown line");
         assert!(matches!(error, ImportError::UnknownLine { .. }), "{error}");
     }
 
     /// Pitfall a (issue #196): two lines SHARING one automation
     /// configuration (the same parameterized template) route to distinct
-    /// lines through their own parameters — the ids render differently
+    /// lines through their own parameters - the ids render differently
     /// per line, so no automation misroutes onto the other line.
     #[test]
     fn two_lines_sharing_one_automation_config_route_distinctly() {
@@ -358,7 +358,7 @@ mod tests {
     }
 
     /// An automation id whose placeholder does not resolve is a named
-    /// refusal — never a half-rendered stamp.
+    /// refusal - never a half-rendered stamp.
     #[test]
     fn an_unrenderable_template_refuses_the_stamp() {
         let solo = one_line_factory();
@@ -375,7 +375,7 @@ mod tests {
 
     /// The import lands as a `queued` span (the fold's own enqueue
     /// spelling) with the line stamp and the import attribution riding
-    /// it — an imported item enters at Queued exactly as the intake's
+    /// it - an imported item enters at Queued exactly as the intake's
     /// events do.
     #[test]
     fn the_import_lands_a_queued_span_carrying_the_line_stamp() {

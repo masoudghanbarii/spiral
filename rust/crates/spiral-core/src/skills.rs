@@ -1,25 +1,25 @@
-//! spiral_core::skills — the skill and principle definitions with the
+//! spiral_core::skills - the skill and principle definitions with the
 //! selection router (issue #153).
 //!
 //! Three layers, all data:
 //!
-//!   - [`Principle`], one concise engineering principle — a declarative
+//!   - [`Principle`], one concise engineering principle - a declarative
 //!     statement about quality, safety and correctness, loaded at agent
 //!     startup and injected as context, never a procedure;
-//!   - [`SkillDefinition`], one named, structured skill — a description,
+//!   - [`SkillDefinition`], one named, structured skill - a description,
 //!     selection criteria ([`SkillCondition`]) and stop rules
 //!     ([`StopRule`]), each field required in the schema (a skill without
 //!     selection criteria is never registered; a skill without stop rules
 //!     never registers either, so an agent can never churn on it);
 //!   - [`select_skill`], the router: it evaluates the registry in
 //!     priority order against one work item's [`SkillInput`] and returns
-//!     the first match ([`SkillDecision`]) — or nothing, and an ambiguous
+//!     the first match ([`SkillDecision`]) - or nothing, and an ambiguous
 //!     match (two same-priority skills both matching) is rejected, never
 //!     guessed.
 //!
 //! A matched skill's stop rules are judged on the same input: a rule that
 //! already fires (no acceptance criteria exist, a run ceiling was reached,
-//! the item reached a settled state) halts the selection — the agent stops
+//! the item reached a settled state) halts the selection - the agent stops
 //! before working, the unproductive loop the issue names is closed by
 //! construction.
 //!
@@ -45,12 +45,12 @@ pub const PRINCIPLE_SCHEMA: u64 = 1;
 pub const SKILL_SCHEMA: u64 = 1;
 
 /// The kind of the span that records what the router decided at a
-/// dispatch (issue #153). Unknown to the fold: it changes no state —
+/// dispatch (issue #153). Unknown to the fold: it changes no state -
 /// the decision is observability, the outcome rides the envelope.
 pub const SKILL_DECISION_KIND: &str = "skill_decision";
 
 /// The longest principle statement the schema accepts (issue #153): a
-/// principle is a short paragraph, not a procedure — anything longer
+/// principle is a short paragraph, not a procedure - anything longer
 /// reads as a workflow step and the conflation guard rejects it.
 pub const PRINCIPLE_MAX_CHARS: usize = 600;
 
@@ -58,7 +58,7 @@ pub const PRINCIPLE_MAX_CHARS: usize = 600;
 
 /// One engineering principle (issue #153): a single declarative
 /// statement, its own file, its own version. Deserialization is strict
-/// (`deny_unknown_fields`) — a principle carrying skill machinery
+/// (`deny_unknown_fields`) - a principle carrying skill machinery
 /// (`selection`, `stop_rules`) is rejected, the conflation guard's
 /// schema side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +78,7 @@ impl Principle {
     /// The principle one TOML file describes, validated against the
     /// schema. Every missing field, unknown key, wrong version, empty
     /// statement and oversized statement is an error with the field
-    /// named — the validator rejects, never repairs.
+    /// named - the validator rejects, never repairs.
     pub fn parse(text: &str) -> Result<Principle, String> {
         let principle: Principle =
             toml::from_str(text).map_err(|e| format!("principle does not parse: {e}"))?;
@@ -123,7 +123,7 @@ impl Principle {
 // --------------------------------------------------------------- skills
 
 /// One skill definition (issue #153): the four required fields the issue
-/// names — a name, a description, selection criteria and stop rules —
+/// names - a name, a description, selection criteria and stop rules -
 /// plus the version every definition carries. `priority` orders the
 /// router: the lower number is evaluated first. Strict keys; a skill
 /// carrying a principle's `statement` key is rejected.
@@ -134,7 +134,7 @@ pub struct SkillDefinition {
     pub schema: u64,
     /// The skill's unique name, a lowercase slug (`plan-feature`).
     pub name: String,
-    /// The skill's version — the stamp a selection span records, so a
+    /// The skill's version - the stamp a selection span records, so a
     /// later redefinition never rewrites what an older decision meant.
     pub version: u64,
     /// The router's precedence: lower numbers are evaluated first.
@@ -142,12 +142,12 @@ pub struct SkillDefinition {
     /// What the skill is for, one sentence to one paragraph.
     pub description: String,
     /// When this skill applies to a work item; the list may not be
-    /// empty — a skill without selection criteria is never registered
+    /// empty - a skill without selection criteria is never registered
     /// (the pitfall: an arbitrary or never-chosen skill).
     #[serde(default)]
     pub selection: Vec<SkillCondition>,
     /// When the agent must stop on this skill; the list may not be
-    /// empty — a skill without stop rules is never registered (the
+    /// empty - a skill without stop rules is never registered (the
     /// pitfall: unbounded churn).
     #[serde(default)]
     pub stop_rules: Vec<StopRule>,
@@ -186,7 +186,7 @@ impl SkillDefinition {
         }
         if self.selection.is_empty() {
             return Err(format!(
-                "skill {}: selection criteria are empty — a skill without \
+                "skill {}: selection criteria are empty - a skill without \
                  explicit selection criteria is chosen arbitrarily or not \
                  at all (issue #153, pitfall 2)",
                 self.name
@@ -199,7 +199,7 @@ impl SkillDefinition {
         }
         if self.stop_rules.is_empty() {
             return Err(format!(
-                "skill {}: stop rules are empty — a skill without stop \
+                "skill {}: stop rules are empty - a skill without stop \
                  rules lets agents churn indefinitely (issue #153, pitfall 3)",
                 self.name
             ));
@@ -242,7 +242,7 @@ impl SkillCondition {
             ("action", self.action.as_deref()),
         ];
         if named.iter().all(|(_, value)| value.is_none()) {
-            return Err("names no term — a term-less condition matches every item, \
+            return Err("names no term - a term-less condition matches every item, \
                  the ambiguity the router must reject"
                 .into());
         }
@@ -284,7 +284,7 @@ impl SkillCondition {
 }
 
 /// One stop rule (issue #153): the condition under which the agent
-/// halts on a skill. Exactly one of the three rules is named — a rule
+/// halts on a skill. Exactly one of the three rules is named - a rule
 /// naming none is rejected, and two names together are ambiguous.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -292,7 +292,7 @@ pub struct StopRule {
     /// Halt once the item has reached this many runs (the run-count
     /// ceiling a skill may spend).
     pub runs_reached: Option<u64>,
-    /// Halt when the item carries no acceptance criteria — there is no
+    /// Halt when the item carries no acceptance criteria - there is no
     /// concrete, verifiable improvement criterion, so there is no
     /// qualifying work (the unbounded self-improvement gate).
     pub no_criteria: bool,
@@ -310,12 +310,12 @@ impl StopRule {
             || (self.runs_reached.is_some() && self.states.is_some())
             || (self.no_criteria && self.states.is_some());
         if named_twice {
-            return Err("names more than one condition — a halt reason must \
+            return Err("names more than one condition - a halt reason must \
                         be one readable rule"
                 .into());
         }
         if !named {
-            return Err("names no condition — a stop rule that never fires \
+            return Err("names no condition - a stop rule that never fires \
                         is no stop rule"
                 .into());
         }
@@ -371,7 +371,7 @@ impl StopRule {
 
 /// The skill and principle definitions one startup carries (issue #153):
 /// the two registries as data. The default carries no skills and no
-/// principles — the factory without the directories routes nothing and
+/// principles - the factory without the directories routes nothing and
 /// injects nothing, and runs proceed exactly as before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillSet {
@@ -382,7 +382,7 @@ pub struct SkillSet {
 }
 
 /// One work item's routing material (issue #153): the state and the
-/// metadata the router selects against — the folded lifecycle state, the
+/// metadata the router selects against - the folded lifecycle state, the
 /// queued event's labels, the title and action, the item's criteria
 /// count and the folded run count.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,10 +422,10 @@ impl<'a> SkillInput<'a> {
 
 /// What the router decided (issue #153): the outcome the span records
 /// and the envelope carries. `None` names its reason when the match was
-/// ambiguous — the router rejects, never guesses.
+/// ambiguous - the router rejects, never guesses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillDecision {
-    /// A skill matched, no stop rule fired — its note rides the
+    /// A skill matched, no stop rule fired - its note rides the
     /// envelope.
     Selected {
         /// The matched skill's name.
@@ -440,7 +440,7 @@ pub enum SkillDecision {
         /// these during the run).
         stop_rules: Vec<String>,
     },
-    /// A skill matched, but a stop rule fires already — the agent halts
+    /// A skill matched, but a stop rule fires already - the agent halts
     /// before working; nothing rides the envelope.
     Halted {
         /// The matched skill's name.
@@ -454,7 +454,7 @@ pub enum SkillDecision {
     /// ambiguous and was rejected.
     None {
         /// Why nothing matched: `ambiguous` when same-priority skills
-        /// matched together — the pitfall's reject-don't-guess rule.
+        /// matched together - the pitfall's reject-don't-guess rule.
         reason: Option<String>,
     },
 }
@@ -479,7 +479,7 @@ impl SkillDecision {
         }
     }
 
-    /// The decision skill's version, when one was identified — the
+    /// The decision skill's version, when one was identified - the
     /// version stamp of the selection, which a later redefinition of
     /// the same skill never rewrites.
     pub fn version(&self) -> Option<u64> {
@@ -494,11 +494,11 @@ impl SkillDecision {
 /// The router (issue #153): register the skills, present it with what
 /// the routing sees, and receive the decision.
 ///
-/// The registry is walked in priority order — the lower `priority`
+/// The registry is walked in priority order - the lower `priority`
 /// first, ties by name for determinism. The first skill any of whose
 /// conditions holds is the match; when another skill of the same
 /// priority matches too, the match is ambiguous and rejected
-/// (`None { reason: Some("ambiguous") }`) — the router guesses never.
+/// (`None { reason: Some("ambiguous") }`) - the router guesses never.
 /// A match whose stop rule fires on this input is [`SkillDecision::Halted`].
 pub fn select_skill(skills: &[SkillDefinition], input: &SkillInput) -> SkillDecision {
     if skills.is_empty() {
@@ -581,7 +581,7 @@ fn duplicate_names(names: &[&str]) -> Vec<String> {
 
 /// The startup injection (issue #153): the selected skill's note and
 /// the principle registry ride the agent's context envelope. A `Halted`
-/// decision injects nothing — the agent halts without the skill; a
+/// decision injects nothing - the agent halts without the skill; a
 /// `None` decision injects the principles alone. The principles ride
 /// whenever the startup loaded any.
 pub fn inject(envelope: &mut ContextEnvelope, decision: &SkillDecision, principles: &[Principle]) {
@@ -616,7 +616,7 @@ pub fn inject(envelope: &mut ContextEnvelope, decision: &SkillDecision, principl
 // ----------------------------------------------------------------- spans
 
 /// `skill_decision` (issue #153): what the router decided at a dispatch
-/// — the outcome (`selected`, `halted`, `none`), the skill and the
+/// the outcome (`selected`, `halted`, `none`), the skill and the
 /// version that were active at the decision (a later redefinition never
 /// rewrites this), the matched condition, the firing stop rule and the
 /// reject reason. Built like the context spans ([`crate::runner`]'s

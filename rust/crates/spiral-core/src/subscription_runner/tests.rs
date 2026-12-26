@@ -72,7 +72,7 @@ fn flag_reads_the_canonical_env() {
 
 #[test]
 fn flag_refuses_every_entry_point_when_off() {
-    // Pitfall 1: the flag is checked at EVERY layer — here the flag
+    // Pitfall 1: the flag is checked at EVERY layer - here the flag
     // gates the flag source itself and the dispatch decision; the
     // intake and JSON API layers call these same two entry points.
     assert!(!flag_enabled_from(env_with(None)));
@@ -156,7 +156,7 @@ fn catalog_empty_is_named_never_a_silent_fallback() {
 
 #[test]
 fn catalog_is_per_owner_never_shared() {
-    // Pitfall: owner one resolves owner one's set — the plan is the
+    // Pitfall: owner one resolves owner one's set - the plan is the
     // caller's, but the catalog is stamped with the resolving owner.
     let one = owner_catalog(
         Some("owner-one@example.com"),
@@ -277,7 +277,7 @@ fn admit_run_names_missing_owner_states() {
 
 #[test]
 fn pinned_config_wins_over_mid_queue_changes() {
-    // Pitfall: the enqueue pin survives a mid-queue switch — the
+    // Pitfall: the enqueue pin survives a mid-queue switch - the
     // factory chain changes after the job queued, the job still walks
     // the pinned models, in the pinned order.
     let registry = {
@@ -363,7 +363,7 @@ fn dispatch_refuses_empty_pinned_catalog() {
 #[test]
 fn provenance_records_the_resolved_model() {
     // Pitfall 10: the recorded model equals the resolved model, by
-    // construction — the stamp never rewrites or substitutes.
+    // construction - the stamp never rewrites or substitutes.
     let catalog = owner_catalog(
         Some("owner-one@example.com"),
         &directory(),

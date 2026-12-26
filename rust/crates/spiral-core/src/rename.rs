@@ -1,4 +1,4 @@
-//! spiral_core::rename — the operator's work-item rename (issue #1595,
+//! spiral_core::rename - the operator's work-item rename (issue #1595,
 //! ADR-0001 D2). An operator renames a work item: the rename is an
 //! append-only `title_renamed` span on the item's trace, carrying the
 //! new title, the previous one (when the trace held one) and the actor
@@ -6,16 +6,16 @@
 //!
 //!   - [`Actor`], who performs a rename: the item's owner (the human
 //!     driving the desktop app or the CLI) or the bot (an automation
-//!     or an agent acting on the owner's behalf) — a rename body must
+//!     or an agent acting on the owner's behalf) - a rename body must
 //!     name one, and an unsupported actor is refused, never guessed;
 //!   - [`clean_title`], the title validation: trimmed, non-blank and at
-//!     most [`MAX_TITLE_CHARS`] characters — the same cap the trace
+//!     most [`MAX_TITLE_CHARS`] characters - the same cap the trace
 //!     spans hold other operator words under;
 //!   - [`rename_span`], the span builder for the append: one new span
 //!     linked to the same work item, never a rewrite of the item's
 //!     history (the store is append-only).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The optimistic-locking revision check and the row
 //! lock are the server's edge concern (`spiral-cli::serve` owns them);
 //! the core only sees the spans.
@@ -53,17 +53,17 @@ pub const ACTOR_OWNER: &str = "owner";
 /// the owner's behalf.
 pub const ACTOR_BOT: &str = "bot";
 
-/// The longest title a rename accepts (issue #1595), in characters —
+/// The longest title a rename accepts (issue #1595), in characters -
 /// the same cap the trace spans hold other operator words under.
 pub const MAX_TITLE_CHARS: usize = 200;
 
 /// Who performs a rename (issue #1595). The rename body must name one:
 /// a rename with no actor, or an actor outside these two spellings, is
-/// refused at the API edge with the actor's error code — never guessed
+/// refused at the API edge with the actor's error code - never guessed
 /// into a default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
-    /// The item's owner — the human driving the desktop app or the CLI.
+    /// The item's owner - the human driving the desktop app or the CLI.
     Owner,
     /// An automation or agent acting on the owner's behalf.
     Bot,
@@ -80,7 +80,7 @@ impl Actor {
     }
 
     /// Parse the body's `actor` field: exactly the two spellings above,
-    /// trimmed. Anything else (missing, blank, other words) is `None` —
+    /// trimmed. Anything else (missing, blank, other words) is `None` -
     /// the caller refuses it, never defaults.
     #[must_use]
     pub fn parse(text: &str) -> Option<Actor> {
@@ -94,7 +94,7 @@ impl Actor {
 
 /// The rename's title, validated (issue #1595): trimmed, non-blank and
 /// at most [`MAX_TITLE_CHARS`] characters. `None` for a blank or
-/// oversized title — the caller refuses it with the title's error code.
+/// oversized title - the caller refuses it with the title's error code.
 #[must_use]
 pub fn clean_title(text: &str) -> Option<String> {
     let trimmed = text.trim();

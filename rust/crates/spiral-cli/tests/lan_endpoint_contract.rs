@@ -1,6 +1,6 @@
 //! lan_endpoint contract tests (issue #1839): routable endpoint
 //! selection for the dashboard's LAN advertisement. Ordered fake
-//! interface sets pin every pitfall from the issue — real machine
+//! interface sets pin every pitfall from the issue - real machine
 //! interfaces are flaky across environments, so every test here feeds
 //! the selection an explicit ordered candidate list.
 
@@ -58,7 +58,7 @@ fn test_first_external_link_local_yields_routable_selection() {
 //     as the primary endpoint.
 #[test]
 fn test_bare_fe80_is_never_a_primary_endpoint() {
-    // The only non-loopback address is fe80:: — the selection falls
+    // The only non-loopback address is fe80:: - the selection falls
     // back to link-local, but the label marks it as a last resort, and
     // the bare-literal detector flags it.
     let ll_only = FakeEnumerator(vec![cand("en0", "fe80::abcd", false)]);
@@ -125,7 +125,7 @@ fn test_link_local_only_falls_back_with_label() {
 #[test]
 fn test_explicit_bind_wins_over_enumeration() {
     // A routable candidate exists, but the explicit bind is reported
-    // verbatim — no auto-selection applied.
+    // verbatim - no auto-selection applied.
     let en = FakeEnumerator(vec![
         cand("en0", "192.168.1.50", false),
         cand("en0", "fe80::1", false),

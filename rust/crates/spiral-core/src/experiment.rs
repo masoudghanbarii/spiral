@@ -1,15 +1,15 @@
-//! spiral_core::experiment — the experiment ledger of the hill-climbing
+//! spiral_core::experiment - the experiment ledger of the hill-climbing
 //! loop (ADR-0001 D8/H3, issue #38). Every factory improvement is an
 //! experiment: when the improvement issue's pull request merges, the
-//! experiment starts with a baseline — the fleet metrics over the last
-//! `improve.trial_items` items that finished before the merge — and after
+//! experiment starts with a baseline - the fleet metrics over the last
+//! `improve.trial_items` items that finished before the merge - and after
 //! `trial_items` distinct items have finished in the trial window, the
 //! metrics decide one of two outcomes with no person approving either:
 //!
-//!   - `Keep` — the primary metric (`runs_per_shipped_item`, lower is
+//!   - `Keep` - the primary metric (`runs_per_shipped_item`, lower is
 //!     better) did not worsen and no guard metric regressed by more than
 //!     `improve.guard_delta`;
-//!   - `Revert` — otherwise; the reactor opens the revert issue.
+//!   - `Revert` - otherwise; the reactor opens the revert issue.
 //!
 //! The pieces, all pure:
 //!
@@ -18,7 +18,7 @@
 //!   - [`improvement_signature_hash`], how a work item's spans say the
 //!     item is a factory improvement (`<!-- spiral:signature:… -->`,
 //!     the analysis's marker, issue #37);
-//!   - [`experiment_start`], the start of one improvement's experiment —
+//!   - [`experiment_start`], the start of one improvement's experiment -
 //!     `None` before its `pr_merged` span, the baseline afterwards; the
 //!     windows are read against the merge timestamp, so starting the
 //!     ledger entry on a later pass (an experiment waits while another is
@@ -30,7 +30,7 @@
 //!   - [`revert_issue_title`] and [`revert_issue_body`], the revert
 //!     issue's text, ending in the `<!-- spiral:revert:<id> -->` marker;
 //!   - the span constructors [`experiment_started_span`],
-//!     [`experiment_kept_span`] and [`experiment_reverted_span`] — the
+//!     [`experiment_kept_span`] and [`experiment_reverted_span`] - the
 //!     facts the ledger folds back from by [`experiments_from_spans`], and
 //!     whose ids are per experiment, not per pass, so the store's own
 //!     dedup makes every fact at-most-once.
@@ -38,7 +38,7 @@
 //! A metric that is `null` on either side of a comparison is ignored: a
 //! window without a denominator for the rate judges nothing.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The GitHub effect, the store and the agent live in
 //! spiral-exec and spiral-cli.
 
@@ -62,7 +62,7 @@ pub const EXPERIMENT_KEPT: &str = "experiment_kept";
 /// trial metrics and the reasons.
 pub const EXPERIMENT_REVERTED: &str = "experiment_reverted";
 
-/// The revert marker's prefix, `<!-- spiral:revert:` — the last line of a
+/// The revert marker's prefix, `<!-- spiral:revert:` - the last line of a
 /// revert issue's body, carrying the experiment's item reference.
 pub const REVERT_MARKER_PREFIX: &str = "<!-- spiral:revert:";
 /// The marker line's suffix, ` -->`.
@@ -88,8 +88,8 @@ pub enum ExperimentStatus {
 }
 
 /// One improvement's ledger entry (issue #38). `id` is the improvement
-/// issue's item reference — the issue the factory implemented and merged
-/// — and the fields fold from the item's `experiment_started` and
+/// issue's item reference - the issue the factory implemented and merged
+/// and the fields fold from the item's `experiment_started` and
 /// decision spans ([`experiments_from_spans`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Experiment {
@@ -99,7 +99,7 @@ pub struct Experiment {
     /// The improvement issue's number, again by itself for the callers
     /// that only want the number.
     pub issue: u64,
-    /// The `signature_hash` of the improvement this issue fixed —
+    /// The `signature_hash` of the improvement this issue fixed -
     /// [`improvement_signature_hash`] of the item's spans.
     pub signature_hash: String,
     /// The `pr_merged` span's `ts` the experiment started at.
@@ -107,14 +107,14 @@ pub struct Experiment {
     /// The baseline: [`fleet_metrics`] over the last `trial_items` items
     /// that finished before `started_ts`.
     pub baseline: FleetMetrics,
-    /// Where the trial ended — or [`ExperimentStatus::Trial`] while it
+    /// Where the trial ended - or [`ExperimentStatus::Trial`] while it
     /// still runs.
     pub status: ExperimentStatus,
 }
 
 /// One trial's verdict (issue #38). `Keep` carries the primary metric's
 /// delta (trial minus baseline; a negative delta improved) and `Revert`
-/// the reasons — one per metric that regressed, each naming it.
+/// the reasons - one per metric that regressed, each naming it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     /// The trial window has not filled yet.
@@ -127,7 +127,7 @@ pub enum Decision {
 
 /// The signature hash an improvement item's spans carry (issue #38): the
 /// payload of the `<!-- spiral:signature:<hash> -->` marker in the
-/// earliest recorded `body` attribute — the improvement issue's body as
+/// earliest recorded `body` attribute - the improvement issue's body as
 /// GitHub ingest recorded it. `None` when the spans carry no such line:
 /// the ledger tracks only the improvements it can name.
 pub fn improvement_signature_hash(spans: &[Span]) -> Option<String> {
@@ -146,7 +146,7 @@ pub fn improvement_signature_hash(spans: &[Span]) -> Option<String> {
 /// span's timestamp, its baseline the [`fleet_metrics`] over the last
 /// `trial_items` items that finished before it. `None` before the merge,
 /// or when the spans carry no signature marker
-/// ([`improvement_signature_hash`]) — a work item that is no named
+/// ([`improvement_signature_hash`]) - a work item that is no named
 /// improvement starts no experiment.
 ///
 /// The windows read against the merge `ts`, so calling this on a later
@@ -185,7 +185,7 @@ pub fn experiment_start(
 }
 
 /// The last `n` items' scorecards whose latest `finished_ts` sits before
-/// (`after` false — the baseline window) or after (`after` true — the
+/// (`after` false - the baseline window) or after (`after` true - the
 /// trial window) the cutoff timestamp's sort key: the
 /// [`crate::metrics::last_n_items`] shape with a cutoff. The selection is
 /// by item, so every run of a selected item is kept and the metrics drop
@@ -241,7 +241,7 @@ fn items_window(
         .collect()
 }
 
-/// How many distinct work items the scorecards belong to — a finished
+/// How many distinct work items the scorecards belong to - a finished
 /// run without a ref counts for none.
 fn distinct_items(scorecards: &[Scorecard]) -> usize {
     scorecards
@@ -254,7 +254,7 @@ fn distinct_items(scorecards: &[Scorecard]) -> usize {
 
 /// One trial's verdict (issue #38): `Pending` until `trial_items`
 /// distinct items have finished after `started_ts`, then the trial
-/// metrics — [`fleet_metrics`] over those items — judge the experiment.
+/// metrics - [`fleet_metrics`] over those items - judge the experiment.
 ///
 ///   - the primary metric `runs_per_shipped_item` is lower-is-better: a
 ///     worse trial value reverts, with a reason naming it;
@@ -367,7 +367,7 @@ fn delta_of(trial: Option<f64>, baseline: Option<f64>) -> Option<f64> {
 }
 
 /// The trial window's metrics ([`fleet_metrics`] over the last
-/// `trial_items` items that finished after `started_ts`) — the numbers
+/// `trial_items` items that finished after `started_ts`) - the numbers
 /// the verdict read. The reverted span's `attrs.trial` carries them
 /// (issue #38).
 pub fn experiment_trial_metrics(
@@ -384,7 +384,7 @@ pub fn experiment_trial_metrics(
 }
 
 /// Whether another experiment may start (issue #38): false while any
-/// experiment in `experiments` is in `Trial` — only one experiment can be
+/// experiment in `experiments` is in `Trial` - only one experiment can be
 /// in trial at a time, so the metrics judge one change at a time.
 pub fn can_start(experiments: &[Experiment]) -> bool {
     !experiments
@@ -446,7 +446,7 @@ pub fn revert_issue_body(experiment: &Experiment, reasons: &[String]) -> String 
 /// The `experiment_started` fact of one experiment (issue #38): stage
 /// `improve`, source `spiral`, on the improvement item's trace, the
 /// experiment's identity and baseline in `attrs`. The id is unique per
-/// experiment, so the store's dedup makes the fact at-most-once — a
+/// experiment, so the store's dedup makes the fact at-most-once - a
 /// repeated (or re-passed) attempt appends nothing.
 pub fn experiment_started_span(experiment: &Experiment, now: &str, factory_version: &str) -> Span {
     let mut attrs = identity_attrs(experiment);
@@ -523,7 +523,7 @@ fn ledger_span(
     )
 }
 
-/// The started_ts-then-id order of two experiments (issue #38) — the
+/// The started_ts-then-id order of two experiments (issue #38) - the
 /// ledger's listing order, and how [`experiment_start`] windows and the
 /// run's one-trial gate pick the earliest merge.
 pub fn experiments_started_order(a: &Experiment, b: &Experiment) -> std::cmp::Ordering {
@@ -535,12 +535,12 @@ pub fn experiments_started_order(a: &Experiment, b: &Experiment) -> std::cmp::Or
 /// Every experiment in the item traces (issue #38), folded from the
 /// [`EXPERIMENT_STARTED`] spans and the decision spans after them: a
 /// started experiment is `Trial` until an [`EXPERIMENT_KEPT`] or
-/// [`EXPERIMENT_REVERTED`] span — the last one in store order wins the
+/// [`EXPERIMENT_REVERTED`] span - the last one in store order wins the
 /// status when a trace somehow carries both. The ledger's identity comes
 /// from the started span's `attrs` (a `started_ts` the attrs carry is the
 /// merge time; the fallback is the fact's own `ts`); a started span with
 /// an unreadable baseline is skipped (reader tolerance). Items without a
-/// started span carry no experiment — never-started improvements are no
+/// started span carry no experiment - never-started improvements are no
 /// ledger entries. Output in `started_ts` order, ties by `id`.
 pub fn experiments_from_spans(spans_by_item: &BTreeMap<ItemRef, Vec<Span>>) -> Vec<Experiment> {
     let mut experiments = Vec::new();

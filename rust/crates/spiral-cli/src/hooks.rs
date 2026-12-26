@@ -1,12 +1,12 @@
-//! `spiral hooks` — the webhook lifecycle commands (issue #108).
+//! `spiral hooks` - the webhook lifecycle commands (issue #108).
 //!
 //! Spiral observed webhook deliveries for a long time; it never managed
 //! the hooks that produce them. This edge provisions and cleans them:
 //!
-//!   - `spiral hooks status` — the readiness projection of the whole
+//!   - `spiral hooks status` - the readiness projection of the whole
 //!     ledger, one JSON document (`{"hooks": {"schema": …, "repos":
-//!     […]}}` — the same shape `GET /api/hooks` answers).
-//!   - `spiral hooks sync <owner/repo> [--force] [--workspace <id>]` —
+//!     […]}}` - the same shape `GET /api/hooks` answers).
+//!   - `spiral hooks sync <owner/repo> [--force] [--workspace <id>]` -
 //!     the workspace's hook on the repository: create it when it is
 //!     missing, share the existing one when it is already provisioned,
 //!     adopt a same-url hook when one exists outside the ledger, and
@@ -16,11 +16,11 @@
 //! The flow's discipline is the claim discipline of
 //! [`spiral_core::hooks`]: every ledger write is one
 //! [`HookStore::with_ledger`] transaction; the repository calls (list,
-//! create, delete) happen **between** transactions, never inside one —
+//! create, delete) happen **between** transactions, never inside one -
 //! no ledger lock is ever held across network I/O. Secrets: the fresh
 //! signing secret exists only inside the create call's arguments and is
 //! stored encrypted at rest; the CLI's own error lines carry kind names
-//! only (`create_failed`, `list_failed`, …) — never a `gh` stderr, never
+//! only (`create_failed`, `list_failed`, …) - never a `gh` stderr, never
 //! a secret, never the at-rest ciphertext.
 
 use spiral_core::hooks::{
@@ -177,7 +177,7 @@ pub enum Outcome {
     Provisioned {
         /// The hook's id on the repository.
         hook_id: u64,
-        /// `created`, `shared` or `adopted` — the action the flow took.
+        /// `created`, `shared` or `adopted` - the action the flow took.
         action: &'static str,
     },
     /// The sync failed; `kind` is the class (`config_missing`,
@@ -238,7 +238,7 @@ pub fn sync_flow(
         ProvisionPlan::Create { .. } => {
             // The failure face of the create path (issue #202): the
             // failed attempt lands in the ledger by its class name
-            // only — the claim is still ours at every failure point
+            // only - the claim is still ours at every failure point
             // here, and it releases with the record, so the next sync
             // retries without a staleness wait.
             let record_failure = |store: &HookStore, kind: &'static str| {
@@ -251,15 +251,15 @@ pub fn sync_flow(
             };
             // Reconcile with the repository first (the manual sync side's
             // second duty): a hook at this url that already exists there
-            // is adopted — its id kept, its secret updated to a fresh
-            // signing one — not duplicated. The repository calls are
+            // is adopted - its id kept, its secret updated to a fresh
+            // signing one - not duplicated. The repository calls are
             // *outside* the ledger transaction.
             let existing = match gh.list_repo_hooks(repo) {
                 Ok(hooks) => hooks
                     .iter()
                     .find(|hook| hook.active && hook.url == config.webhook_url)
                     .cloned(),
-                // The list's kind only — gh's stderr never surfaces.
+                // The list's kind only - gh's stderr never surfaces.
                 Err(_) => return record_failure(store, "list_failed"),
             };
             // The plaintext signing secret for a fresh configure exists
@@ -299,7 +299,7 @@ pub fn sync_flow(
                     Err(_) => return record_failure(store, "secret_failed"),
                 };
             // The apply, back under a short transaction: the claim must
-            // still be ours (a takeover in between aborts — the sync's
+            // still be ours (a takeover in between aborts - the sync's
             // next run answers with a fresh plan then).
             let applied = store
                 .with_ledger(|ledger| {

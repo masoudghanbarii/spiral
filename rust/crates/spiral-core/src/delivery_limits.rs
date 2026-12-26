@@ -5,23 +5,23 @@
 //! payload whose serialized bytes exceed the bound, and the runner
 //! refuses to hand an agent a context envelope (the
 //! `SPIRAL_AGENT_CONTEXT_FILE` file) whose serialized bytes do the same.
-//! Neither gate truncates — the non-truncating rule: an over-bound
+//! Neither gate truncates - the non-truncating rule: an over-bound
 //! delivery either happens whole or not at all, never clipped. A line
 //! whose deliveries fail in a row parks the item after the
 //! configured count of consecutive refusals (the parked span, the
-//! side exit the loop lets it rest in), and one run's span — the
-//! `delivery_decode_failure` kind — records every refusal with the
+//! side exit the loop lets it rest in), and one run's span - the
+//! `delivery_decode_failure` kind - records every refusal with the
 //! size it measured and the bound it crossed.
 //!
 //! Pure: the module holds the table, the resolution and the span
-//! builder — no I/O, no store (ADR-0001 D2).
+//! builder - no I/O, no store (ADR-0001 D2).
 
 use crate::factory::Factory;
 use crate::span::{ItemRef, Span, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// The default bound, in bytes: 1 MiB — the serialized payload's
+/// The default bound, in bytes: 1 MiB - the serialized payload's
 /// ceiling the intake and the runner both judge. Real issue payloads
 /// land far under it; a hostile one the bound catches before it costs
 /// an agent a dispatch.
@@ -43,11 +43,11 @@ pub const CONTEXT_OVERSIZE_REASON: &str = "context_oversize";
 
 /// The factory's `[delivery_limits]` table (issue #175): the worker
 /// delivery's bounds. `max_payload_bytes` is the serialized payload's
-/// ceiling — the same bytes the intake's admission gate and the
+/// ceiling - the same bytes the intake's admission gate and the
 /// runner's context-delivery gate both measure, `0` disabling the
 /// bound; `decode_failure_threshold` is the consecutive-failure count
 /// a run's item parks behind, a threshold under 1 parking at the
-/// first refusal. Absent is the module default: 1 MiB and 3 — an
+/// first refusal. Absent is the module default: 1 MiB and 3 - an
 /// existing factory needs no edit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +108,7 @@ impl DeliveryLimits {
     /// A payload's serialized size, in bytes (issue #175): the exact
     /// measure both gates read. A body that serializes not (the
     /// envelope's `None` read, a value the writer refused) measures
-    /// zero — nothing to exceed.
+    /// zero - nothing to exceed.
     pub fn payload_bytes(payload: Option<&serde_json::Value>) -> u64 {
         payload
             .and_then(|payload| serde_json::to_vec(payload).ok())
@@ -129,7 +129,7 @@ impl DeliveryLimits {
 }
 
 /// The `delivery_decode_failure` span (issue #175): the run's own
-/// record of one refused delivery — the size the attempt measured and
+/// record of one refused delivery - the size the attempt measured and
 /// the bound it crossed, on the failing run's item trail. The
 /// signatures' failure class signs it on its `reason` alone (the same
 /// refusal always carries the same signature).

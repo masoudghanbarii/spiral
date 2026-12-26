@@ -1,8 +1,8 @@
-//! spiral_core::automation — the declarative automation lifecycle
+//! spiral_core::automation - the declarative automation lifecycle
 //! (issue #101): a versioned YAML document (`AutomationDoc`) describing
 //! the automations that are *supposed* to run, a [`compute_plan`] phase
 //! that diffs that desired state against the live state, and apply
-//! semantics that execute the diff safely — no silent deletions, no
+//! semantics that execute the diff safely - no silent deletions, no
 //! irreversible ownership transfers, no stale plans.
 //!
 //! Layout of the subsystem (ADR-0001 D2):
@@ -17,7 +17,7 @@
 //!     state on disk, the row lock, the revision compare-and-swap, and
 //!     the batched credential check.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! Pure: takes data and returns data - no I/O, no clock, no spawning;
 //! `now`, where a timestamp is wanted, is passed in.
 
 use crate::automation_yaml::{self, Yaml};
@@ -37,19 +37,19 @@ pub struct AutomationSpec {
     /// The identity. Unique within the document; also the key of the
     /// live state.
     pub name: String,
-    /// What runs. Legacy node names are accepted and migrated — see
+    /// What runs. Legacy node names are accepted and migrated - see
     /// [`legacy_node_name`].
     pub kind: String,
     /// Whether the automation is enabled. `None` (absent in the doc)
     /// leaves the live value alone; an explicit `false` is preserved as
     /// an intent and survives a round-trip (issue #101).
     pub enabled: Option<bool>,
-    /// Settings the automation carries — scalar values, keys verbatim,
+    /// Settings the automation carries - scalar values, keys verbatim,
     /// in document order. The map is authoritative in a plan: a key that
     /// is absent in the document is planned as a removal.
     pub settings: Vec<(String, Yaml)>,
     /// What the automation is bound to. Rebinding never deletes the
-    /// live side's subscriptions (issue #101) — enforced in
+    /// live side's subscriptions (issue #101) - enforced in
     /// [`simulate_apply`].
     pub bindings: Vec<BindingSpec>,
     /// Who owns the automation (an owner handle). `None` = leave the
@@ -60,7 +60,7 @@ pub struct AutomationSpec {
     pub model_source: Option<String>,
     /// Credential references by name, resolved against the store's
     /// credential index (in one batched read, never one query per
-    /// secret — issue #101).
+    /// secret - issue #101).
     pub credentials: Vec<String>,
     /// The integrations the automation talks to. A repeated name is an
     /// error unless every occurrence carries a distinct `at`
@@ -109,7 +109,7 @@ pub struct AutomationDoc {
     pub automations: Vec<AutomationSpec>,
     /// Automations the document removed that are CONFIRMED for
     /// deletion. Anything else removed from the document is planned as
-    /// [`Action::ReviewDelete`] and apply refuses to execute it —
+    /// [`Action::ReviewDelete`] and apply refuses to execute it -
     /// deletions must be explicit, planned and confirmed (issue #101).
     pub delete_confirm: Vec<String>,
 }
@@ -166,13 +166,13 @@ pub fn write_document(doc: &AutomationDoc) -> String {
 }
 
 /// The YAML text an editor seeds from a live automation (issue #1650):
-/// the live side's fields the document form carries — name, kind,
-/// enabled, settings, bindings, owner, model source, credentials —
+/// the live side's fields the document form carries - name, kind,
+/// enabled, settings, bindings, owner, model source, credentials -
 /// written through [`doc_to_yaml`]'s own shape, so a round-trip through
 /// [`read_document`] + [`validate`] accepts what the editor seeds. The
 /// live-only fields (subscriptions, versions, views, api_only, flags)
 /// are not document form and are not painted: a YAML edit never drops
-/// them — the plan only touches what the document names.
+/// them - the plan only touches what the document names.
 pub fn yaml_from_live(automation: &LiveAutomation) -> Option<String> {
     let spec = AutomationSpec {
         name: automation.name.clone(),
@@ -230,7 +230,7 @@ fn doc_from_yaml(value: &Yaml, report: &mut ParseReport) -> Result<AutomationDoc
         }
     }
     // A document claiming a version this build cannot read is refused at
-    // the boundary — never parsed into a plan (issue #101).
+    // the boundary - never parsed into a plan (issue #101).
     if let Some(version) = doc.version {
         if version != SCHEMA_VERSION {
             return Err(format!(
@@ -607,7 +607,7 @@ pub struct LiveAutomation {
     pub name: String,
     pub kind: String,
     pub enabled: bool,
-    /// Settings in effect; keys verbatim, scalar values — presence is
+    /// Settings in effect; keys verbatim, scalar values - presence is
     /// exactly the key map, so explicit `0` stays `0`, explicit `false`
     /// stays `false` and an absent key is absence (issue #101).
     pub settings: Vec<(String, Yaml)>,
@@ -615,7 +615,7 @@ pub struct LiveAutomation {
     pub owner: String,
     pub model_source: Option<String>,
     pub credentials: Vec<String>,
-    /// The bindings' subscriptions and any provider resources — owned by
+    /// The bindings' subscriptions and any provider resources - owned by
     /// the live side, never touched by a rebind or an update (issue
     /// #101: deletions are explicit, planned and confirmed).
     #[serde(default)]
@@ -698,7 +698,7 @@ pub struct CredentialEntry {
 pub struct LiveState {
     /// The state schema.
     pub schema: u64,
-    /// Bumped on every mutation — the optimistic-concurrency counter the
+    /// Bumped on every mutation - the optimistic-concurrency counter the
     /// row lock and the plan token are cut against (issue #101).
     pub revision: u64,
     pub automations: Vec<LiveAutomation>,
@@ -711,7 +711,7 @@ pub struct LiveState {
     /// The credential index: ref to sha256 fingerprint (ADR-0001 D12:
     /// no secret material at rest). Credential ROTATION rewrites this
     /// map (bumping `credential_epoch`) but never the automation
-    /// `revision` — so rotation does not falsely invalidate in-flight
+    /// `revision` - so rotation does not falsely invalidate in-flight
     /// plans that do not depend on the rotated credential (issue #101).
     #[serde(default)]
     pub credentials: Vec<CredentialEntry>,
@@ -719,7 +719,7 @@ pub struct LiveState {
     #[serde(default)]
     pub credential_epoch: u64,
     /// Monitor provisioning markers. Provisioning runs OUTSIDE the
-    /// workspace row lock — the store applies first, drops the lock,
+    /// workspace row lock - the store applies first, drops the lock,
     /// then provisions ([`provisioning_is_lockfree`]).
     #[serde(default)]
     pub monitors: Vec<String>,
@@ -757,14 +757,14 @@ pub enum Action {
     Add { name: String },
     /// Body changed. Each change records before and after; an
     /// `after: null` with no key means the key is *absent* in the
-    /// document — never the same as an explicit `0` or `false`
+    /// document - never the same as an explicit `0` or `false`
     /// (issue #101).
     Update {
         name: String,
         settings: Vec<SettingChange>,
         enabled: Option<bool>,
     },
-    /// A binding moved. This is a metadata update only — the live side's
+    /// A binding moved. This is a metadata update only - the live side's
     /// `subscriptions` survive (issue #101).
     Rebind {
         name: String,
@@ -838,13 +838,13 @@ pub struct Plan {
     /// The planned actions, in apply order.
     pub actions: Vec<Action>,
     /// Deletions/rebinds that would orphan other automations, with the
-    /// dependents named — surfaced, never silently dropped.
+    /// dependents named - surfaced, never silently dropped.
     pub warnings: Vec<String>,
 }
 
 impl Plan {
     /// Whether the plan changes nothing (apply is then a no-op that
-    /// writes nothing and bumps no revision — idempotence).
+    /// writes nothing and bumps no revision - idempotence).
     pub fn is_noop(&self) -> bool {
         self.actions.is_empty()
     }
@@ -966,7 +966,7 @@ fn added_actions(
     let mut actions = Vec::new();
     // `Add` lands first: it creates the live entry with the spec's
     // owner and model source, so later actions can act on it. Creation
-    // is not a transfer or a re-resolution — those record history, and
+    // is not a transfer or a re-resolution - those record history, and
     // a fresh automation has none (issue #101).
     actions.push(Action::Add {
         name: spec.name.clone(),
@@ -1085,7 +1085,7 @@ fn diff_actions(spec: &AutomationSpec, live: &LiveAutomation) -> Vec<Action> {
         }
     }
     // A rebinding away from another automation breaks its dependents
-    // exactly like a deletion would — surface it.
+    // exactly like a deletion would - surface it.
     for old_target in removed {
         if let Some(target_name) = old_target.strip_prefix("automation:") {
             for dependent in dependents_of(target_name, std::slice::from_ref(spec)) {
@@ -1247,7 +1247,7 @@ pub fn simulate_apply(
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanRejection {
     /// An authorization-style rejection (`403` on a plan whose every
-    /// local check passes). Not a verdict on the plan's content — the
+    /// local check passes). Not a verdict on the plan's content - the
     /// credentials or the hosted authority say no, and pitfall 4
     /// happens exactly when this is treated as a content failure.
     AuthDenied { reason: String },
@@ -1277,7 +1277,7 @@ pub enum ValidationSource {
     /// The hosted side accepted the plan.
     Remote,
     /// The hosted side answered an authorization-style rejection and
-    /// the locally passing checks carried the verification through —
+    /// the locally passing checks carried the verification through -
     /// the fallback, flagged in the run scorecard (pitfall 4).
     LocalFallback,
 }
@@ -1288,7 +1288,7 @@ pub enum ValidationSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanValidation {
     pub via: ValidationSource,
-    /// The hosted rejection's reason when the fallback fired — the
+    /// The hosted rejection's reason when the fallback fired - the
     /// discrepancy the scorecard surfaces ("local validation passed; the
     /// hosted side answered `<reason>`").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1303,11 +1303,11 @@ impl PlanValidation {
 
 /// Validate a plan through its two checks, remote-first (issue #196,
 /// pitfall 4): the hosted side answers first; an authorization-style
-/// rejection does NOT stop the apply when the plan locally passes —
+/// rejection does NOT stop the apply when the plan locally passes -
 /// the local checks carry the verification (the completion path), and
 /// the result is flagged so the run scorecard shows the discrepancy. A
 /// genuine hosted content failure, a local failure, or a rejection
-/// with locally failing checks all stop with the rejection's reason —
+/// with locally failing checks all stop with the rejection's reason -
 /// no fallback, no apply-side improvisation.
 ///
 /// `local` is the plan's own checks (the local half, pure and always
@@ -1327,7 +1327,7 @@ pub fn validate_plan(
         }),
         Err(PlanRejection::AuthDenied { reason }) => {
             // The hosted side said no without judging the content. Local
-            // verification is the completion path — attempted, and only a
+            // verification is the completion path - attempted, and only a
             // passing plan completes; a locally failing one reports the
             // first failure (never the auth word as a verdict).
             match local(plan) {
@@ -1347,7 +1347,7 @@ pub fn validate_plan(
 
 /// The `plan_validated` span (issue #196): the validation outcome as a
 /// D4 span. `attrs.via` is `remote` or `local_fallback`; the fallback
-/// carries `attrs.fallback_reason` and `attrs.flagged = true` — the
+/// carries `attrs.fallback_reason` and `attrs.flagged = true` - the
 /// fields the run scorecard reads to surface the
 /// verification-fallback discrepancy (`scorecard.rs` folds every
 /// `plan_validated` span of the run).
@@ -2029,7 +2029,7 @@ mod tests {
             "the dependent is flagged, not silently orphaned"
         );
         // The doc's unbinding of the stale canvas remains explicit and
-        // planned — never a silent drop of the soft-deletion it witnessed.
+        // planned - never a silent drop of the soft-deletion it witnessed.
         assert!(plan
             .actions
             .iter()
@@ -2052,7 +2052,7 @@ mod tests {
         });
         state.automations.push(nightly);
         // Upstream discovery reports both bindings with drifted metadata
-        // — and claims to unpin the pinned one.
+        // - and claims to unpin the pinned one.
         let discovered = vec![
             (
                 "nightly".to_string(),
@@ -2182,7 +2182,7 @@ mod tests {
         let parsed = doc(DOC);
         let plan = compute_plan(&parsed, &state).unwrap();
         // A rotation rewrites the credential index and moves only
-        // credential_epoch — revision and therefore the token stand.
+        // credential_epoch - revision and therefore the token stand.
         let mut rotated = state.clone();
         rotated.credentials.push(CredentialEntry {
             id: "gh-token".into(),
@@ -2250,7 +2250,7 @@ mod tests {
         }
     }
 
-    /// A hosted acceptance verifies remotely — no fallback, no flag.
+    /// A hosted acceptance verifies remotely - no fallback, no flag.
     #[test]
     fn a_remote_acceptance_verifies_without_a_fallback() {
         let plan = test_plan();
@@ -2267,7 +2267,7 @@ mod tests {
 
     /// Pitfall 4 (issue #196): a hosted AUTHORIZATION rejection with
     /// locally passing checks completes the verification through the
-    /// local checks — the completion path, flagged.
+    /// local checks - the completion path, flagged.
     #[test]
     fn an_auth_denied_remote_with_passing_local_checks_completes_via_the_fallback() {
         let plan = test_plan();
@@ -2285,7 +2285,7 @@ mod tests {
         );
 
         // The flagged fallback lands in the scorecard as the
-        // validation-fallback reason — the discrepancy surfaced, never
+        // validation-fallback reason - the discrepancy surfaced, never
         // folded into the failure counts.
         let ts = "2026-01-05T00:00:00Z";
         let started = crate::span::Span::new(
@@ -2332,7 +2332,7 @@ mod tests {
     }
 
     /// A hosted CONTENT rejection is a verdict, never a fallback
-    /// trigger — the rejection's reason stops the apply.
+    /// trigger - the rejection's reason stops the apply.
     #[test]
     fn a_hosted_content_refusal_stops_with_the_reason() {
         let plan = test_plan();

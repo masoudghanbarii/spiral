@@ -14,7 +14,7 @@ GPU UI such as Warp's. If that becomes the limiting factor, the framework can be
 inside `spiral-app` alone."
 
 That limit is now the constraint. The product target is the Warp-parity spec in the Kite
-file **“Spiral — Warp parity desktop UI”**, exported to `docs/design/kite/` (42 frames).
+file **“Spiral - Warp parity desktop UI”**, exported to `docs/design/kite/` (42 frames).
 The spec depends on things egui does not give directly: 1px hairline borders at exact
 densities, selected-row gold washes with a gold left edge, focus rings, custom mono
 metrics, and a headless visual gate with a tight pixel diff.
@@ -67,7 +67,7 @@ What changed since D15:
 
 ## 3. Amendments to ADR-0001
 
-### D2 — crate list
+### D2 - crate list
 
 Add `spiral-gpui/` as the desktop shell. `spiral-app/` is marked *transitional
 (egui, delete in Phase 4)*. The rule "the only crate that depends on the UI stack" now
@@ -82,7 +82,7 @@ requires `unicode-properties ^0.1.5`, while `gpui_platform 0.3.0` pulls
 targets into one lockfile, so the two exact pins cannot coexist in one workspace even on
 macOS. CI runs the GPUI checks as a second cargo invocation.
 
-### D13 — dependency policy
+### D13 - dependency policy
 
 | Crates | Allowed direct third-party dependencies |
 |---|---|

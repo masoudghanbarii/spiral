@@ -1,7 +1,7 @@
 //! spiral-exec::credproxy's failure-mode regressions (issue #156: the
 //! handoff's updater/sandbox edge steps, grounded on the closest real
-//! surface): hostile and malformed input meets a named outcome — a
-//! parsed [`UpstreamResponse`], a crisp `None`, or a typed rejection —
+//! surface): hostile and malformed input meets a named outcome - a
+//! parsed [`UpstreamResponse`], a crisp `None`, or a typed rejection -
 //! never a panic and never a leaked credential. Net-new over
 //! `credproxy_tests.rs`: the wire parser's edges, the body cap's exact
 //! boundary, and the case-insensitive credential-header stripping on
@@ -90,8 +90,8 @@ fn active_proxy() -> (ProxyService, Arc<Mutex<Vec<UpstreamRequest>>>, String) {
 
 // ------------------------------------------------------- forwarding
 
-/// A caller's credential headers are stripped before the forward — in
-/// every case shape (exact, mixed, upper) and for repeated names —
+/// A caller's credential headers are stripped before the forward - in
+/// every case shape (exact, mixed, upper) and for repeated names -
 /// while ordinary headers ride along untouched.
 #[test]
 fn forwarded_requests_strip_caller_credentials_in_every_case_shape() {
@@ -156,8 +156,8 @@ fn forwarded_requests_strip_caller_credentials_in_every_case_shape() {
     );
 }
 
-/// Header entries a hostile caller might send — empty values, an empty
-/// name, whitespace values — never panic the forwarding: the request
+/// Header entries a hostile caller might send - empty values, an empty
+/// name, whitespace values - never panic the forwarding: the request
 /// delivers and the malformed material simply leaves with the rest.
 #[test]
 fn malformed_header_entries_never_panic_the_forwarding() {
@@ -183,7 +183,7 @@ fn malformed_header_entries_never_panic_the_forwarding() {
 
 /// The relay-answer parser accepts the shapes a real edge emits and
 /// answers `None` for everything it cannot trust: malformed input in,
-/// `None` out — no panic on any of it.
+/// `None` out - no panic on any of it.
 #[test]
 fn response_parsing_accepts_edge_shapes_and_refuses_the_rest() {
     // The well-formed minimal answer, with a message-shaped reason.
@@ -198,7 +198,7 @@ fn response_parsing_accepts_edge_shapes_and_refuses_the_rest() {
     assert_eq!(parsed.status, 204);
     assert_eq!(parsed.headers, vec![("x-empty".to_string(), String::new())]);
 
-    // Repeated names are kept whole and in order — no dedup, no panic;
+    // Repeated names are kept whole and in order - no dedup, no panic;
     // names keep their case, values trim symmetrically.
     let parsed = parse_http_response(b"HTTP/1.1 200 OK\r\nx-a: first\r\nX-A:  second\r\n\r\n")
         .expect("repeated names parse");
@@ -243,7 +243,7 @@ fn response_parsing_accepts_edge_shapes_and_refuses_the_rest() {
 
 /// The `content-length` contract: a longer body is cut to the declared
 /// length, a declaration beyond the stream is clamped to what arrived,
-/// and an unparsable length is ignored whole — none of it panics.
+/// and an unparsable length is ignored whole - none of it panics.
 #[test]
 fn content_length_edges_clamp_without_panicking() {
     let parsed = parse_http_response(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nbodymore")
@@ -263,7 +263,7 @@ fn content_length_edges_clamp_without_panicking() {
 
 /// The cap's exact boundary (net-new over the `credproxy_tests.rs`
 /// oversize case): a body exactly the cap streams whole, one byte over
-/// rejects with the overrun named as `cap + 1` — the structural guard
+/// rejects with the overrun named as `cap + 1` - the structural guard
 /// the oversize rejection leans on.
 #[test]
 fn the_body_cap_rejects_exactly_one_byte_over_the_boundary() {
