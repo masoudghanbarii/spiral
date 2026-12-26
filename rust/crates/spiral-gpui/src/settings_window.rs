@@ -188,7 +188,7 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typing = self
             .searching
-            .then(|| Typing::new((), &self.query, Some(&self.edit)));
+            .then(|| Typing::new((), &self.query, Some((self.edit.caret, self.edit.anchor))));
         self.blink
             .follow(typing, |this: &mut Self| &mut this.blink, window, cx);
         let weak = cx.weak_entity();

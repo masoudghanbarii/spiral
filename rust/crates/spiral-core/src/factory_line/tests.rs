@@ -850,6 +850,165 @@ fn a_draft_goes_back_step_by_step() -> Result<(), Problem> {
     Ok(())
 }
 
+/// A small random source: the same steps every time.
+fn dice(state: &mut u64, sides: usize) -> usize {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    ((*state >> 33) as usize) % sides
+}
+
+#[test]
+fn writing_never_leaves_the_text_and_goes_all_the_way_back() {
+    use writing::{Key, Move};
+    const MOVES: [Move; 12] = [
+        Move::Left,
+        Move::Right,
+        Move::WordLeft,
+        Move::WordRight,
+        Move::Up(1),
+        Move::Down(1),
+        Move::Up(9),
+        Move::Down(9),
+        Move::LineStart,
+        Move::LineEnd,
+        Move::Start,
+        Move::End,
+    ];
+    let texts = [
+        SAMPLE.to_string(),
+        SAMPLE.replace('\n', "\r\n"),
+        "é\r\n\n  ⚡ñ: x".into(),
+        "steps:\r\n  - id: a\r\n    block: gate.ci\r\n".into(),
+    ];
+    let mut state = 7;
+    for start in texts {
+        let mut draft = draft::Draft::open(Some(start.clone()));
+        for _ in 0..150 {
+            let to = MOVES[dice(&mut state, MOVES.len())];
+            match dice(&mut state, 8) {
+                0 => draft.press(Key::Type(
+                    ["a", "é", ": ", "- b\n"][dice(&mut state, 4)].into(),
+                )),
+                1 => draft.press(Key::Enter),
+                2 => draft.press(Key::Indent),
+                3 => draft.press(Key::Outdent),
+                4 => draft.press(Key::Erase(to)),
+                5 => draft.point(dice(&mut state, start.len()), dice(&mut state, 2) == 1),
+                6 => draft.take(dice(&mut state, start.len()), dice(&mut state, 2) == 1),
+                _ => draft.go(to, dice(&mut state, 2) == 1),
+            }
+            let caret = draft.caret;
+            for at in [caret.at, caret.anchor] {
+                assert!(draft.text().is_char_boundary(at));
+                assert!(
+                    !(draft.text()[..at].ends_with('\r') && draft.text()[at..].starts_with('\n'))
+                );
+            }
+            for line in draft.text().lines() {
+                let whole: String = writing::parts(line)
+                    .iter()
+                    .map(|(part, _)| &line[part.clone()])
+                    .collect();
+                assert_eq!(whole, line);
+            }
+        }
+        while draft.undo() {}
+        assert_eq!(draft.text(), start);
+    }
+}
+
+#[test]
+fn the_editors_keys_do_what_they_do_everywhere() {
+    use writing::{Key, Move};
+    let mut draft = draft::Draft::open(Some("steps:\n  - id: build\n".into()));
+    draft.go(Move::End, false);
+    draft.go(Move::Up(1), false);
+    draft.go(Move::LineEnd, false);
+    draft.press(Key::Enter);
+    for letter in "block: gate.ci".chars() {
+        draft.press(Key::Type(letter.into()));
+    }
+    assert_eq!(draft.text(), "steps:\n  - id: build\n  block: gate.ci\n");
+    draft.press(Key::Indent);
+    draft.go(Move::WordLeft, true);
+    assert_eq!(draft.selected(), "ci  ");
+    // Letters typed in a row go back as one; the new line is its own step.
+    assert!(draft.undo() && draft.undo());
+    assert_eq!(draft.text(), "steps:\n  - id: build\n  \n");
+    assert!(draft.undo());
+    assert_eq!(draft.text(), "steps:\n  - id: build\n");
+    draft.select_all();
+    draft.press(Key::Indent);
+    assert_eq!(draft.text(), "  steps:\n    - id: build\n");
+    draft.press(Key::Outdent);
+    assert_eq!(draft.text(), "steps:\n  - id: build\n");
+    draft.take(15, false);
+    assert_eq!(draft.selected(), "build");
+    draft.take(15, true);
+    assert_eq!(draft.selected(), "  - id: build\n");
+}
+
+#[test]
+fn a_letter_put_right_can_be_undone() {
+    use writing::{Key, Move};
+    let mut draft = draft::Draft::open(Some("name: x".into()));
+    draft.go(Move::End, false);
+    draft.press(Key::Indent);
+    let indented = draft.text().to_string();
+    for key in [Key::Type("a".into()), Key::Erase(Move::Left)] {
+        draft.press(key);
+    }
+    for letter in ["b", "c", "d"] {
+        draft.press(Key::Type(letter.into()));
+    }
+    assert!(draft.undo());
+    assert_eq!(draft.text(), indented);
+    assert!(draft.undo());
+    assert_eq!(draft.text(), "name: x");
+    assert!(!draft.undo());
+}
+
+#[test]
+fn a_file_from_windows_keeps_its_line_endings() {
+    use writing::{Key, Move};
+    let text = "steps:\r\n  - id: a\r\n    block: gate.ci\r\n";
+    let mut draft = draft::Draft::open(Some(text.into()));
+    draft.point(text.len() - 2, false);
+    draft.go(Move::Up(1), false);
+    draft.press(Key::Type("b".into()));
+    assert!(draft.text().contains("- id: ab\r\n"));
+    draft.press(Key::Erase(Move::Left));
+    draft.press(Key::Type("c\nd\r\n".into()));
+    assert!(draft.text().contains("- id: ac\r\nd\r\n\r\n"));
+    assert!(draft.undo());
+    assert_eq!(draft.text(), text);
+    assert!(!draft.undo(), "the letter that was erased left no step");
+}
+
+#[test]
+fn the_caret_and_the_canvas_point_at_the_same_step() {
+    let mut draft = draft::Draft::open(None);
+    let step = |id: &str| Some(canvas::Place::Step(id.into()));
+    let at = |draft: &draft::Draft, words: &str| draft.text().find(words).unwrap_or_default();
+    draft.point(at(&draft, "agent: review-agent"), false);
+    assert_eq!(draft.picked, step("review-draft"));
+    draft.point(0, false);
+    assert_eq!(draft.picked, None);
+    draft.pick(canvas::Place::Step("merge".into()));
+    assert!(draft.text()[draft.caret.at..].starts_with("  - id: merge"));
+}
+
+#[test]
+fn the_changed_lines_are_the_ones_that_changed() {
+    let changed = |old: &str, new: &str| writing::changed(old, new);
+    assert_eq!(changed("a\nb\nc", "a\nb\nc"), (vec![], 0));
+    assert_eq!(changed("a\nb\nc", "a\nx\nb\ny\nc"), (vec![1, 3], 0));
+    assert_eq!(changed("a\nb\nc", "a\nc"), (vec![], 1));
+    assert_eq!(changed("a\nb\nc", "a\nB\nc"), (vec![1], 1));
+    assert_eq!(changed("", "a\nb"), (vec![0, 1], 0));
+}
+
 const AFTERS: &str = "version: 1
 name: x
 trigger: {type: prompt}

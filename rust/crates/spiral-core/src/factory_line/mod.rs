@@ -14,6 +14,7 @@
 //!   - [`check`]: what makes a line safe to run - known blocks, real steps,
 //!     bounded loops, no dead ends, no secret values.
 //!   - [`draft`]: a file being changed, with its way back.
+//!   - [`writing`]: the caret and the keys of the file's own editor.
 //!   - [`evidence`]: what a condition may ask. Facts, never an opinion.
 //!   - [`edit`]: the canvas's changes as text changes.
 //!   - [`json_schema`]: the published schema, for editors and CI.
@@ -28,6 +29,7 @@ pub mod edit;
 pub mod evidence;
 pub mod json_schema;
 mod runs;
+pub mod writing;
 
 use crate::automation_yaml::{self, Yaml};
 use crate::redact::{redact, REDACTED};
