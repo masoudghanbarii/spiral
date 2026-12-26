@@ -648,3 +648,48 @@ fn the_schema_and_the_checks_agree() {
         assert!(!accepts(&text), "the schema took {to}");
     }
 }
+
+/// A line of `count` conditions, each with a way past the next step.
+fn conditions(count: usize) -> String {
+    let mut steps = String::new();
+    let mut after = String::new();
+    for at in 0..count {
+        let next = at + 1;
+        steps += &format!("  - id: q{at}\n    block: flow.condition\n    when: ci-green\n    yes: s{at}\n    no: q{next}\n{after}  - id: s{at}\n    block: gate.ci\n");
+        after = format!("    after: s{at}\n");
+    }
+    steps + &format!("  - id: q{count}\n    block: gate.ci\n{after}")
+}
+
+#[test]
+fn a_wait_that_hangs_on_an_early_choice_is_found_behind_many_others() {
+    let steps =
+        conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [s0]\n";
+    let found = said(&with_steps(&steps));
+    assert!(found.contains("`end`") || found.contains("`s0`"), "{found}");
+    let fine =
+        conditions(14) + "  - id: end\n    block: gate.ci\n    after: q14\n    requires: [q14]\n";
+    assert_eq!(said(&with_steps(&fine)), "");
+}
+
+#[test]
+fn a_switch_with_more_ways_than_bits_still_fails_as_it_should() {
+    let mut steps = "  - id: a\n    block: gate.ci\n  - id: pick\n    block: flow.switch\n    value: a.verdict\n    otherwise: done\n    on-error: z\n    cases: {".to_string();
+    let cases: Vec<String> = (0..66).map(|at| format!("v{at}: t{at}")).collect();
+    steps += &(cases.join(", ") + "}\n");
+    for at in 0..66 {
+        steps += &format!("  - id: t{at}\n    block: flow.condition\n    when: ci-green\n    yes: done\n    no: done\n");
+    }
+    steps += "  - id: z\n    block: gate.ci\n    requires: [t65]\n";
+    assert!(said(&with_steps(&steps)).contains("when `pick` fails"));
+}
+
+#[test]
+fn what_a_failure_leads_to_never_waits_for_good() {
+    let steps = "  - id: split\n    block: flow.parallel\n    branches: [a, b]\n  - id: a\n    block: gate.ci\n    on-error: tell\n  - id: b\n    block: gate.ci\n  - id: both\n    block: flow.join\n    requires: [a, b]\n    after: b\n  - id: tell\n    block: flow.condition\n    when: ci-green\n    yes: both\n    no: both\n";
+    let found = said(&with_steps(steps));
+    assert!(found.contains("when `a` fails"), "{found}");
+    // Beside the failure the line stops, so its join may stay as it is.
+    let aside = steps.replace("yes: both\n    no: both", "yes: done\n    no: done");
+    assert_eq!(said(&with_steps(&aside)), "");
+}
