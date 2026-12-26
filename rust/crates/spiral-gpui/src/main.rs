@@ -29,7 +29,7 @@ use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_age
 use spiral_gpui::screens::settings::{self, settings};
 use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::shell::{
-    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place, menu_backdrop,
+    command_palette, fleet_agents, fleet_sidebar, inspector, items_list, keep_place,
     palette_entries, pane_panel, title_bar, toast, work_items_panel, working_tree, DeskAction,
     Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView,
     SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
@@ -54,6 +54,8 @@ const LISTEN_EVERY: Duration = Duration::from_millis(100);
 const TREE_EVERY: Duration = Duration::from_secs(10);
 
 const CHANGELOG_URL: &str = "https://github.com/masoudghanbarii/spiral/releases";
+const DOCUMENTATION_URL: &str = "https://github.com/masoudghanbarii/spiral#readme";
+const REPORT_ISSUE_URL: &str = "https://github.com/masoudghanbarii/spiral/issues/new";
 
 /// How often an open diff, or a live run's, is read again.
 const REVIEW_EVERY_SECONDS: u64 = 20;
@@ -109,8 +111,6 @@ struct Shell {
     /// The session the tabs panel's first card names: the conversation or
     /// the Terminal, whichever showed last.
     session: Screen,
-    /// The menu that is open in the title bar.
-    menu: Option<&'static str>,
     /// What the last click has to say.
     toast: Option<(String, &'static str)>,
     /// The panel at the left of the Work items shows.
@@ -301,7 +301,6 @@ impl Shell {
         Self {
             screen: Screen::NewConversation,
             session: Screen::NewConversation,
-            menu: None,
             toast: None,
             left_panel: true,
             settings_tab: SettingsTab::default(),
@@ -394,10 +393,8 @@ impl Shell {
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
         self.toast = None;
-        self.menu = None;
         cx.notify();
         match action {
-            ShellAction::OpenMenu(name) => self.menu = name,
             ShellAction::Menu(command) => self.run_menu(command, window, cx),
             ShellAction::OpenSession => self.show(self.session, window, cx),
             ShellAction::OpenFleet => self.show(Screen::Overview, window, cx),
@@ -478,6 +475,9 @@ impl Shell {
                 self.show(Screen::Settings, window, cx);
             }
             Command::Changelog => cx.open_url(CHANGELOG_URL),
+            Command::Documentation => cx.open_url(DOCUMENTATION_URL),
+            Command::ReportIssue => cx.open_url(REPORT_ISSUE_URL),
+            Command::SettingsFile => self.open_settings_file(cx),
             Command::Hide => cx.hide(),
             Command::HideOthers => cx.hide_other_apps(),
             Command::ShowAll => cx.unhide_other_apps(),
@@ -2013,7 +2013,6 @@ impl Render for Shell {
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
                 },
                 &search(Field::Items),
-                self.menu,
                 &on,
             ))
             .child(match self.screen {
@@ -2207,8 +2206,7 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
-                if this.menu.is_some() || this.toast.is_some() {
-                    this.menu = None;
+                if this.toast.is_some() {
                     this.toast = None;
                     cx.notify();
                     if key == "escape" {
@@ -2323,7 +2321,6 @@ impl Render for Shell {
                 window.focus(handle, cx);
                 cx.stop_propagation();
             }))
-            .when(self.menu.is_some(), |root| root.child(menu_backdrop(&on)))
             .when_some(self.toast.clone(), |root, (title, body)| {
                 root.child(toast(title.into(), body.into(), &on))
             })
@@ -2698,24 +2695,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_menu_opens_on_a_click_and_closes_on_the_next(cx: &mut TestAppContext) {
-        use spiral_gpui::shell::ShellAction;
+    fn the_system_bars_lines_reach_the_window(cx: &mut TestAppContext) {
+        use spiral_core::settings_tabs::SettingsTab;
+        use spiral_gpui::menus::{Command, MenuCommand};
         let (shell, cx) = window(cx);
-        let open = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.menu);
-        // After the window buttons and one gap stands "Spiral".
-        let name = gpui::point(gpui::px(90.0), gpui::px(22.0));
-        cx.simulate_click(name, Modifiers::default());
-        assert_eq!(open(cx), Some("Spiral"));
-        cx.simulate_click(name, Modifiers::default());
-        assert_eq!(open(cx), None);
-        shell.update_in(cx, |shell, window, cx| {
-            shell.act(
-                ShellAction::Menu(spiral_gpui::menus::Command::TogglePanel),
-                window,
-                cx,
-            )
-        });
+        // What a line of the system bar dispatches, with the window's own focus.
+        cx.dispatch_action(MenuCommand(Command::TogglePanel));
         shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
+        cx.dispatch_action(MenuCommand(Command::Settings(SettingsTab::Shortcuts)));
+        assert_eq!(screen(&shell, cx), Screen::Settings);
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.settings_tab, SettingsTab::Shortcuts)
+        });
+        cx.dispatch_action(MenuCommand(Command::Documentation));
+        assert_eq!(cx.opened_url().as_deref(), Some(super::DOCUMENTATION_URL));
+        cx.dispatch_action(MenuCommand(Command::ReportIssue));
+        assert_eq!(cx.opened_url().as_deref(), Some(super::REPORT_ISSUE_URL));
     }
 
     #[gpui::test]

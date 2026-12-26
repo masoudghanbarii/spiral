@@ -1,5 +1,6 @@
-//! The title bar's menus, as the Kite frames "Menu - …" draw them. What
-//! each says is [`items`], generated from the frames.
+//! The app's menus, as the Kite frames "Menu - …" draw them. What each says
+//! is [`items`], generated from the frames. The app shows them in the macOS
+//! menu bar ([`native`]); only the previews draw them.
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb};
@@ -30,6 +31,9 @@ pub struct Item {
 pub enum Command {
     Settings(SettingsTab),
     Changelog,
+    Documentation,
+    ReportIssue,
+    SettingsFile,
     Hide,
     HideOthers,
     ShowAll,
@@ -77,6 +81,11 @@ pub fn command(label: &str) -> Option<Command> {
         "⚙ Settings…" => Command::Settings(SettingsTab::Account),
         "Privacy Policy…" => Command::Settings(SettingsTab::Privacy),
         "View Latest Changelog" => Command::Changelog,
+        "Open Settings File" => Command::SettingsFile,
+        "Close Window" => Command::CloseWindow,
+        "Spiral Documentation" => Command::Documentation,
+        "Keyboard Shortcuts" => Command::Settings(SettingsTab::Shortcuts),
+        "Report an Issue…" => Command::ReportIssue,
         "Hide Spiral" => Command::Hide,
         "Hide Others" => Command::HideOthers,
         "Show All" => Command::ShowAll,
@@ -88,11 +97,11 @@ pub fn command(label: &str) -> Option<Command> {
         "Copy" => Command::Copy,
         "Select All" => Command::SelectAll,
         "Clear Command Editor" => Command::ClearField,
-        "Focus Terminal Input" => Command::FocusTerminal,
+        "Focus Terminal Input" | "Open Terminal" => Command::FocusTerminal,
         "Open Left Panel" => Command::TogglePanel,
         "Command Palette" => Command::Palette,
         "Command Search" => Command::Palette,
-        "New Agent Pane" => Command::NewConversation,
+        "New Agent Pane" | "New Agent Conversation" => Command::NewConversation,
         "Left Panel: Agent Conversations" | "✓ New agent conversation" => Command::Conversation,
         "Left Panel: Global Search" => Command::Find,
         "Open AI Rules" => Command::Settings(SettingsTab::Knowledge),
