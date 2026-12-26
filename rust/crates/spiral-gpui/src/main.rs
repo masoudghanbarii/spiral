@@ -13,6 +13,7 @@ use gpui_platform::application;
 use spiral_core::agent_conversation::AgentConversation;
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
+use spiral_core::factory_line::{canvas, draft::Draft, Problem};
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
@@ -24,10 +25,12 @@ use spiral_exec::github::{GhCli, GitHub};
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::caret::{Blink, Typing};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
+use spiral_gpui::factory_file;
 use spiral_gpui::fields;
 use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::menus::{native, Command, MenuCommand};
+use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
 use spiral_gpui::screens::terminal::{self, terminal};
@@ -54,6 +57,9 @@ const SCROLL_STEP: f32 = 80.0;
 
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
+
+/// How often the factory file is read again while its canvas shows.
+const FACTORY_EVERY: Duration = Duration::from_secs(2);
 
 /// How often the conversation's folder is read again.
 const TREE_EVERY: Duration = Duration::from_secs(10);
@@ -108,6 +114,18 @@ enum Screen {
     Overview,
     /// The work items and their Inspector.
     Fleet,
+    /// The factory line of the project the window is in.
+    Factory,
+}
+
+/// A project's factory line as the window has it, changes and all.
+struct Factory {
+    dir: std::path::PathBuf,
+    draft: Draft,
+    /// The file's panel is folded to its head.
+    folded: bool,
+    flow: gpui::ScrollHandle,
+    file: gpui::ScrollHandle,
 }
 
 /// A project's own sessions while the window is in another project.
@@ -134,6 +152,10 @@ struct Shell {
     logo_menu: bool,
     /// The sessions of the projects the window is not in.
     away: std::collections::HashMap<String, Away>,
+    /// The factory lines opened so far, by project; what is not saved stays.
+    factories: std::collections::HashMap<String, Factory>,
+    /// Reads the shown line's file again and again.
+    _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
     known: Vec<String>,
     blocks: TerminalBlocks,
@@ -340,6 +362,9 @@ impl Shell {
                 let changed = this.tree != tree || desk.folders != folders.found;
                 if let Some((old, new)) = projects::take_folders(desk, folders.found, folders.home)
                 {
+                    if let Some(kept) = this.factories.remove(&old) {
+                        this.factories.entry(new.clone()).or_insert(kept);
+                    }
                     if let Some(kept) = this.away.remove(&old) {
                         this.away.entry(new).or_insert(kept);
                     }
@@ -485,6 +510,8 @@ impl Shell {
             left_panel: true,
             logo_menu: false,
             away: std::collections::HashMap::new(),
+            factories: std::collections::HashMap::new(),
+            _factory_task: None,
             known: Vec::new(),
             blocks: TerminalBlocks::default(),
             command: None,
@@ -609,6 +636,12 @@ impl Shell {
                 self.send(Msg::Select(item), cx);
             }
             ShellAction::OpenFleet => self.show(Screen::Overview, window, cx),
+            ShellAction::OpenFactory(project) => {
+                if self.enter(&project, true, cx) {
+                    self.open_factory(window, cx);
+                }
+            }
+            ShellAction::Factory(act) => self.act_on_factory(act, cx),
             ShellAction::OpenAgent(name) => {
                 self.show(Screen::Fleet, window, cx);
                 if self.state.desk.agent.as_ref() != Some(&name) {
@@ -662,6 +695,195 @@ impl Shell {
         }
     }
 
+    /// Show the factory line of the project the window is in.
+    fn open_factory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(place), Some(dir)) = (self.state.desk.place.clone(), self.work_dir()) else {
+            return;
+        };
+        let disk = match factory_file::read(&dir) {
+            Ok(disk) => disk,
+            Err(error) => {
+                self.toast = Some((
+                    format!("The factory file cannot be read: {error}"),
+                    "Put the file right, then open Factory again.",
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        match self.factories.get_mut(&place) {
+            // The project's folder can have moved since.
+            Some(kept) => {
+                kept.dir = dir;
+                kept.draft.found(disk);
+            }
+            None => {
+                let new = Factory {
+                    dir,
+                    draft: Draft::open(disk),
+                    folded: false,
+                    flow: Default::default(),
+                    file: Default::default(),
+                };
+                self.factories.insert(place, new);
+            }
+        }
+        self.show(Screen::Factory, window, cx);
+        // An agent or an editor may change the file; the canvas follows it.
+        self._factory_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(FACTORY_EVERY).await;
+            let dir = this.update(cx, |this, _| {
+                let shown = this.screen == Screen::Factory;
+                let line = this.factory().filter(|_| shown);
+                line.map(|line| (line.dir.clone(), line.draft.disk().map(str::to_string)))
+            });
+            let Ok(Some((dir, before))) = dir else {
+                return;
+            };
+            let from = dir.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { factory_file::read(&from) })
+                .await;
+            let taken = this.update(cx, |this, cx| {
+                // A read that a save overtook tells the time before it.
+                let line = this
+                    .factory()
+                    .filter(|line| line.dir == dir && line.draft.disk() == before.as_deref());
+                if let (Some(line), Ok(disk)) = (line, read) {
+                    if line.draft.found(disk) {
+                        cx.notify();
+                    }
+                }
+            });
+            if taken.is_err() {
+                return;
+            }
+        }));
+    }
+
+    /// The factory line of the project the window is in, once opened.
+    fn factory(&mut self) -> Option<&mut Factory> {
+        self.factories.get_mut(self.state.desk.place.as_ref()?)
+    }
+
+    fn act_on_factory(&mut self, act: factory::Act, cx: &mut Context<Self>) {
+        use factory::{Act, Dragged};
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let before = line.draft.picked.clone();
+        let done = match act {
+            Act::Drop(Dragged::New(new, _), on) => line.draft.add(new, on.as_ref()),
+            Act::Drop(Dragged::Step(id, _), on) => line.draft.carry(&id, on.as_ref()),
+            Act::Append(new) => line.draft.add(new, None),
+            Act::Pick(place) => {
+                line.draft.picked = Some(place);
+                Ok(())
+            }
+            Act::FoldPanel => {
+                line.folded = !line.folded;
+                Ok(())
+            }
+            Act::FollowTemplate => {
+                line.draft.follow();
+                Ok(())
+            }
+            Act::OwnLine => {
+                if !line.draft.go_own() {
+                    self.toast = Some((
+                        "This project follows its shared template".into(),
+                        "The first change you make turns it into the project's own line.",
+                    ));
+                }
+                cx.notify();
+                return;
+            }
+            Act::Save => {
+                self.save_factory(cx);
+                return;
+            }
+        };
+        if line.draft.picked != before {
+            if let Some(at) = line.draft.picked_line() {
+                let top = px(-(at as f32) * factory::FILE_LINE);
+                line.file.set_offset(gpui::point(px(0.0), top));
+            }
+        }
+        self.say_problem(done, "The line is as it was.");
+        cx.notify();
+    }
+
+    fn say_problem(&mut self, done: Result<(), Problem>, body: &'static str) {
+        if let Err(problem) = done {
+            self.toast = Some((problem.message, body));
+        }
+    }
+
+    fn save_factory(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let written = factory_file::read(&line.dir)
+            .map_err(|error| Problem::new(None, format!("The file cannot be read: {error}")))
+            .and_then(|disk| {
+                let text = line.draft.to_write(disk)?;
+                factory_file::write(&line.dir, text).map_err(|error| {
+                    Problem::new(None, format!("The file cannot be written: {error}"))
+                })
+            });
+        match written {
+            Ok(()) => {
+                line.draft.written();
+                self.toast = Some((
+                    "Blueprint saved".into(),
+                    "It is spiral.factory.yaml in the project's folder. Commit it to share it.",
+                ));
+            }
+            Err(_) => self.say_problem(written, "Nothing was saved."),
+        }
+        cx.notify();
+    }
+
+    /// The canvas's own keys. True when the key was one.
+    fn factory_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keys = &event.keystroke;
+        let command = keys.modifiers.platform;
+        if self.field.is_some() {
+            return false;
+        }
+        let back = self.session;
+        let Some(line) = self.factory() else {
+            return false;
+        };
+        match keys.key.as_str() {
+            "z" if command && keys.modifiers.shift => {
+                line.draft.redo();
+            }
+            "z" if command => {
+                line.draft.undo();
+            }
+            "s" if command => self.save_factory(cx),
+            "backspace" | "delete" if !command => {
+                let done = line.draft.remove().map(|_| ());
+                self.say_problem(done, "The line is as it was.");
+            }
+            "escape" => {
+                if line.draft.picked.take().is_none() {
+                    self.show(back, window, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
@@ -671,6 +893,41 @@ impl Shell {
         self.conversation_notice = None;
         window.focus(&self.root_focus, cx);
         cx.notify();
+    }
+
+    /// The canvas as the draft has it, with where it is scrolled to.
+    fn factory_view(
+        &self,
+        window: &Window,
+    ) -> Option<(factory::View, gpui::ScrollHandle, gpui::ScrollHandle)> {
+        let columns = factory::columns(window.viewport_size().width.into(), self.left_panel);
+        let place = self.state.desk.place.clone()?;
+        let line = self.factories.get(&place)?;
+        let draft = &line.draft;
+        let problem = draft.problems().first().map(|problem| match problem.line {
+            Some(at) => format!("Line {at}: {}", problem.message).into(),
+            None => SharedString::from(problem.message.clone()),
+        });
+        let view = factory::View {
+            project: place
+                .rsplit('/')
+                .next()
+                .unwrap_or(&place)
+                .to_string()
+                .into(),
+            canvas: canvas::canvas(draft.line()),
+            columns,
+            shared: draft.shared(),
+            origin: draft.origin().into(),
+            unsaved: draft.unsaved(),
+            picked: draft.picked.clone(),
+            text: draft.text().to_string().into(),
+            problem,
+            problems: draft.problems().len(),
+            folded: line.folded,
+            ..Default::default()
+        };
+        Some((view, line.flow.clone(), line.file.clone()))
     }
 
     /// The field the keyboard types into when nothing else asked for it.
@@ -697,6 +954,17 @@ impl Shell {
             Command::ShowAll => cx.unhide_other_apps(),
             Command::Quit => cx.quit(),
             Command::CloseWindow => window.remove_window(),
+            Command::Undo | Command::Redo
+                if self.screen == Screen::Factory && self.field.is_none() =>
+            {
+                if let Some(line) = self.factory() {
+                    match command {
+                        Command::Undo => line.draft.undo(),
+                        _ => line.draft.redo(),
+                    };
+                }
+                cx.notify();
+            }
             Command::Paste
             | Command::Undo
             | Command::Redo
@@ -2079,6 +2347,9 @@ impl Render for Shell {
         let work_focused = self.work_focus.is_focused(window);
         let inspector_focused = self.inspector_focus.is_focused(window);
         let blank = self.blank();
+        let line = (self.screen == Screen::Factory)
+            .then(|| self.factory_view(window))
+            .flatten();
         let sidebar = self.left_panel.then(|| {
             div()
                 .relative()
@@ -2129,7 +2400,7 @@ impl Render for Shell {
                             removed: tree.removed,
                         })
                     }
-                    Screen::Terminal | Screen::Overview => None,
+                    Screen::Terminal | Screen::Overview | Screen::Factory => None,
                     Screen::Fleet => self
                         .healthy
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
@@ -2159,6 +2430,13 @@ impl Render for Shell {
                     Screen::Overview => {
                         fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
                     }
+                    Screen::Factory => match &line {
+                        Some((view, flow, file)) => {
+                            factory(view, flow, file, &on).into_any_element()
+                        }
+                        // The project went away under it.
+                        None => div().into_any_element(),
+                    },
                     Screen::Fleet => div()
                         .flex()
                         .flex_col()
@@ -2367,6 +2645,7 @@ impl Render for Shell {
                         this.show(this.session, window, cx);
                         true
                     }
+                    (_, Screen::Factory) => this.factory_key(event, window, cx),
                     (_, Screen::Overview | Screen::Fleet) => false,
                 };
                 if taken {
@@ -3814,5 +4093,97 @@ mod tests {
             assert_eq!(shell.history.len(), super::HISTORY_LINES);
             assert_eq!(shell.history.last().map(String::as_str), Some("echo 104"));
         });
+    }
+
+    /// A real drag from the palette onto the canvas, then the keys, then the
+    /// file: what the canvas shows is what the project's folder gets.
+    #[gpui::test]
+    fn a_block_dragged_onto_the_canvas_is_in_the_saved_file(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::{canvas::Place, FILE_NAME};
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let dir = std::env::temp_dir().join(format!("spiral-canvas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        // The window looks for the projects' folders itself, and knows
+        // nothing of this one, so it is put back every time.
+        let open = |cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                let folder = ProjectFolder {
+                    path: dir.to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                shell.state.desk.folders.insert("o/a".into(), folder);
+                shell.state.desk.folders_read = true;
+                shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        open(cx);
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        let steps = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory().map(|line| line.draft.line().clone());
+                let steps = line.map(|line| line.steps).unwrap_or_default();
+                steps.into_iter().map(|step| step.id).collect::<Vec<_>>()
+            })
+        };
+        let first = steps(&shell, cx);
+        assert_eq!(first.first().map(String::as_str), Some("build"));
+        // A block of the palette onto "Review agent". Which one stands there
+        // is the test's font's to say.
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(at(340.0, 618.0), left, none);
+        for to in [at(400.0, 500.0), at(1310.0, 230.0), at(1312.0, 232.0)] {
+            cx.simulate_mouse_move(to, left, none);
+        }
+        cx.simulate_mouse_up(at(1312.0, 232.0), left, none);
+        cx.run_until_parked();
+        let dropped = steps(&shell, cx);
+        assert_eq!(dropped.len(), first.len() + 1);
+        assert_eq!([&dropped[0], &dropped[2]], ["build", "review-draft"]);
+        let new = dropped[1].as_str();
+        // The new card is the picked one, so one key takes it out again.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(steps(&shell, cx), first);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(steps(&shell, cx), dropped);
+        // Another screen for a while loses nothing.
+        cx.simulate_keystrokes("cmd-2");
+        open(cx);
+        assert_eq!(steps(&shell, cx), dropped);
+        assert!(!dir.join(FILE_NAME).exists(), "nothing is written unasked");
+        cx.simulate_keystrokes("cmd-s");
+        let said = shell.read_with(cx, |shell, _| shell.toast.clone());
+        let said = said.map(|(title, _)| title);
+        assert_eq!(said.as_deref(), Some("Blueprint saved"));
+        let saved = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
+        let read = spiral_core::factory_line::parse(&saved);
+        assert!(read.is_ok_and(|line| line.step(new).is_some()));
+        // Someone changes the file: the canvas follows it.
+        shell.update(cx, |shell, cx| {
+            let pick = super::factory::Act::Pick(Place::Step(new.into()));
+            shell.act_on_factory(pick, cx);
+        });
+        let edited = saved.replace("id: release", "id: publish");
+        assert!(std::fs::write(dir.join(FILE_NAME), edited).is_ok());
+        cx.executor().advance_clock(super::FACTORY_EVERY * 2);
+        cx.run_until_parked();
+        assert!(steps(&shell, cx).contains(&"publish".to_string()));
+        shell.update(cx, |shell, _| {
+            let picked = shell.factory().and_then(|line| line.draft.picked.clone());
+            assert_eq!(picked, Some(Place::Step(new.into())));
+        });
+        // Escape closes what was said, lets go of the card, then of the
+        // screen.
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

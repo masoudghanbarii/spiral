@@ -140,7 +140,7 @@ check_snapshot() {
   local dir names name rc=0
   names="gallery frame-parts loaders answers title-bar title-bar-stream projects-sidebar logo-menu
     three-zone inspector-detail command-palette new-agent-conversation
-    main-terminal-blocks fleet settings-about settings-account settings-appearance-tabs
+    main-terminal-blocks fleet factory-blueprint factory-busy settings-about settings-account settings-appearance-tabs
     settings-billing-and-usage settings-profiles menu-view"
   dir="$(mktemp -d)"
   ( cd rust/crates/spiral-gpui && cargo build -q --bin snapshot --bin snapshot_diff ) || return 1

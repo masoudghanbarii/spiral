@@ -288,7 +288,7 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
         ))
         .child(link(
             "project-factory",
-            ShellAction::NotBuilt("Factory".into()),
+            ShellAction::OpenFactory(project.key.clone()),
             "Factory",
             Trail::Onward,
         ));

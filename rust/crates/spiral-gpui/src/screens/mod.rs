@@ -1,5 +1,6 @@
 //! One module per Kite frame.
 
+pub mod factory;
 pub mod fleet;
 pub mod new_agent_conversation;
 mod prompt_bar;

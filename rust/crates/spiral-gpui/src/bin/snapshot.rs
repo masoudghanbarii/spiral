@@ -20,14 +20,16 @@ use spiral_core::settings_tabs::SettingsTab;
 use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
-use spiral_gpui::screens::{fleet, new_agent_conversation, terminal};
+use spiral_gpui::screens::{factory, fleet, new_agent_conversation, terminal};
 use spiral_gpui::shell::{
     ConversationPreview, LogoMenuPreview, PalettePreview, ThreeZonePreview, TitleBarPreview,
     TitleBarStatus,
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 15] = [
+const PIECES: [&str; 17] = [
+    "factory-busy",
+    "factory-blueprint",
     "gallery",
     "frame-parts",
     "loaders",
@@ -95,6 +97,8 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "command-palette" => open(cx, PalettePreview),
         "main-terminal-blocks" => open(cx, terminal::Preview),
         "fleet" => open(cx, fleet::Preview),
+        "factory-blueprint" => open(cx, factory::Preview),
+        "factory-busy" => open(cx, factory::BusyPreview),
         _ => {
             if subject == "settings-about" {
                 return open(cx, settings::TabPreview(SettingsTab::About));
