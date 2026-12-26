@@ -53,6 +53,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "validate, serialise or live-sync the factory definition of a checkout",
             ),
             e(
+                "agents",
+                "spiral agents list|key <agent> --key-stdin|--remove",
+                "the agent programs a factory step may name, and the key you bring for one",
+            ),
+            e(
                 "connect",
                 "spiral connect list|check|grant|remove|<id> [--scope <scope>] [--project <dir>] [--key-stdin]",
                 "connect a service for factory blocks; its key stands in the system's keychain",
@@ -325,6 +330,7 @@ mod tests {
             "ci",
             "assignment",
             "automation",
+            "agents",
             "connect",
             "credproxy",
             "ingest",
