@@ -230,7 +230,13 @@ impl Shell {
                 }
                 match read {
                     Some((views, last)) => {
-                        this.healthy = Some(true);
+                        // A store that reads is not thereby a live feed
+                        // (issue #3951): healthy is the freshness of the
+                        // newest ingested span, not the fact of the read.
+                        let age = last
+                            .as_deref()
+                            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+                        this.healthy = Some(feed_is_fresh(age));
                         this.last_ingest = last;
                         this.state.items = views;
                     }
@@ -1562,6 +1568,17 @@ fn ingest_age_secs(ts: &str, now: SystemTime) -> Option<u64> {
     Some((now - stamp).max(0.0) as u64)
 }
 
+/// Healthy means the newest span arrived within the feed's stale window
+/// ([`core_desk::FEED_STALE_SECONDS`]): reading an old store is not a
+/// live feed (issue #3951). A store that reads and holds nothing yet is
+/// still one — nothing can be stale there, and the row list says so.
+fn feed_is_fresh(age: Option<u64>) -> bool {
+    match age {
+        Some(age) => age <= core_desk::FEED_STALE_SECONDS,
+        None => true,
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -2647,5 +2664,18 @@ mod tests {
             Some(10)
         );
         assert_eq!(super::ingest_age_secs("not a timestamp", now), None);
+    }
+
+    #[test]
+    fn a_feed_turns_stale_after_the_window_not_after_hours_of_quiet() {
+        // Issue #3951: healthy means fresh within the feed's window, not
+        // "the store opened". A store hours or days old is not one, and
+        // an empty one has nothing to be stale.
+        assert!(super::feed_is_fresh(Some(59)));
+        assert!(!super::feed_is_fresh(Some(
+            super::core_desk::FEED_STALE_SECONDS + 1
+        )));
+        assert!(!super::feed_is_fresh(Some(9_519)));
+        assert!(super::feed_is_fresh(None));
     }
 }

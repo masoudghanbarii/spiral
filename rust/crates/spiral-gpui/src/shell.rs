@@ -476,6 +476,31 @@ pub fn tabs_panel(session: &SessionTab, settings: &SessionTab, on: &OnAction) ->
         ))
 }
 
+/// An age in words the way the feed line reads it: `45s`, `5m 3s`,
+/// `2h 38m`, `13d 4h` (issue #3951). Two units, and none of the small
+/// one when it is zero.
+pub fn age_words(age: u64) -> String {
+    if age < 60 {
+        return format!("{age}s");
+    }
+    let days = age / 86_400;
+    let hours = (age % 86_400) / 3_600;
+    let minutes = (age % 3_600) / 60;
+    let seconds = age % 60;
+    let (big, big_part, small, small_part) = if days > 0 {
+        ("d", days, "h", hours)
+    } else if hours > 0 {
+        ("h", hours, "m", minutes)
+    } else {
+        ("m", minutes, "s", seconds)
+    };
+    if small_part > 0 {
+        format!("{big_part}{big} {small_part}{small}")
+    } else {
+        format!("{big_part}{big}")
+    }
+}
+
 /// Fleet sidebar (SPR-2592): 260px, agent rows with glyph + label status,
 /// and the two-line stream/stage footer from the Fleet frame.
 pub fn fleet_sidebar(
@@ -586,7 +611,7 @@ pub fn fleet_sidebar(
                         Some(false) => ("●", " stream offline", ERROR),
                         None => ("○", " stream unknown", TEXT_MUTED),
                     };
-                    let age = ingest_age.map(|age| format!(" · ingest {age}s ago"));
+                    let age = ingest_age.map(|age| format!(" · ingest {} ago", age_words(age)));
                     colored(
                         FONT_UI,
                         400,
@@ -2244,12 +2269,26 @@ pub fn fleet_agents(agents: &[DeskAgent], active: Option<&str>) -> Vec<FleetAgen
 
 #[cfg(test)]
 mod tests {
+    use super::age_words;
     use super::parse_numstat;
 
     #[test]
     fn numstat_sums_text_and_ignores_binary_rows() {
         let text = "12\t3\tsrc/main.rs\n-\t-\tassets/logo.png\n4\t0\tREADME.md\n";
         assert_eq!(parse_numstat(text), (16, 3));
+    }
+
+    #[test]
+    fn an_age_reads_in_two_units_not_bare_seconds() {
+        // Issue #3951: "9519s ago" says nothing; "2h 38m ago" reads.
+        assert_eq!(age_words(2), "2s");
+        assert_eq!(age_words(59), "59s");
+        assert_eq!(age_words(60), "1m");
+        assert_eq!(age_words(61), "1m 1s");
+        assert_eq!(age_words(183), "3m 3s");
+        assert_eq!(age_words(3_600), "1h");
+        assert_eq!(age_words(9_519), "2h 38m");
+        assert_eq!(age_words(1_122_988), "12d 23h");
     }
 
     #[test]
