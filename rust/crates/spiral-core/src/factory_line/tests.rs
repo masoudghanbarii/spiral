@@ -6,7 +6,7 @@ use super::*;
 use crate::automation_yaml::Yaml;
 use serde_json::Value;
 
-const SAMPLE: &str = include_str!("samples/standard-ship.yaml");
+pub(super) const SAMPLE: &str = include_str!("samples/standard-ship.yaml");
 /// The file as the frame "Project - Factory YAML" draws it: no `done`.
 const FRAME: &str = r##"# spiral.factory.yaml: the factory line as code
 # Canvas and file round-trip. Schema-validated, diffable.

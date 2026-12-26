@@ -17,6 +17,7 @@
 //!   - [`writing`]: the caret and the keys of the file's own editor.
 //!   - [`evidence`]: what a condition may ask. Facts, never an opinion.
 //!   - [`edit`]: the canvas's changes as text changes.
+//!   - [`engine`]: what a run does next, from what has happened.
 //!   - [`json_schema`]: the published schema, for editors and CI.
 //!
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
@@ -26,6 +27,7 @@ pub mod canvas;
 pub mod check;
 pub mod draft;
 pub mod edit;
+pub mod engine;
 pub mod evidence;
 pub mod json_schema;
 mod runs;
@@ -318,5 +320,7 @@ pub fn is_name(text: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+#[cfg(test)]
+mod engine_tests;
 #[cfg(test)]
 mod tests;

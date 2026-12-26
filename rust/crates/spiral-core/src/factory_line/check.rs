@@ -309,7 +309,7 @@ fn is_fact(line: &Line, name: &str) -> bool {
     FACTS.contains(&name) || line.steps.iter().any(|step| makes(step) == Some(name))
 }
 
-fn makes(step: &Step) -> Option<&str> {
+pub(super) fn makes(step: &Step) -> Option<&str> {
     step.text("output")
         .or_else(|| blocks::block(&step.block).and_then(|block| block.makes))
 }
