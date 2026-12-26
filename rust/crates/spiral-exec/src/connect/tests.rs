@@ -2,6 +2,7 @@ use super::http::{Http, Request, Response};
 use super::vault::{Key, Memory, Vault};
 use super::*;
 use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 /// A service that answers from a list and remembers what it was asked.
 #[derive(Default)]
@@ -30,6 +31,9 @@ struct Desk {
     service: Arc<Service>,
     connector: Connector,
 }
+
+/// The browser comes back to one port, so those tests take turns.
+static PORT_TURN: Mutex<()> = Mutex::new(());
 
 fn desk(answers: &[(u16, &'static str)]) -> Result<Desk, String> {
     let home = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -106,6 +110,7 @@ fn a_code_signs_in_and_the_key_stays_out_of_the_file() -> Result<(), String> {
 
 #[test]
 fn the_browser_comes_back_with_its_own_state_only() -> Result<(), String> {
+    let _port = PORT_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let desk = desk(&[
         (
             200,
@@ -249,4 +254,102 @@ fn without_a_registration_the_sign_in_says_so() -> Result<(), String> {
     let said = desk.connector.begin(&wish("jira", &["jira-issues"]));
     assert!(said.is_err());
     Ok(())
+}
+
+fn about_to_end(desk: &Desk, left: u64) -> Result<(), String> {
+    let old = Key {
+        key: "old".into(),
+        refresh: Some("r1".into()),
+    };
+    desk.vault.set("github", &old)?;
+    let one = Connection {
+        until: Some(now() + left),
+        ..Connection::default()
+    };
+    connections::change(desk.home.path(), |all| all.insert("github".into(), one))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn two_programs_change_a_key_once() -> Result<(), String> {
+    // The service has one answer; a second question would fail.
+    let new = r#"{"access_token":"new","refresh_token":"r2","expires_in":28800}"#;
+    let desk = desk(&[(200, new)])?;
+    about_to_end(&desk, 0)?;
+    let (vault, service) = (desk.vault.clone(), desk.service.clone());
+    let other = Connector::new(desk.home.path().into(), vault, service);
+    let both = std::thread::scope(|scope| {
+        let threads = [&desk.connector, &other].map(|one| scope.spawn(|| one.key("github")));
+        threads.map(|one| one.join().unwrap_or(Err("fell over".into())))
+    });
+    for key in both {
+        assert_eq!(key?.key, "new");
+    }
+    assert!(!desk.connector.connection("github")?.expired);
+    Ok(())
+}
+
+#[test]
+fn trouble_at_the_service_does_not_end_a_connection() -> Result<(), String> {
+    let desk = desk(&[
+        (429, "{}"),
+        (503, "{}"),
+        (403, "{}"),
+        (200, r#"{"error":"bad_refresh_token"}"#),
+    ])?;
+    about_to_end(&desk, 200)?;
+    assert_eq!(desk.connector.key("github")?.key, "old", "it still works");
+    about_to_end(&desk, 5000)?;
+    for _ in 0..2 {
+        assert!(desk.connector.check("github").is_err());
+        assert!(!desk.connector.connection("github")?.expired);
+    }
+    about_to_end(&desk, 0)?;
+    assert!(desk.connector.key("github").is_err());
+    assert!(desk.connector.connection("github")?.expired, "refused");
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_sign_in_keeps_nothing() -> Result<(), String> {
+    let desk = desk(&[
+        (
+            200,
+            r#"{"device_code":"d","user_code":"A","verification_uri":"https://github.com/login/device","interval":1}"#,
+        ),
+        (200, r#"{"access_token":"sesame"}"#),
+        (200, r#"{"login":"ada"}"#),
+    ])?;
+    let wish = wish("github", &["github-pr"]);
+    let trip = desk.connector.begin(&wish)?;
+    // Cancelled while the service hands out the key.
+    let stop = || desk.asked().len() > 1;
+    let made = desk.connector.finish(&wish, trip, &stop);
+    assert_eq!(made.err().as_deref(), Some(STOPPED));
+    assert_eq!(
+        (desk.vault.get("github")?, desk.file()),
+        (None, String::new())
+    );
+    let shown = Request {
+        headers: vec![("Authorization".into(), "sesame".into())],
+        ..Request::default()
+    };
+    assert!(!format!("{shown:?}").contains("sesame"));
+    Ok(())
+}
+
+#[test]
+fn a_sign_in_just_cancelled_leaves_the_port_to_the_next() -> Result<(), String> {
+    let _port = PORT_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let desk = desk(&[])?;
+    let slack = wish("slack", &["slack-post"]);
+    let old = desk.connector.begin(&slack)?;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(old);
+        });
+        desk.connector.begin(&slack).map(|_| ())
+    })
 }

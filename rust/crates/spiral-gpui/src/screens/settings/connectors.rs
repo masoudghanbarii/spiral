@@ -353,6 +353,7 @@ pub(super) fn drawn_sheet() -> View {
             manifest,
             step: Step::Ready,
             reach: Reach::Shared,
+            was: None,
             project: Some("/spiral".into()),
         }),
         ..drawn()
