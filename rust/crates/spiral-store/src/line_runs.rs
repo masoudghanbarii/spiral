@@ -222,7 +222,7 @@ fn ends_whole(file: &mut File) -> io::Result<bool> {
     file.seek(SeekFrom::End(-1))?;
     let mut last = [0];
     file.read_exact(&mut last)?;
-    Ok(last == [b'\n'])
+    Ok(last == *b"\n")
 }
 
 #[cfg(test)]
