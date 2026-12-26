@@ -5,7 +5,7 @@
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
-use spiral_core::projects::{agent_name, Project, Session};
+use spiral_core::projects::{agent_name, OwnKind, Project, Session};
 use spiral_core::span::ItemRef;
 use spiral_core::state::ItemState;
 
@@ -28,23 +28,8 @@ use crate::theme::{
 pub struct View {
     pub projects: Vec<Project>,
     pub search: SearchText,
-    /// The projects' conversations and Terminals in this window, once they
-    /// have something in them.
-    pub own: Vec<OwnSession>,
     /// The work items show, so the selected one's session is the active one.
     pub items_show: bool,
-}
-
-/// A session in this window that has no work item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnSession {
-    /// The project it belongs to.
-    pub project: String,
-    pub name: SharedString,
-    pub opens: Command,
-    pub busy: bool,
-    /// Its screen shows.
-    pub active: bool,
 }
 
 pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
@@ -85,7 +70,7 @@ pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
                         on,
                         ShellAction::ToggleProject(project.key.clone()),
                         Feel::Fitted(RADIUS_MD),
-                        project_line(project.name.clone().into(), sessions_of(project, view)),
+                        project_line(project.name.clone().into(), sessions_of(project)),
                     )
                     .into_any_element()
                 })
@@ -221,31 +206,26 @@ fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
     ))
 }
 
-fn own<'a>(project: &'a Project, view: &'a View) -> impl Iterator<Item = &'a OwnSession> {
-    view.own
-        .iter()
-        .filter(|session| session.project == project.key)
-}
-
-fn sessions_of(project: &Project, view: &View) -> usize {
-    project.sessions.len() + own(project, view).count()
+fn sessions_of(project: &Project) -> usize {
+    project.sessions.len() + project.own.len()
 }
 
 fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> impl IntoElement {
-    let own = own(project, view).map(|session| {
+    let own = project.own.iter().map(|session| {
         let row = SessionRow {
             glyph: "○".into(),
             color: TEXT_MUTED,
-            name: session.name.clone(),
+            name: session.name.clone().into(),
             status: if session.busy { "working" } else { "idle" }.into(),
             item: "".into(),
             busy: session.busy,
             active: session.active,
         };
-        (
-            ShellAction::OpenOwn(session.project.clone(), session.opens),
-            row,
-        )
+        let opens = match session.kind {
+            OwnKind::Conversation => Command::Conversation,
+            OwnKind::Terminal => Command::FocusTerminal,
+        };
+        (ShellAction::OpenOwn(session.project.clone(), opens), row)
     });
     let items = project.sessions.iter().map(|session| {
         let open = ShellAction::OpenItem(session.item.clone());
@@ -359,6 +339,7 @@ pub(crate) fn preview() -> View {
         branch: None,
         open: false,
         sessions,
+        own: Vec::new(),
         agents: 0,
         skills: None,
     };
@@ -406,8 +387,7 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{preview, row_of, sessions_of, OwnSession};
-    use crate::menus::Command;
+    use super::{preview, row_of};
 
     #[test]
     fn a_session_is_active_only_while_the_work_items_show() {
@@ -415,24 +395,5 @@ mod tests {
         let session = &view.projects[0].sessions[0];
         assert!(row_of(session, true).active);
         assert!(!row_of(session, false).active);
-    }
-
-    #[test]
-    fn the_windows_own_sessions_belong_to_one_project() {
-        let mut view = preview();
-        view.own = vec![OwnSession {
-            project: "website".into(),
-            name: "Terminal".into(),
-            opens: Command::FocusTerminal,
-            busy: true,
-            active: false,
-        }];
-        let counts = |view: &super::View| {
-            view.projects
-                .iter()
-                .map(|project| sessions_of(project, view))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(counts(&view), [4, 3, 2]);
     }
 }

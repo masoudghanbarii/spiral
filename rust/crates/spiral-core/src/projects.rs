@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::AppState;
-use crate::desk::{agent_of, live_run, repo_of, state_now};
+use crate::desk::{agent_of, live_run, repo_of, state_now, Desk};
 use crate::span::{ts_key, ItemRef};
 use crate::state::ItemState;
 
@@ -31,6 +31,66 @@ pub struct Session {
     pub selected: bool,
 }
 
+/// What a session without a work item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnKind {
+    Conversation,
+    Terminal,
+}
+
+/// A conversation or Terminal of the window, once it has something in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnSession {
+    /// The project it belongs to.
+    pub project: String,
+    pub kind: OwnKind,
+    pub name: String,
+    pub busy: bool,
+    /// Its screen shows.
+    pub active: bool,
+}
+
+/// Why no session can start in a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoStart {
+    /// The folders are still being read.
+    Looking,
+    /// The project has no folder on this machine.
+    NoFolder,
+    /// A session of the project the window is in is still at work.
+    Busy,
+}
+
+/// Whether the window may go to `project`: not while a session is at work in
+/// the one it is in.
+pub fn may_enter(desk: &Desk, project: &str) -> Result<(), NoStart> {
+    let elsewhere = desk.place.as_deref() != Some(project);
+    if elsewhere && desk.own.iter().any(|session| session.busy) {
+        return Err(NoStart::Busy);
+    }
+    Ok(())
+}
+
+/// Whether a session can start in `project`.
+pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
+    match desk.folders.contains_key(project) {
+        true => may_enter(desk, project),
+        false if desk.folders_read => Err(NoStart::NoFolder),
+        false => Err(NoStart::Looking),
+    }
+}
+
+/// The folder new sessions work in: the one of the project the window is in.
+/// `None` when that project has none any more; work meant for it must not run
+/// anywhere else. `work`, the folder Spiral works in, stands in only while the
+/// window is in no project.
+pub fn work_folder(desk: &Desk, work: Option<String>) -> Option<String> {
+    match &desk.place {
+        Some(place) => desk.folders.get(place).map(|folder| folder.path.clone()),
+        None => work,
+    }
+}
+
 /// One project, ready to paint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
@@ -41,6 +101,8 @@ pub struct Project {
     pub open: bool,
     /// Live sessions first, then the newest.
     pub sessions: Vec<Session>,
+    /// The window's own, which stand before them.
+    pub own: Vec<OwnSession>,
     pub agents: usize,
     /// `None` when the project has no folder on this machine.
     pub skills: Option<usize>,
@@ -69,7 +131,10 @@ pub fn projects(state: &AppState) -> Vec<Project> {
     /// Live, then its last word.
     type Rank = (bool, Option<(u64, u64, u64, u64, u64, u64, u64)>);
     let mut found: BTreeMap<String, Vec<(Rank, Session)>> = BTreeMap::new();
-    for key in state.desk.folders.keys() {
+    // A project whose folder went away keeps its row while the window has a
+    // session there.
+    let own = state.desk.own.iter().map(|session| &session.project);
+    for key in state.desk.folders.keys().chain(own) {
         found.entry(key.clone()).or_default();
     }
     for view in &state.items {
@@ -121,6 +186,13 @@ pub fn projects(state: &AppState) -> Vec<Project> {
                 agents: seen.len(),
                 skills: folder.map(|folder| folder.skills),
                 sessions,
+                own: state
+                    .desk
+                    .own
+                    .iter()
+                    .filter(|session| session.project == key)
+                    .cloned()
+                    .collect(),
                 key,
             }
         })
@@ -275,6 +347,52 @@ mod tests {
         assert!(!found[0].open);
         state.desk.place = Some("o/website".into());
         assert!(projects(&state)[0].open, "new sessions start here");
+    }
+
+    fn terminal(project: &str, busy: bool) -> OwnSession {
+        OwnSession {
+            project: project.into(),
+            kind: OwnKind::Terminal,
+            name: "Terminal".into(),
+            busy,
+            active: false,
+        }
+    }
+
+    #[test]
+    fn a_project_keeps_its_row_and_own_sessions_without_a_folder() {
+        let mut state = state();
+        state.desk.own = vec![terminal("o/gone", false), terminal("o/spiral", false)];
+        let own: Vec<_> = projects(&state)
+            .iter()
+            .map(|project| (project.name.clone(), project.own.len()))
+            .collect();
+        let row = |name: &str, own| (name.to_string(), own);
+        assert_eq!(own, [row("gone", 1), row("Nyx", 0), row("spiral", 1)]);
+    }
+
+    #[test]
+    fn a_session_starts_only_where_there_is_a_folder() {
+        let mut desk = Desk::default();
+        assert_eq!(may_start(&desk, "o/a"), Err(NoStart::Looking));
+        assert_eq!(work_folder(&desk, Some("/w".into())), Some("/w".into()));
+        desk.folders_read = true;
+        assert_eq!(may_start(&desk, "o/a"), Err(NoStart::NoFolder));
+        let folder = ProjectFolder {
+            path: "/w/a".into(),
+            ..Default::default()
+        };
+        desk.folders.insert("o/a".into(), folder);
+        assert_eq!(may_start(&desk, "o/a"), Ok(()));
+        desk.place = Some("o/b".into());
+        assert_eq!(
+            work_folder(&desk, Some("/w".into())),
+            None,
+            "never the folder around it"
+        );
+        desk.own = vec![terminal("o/b", true)];
+        assert_eq!(may_start(&desk, "o/a"), Err(NoStart::Busy));
+        assert_eq!(may_enter(&desk, "o/b"), Ok(()));
     }
 
     #[test]

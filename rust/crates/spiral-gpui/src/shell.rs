@@ -1,6 +1,6 @@
 //! Shell chrome shared by every screen: the title bar (with its diff or
-//! stream-health slot), the vertical tabs panel, the Fleet sidebar, the work
-//! items and Inspector zones, and the command palette.
+//! stream-health slot), the logo's menu, the work items and Inspector zones,
+//! and the command palette.
 
 use std::path::Path;
 use std::process::Command;
