@@ -1056,10 +1056,19 @@ fn a_local_merge_happens_once() -> Try {
     let shop = shop()?;
     git(&shop.project, &["remote", "remove", "origin"])?;
     shop.allow("local-git", "")?;
-    let (_, how, _) = shop.end(
-        "limits: {rounds: 3, minutes: 60}\nsteps:\n  - {id: build, block: agent.coding}\n  - {id: into, block: local.git, action: merge}\ndone: {criteria: [{name: big, when: into.merged == nothing}]}\n",
-    )?;
-    assert_eq!(how, How::Failed);
+    let id = shop.begin(&format!(
+        "{HEAD}limits: {{rounds: 3, minutes: 60}}\nsteps:\n  - {{id: build, block: agent.coding}}\n  - {{id: into, block: local.git, action: merge}}\ndone: {{criteria: [{{name: big, when: into.merged == nothing}}]}}\n"
+    ))?;
+    let line = shop.runner.runs().yaml(&id).map_err(words)?;
+    let line = read(&line)?;
+    let wants = || {
+        let events = shop.runner.runs().events(&id).unwrap_or_default();
+        let run = engine::Run::of(&line, &events);
+        run.wants_word(now())
+    };
+    let hangs = patience();
+    let ended = shop.runner.drive(&id, &|| hangs() || !wants().is_empty())?;
+    assert_eq!((ended, wants()), (None, vec!["big".to_string()]));
     let merges = git(&shop.project, &["rev-list", "--count", "--merges", "HEAD"])?;
     assert_eq!(merges, "1");
     Ok(())
