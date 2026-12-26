@@ -152,6 +152,9 @@ fn trigger_problems(trigger: &Yaml) -> Vec<String> {
             found.push(format!("The `{kind}` trigger needs `{}`.", field.name));
         }
     }
+    if let Some(event) = trigger.get("event").and_then(Yaml::as_str) {
+        found.extend(triggers::open_to_anyone(event));
+    }
     if let Some(cron) = trigger.get("cron").and_then(Yaml::as_str) {
         found.extend(triggers::Cron::parse(cron).err());
     }

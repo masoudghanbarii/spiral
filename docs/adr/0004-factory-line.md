@@ -96,6 +96,10 @@ Others add a person's word to its events, and the driver takes it up.
 - **Only people of the project start work.** An issue needs the trigger's `label`, which only they
   can give; on GitHub one without a label counts when its author is an owner, member or
   collaborator. Another source without a `label` is refused, and its health says so.
+- **A webhook of GitHub or GitLab starts a run only for events its members cause**, such as a push or
+  a release. Issue, comment and pull request events can be anyone's, so a line may not name them.
+  Its id is not signed, so the message itself tells two apart.
+- **Four runs work at once.** Those that wait for a person, a time or a proof do not count.
 - **Looks are rare while nothing changes.** From every minute to every five, with the service's
   ETag so an unchanged list costs nothing there; up to an hour while it refuses. Where webhooks
   come, a look every ten minutes finds what they missed.

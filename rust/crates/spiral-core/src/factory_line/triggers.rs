@@ -324,6 +324,65 @@ fn words(node: &Value, out: &mut String) {
     }
 }
 
+/// Events of a code home that only people of the project can cause, as GitHub
+/// and GitLab name them.
+const MEMBERS: [&str; 13] = [
+    "push",
+    "create",
+    "delete",
+    "release",
+    "deployment",
+    "deployment_status",
+    "milestone",
+    "ping",
+    "Push Hook",
+    "Tag Push Hook",
+    "Release Hook",
+    "Deployment Hook",
+    "Milestone Hook",
+];
+
+/// Events that any passer-by can cause, with words of their own.
+const ANYONE: [&str; 22] = [
+    "issues",
+    "issue_comment",
+    "pull_request",
+    "pull_request_target",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "pull_request_review_thread",
+    "commit_comment",
+    "discussion",
+    "discussion_comment",
+    "fork",
+    "star",
+    "watch",
+    "check_run",
+    "check_suite",
+    "workflow_run",
+    "workflow_job",
+    "Issue Hook",
+    "Note Hook",
+    "Merge Request Hook",
+    "Pipeline Hook",
+    "Job Hook",
+];
+
+/// Why a webhook trigger may not name this event.
+pub fn open_to_anyone(event: &str) -> Option<String> {
+    ANYONE.contains(&event).then(|| {
+        format!(
+            "Anyone can cause the event `{event}`, and only people of the project start work. \
+             For issues use a trigger of `type: issue`: it looks at who wrote them."
+        )
+    })
+}
+
+/// Whether an event that a code home sent may start a run.
+pub fn by_members(event: &str) -> bool {
+    MEMBERS.contains(&event)
+}
+
 /// The prompt of a run that a webhook starts: the message's own `prompt`,
 /// else all of it.
 pub fn told(event: &str, body: &str) -> String {
