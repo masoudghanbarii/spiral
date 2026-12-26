@@ -4,6 +4,7 @@
 //! run's folder, so a run that was cut off goes on where it was.
 //!
 //!   - [`hands`]: the work of each block.
+//!   - [`watch`]: starts the lines that start by themselves.
 //!   - `code`: pull requests, checks, merges and releases at GitHub and GitLab.
 //!   - `tree`: the run's own worktree.
 //!
@@ -31,6 +32,7 @@ use crate::connect::{now, project_of};
 mod code;
 pub mod hands;
 mod tree;
+pub mod watch;
 
 /// How deep lines may run lines.
 const DEEPEST: u32 = 5;
