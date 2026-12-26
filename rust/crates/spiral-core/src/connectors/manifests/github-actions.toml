@@ -1,0 +1,23 @@
+id = "github-actions"
+name = "GitHub Actions"
+
+[[scopes]]
+id = "github-checks"
+name = "Checks · read"
+short = "checks read"
+about = "Read CI status for gates"
+use = "work"
+
+[[scopes]]
+id = "github-actions"
+name = "Workflows · write"
+short = "workflows write"
+about = "Start and rerun workflows"
+use = "work"
+
+[[scopes]]
+id = "github-release"
+name = "Releases · write"
+short = "releases write"
+about = "Publish a release with its notes"
+use = "work"

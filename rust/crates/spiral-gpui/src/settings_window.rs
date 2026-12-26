@@ -13,6 +13,7 @@ use spiral_core::settings_tabs::{self, SettingsTab};
 use crate::caret::{Blink, Typing};
 use crate::fields::{Edit, Step};
 use crate::menus::{Command, MenuCommand};
+use crate::screens::settings::connectors::{self, Act};
 use crate::screens::settings::{settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
 use crate::theme::{GROUND, TEXT};
@@ -26,13 +27,42 @@ pub const SIZE: Size<Pixels> = Size {
 /// Runs a command that is not this window's own, such as "Open Terminal".
 pub type Forward = Rc<dyn Fn(Command, &mut App)>;
 
+/// The window's search fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Search {
+    Tabs,
+    Connectors,
+}
+
+/// A search's words, with their caret.
+#[derive(Default)]
+struct Line {
+    text: String,
+    edit: Edit,
+}
+
+impl Line {
+    fn shown(&self, active: bool, caret_dark: bool) -> SearchText {
+        SearchText {
+            text: self.text.clone(),
+            active,
+            caret: self.edit.caret,
+            anchor: self.edit.anchor,
+            caret_dark,
+        }
+    }
+}
+
 pub struct SettingsWindow {
     tab: SettingsTab,
-    query: String,
-    edit: Edit,
-    /// The keyboard types into the search.
-    searching: bool,
-    blink: Blink<()>,
+    /// The side list's search.
+    query: Line,
+    /// The search the keyboard types into.
+    typing: Option<Search>,
+    blink: Blink<Search>,
+    connectors: connectors::View,
+    /// The Connectors tab's search.
+    wanted: Line,
     toast: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     forward: Forward,
@@ -60,10 +90,11 @@ impl SettingsWindow {
     fn new(tab: SettingsTab, forward: Forward, cx: &mut Context<Self>) -> Self {
         Self {
             tab,
-            query: String::new(),
-            edit: Edit::default(),
-            searching: false,
+            query: Line::default(),
+            typing: None,
             blink: Blink::default(),
+            connectors: Default::default(),
+            wanted: Line::default(),
             toast: None,
             focus: cx.focus_handle(),
             forward,
@@ -77,6 +108,8 @@ impl SettingsWindow {
     /// Show `tab`, whatever the search left.
     pub fn show(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        // The page's own search is gone with it.
+        self.wanted = Line::default();
         self.stop_search();
         self.toast = None;
         cx.notify();
@@ -94,9 +127,33 @@ impl SettingsWindow {
     }
 
     fn stop_search(&mut self) {
-        self.searching = false;
-        self.query.clear();
-        self.edit = Edit::default();
+        self.typing = None;
+        self.query = Line::default();
+    }
+
+    /// The search the keyboard types into.
+    fn line(&mut self) -> Option<&mut Line> {
+        match self.typing? {
+            Search::Tabs => Some(&mut self.query),
+            Search::Connectors => Some(&mut self.wanted),
+        }
+    }
+
+    fn act_on_connectors(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Search => {
+                self.typing = Some(Search::Connectors);
+                window.focus(&self.focus, cx);
+            }
+            Act::Show(filter) => self.connectors.filter = filter,
+            Act::Fold(title, fold) => {
+                self.connectors.folds.insert(title, fold);
+            }
+            Act::Connect(name) => {
+                let (title, body) = crate::shell::not_built(name);
+                self.say(title, body, cx);
+            }
+        }
     }
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,9 +162,10 @@ impl SettingsWindow {
         match action {
             ShellAction::Menu(command) => self.run(command, window, cx),
             ShellAction::SearchSettings => {
-                self.searching = true;
+                self.typing = Some(Search::Tabs);
                 window.focus(&self.focus, cx);
             }
+            ShellAction::Connectors(act) => self.act_on_connectors(act, window, cx),
             ShellAction::Copy(words) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
                 self.say("Copied", words, cx);
@@ -134,13 +192,16 @@ impl SettingsWindow {
             | Command::Copy
             | Command::Paste
             | Command::SelectAll => {
-                if self.searching && self.edit.run(command, &mut self.query, cx) {
-                    cx.notify();
+                if let Some(line) = self.line() {
+                    if line.edit.run(command, &mut line.text, cx) {
+                        cx.notify();
+                    }
                 }
             }
             Command::ClearField => {
-                self.query.clear();
-                self.edit = Edit::default();
+                if let Some(line) = self.line() {
+                    *line = Line::default();
+                }
                 cx.notify();
             }
             _ => {
@@ -159,26 +220,36 @@ impl SettingsWindow {
         cx.notify();
         match keys.key.as_str() {
             "escape" if had_toast => {}
-            "escape" if self.searching => self.stop_search(),
+            "escape" if self.typing == Some(Search::Connectors) => {
+                self.typing = None;
+                self.wanted = Line::default();
+            }
+            "escape" if self.typing.is_some() => self.stop_search(),
             "escape" => window.remove_window(),
             // The window is up: ⌘, has nothing left to open.
             "," if command => {}
-            "f" if command => self.searching = true,
-            "up" | "down" => {
+            "f" if command => {
+                self.typing = Some(match self.tab {
+                    SettingsTab::Connectors => Search::Connectors,
+                    _ => Search::Tabs,
+                });
+            }
+            "up" | "down" if self.typing != Some(Search::Connectors) => {
                 let step = if keys.key == "up" { -1 } else { 1 };
-                if let Some(tab) = settings_tabs::step(&self.query, self.tab, step) {
+                if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
                 }
             }
-            "enter" => self.searching = false,
-            _ if self.searching => {
-                if let Some(step) = Step::of(&keys.key, keys.modifiers.alt, command) {
-                    self.edit.move_by(step, keys.modifiers.shift, &self.query);
-                } else {
-                    return self.edit.take(&mut self.query, keys);
+            "enter" => self.typing = None,
+            _ => {
+                let Some(Line { text, edit }) = self.line() else {
+                    return false;
+                };
+                match Step::of(&keys.key, keys.modifiers.alt, command) {
+                    Some(step) => edit.move_by(step, keys.modifiers.shift, text),
+                    None => return edit.take(text, keys),
                 }
             }
-            _ => return false,
         }
         true
     }
@@ -186,9 +257,11 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let typing = self
-            .searching
-            .then(|| Typing::new((), &self.query, Some((self.edit.caret, self.edit.anchor))));
+        let typing = self.typing;
+        let typing = self.line().zip(typing).map(|(line, search)| {
+            let caret = (line.edit.caret, line.edit.anchor);
+            Typing::new(search, &line.text, Some(caret))
+        });
         self.blink
             .follow(typing, |this: &mut Self| &mut this.blink, window, cx);
         let weak = cx.weak_entity();
@@ -204,7 +277,7 @@ impl Render for SettingsWindow {
             .bg(rgb(GROUND))
             .text_color(rgb(TEXT))
             .track_focus(&self.focus)
-            .when(self.searching, |root| root.key_context("TextField"))
+            .when(self.typing.is_some(), |root| root.key_context("TextField"))
             .on_action(
                 cx.listener(|this, action: &MenuCommand, window, cx| {
                     this.run(action.0, window, cx)
@@ -220,12 +293,14 @@ impl Render for SettingsWindow {
                 &View {
                     version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
                     tab: self.tab,
-                    search: SearchText {
-                        text: self.query.clone(),
-                        active: self.searching,
-                        caret: self.edit.caret,
-                        anchor: self.edit.anchor,
-                        caret_dark: self.blink.dark(),
+                    search: self
+                        .query
+                        .shown(self.typing == Some(Search::Tabs), self.blink.dark()),
+                    connectors: connectors::View {
+                        search: self
+                            .wanted
+                            .shown(self.typing == Some(Search::Connectors), self.blink.dark()),
+                        ..self.connectors.clone()
                     },
                 },
                 &on,
@@ -285,7 +360,7 @@ mod tests {
         assert_eq!(held.as_deref(), Some("priv"));
         cx.simulate_keystrokes("backspace cmd-z escape");
         view.read_with(cx, |view, _| {
-            assert!(view.query.is_empty() && !view.searching);
+            assert!(view.query.text.is_empty() && view.typing.is_none());
         });
         assert_eq!(tab(&view, cx), SettingsTab::Privacy, "the tab stays");
     }
@@ -329,5 +404,35 @@ mod tests {
             held.as_deref(),
             Some(concat!("v", env!("CARGO_PKG_VERSION")))
         );
+    }
+
+    #[gpui::test]
+    fn the_connectors_are_searched_filtered_and_folded(cx: &mut TestAppContext) {
+        use spiral_core::connectors::page::{Filter, Fold};
+        let (view, _, cx) = window(cx);
+        view.update(cx, |view, cx| view.show(SettingsTab::Connectors, cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("jira");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.wanted.text, "jira");
+            assert!(
+                view.query.text.is_empty(),
+                "the tabs' search stays as it is"
+            );
+        });
+        cx.simulate_keystrokes("down up");
+        assert_eq!(tab(&view, cx), SettingsTab::Connectors, "the page stays");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(tab(&view, cx), SettingsTab::Connectors);
+        let act = |act| ShellAction::Connectors(act);
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.wanted.text.is_empty() && view.typing.is_none());
+            view.act(act(Act::Fold("CI/CD", Fold::Open)), window, cx);
+            view.act(act(Act::Show(Filter::Connected)), window, cx);
+            assert_eq!(view.connectors.filter, Filter::Connected);
+            view.act(act(Act::Connect("GitHub")), window, cx);
+            assert!(view.toast.is_some());
+        });
+        cx.run_until_parked();
     }
 }

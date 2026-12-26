@@ -77,6 +77,8 @@ pub enum ShellAction {
     OpenFactory(String),
     /// A change on the factory's canvas.
     Factory(crate::screens::factory::Act),
+    /// Something on the Connectors tab.
+    Connectors(crate::screens::settings::connectors::Act),
     StopCommand,
     OpenChangelog,
     CloseNotice,

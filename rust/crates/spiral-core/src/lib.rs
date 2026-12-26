@@ -32,6 +32,7 @@ pub mod commit_attribution;
 pub mod compaction;
 pub mod confidence;
 pub mod confidence_gate;
+pub mod connectors;
 pub mod context;
 pub mod context_usage;
 pub mod contract;

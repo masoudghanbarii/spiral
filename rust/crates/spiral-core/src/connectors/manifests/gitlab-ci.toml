@@ -1,0 +1,23 @@
+id = "gitlab-ci"
+name = "GitLab CI"
+
+[[scopes]]
+id = "gitlab-pipelines"
+name = "Pipelines · read"
+short = "pipelines read"
+about = "Read CI status for gates"
+use = "work"
+
+[[scopes]]
+id = "gitlab-ci"
+name = "Pipelines · write"
+short = "pipelines write"
+about = "Start and rerun pipelines"
+use = "work"
+
+[[scopes]]
+id = "gitlab-release"
+name = "Releases · write"
+short = "releases write"
+about = "Publish a release with its notes"
+use = "work"

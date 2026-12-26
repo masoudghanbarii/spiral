@@ -1,0 +1,208 @@
+# Every connector the catalog names, by group: `name | what it is for`.
+# A third part holds other names a person may search for.
+# The first names of a group stand in the page's rows before it is opened.
+[TICKETING & ISSUES]
+Jira | Issues, sprints, status transitions | Atlassian
+Linear | Issues, cycles, projects
+GitHub Issues | Issues linked to repos
+GitLab Issues | Issues and boards
+Jira Data Center | Self-hosted issues and sprints
+Azure Boards | Work items
+Asana | Tasks and comments
+ClickUp | Tasks
+Monday.com | Items
+Trello | Cards and comments
+Shortcut | Stories
+Plane | Open-source issues
+YouTrack | Issues
+Height | Tasks
+ServiceNow | Incidents, changes, tickets
+Salesforce cases | Customer cases
+Zendesk | Support tickets
+Intercom | Customer conversations
+Plain, Pylon, Front | Support inboxes
+[SOURCE CONTROL]
+GitHub | Repos, PRs, reviews
+GitLab | Repos, MRs, pipelines
+Bitbucket | Repos, pull requests | Atlassian
+GitHub Enterprise | GitHub on your own server
+Bitbucket Data Center | Bitbucket on your own server
+Azure Repos | Repos, pull requests | Azure DevOps
+Gitea, Forgejo, Codeberg | Self-hosted repos and issues
+Sourcegraph | Code search and batch changes
+Gerrit | Changes and reviews
+Local Git | Branches and commits, no remote
+[CHAT & NOTIFICATIONS]
+Slack | Notify, approve, trigger
+Teams | Notify and approvals | Microsoft Teams
+Discord | Mentions and messages
+Telegram | Notify and approvals
+Email | Inbox triggers, reports | Gmail, Outlook, SMTP, IMAP
+PagerDuty | Incidents
+Opsgenie | Alerts
+incident.io | Incidents and status updates
+Rootly, FireHydrant | Incident workflows
+Statuspage | Published incidents
+Twilio | SMS and WhatsApp
+Push | Approvals on your phone
+Webhook out | JSON to any address
+[CI/CD]
+GitHub Actions | Checks, workflows, releases
+GitLab CI | Pipelines and jobs
+Jenkins | Builds and deploys
+CircleCI | Pipelines
+Buildkite | Builds
+Semaphore | Pipelines
+Harness | Pipelines and approvals
+Octopus Deploy | Releases and deploys
+Argo | Sync and rollout state
+Tekton | Pipeline runs
+Dagger | Portable CI steps
+Buildbot | Builds
+TeamCity, Bamboo | Builds
+Local tests | Tests an agent cannot skip
+[CLOUD & DEPLOY]
+AWS | Deploy, logs, resources | Amazon Web Services
+GCP | Deploy, logs, resources | Google Cloud
+Azure | Deploy, logs, resources
+Vercel | Previews and production
+Docker | Images and sandboxes
+Kubernetes | Deploys, jobs, rollouts
+Terraform, OpenTofu | Plans and approvals
+Pulumi | Previews and approvals
+Netlify | Previews and production
+Fly.io | Deploys and machines
+Railway | Deploys and environments
+Render | Deploys and previews
+Cloudflare | Workers, pages, storage
+DigitalOcean, Hetzner, Coolify | Servers and apps
+Daytona, E2B, Modal | Cloud sandboxes
+Supabase, Neon | Database branches
+[MODELS & AGENTS]
+Anthropic | Claude models
+OpenAI | GPT and Codex models | ChatGPT
+Claude Code | Agent for sessions and steps
+Codex | Agent for sessions and steps
+OpenCode | Agent with your own key
+Custom agent | Any command that takes a prompt
+Google Gemini | Gemini models
+xAI Grok | Grok models
+DeepSeek | DeepSeek models
+Qwen, Kimi, GLM | Hosted open models | Meta Llama
+OpenRouter | Many models, one key
+Ollama | Models on this computer
+vLLM, LM Studio, llama.cpp | Your own model server
+Bedrock, Azure OpenAI, Vertex | Company model gateways
+Perplexity, Exa, Brave | Research and web search
+ElevenLabs | Spoken reports
+Pi | Agent with your own key
+Antigravity | Agent with a Google account
+Cursor, Windsurf | Agents with a subscription
+Aider | Agent with your own key
+Goose | Agent with your own key
+Gemini CLI | Agent with a Google account
+OpenHands | Agent with your own key
+Warp Agent | Agent with a Warp account
+ACP agents | Any Agent Client Protocol agent
+[DOCS & KNOWLEDGE]
+Notion | Specs, published docs
+Confluence | Pages, published docs
+Drive | Docs and sheets | Google Drive, Google Docs, Google Sheets
+SharePoint, OneDrive | Files and pages
+Slack Canvas | Lists and canvases
+GitBook, Mintlify, Docusaurus | Published docs
+Obsidian | Notes on this computer
+Context7 | Library docs for agents
+Fireflies, Granola, Otter | Meeting transcripts
+Loom | Recorded walkthroughs
+[MORE GROUPS]
+# Secrets
+GitHub App | Its own identity for each repo
+1Password | Secret references
+HashiCorp Vault | Short-lived secrets
+Doppler, Infisical | Secret references
+Cloud secret managers | Secrets in AWS, GCP, Azure
+Single sign-on | Google, Microsoft, Okta | Auth0, Clerk, WorkOS
+Snyk, Aikido | Vulnerability scans
+Dependabot, Renovate | Dependency updates
+CodeQL, Semgrep, SonarQube | Code scans
+CodeRabbit, Greptile | Third-party reviews
+OSV, Socket | Supply-chain checks
+TruffleHog, gitleaks | Secret scans on this computer
+# Observability
+Sentry | Errors and release health
+Datadog | Alerts, logs, metrics
+Grafana | Alerts and dashboards | Prometheus, Loki
+Honeycomb | Traces
+New Relic | Alerts
+Elastic, OpenSearch | Log search
+PostHog | Product signals, flags
+Langfuse | Model traces and costs
+Logfire, Dash0 | Traces and logs
+LaunchDarkly, Flagsmith | Feature flags
+Better Stack, Checkly | Uptime alerts
+# Data
+Postgres | Queries and migrations
+Neon | A database for each PR
+Supabase | Database, auth, functions
+MySQL, MongoDB, Redis | Queries
+Snowflake, BigQuery, Databricks | Warehouse reports
+Elasticsearch, ClickHouse | Search and analytics
+S3, GCS, R2 | Artifacts and backups
+# MCP
+MCP servers | Any MCP server's tools
+MCP Registry | Find and add servers
+GitHub MCP | Repos, issues, PRs
+Playwright MCP | Browser tests and proof
+Filesystem, Git, Fetch MCP | Local tools
+Postgres, SQLite MCP | Database context
+Vendor MCP servers | Sentry, Notion, Linear, Atlassian
+Composio, Nango, Arcade | Many apps, one key
+Spiral as a server | Other agents hand in work
+# Generic
+Webhook in | Any system starts a line
+REST | Any API as a step
+GraphQL | Any GraphQL API as a step
+SSH | Commands on another computer
+Zapier, Make | Thousands of other apps
+n8n | Your own workflows
+IFTTT, Pipedream | Small bridges to other apps
+OpenAPI | Blocks made from an API's description
+RSS, Atom | New entries as triggers
+Schedule | Runs at set times | cron
+# Release
+GitHub and GitLab Releases | Published releases
+App Store Connect | iOS builds and review | TestFlight
+Google Play | Android release tracks
+Homebrew | Formula updates
+npm, PyPI, crates.io | Published packages | NuGet, Maven
+Docker Hub, GHCR, ECR | Published images
+Sparkle, Tauri, Electron | Desktop updates
+Release notes | Slack, docs, X
+# Local
+Folders | Files you allow
+Shell | Commands and long sessions | terminal, tmux
+Podman | Sandboxes on this computer
+Git worktrees | One folder for each session
+Browser | Interface tests, screenshots | Playwright, Chrome
+VS Code, JetBrains, Zed | Open a session in your editor
+macOS Shortcuts | Automations on this Mac
+System notifications | Approvals on this computer
+# Design
+Figma | Designs and pictures to compare
+Kite | Frames as the spec
+Mobbin | Reference screens
+Canva | Pictures
+Amplitude, Mixpanel, Segment | Product signals
+Hotjar, FullStory, LogRocket | Session replays
+# Business
+Stripe | Billing events
+Paddle, Lemon Squeezy | Billing events
+HubSpot, Salesforce, Pipedrive | Customer records
+Airtable, Google Sheets | Tables as triggers
+Shopify, WooCommerce | Orders
+QuickBooks, Xero | Invoices
+# Calendar & email
+Google and Outlook Calendar | Meetings as triggers
+Gmail and Outlook | Messages as triggers
+Calendly, Cal.com | Bookings

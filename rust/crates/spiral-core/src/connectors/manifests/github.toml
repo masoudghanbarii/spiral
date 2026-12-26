@@ -1,0 +1,30 @@
+id = "github"
+name = "GitHub"
+
+[[scopes]]
+id = "github-repo"
+name = "Repos · read"
+short = "repos read"
+about = "Clone and read code in selected repositories"
+use = "work"
+
+[[scopes]]
+id = "github-pr"
+name = "Pull requests · write"
+short = "PR write"
+about = "Open draft PRs, comment, mark ready"
+use = "work"
+
+[[scopes]]
+id = "github-checks"
+name = "Checks · read"
+short = "checks read"
+about = "Read CI status for gates"
+use = "work"
+
+[[scopes]]
+id = "github-issues"
+name = "Issues · write"
+short = "issues write"
+about = "Create and update linked issues"
+use = "work"

@@ -1,0 +1,374 @@
+//! The Connectors tab, as the Kite frame "Settings - Connectors" draws it:
+//! the catalog by group, and for each connector what it may do.
+
+use gpui::prelude::*;
+use gpui::{div, px, rgb, AnyElement};
+use spiral_core::connectors::page::{counts, sections, standing, Filter, Fold, Folds};
+use spiral_core::connectors::page::{Row, Section, State};
+use spiral_core::connectors::Connections;
+
+use crate::kit::letters::Letters;
+use crate::kit::press::Feel;
+use crate::shell::{acts, OnAction, SearchText, ShellAction};
+use crate::theme::{
+    BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI,
+    HEADING_WEIGHT, LABEL_SIZE, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S3, SUCCESS, SURFACE1,
+    SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
+};
+
+const TITLE: f32 = 24.0;
+/// The frame spaces its headings by 0.06 of their size.
+const SPACING: f32 = 0.72;
+
+/// What a person does on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// Type into the page's search.
+    Search,
+    Show(Filter),
+    /// Set how far a group is open.
+    Fold(&'static str, Fold),
+    /// Connect this one, or connect it again.
+    Connect(&'static str),
+}
+
+/// What the page shows.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    pub connections: Connections,
+    pub filter: Filter,
+    pub folds: Folds,
+    pub search: SearchText,
+}
+
+pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
+    let (_, available) = counts();
+    let (working, expired) = standing(&view.connections);
+    let groups = sections(
+        &view.connections,
+        view.filter,
+        &view.search.text,
+        &view.folds,
+    );
+    let attention = match expired {
+        0 => "Needs attention".to_string(),
+        count => format!("Needs attention · {count}"),
+    };
+    let line = |color| {
+        div()
+            .text_size(px(LABEL_SIZE))
+            .line_height(px(15.0))
+            .text_color(rgb(color))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_S2))
+        .child(
+            div()
+                .flex()
+                .gap(px(SPACE_S3))
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(TITLE))
+                        .line_height(px(31.0))
+                        .child("Connectors"),
+                )
+                .child(
+                    line(TEXT_SOFT)
+                        .flex()
+                        .mt(px(12.0))
+                        .ml_auto()
+                        .when(working > 0, |line| {
+                            line.child(
+                                div()
+                                    .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                                    .text_color(rgb(SUCCESS))
+                                    .child("✓\u{a0}"),
+                            )
+                        })
+                        .child(format!("{working} connected · {available} available")),
+                ),
+        )
+        .child(line(TEXT_SOFT).mt(px(-4.0)).child(
+            "Connect once, use in any factory block. Scopes and references only, never secret values.",
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(SPACE_S2))
+                .h(px(32.0))
+                .child(acts(
+                    "connectors-search",
+                    on,
+                    ShellAction::Connectors(Act::Search),
+                    Feel::Field,
+                    line(TEXT)
+                        .w(px(260.0))
+                        .py(px(7.0))
+                        .px(px(10.0))
+                        .rounded(px(RADIUS_MD))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(SURFACE1))
+                        .truncate()
+                        .child(view.search.element(PLACEHOLDER, true)),
+                ))
+                .child(pill("All".into(), Filter::All, view, on))
+                .child(pill("Connected".into(), Filter::Connected, view, on))
+                .child(pill(attention, Filter::Attention, view, on)),
+        )
+        .when(groups.is_empty(), |page| {
+            let words = match (view.search.text.trim(), view.filter) {
+                ("", Filter::Connected) => "Nothing is connected yet.",
+                ("", _) => "Nothing needs attention.",
+                _ => "No connector matches.",
+            };
+            page.child(line(TEXT_MUTED).mt(px(SPACE_S2)).child(words))
+        })
+        .children({
+            let searching = view.filter != Filter::All || !view.search.text.trim().is_empty();
+            groups.into_iter().map(move |group| section(group, searching, on))
+        })
+}
+
+const PLACEHOLDER: &str = "⌕ Search 187 connectors";
+
+fn pill(words: String, filter: Filter, view: &View, on: &OnAction) -> impl IntoElement {
+    let on_now = view.filter == filter;
+    let pill = div()
+        .py(px(6.0))
+        .px(px(10.0))
+        .rounded_full()
+        .border_1()
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(15.0));
+    let pill = match on_now {
+        true => pill
+            .border_color(rgb(BORDER_STRONG))
+            .bg(rgb(SURFACE2))
+            .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
+            .text_color(rgb(TEXT)),
+        false => pill.border_color(rgb(BORDER)).text_color(rgb(TEXT_SOFT)),
+    };
+    acts(
+        ("connectors-filter", filter as usize),
+        on,
+        ShellAction::Connectors(Act::Show(filter)),
+        Feel::Fitted(15.0),
+        pill.child(words),
+    )
+}
+
+/// A heading in capitals, as wide as its letters stand.
+fn heading(title: &'static str) -> impl IntoElement {
+    let letters = Letters {
+        family: FONT_UI,
+        size: LABEL_SIZE,
+        weight: TITLE_WEIGHT as f32,
+        color: TEXT,
+        line: 15.0,
+        spacing: SPACING,
+        centered: false,
+    };
+    div()
+        .relative()
+        .flex_shrink_0()
+        .pr(px(SPACING * title.chars().count() as f32))
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(15.0))
+        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+        // It gives the place its width; the letters are set over it.
+        .child(div().invisible().child(title))
+        .child(div().absolute().inset_0().child(letters.set(title)))
+}
+
+fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
+    let title = group.title;
+    let closed = group.fold == Fold::Closed;
+    let turn = match group.fold {
+        Fold::Closed => Fold::Open,
+        _ => Fold::Closed,
+    };
+    let small = || {
+        div()
+            .flex_shrink_0()
+            .text_size(px(CAPTION_SIZE))
+            .line_height(px(14.0))
+            .text_color(rgb(TEXT_MUTED))
+    };
+    let hint = small().child(group.hint.clone());
+    let hint = match group.fold {
+        Fold::First if !group.hint.is_empty() => acts(
+            (gpui::ElementId::from("connectors-more"), title),
+            on,
+            ShellAction::Connectors(Act::Fold(title, Fold::Open)),
+            Feel::Words,
+            hint,
+        )
+        .into_any_element(),
+        _ => hint.into_any_element(),
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(SPACE_S2))
+        .child(match closed {
+            true => small().w(px(4.0)).child("›"),
+            false => small().w(px(7.0)).child("⌄"),
+        })
+        .child(heading(title))
+        .child(small().child(group.count.to_string()));
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(if closed { 30.0 } else { 28.0 }))
+        .px(px(SPACE_S1))
+        .when(closed, |head| head.border_b_1().border_color(rgb(BORDER)))
+        .child(match searching {
+            // A search has opened every group it leaves.
+            true => head.into_any_element(),
+            false => acts(
+                (gpui::ElementId::from("connectors-group"), title),
+                on,
+                ShellAction::Connectors(Act::Fold(title, turn)),
+                Feel::Words,
+                head,
+            )
+            .into_any_element(),
+        })
+        .child(hint);
+    div()
+        .flex()
+        .flex_col()
+        // Closed groups stand one under the other.
+        .when(closed, |section| section.top(px(2.0)).mb(px(-SPACE_S2)))
+        .child(head)
+        .children(group.rows.into_iter().map(|one| row(one, on)))
+        .into_any_element()
+}
+
+fn row(row: Row, on: &OnAction) -> impl IntoElement {
+    let name = row.entry.name;
+    let button = |border, words: gpui::Div| {
+        words
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(SURFACE2))
+    };
+    let signed = |sign: &'static str, color, words: &'static str, ink| {
+        let sign = div().text_color(rgb(color)).child(sign);
+        button(BORDER, div().px(px(10.0)).gap(px(6.0)))
+            .child(sign)
+            .child(div().text_color(rgb(ink)).child(words))
+    };
+    let connect = |content: gpui::Div| {
+        acts(
+            (gpui::ElementId::from("connect"), name),
+            on,
+            ShellAction::Connectors(Act::Connect(name)),
+            Feel::Fitted(RADIUS_MD),
+            content,
+        )
+        .into_any_element()
+    };
+    let state = match row.state {
+        State::Planned => div()
+            .text_color(rgb(TEXT_MUTED))
+            .child("Planned")
+            .into_any_element(),
+        State::Connect => connect(
+            button(BORDER_STRONG, div().px(px(SPACE_S3)))
+                .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
+                .child("Connect"),
+        ),
+        State::Connected => connect(signed("✓", SUCCESS, "Connected", TEXT_SOFT)),
+        State::Expired => connect(signed("⚠", WARNING, "Reconnect", TEXT)),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(SPACE_S3))
+        .h(px(38.0))
+        .px(px(SPACE_S1))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(15.0))
+        .child(
+            div()
+                .w(px(150.0))
+                .flex_shrink_0()
+                .truncate()
+                .text_size(px(CONTROL_SIZE))
+                .line_height(px(CONTROL_LINE))
+                .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_color(rgb(TEXT_SOFT))
+                .child(row.entry.about),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .w(px(152.0))
+                .flex_shrink_0()
+                .text_size(px(CAPTION_SIZE))
+                .text_color(rgb(TEXT_MUTED))
+                .child(div().flex_shrink_0().child(row.scope)),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .w(px(118.0))
+                .flex_shrink_0()
+                .child(state),
+        )
+}
+
+/// The connections the frame shows.
+pub(super) fn drawn() -> View {
+    use spiral_core::connectors::{Connection, Reach};
+    let one = |id: &str, scopes: &[&str], expired| {
+        let connection = Connection {
+            reach: Reach::Shared,
+            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+            expired,
+        };
+        (id.to_string(), connection)
+    };
+    View {
+        connections: Connections::from([
+            one("github", &["github-repo", "github-pr"], false),
+            one("github-actions", &["github-checks"], false),
+            one("github-issues", &["github-issues"], false),
+            one("linear", &["linear-issues"], true),
+            one("slack", &["slack-post", "slack-read"], false),
+        ]),
+        ..View::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_search_says_how_many_there_are() {
+        let (all, _) = spiral_core::connectors::page::counts();
+        assert_eq!(super::PLACEHOLDER, format!("⌕ Search {all} connectors"));
+    }
+}

@@ -1,0 +1,23 @@
+id = "gitlab"
+name = "GitLab"
+
+[[scopes]]
+id = "gitlab-repo"
+name = "Repos · read"
+short = "repos read"
+about = "Clone and read code in selected projects"
+use = "work"
+
+[[scopes]]
+id = "gitlab-mr"
+name = "Merge requests · write"
+short = "MR write"
+about = "Open draft MRs, comment, mark ready"
+use = "work"
+
+[[scopes]]
+id = "gitlab-pipelines"
+name = "Pipelines · read"
+short = "pipelines read"
+about = "Read CI status for gates"
+use = "work"
