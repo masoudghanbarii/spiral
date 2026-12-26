@@ -10,9 +10,10 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,8 @@ use crate::desk::signal;
 
 /// How long a stopped agent gets to end its own commands.
 const GRACE: Duration = Duration::from_secs(5);
+/// How long what an agent left behind may hold its pipes after its own end.
+const LEFT: Duration = Duration::from_secs(1);
 /// How much of the agent's error output is kept.
 const ERROR_BYTES: usize = 64 * 1024;
 const ERROR_LINES: usize = 8;
@@ -42,7 +45,10 @@ pub enum Heard {
 
 /// A reply under way. Dropping it stops the agent.
 pub struct Reply {
-    child: Arc<Mutex<Child>>,
+    /// The agent's group; its number is the agent's own.
+    group: u32,
+    /// The reply ended, so there is nothing left to stop.
+    over: Arc<AtomicBool>,
     pub heard: Receiver<Heard>,
 }
 
@@ -71,7 +77,7 @@ pub fn start(program: &Path, dir: &Path, ask: &Ask) -> Result<Reply, String> {
         command.args(["--session", session]);
     }
     command.args(["--", &ask.prompt]);
-    spawn(command, dir, None, None)
+    spawn(command, dir, None, None, true)
         .map_err(|e| format!("The agent could not start ({}): {e}", program.display()))
 }
 
@@ -105,7 +111,7 @@ pub fn start_chosen(
     let (name, agent) = roster.agent(Some(name), &project_of(dir)?, &[])?;
     let key = harness::key_of(vault, &name)?;
     let command = harness::command(&agent, May::Talk, ask.session.as_deref(), key.as_deref())?;
-    spawn(command, dir, Some(ask.prompt.clone()), key)
+    spawn(command, dir, Some(ask.prompt.clone()), key, true)
         .map_err(|e| format!("{name} could not start: {e}"))
 }
 
@@ -124,15 +130,18 @@ pub fn run(line: &str, dir: &Path) -> Result<Reply, String> {
         .args(["-l", "-c", terminal_blocks::SCRIPT, "spiral", line])
         // The blocks show text, not a screen.
         .env("TERM", "dumb");
-    spawn(command, dir, None, None).map_err(|e| format!("The shell could not start: {e}"))
+    spawn(command, dir, None, None, false).map_err(|e| format!("The shell could not start: {e}"))
 }
 
 /// `prompt` goes in on stdin, and `key` is struck out of all that comes back.
+/// With `alone` the reply is over when the program itself has ended, and what
+/// it left running ends with it; a person's own command may leave some.
 fn spawn(
     mut command: Command,
     dir: &Path,
     prompt: Option<String>,
     key: Option<String>,
+    alone: bool,
 ) -> std::io::Result<Reply> {
     let mut child = command
         .current_dir(dir)
@@ -153,20 +162,68 @@ fn spawn(
         Some(key) if !key.is_empty() => text.replace(key, "[key]"),
         _ => text,
     };
-    let child = Arc::new(Mutex::new(child));
+    let (group, over) = (child.id(), Arc::new(AtomicBool::new(false)));
     let (tell, heard) = channel();
-    let running = child.clone();
+    let ended = over.clone();
     thread::spawn(move || {
-        // Read beside the output, so that neither pipe fills up.
+        // Read beside each other, so that neither pipe fills up.
         let errors = thread::spawn(move || errors.map(newest).unwrap_or_default());
-        if let Some(output) = output {
-            pass_on(output, &tell, &struck);
+        let lines = tell.clone();
+        let output = thread::spawn(move || {
+            if let Some(output) = output {
+                pass_on(output, &lines, &struck);
+            }
+            struck
+        });
+        let read = || output.is_finished() && errors.is_finished();
+        let status = child.wait();
+        if alone && !within(LEFT, read) {
+            end(group);
+            within(LEFT, read);
         }
-        let errors = struck(errors.join().unwrap_or_default());
+        let (mut words, mut strike) = (String::new(), None);
+        // What left the group and holds the pipes still is not waited for.
+        if !alone || read() {
+            strike = output.join().ok();
+            words = errors.join().unwrap_or_default();
+        }
+        if let Some(strike) = strike {
+            words = strike(words);
+        }
+        ended.store(true, Ordering::Relaxed);
         // The window may have let go of the reply.
-        let _ = tell.send(Heard::Ended(outcome(&running, &errors)));
+        let _ = tell.send(Heard::Ended(outcome(status, &words)));
     });
-    Ok(Reply { child, heard })
+    Ok(Reply { group, over, heard })
+}
+
+/// Wait until `done`, but no longer than `limit`. Says whether it is.
+fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let begun = Instant::now();
+    while !done() {
+        if begun.elapsed() >= limit {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// End a group. It is asked first: an agent ends its own commands, which run
+/// in groups of their own.
+fn end(group: u32) {
+    let _ = signal("-TERM", group);
+    if !within(GRACE, || !runs(group)) {
+        let _ = signal("-KILL", group);
+    }
+}
+
+/// Whether any command of the group is still there.
+fn runs(group: u32) -> bool {
+    let mut kill = Command::new("/bin/kill");
+    kill.args(["-0", "--", &format!("-{group}")]);
+    let sent = kill.stderr(Stdio::null()).status();
+    sent.is_ok_and(|status| status.success())
 }
 
 fn pass_on(output: impl Read, tell: &Sender<Heard>, struck: &dyn Fn(String) -> String) {
@@ -189,19 +246,8 @@ fn newest(source: impl Read) -> String {
     String::from_utf8_lossy(&kept).into_owned()
 }
 
-fn outcome(child: &Mutex<Child>, errors: &str) -> Result<(), String> {
-    let status = loop {
-        // Not held while waiting: a stop needs it.
-        let ended = child
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .try_wait()
-            .map_err(|e| format!("The agent was lost: {e}"))?;
-        match ended {
-            Some(status) => break status,
-            None => thread::sleep(Duration::from_millis(50)),
-        }
-    };
+fn outcome(status: std::io::Result<ExitStatus>, errors: &str) -> Result<(), String> {
+    let status = status.map_err(|e| format!("The agent was lost: {e}"))?;
     if status.success() {
         return Ok(());
     }
@@ -215,23 +261,12 @@ fn outcome(child: &Mutex<Child>, errors: &str) -> Result<(), String> {
 }
 
 impl Reply {
-    /// End the agent and what it runs. It is asked first: it ends its own
-    /// commands, which run in groups of their own.
+    /// End the agent and all it runs.
     pub fn stop(&self) {
-        if !signal_running(&self.child, "-TERM") {
-            return;
+        if !self.over.load(Ordering::Relaxed) {
+            let group = self.group;
+            thread::spawn(move || end(group));
         }
-        let child = self.child.clone();
-        thread::spawn(move || {
-            let asked = Instant::now();
-            while asked.elapsed() < GRACE {
-                thread::sleep(Duration::from_millis(100));
-                if !matches!(lock(&child).try_wait(), Ok(None)) {
-                    return;
-                }
-            }
-            signal_running(&child, "-KILL");
-        });
     }
 }
 
@@ -239,17 +274,6 @@ impl Drop for Reply {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
-    child.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Signal the agent's group. The lock is held meanwhile: until the child is
-/// waited for, its number cannot name another process.
-fn signal_running(child: &Mutex<Child>, name: &str) -> bool {
-    let mut child = lock(child);
-    matches!(child.try_wait(), Ok(None)) && signal(name, child.id()).is_ok()
 }
 
 #[cfg(test)]
@@ -361,6 +385,38 @@ mod tests {
             asked.elapsed() < Duration::from_secs(20),
             "it was waited out"
         );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn what_an_agent_leaves_behind_does_not_hold_the_reply() -> Tested {
+        let (dir, program) = agent("leaves", "sleep 30 & echo $!")?;
+        let begun = Instant::now();
+        let heard = all(&start(&program, &dir, &ask(None))?);
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        let [Heard::Line(left), Heard::Ended(Ok(()))] = &heard[..] else {
+            return Err(format!("{heard:?}").into());
+        };
+        let there = || {
+            let mut kill = Command::new("kill");
+            let sent = kill.args(["-0", left]).stderr(Stdio::null()).status();
+            sent.is_ok_and(|status| status.success())
+        };
+        assert!(within(GRACE, || !there()), "it still runs");
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_also_ends_a_command_that_will_not_listen() -> Tested {
+        let deaf = "(trap '' TERM; echo up; while :; do sleep 1; done) & wait";
+        let (dir, program) = agent("deaf", deaf)?;
+        let reply = start(&program, &dir, &ask(None))?;
+        reply.heard.recv_timeout(Duration::from_secs(20))?;
+        let group = reply.group;
+        reply.stop();
+        assert!(within(GRACE * 3, || !runs(group)));
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

@@ -8,6 +8,8 @@ use crate::agent_words::Words;
 use crate::harness::Program;
 use crate::run_log::{self, Card, RunLog, Tone};
 
+const UNREAD: &str = "It has not read what was said above.";
+
 /// A conversation. One reply at a time; the agent's own session carries the
 /// words from one prompt to the next.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +25,8 @@ pub struct AgentConversation {
     /// The agent the person chose, by its name in the roster; `None` is the
     /// Spiral Agent.
     agent: Option<(String, Program)>,
+    /// The talk has said that the agent does not know what stands above.
+    told: bool,
     words: Words,
 }
 
@@ -45,6 +49,7 @@ impl Default for AgentConversation {
             turn: 0,
             failed: false,
             agent: None,
+            told: false,
             words: Words::of(Program::OpenCode),
         }
     }
@@ -66,6 +71,11 @@ impl AgentConversation {
         self.failed = false;
         let program = self.agent.as_ref().map_or(Program::OpenCode, |one| one.1);
         self.words = Words::of(program);
+        // One of the person's own has no session to go on with.
+        let told = std::mem::take(&mut self.told);
+        if program == Program::Custom && !self.is_empty() && !told {
+            self.log.push_note("a new start", UNREAD);
+        }
         self.title
             .get_or_insert_with(|| prompt.lines().next().unwrap_or("").to_string());
         self.log.push_asked(prompt);
@@ -100,11 +110,21 @@ impl AgentConversation {
             self.agent = agent;
             if self.session.take().is_some() || !self.is_empty() {
                 let name = self.agent().unwrap_or("Spiral Agent").to_string();
-                let words = "It has not read what was said above.";
-                self.log.push_note(&format!("now with {name}"), words);
+                self.log.push_note(&format!("now with {name}"), UNREAD);
+                self.told = true;
             }
         }
         true
+    }
+
+    /// The agent after the chosen one; after the last comes the Spiral Agent
+    /// again.
+    pub fn next(&self, all: &[(String, Program)]) -> Option<(String, Program)> {
+        let Some(now) = self.agent() else {
+            return all.first().cloned();
+        };
+        let at = all.iter().position(|(name, _)| name == now)?;
+        all.get(at + 1).cloned()
     }
 
     /// The chosen agent's name; `None` is the Spiral Agent.
@@ -306,6 +326,20 @@ mod tests {
         talk.end(4, Ok(()));
         let last = talk.cards(0).pop().map(|card| card.lines.len());
         assert_eq!((titles(&talk).len(), last), (2, Some(2)), "one answer");
+        talk.ask("five", false, 0);
+        assert_eq!(titles(&talk)[2..], ["a new start", "you", "agent"]);
+        let all = [("codex", Program::Codex), ("mine", Program::Custom)];
+        let all = all.map(|(name, program)| (name.to_string(), program));
+        assert_eq!(
+            talk.next(&all),
+            None,
+            "the Spiral Agent comes after the last"
+        );
+        assert_eq!(talk.next(&[]), None);
+        assert_eq!(
+            AgentConversation::default().next(&all),
+            Some(all[0].clone())
+        );
     }
 
     #[test]

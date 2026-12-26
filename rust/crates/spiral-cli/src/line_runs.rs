@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use spiral_core::factory_line::engine::{Event, How, Run, State, What};
+use spiral_core::factory_line::engine::{Act, Event, How, Run, State, What};
 use spiral_core::factory_line::proof::Proof;
 use spiral_core::factory_line::triggers::Trigger;
 use spiral_core::factory_line::{Line, FILE_NAME};
@@ -45,7 +45,8 @@ step may touch. `proof` writes what a run can show for itself, as JSON or, to
 a file that ends in .md, to read; `--check` says whether one was changed. Exits 0 when the run is done, 1 when it failed
 or something is wrong, 2 on usage";
 
-/// Set for the program that does the work while another one holds it.
+/// Which program holds the one that does the work. An agent of the run hands
+/// it on to what it starts, so only the holder's own child goes by it.
 const HELD: &str = "SPIRAL_LINE_HELD";
 
 /// Run `spiral factory line <args>` as a program of its own that lives as long
@@ -57,7 +58,7 @@ fn held(args: &[&str]) -> Result<i32, String> {
     command
         .args(["factory", "line"])
         .args(args)
-        .env(HELD, "1")
+        .env(HELD, std::process::id().to_string())
         .stdin(Stdio::piped());
     // Ctrl-C is for this one alone.
     #[cfg(unix)]
@@ -67,6 +68,14 @@ fn held(args: &[&str]) -> Result<i32, String> {
     let _line = child.stdin.take();
     let status = child.wait().map_err(words)?;
     Ok(status.code().unwrap_or(1))
+}
+
+fn is_held() -> bool {
+    #[cfg(unix)]
+    let parent = std::os::unix::process::parent_id().to_string();
+    #[cfg(not(unix))]
+    let parent = std::env::var(HELD).unwrap_or_default();
+    std::env::var(HELD).is_ok_and(|by| by == parent)
 }
 
 /// Says when whoever holds this program is gone.
@@ -155,7 +164,7 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
     let runner = runner();
     let done = match (verb, asked.words.as_slice()) {
         ("run", []) => begin(&runner, &asked),
-        ("go", [id]) if std::env::var_os(HELD).is_some() => drive(&runner, id),
+        ("go", [id]) if is_held() => drive(&runner, id),
         ("go", [id]) => held(&["go", id]),
         ("runs", []) => {
             list(&runner);
@@ -226,7 +235,7 @@ fn watch(runner: Runner, words: &[&str]) -> Option<Result<i32, String>> {
         Ok(0)
     };
     Some(match words {
-        [] if std::env::var_os(HELD).is_none() => held(&["watch"]),
+        [] if !is_held() => held(&["watch"]),
         [] => {
             let gone = let_go();
             Watcher::new(runner, Connector::system(home))
@@ -404,8 +413,9 @@ fn drive(runner: &Runner, id: &str) -> Result<i32, String> {
     })
 }
 
-/// How far each run was told: its events, and what it waits for.
-type Told = BTreeMap<String, (usize, Blocked)>;
+/// How far each run was told: its events, what blocks it, and what it
+/// waits for.
+type Told = BTreeMap<String, (usize, Blocked, Vec<String>)>;
 
 /// The run and the runs that are parts of it, each with what goes before its
 /// lines.
@@ -431,7 +441,7 @@ fn family(runner: &Runner, id: &str) -> Vec<(String, String)> {
 }
 
 /// Say what is new in one run.
-fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked)) {
+fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked, Vec<String>)) {
     let events = runner.runs().events(id).unwrap_or_default();
     let line = runner
         .runs()
@@ -454,6 +464,24 @@ fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked)) {
         }
     }
     told.0 = events.len();
+    let mut waits = Vec::new();
+    if let Some(line) = &line {
+        let run = Run::of(line, &events);
+        for act in run.next(now()) {
+            if let Act::Prove(fact) = act {
+                waits.push(format!("waits until `{fact}` holds"));
+            }
+        }
+        for one in run.wants_word(now()) {
+            waits.push(format!(
+                "`{one}` does not hold. The run ends in a day, unless a person waives it: spiral factory line waive {id} {one} --why <words>"
+            ));
+        }
+    }
+    for one in waits.iter().filter(|one| !told.2.contains(one)) {
+        println!("◌ {name}{one}");
+    }
+    told.2 = waits;
     let now = runner.runs().blocked(id);
     if now != told.1 {
         for (step, why) in &now {
