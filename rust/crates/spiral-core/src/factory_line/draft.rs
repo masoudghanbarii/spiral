@@ -8,10 +8,15 @@ use super::writing::{self, Caret, Key, Move};
 use super::{parse, Line, Problem};
 
 /// The lines every project can start from, by what `template` calls them.
-pub const TEMPLATES: &[(&str, &str)] = &[(
-    "shared/standard-ship",
-    include_str!("samples/standard-ship.yaml"),
-)];
+pub const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "shared/standard-ship",
+        include_str!("samples/standard-ship.yaml"),
+    ),
+    ("shared/docs", include_str!("samples/docs.yaml")),
+    ("shared/release", include_str!("samples/release.yaml")),
+    ("shared/blank", include_str!("samples/blank.yaml")),
+];
 
 /// How many changes can be taken back.
 const KEPT: usize = 200;
@@ -44,7 +49,7 @@ fn template_of(line: &Line) -> (&'static str, &'static str) {
 }
 
 /// `shared/standard-ship` as people write it: `Standard ship`.
-fn title_of(template: &str) -> String {
+pub fn title_of(template: &str) -> String {
     canvas::words(template.trim_start_matches("shared/"))
 }
 
@@ -309,6 +314,32 @@ impl Draft {
         }
     }
 
+    /// The line as a template of the person's own: it follows no other one.
+    /// A line that would not run is no template.
+    pub fn to_keep(&self) -> Result<(String, String), Problem> {
+        if let Some(problem) = self.problems.first() {
+            return Err(problem.clone());
+        }
+        let own = match self.line.entry("template") {
+            None => self.text.clone(),
+            Some(_) => {
+                let lines = self.text.split_inclusive('\n');
+                let own = lines.map(|line| match line.starts_with("template:") {
+                    true => "template: own\n",
+                    false => line,
+                });
+                own.collect()
+            }
+        };
+        match read(&own) {
+            Ok(line) => Ok((line.name().to_string(), own)),
+            Err(problems) => Err(problems
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Problem::new(None, "The line cannot be read."))),
+        }
+    }
+
     /// Show the shared template in place of the project's own line.
     pub fn follow(&mut self) {
         if !self.shared() {
@@ -348,5 +379,28 @@ impl Draft {
     /// The text was written.
     pub fn written(&mut self) {
         self.disk = Some(self.text.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_template_runs_and_a_kept_one_follows_none() -> Result<(), Problem> {
+        for (name, text) in TEMPLATES {
+            let line = read(text).map_err(|problems| problems[0].clone())?;
+            assert_eq!(line.template(), Some(*name));
+            let mut draft = Draft::open(None);
+            draft.change(text.to_string());
+            assert!(draft.shared(), "{name}");
+            let (kept, own) = draft.to_keep()?;
+            assert_eq!(Some(kept.as_str()), name.strip_prefix("shared/"));
+            let line = read(&own).map_err(|problems| problems[0].clone())?;
+            assert_eq!(line.template(), None);
+        }
+        let broken = Draft::open(Some("name: x\n".into()));
+        assert!(broken.to_keep().is_err());
+        Ok(())
     }
 }

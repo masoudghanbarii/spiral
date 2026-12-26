@@ -20,20 +20,23 @@ use spiral_core::settings_tabs::SettingsTab;
 use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
-use spiral_gpui::screens::{factory, factory_yaml, fleet, new_agent_conversation, terminal};
+use spiral_gpui::screens::{
+    factory, factory_yaml, fleet, new_agent_conversation, templates, terminal,
+};
 use spiral_gpui::shell::{
     ConversationPreview, LogoMenuPreview, PalettePreview, ThreeZonePreview, TitleBarPreview,
     TitleBarStatus,
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 23] = [
+const PIECES: [&str; 24] = [
     "settings-connect-github",
     "settings-connectors",
     "factory-yaml",
     "factory-yaml-wrong",
     "factory-yaml-scopes",
     "factory-live",
+    "factory-templates",
     "factory-busy",
     "factory-blueprint",
     "gallery",
@@ -118,6 +121,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
                 scopes: true,
             },
         ),
+        "factory-templates" => open(cx, templates::Preview),
         "factory-live" => open(cx, factory::LivePreview),
         "factory-yaml-wrong" => open(
             cx,

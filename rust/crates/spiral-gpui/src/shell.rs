@@ -77,6 +77,13 @@ pub enum ShellAction {
     OpenAgent(String),
     /// Show a project's factory line.
     OpenFactory(String),
+    /// Show the lines a project can start from.
+    OpenTemplates,
+    /// Put a template in the project's line: a shared one, or, with `true`,
+    /// one of the person's own.
+    UseTemplate(bool, String),
+    /// Keep the project's line as a template.
+    KeepTemplate,
     /// A change on the factory's canvas.
     Factory(crate::screens::factory::Act),
     /// Something on the Connectors tab.

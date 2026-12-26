@@ -13,7 +13,11 @@ use gpui_platform::application;
 use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
-use spiral_core::factory_line::{canvas, draft::Draft, writing, Problem};
+use spiral_core::factory_line::{
+    canvas,
+    draft::{Draft, TEMPLATES},
+    writing, Problem,
+};
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
@@ -36,6 +40,7 @@ use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
+use spiral_gpui::screens::templates;
 use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
@@ -50,6 +55,7 @@ use std::time::{Duration, SystemTime};
 use spiral_core::span::ItemRef;
 use spiral_exec::line::shown::{proof, shown, Shown};
 use spiral_gpui::notify::{self, NotificationPayload, Route};
+use spiral_store::line_templates;
 use spiral_store::trace::spiral_home;
 
 use spiral_gpui::theme::{
@@ -122,6 +128,8 @@ enum Screen {
     Factory,
     /// The same line as its file, to write in.
     FactoryFile,
+    /// The lines a project can start from.
+    Templates,
 }
 
 impl Screen {
@@ -250,6 +258,9 @@ struct Shell {
     away: std::collections::HashMap<String, Away>,
     /// The factory lines opened so far, by project; what is not saved stays.
     factories: std::collections::HashMap<String, Factory>,
+    /// Where Spiral keeps its own, and the person's templates there.
+    home: std::path::PathBuf,
+    templates: Vec<(String, String)>,
     /// Reads the shown line's file again and again.
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
@@ -619,6 +630,8 @@ impl Shell {
             away: std::collections::HashMap::new(),
             factories: std::collections::HashMap::new(),
             _factory_task: None,
+            home: spiral_home(),
+            templates: Vec::new(),
             known: Vec::new(),
             blocks: TerminalBlocks::default(),
             command: None,
@@ -748,6 +761,9 @@ impl Shell {
                     self.open_factory(window, cx);
                 }
             }
+            ShellAction::OpenTemplates => self.open_templates(window, cx),
+            ShellAction::UseTemplate(own, name) => self.use_template(own, &name, window, cx),
+            ShellAction::KeepTemplate => self.keep_template(window, cx),
             ShellAction::Factory(act) => self.act_on_factory(act, cx),
             ShellAction::OpenAgent(name) => {
                 self.show(Screen::Fleet, window, cx);
@@ -888,6 +904,94 @@ impl Shell {
             }
             cx.background_executor().timer(FACTORY_EVERY).await;
         }));
+    }
+
+    fn open_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.templates = match line_templates::all(&self.home) {
+            Ok(all) => all,
+            Err(error) => {
+                let why = format!("Your own templates cannot be read: {error}");
+                self.toast = Some((why, "The shared ones are here."));
+                Vec::new()
+            }
+        };
+        self.show(Screen::Templates, window, cx);
+    }
+
+    fn use_template(&mut self, own: bool, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shared = TEMPLATES.iter().find(|(id, _)| *id == name);
+        let text = match own {
+            false => shared.map(|(_, text)| text.to_string()),
+            true => {
+                let mut all = self.templates.iter();
+                all.find(|(id, _)| id == name).map(|(_, text)| text.clone())
+            }
+        };
+        self.open_factory(window, cx);
+        let shown = self.screen == Screen::Factory;
+        let quiet = self.toast.is_none();
+        match (text, self.factory().filter(|_| shown)) {
+            (Some(text), Some(line)) => {
+                line.draft.change(text);
+                self.toast = Some((
+                    "The template is on the canvas".into(),
+                    "Nothing is saved yet. Undo brings the line back that was here.",
+                ));
+            }
+            (_, None) if quiet => {
+                self.toast = Some((
+                    "Open a project first".into(),
+                    "A template becomes the line of the project the window is in.",
+                ));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Keep the line of the project the window is in, as it shows.
+    fn keep_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown_factory().is_none() {
+            // It was not opened yet: read it, and come back.
+            self.open_factory(window, cx);
+        }
+        let kept = self.shown_factory().map(|line| line.draft.to_keep());
+        let toast = match kept {
+            None => (
+                "Open a project first".into(),
+                "Its line is what a template is made from.",
+            ),
+            Some(Err(problem)) => (problem.message, "A line that cannot run is no template."),
+            Some(Ok((name, text))) => match line_templates::keep(&self.home, &name, &text) {
+                Ok(_) => (
+                    format!("Kept as “{name}”"),
+                    "It stands here as your own, for every project.",
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
+                    format!("You have a template “{name}” already"),
+                    "Change the line's `name` in its file, then keep it.",
+                ),
+                Err(error) => (format!("It was not kept: {error}"), "Nothing was written."),
+            },
+        };
+        self.open_templates(window, cx);
+        self.toast = Some(toast);
+    }
+
+    /// What the gallery shows.
+    fn templates_view(&self) -> templates::View {
+        let shared = TEMPLATES.iter().map(|(id, text)| (false, *id, *text));
+        let own = self.templates.iter();
+        let own = own.map(|(id, text)| (true, id.as_str(), text.as_str()));
+        let place = self.state.desk.place.as_deref();
+        templates::View {
+            project: place
+                .map(|place| place.rsplit('/').next().unwrap_or(place).to_string().into()),
+            all: shared
+                .chain(own)
+                .map(|(own, id, text)| templates::Template::of(own, id, text))
+                .collect(),
+        }
     }
 
     /// The factory line of the project the window is in, once opened.
@@ -2781,7 +2885,9 @@ impl Render for Shell {
                             removed: tree.removed,
                         })
                     }
-                    Screen::Terminal | Screen::Overview | Screen::Factory => None,
+                    Screen::Terminal | Screen::Overview | Screen::Factory | Screen::Templates => {
+                        None
+                    }
                     Screen::FactoryFile => self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
                         added: tree.added,
                         removed: tree.removed,
@@ -2822,6 +2928,9 @@ impl Render for Shell {
                         // The project went away under it.
                         None => div().into_any_element(),
                     },
+                    Screen::Templates => {
+                        templates::templates(&self.templates_view(), &on).into_any_element()
+                    }
                     Screen::FactoryFile => match self.file_view() {
                         Some((view, page)) => factory_yaml(&view, &page, &on).into_any_element(),
                         None => div().into_any_element(),
@@ -3030,14 +3139,14 @@ impl Render for Shell {
                             && this.conversation_key(event, window, cx)
                     }
                     (_, Screen::Terminal) => this.terminal_key(event, window, cx),
-                    ("escape", Screen::Overview) if this.field.is_none() => {
+                    ("escape", Screen::Overview | Screen::Templates) if this.field.is_none() => {
                         this.show(this.session, window, cx);
                         true
                     }
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
                     }
-                    (_, Screen::Overview | Screen::Fleet) => false,
+                    (_, Screen::Overview | Screen::Templates | Screen::Fleet) => false,
                 };
                 if taken {
                     cx.stop_propagation();
@@ -4492,6 +4601,67 @@ mod tests {
             assert_eq!(shell.history.len(), super::HISTORY_LINES);
             assert_eq!(shell.history.last().map(String::as_str), Some("echo 104"));
         });
+    }
+
+    /// A template goes onto the project's canvas, and the project's line
+    /// into the templates. Neither writes over anything.
+    #[gpui::test]
+    fn a_template_is_used_and_a_line_is_kept(cx: &mut TestAppContext) {
+        use super::ShellAction;
+        use spiral_core::factory_line::FILE_NAME;
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let dir = std::env::temp_dir().join(format!("spiral-templates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(dir.join("work")).is_ok());
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let act = |act: ShellAction, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.home = dir.join("home");
+                let folder = ProjectFolder {
+                    path: dir.join("work").to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                shell.state.desk.folders.insert("o/a".into(), folder);
+                shell.state.desk.folders_read = true;
+                shell.act(act, window, cx);
+                let name = shell
+                    .factory()
+                    .map(|line| line.draft.line().name().to_string());
+                (name, shell.toast.take().map(|(title, _)| title))
+            })
+        };
+        let said = act(ShellAction::KeepTemplate, cx).1;
+        assert_eq!(said.as_deref(), Some("Open a project first"));
+        let release = || ShellAction::UseTemplate(false, "shared/release".into());
+        let said = act(release(), cx).1;
+        assert_eq!(said.as_deref(), Some("Open a project first"));
+        act(ShellAction::OpenFactory("o/a".into()), cx);
+        act(ShellAction::OpenTemplates, cx);
+        assert_eq!(screen(&shell, cx), Screen::Templates);
+        let (name, said) = act(release(), cx);
+        assert_eq!(name.as_deref(), Some("release"));
+        assert_eq!(said.as_deref(), Some("The template is on the canvas"));
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        assert!(!dir.join("work").join(FILE_NAME).exists());
+        let said = act(ShellAction::KeepTemplate, cx).1;
+        assert_eq!(said.as_deref(), Some("Kept as “release”"));
+        let said = act(ShellAction::KeepTemplate, cx).1;
+        assert_eq!(
+            said.as_deref(),
+            Some("You have a template “release” already")
+        );
+        act(ShellAction::UseTemplate(false, "shared/blank".into()), cx);
+        let (name, _) = act(ShellAction::UseTemplate(true, "release".into()), cx);
+        assert_eq!(name.as_deref(), Some("release"));
+        cx.simulate_keystrokes("cmd-z");
+        shell.update(cx, |shell, _| {
+            let name = shell
+                .factory()
+                .map(|line| line.draft.line().name().to_string());
+            assert_eq!(name.as_deref(), Some("blank"));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A real drag from the palette onto the canvas, then the keys, then the

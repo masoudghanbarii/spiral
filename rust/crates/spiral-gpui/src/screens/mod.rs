@@ -6,4 +6,5 @@ pub mod fleet;
 pub mod new_agent_conversation;
 mod prompt_bar;
 pub mod settings;
+pub mod templates;
 pub mod terminal;

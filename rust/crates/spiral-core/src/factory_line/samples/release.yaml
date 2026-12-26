@@ -1,0 +1,38 @@
+# Prepares a release; a person says yes before it goes out.
+version: 1
+name: release
+template: shared/release
+trigger:
+  type: prompt
+limits:
+  rounds: 3
+  minutes: 60
+steps:
+  - id: changelog
+    block: agent.coding
+    agent: claude
+    instructions: Bring the changelog and the version up to date for the next release. Change nothing else.
+    output: draft-pr
+  - id: check
+    block: agent.review
+    agent: review-agent
+    on: draft-pr
+  - id: approved
+    block: flow.condition
+    when: check.verdict == approved
+    yes: mark-ready
+    no: changelog
+  - id: mark-ready
+    block: gate.mark-ready
+    requires: [check]
+  - id: approve
+    block: flow.approval
+    who: owner
+    ask: Release this?
+  - id: merge
+    block: integration.merge
+    requires: [ci-green]
+  - id: release
+    block: integration.release
+done:
+  criteria: [tests-green, review-approved, release-published]

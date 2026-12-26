@@ -43,10 +43,14 @@ pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
             .border_color(rgb(BORDER))
     };
     let shared = |id: &'static str, label: &'static str| {
+        let act = match id {
+            "factory-templates" => ShellAction::OpenTemplates,
+            _ => ShellAction::NotBuilt(label.into()),
+        };
         acts(
             id,
             on,
-            ShellAction::NotBuilt(label.into()),
+            act,
             Feel::Fitted(RADIUS_CONTROL),
             link_row(label, Trail::Onward, 10.0),
         )
