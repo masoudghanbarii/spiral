@@ -67,7 +67,7 @@ fn id(row: &StepRow) -> String {
 // ------------------------------------------------------------------------
 
 /// A legacy record (no stage on it at all) backfills key-empty, and
-/// its admission capacity is the shared pool — not the default stage
+/// its admission capacity is the shared pool - not the default stage
 /// capacity, not a bypass.
 #[test]
 fn migration_backfills_legacy_rows_onto_the_shared_pool() {
@@ -90,7 +90,7 @@ fn migration_backfills_legacy_rows_onto_the_shared_pool() {
     assert_eq!(capacity_at(Some(&live), &rows[0]), LEGACY_SHARED_CAPACITY);
 
     // The pool is SHARED and FINITE: rows fill it together, and the
-    // next legacy record finds it full — never a bypass of the limit.
+    // next legacy record finds it full - never a bypass of the limit.
     let mut legacy_rows = backfill(
         &(0..LEGACY_SHARED_CAPACITY)
             .map(|i| spiral_core::stage_pipeline::LegacyDispatch {
@@ -247,7 +247,7 @@ fn retry_is_scoped_to_the_failed_step_and_later_stages() {
         let found = rows.iter().find(|r| r.row_id() == *sibling_id).unwrap();
         assert_eq!(found.state, *sibling_state, "the sibling runs on untouched");
     }
-    // The later stage of the same dispatch is named as settled — and
+    // The later stage of the same dispatch is named as settled - and
     // the other dispatch's rows are never in the report.
     assert_eq!(report.settled, vec![soak_row_id]);
     assert!(!report
@@ -384,8 +384,8 @@ fn admission_falls_back_to_the_snapshot_for_custom_stages() {
 // Handoff step 5: the stage-editing feature flag.
 // ------------------------------------------------------------------------
 
-/// Stage-mutation requests are refused while the flag is off — the
-/// editor cannot even be minted — and admitted only after the flag is
+/// Stage-mutation requests are refused while the flag is off - the
+/// editor cannot even be minted - and admitted only after the flag is
 /// deliberately flipped.
 #[test]
 fn stage_editing_is_gated_behind_the_feature_flag() {
@@ -588,7 +588,7 @@ fn stage_removal_is_transactional_and_preserves_manual_moves() {
     )
     .unwrap_or_else(|e| panic!("the removal plans: {e}"));
 
-    // The rows on the stage — and only those — are cancelled.
+    // The rows on the stage - and only those - are cancelled.
     assert_eq!(
         plan.cancelled_rows,
         vec![rows[1].row_id(), rows[2].row_id()]
@@ -670,8 +670,8 @@ stages:
 // Handoff step 9: strict boolean parsing.
 // ------------------------------------------------------------------------
 
-/// An auto-advance scalar like `"yes"` is a CONFIGURATION ERROR —
-/// never an implicit true — and every other non-boolean spelling is
+/// An auto-advance scalar like `"yes"` is a CONFIGURATION ERROR -
+/// never an implicit true - and every other non-boolean spelling is
 /// refused with a named field; only `true` / `false` parse.
 #[test]
 fn auto_advance_accepts_only_real_booleans() {
@@ -805,8 +805,8 @@ fn the_stage_count_has_a_hard_maximum() {
 // ------------------------------------------------------------------------
 
 /// A multi-stage line's finished stage hands its dispatch to the next
-/// stage — one row per next-stage step, admitted against the next
-/// stage's live capacity — and a full next stage defers.
+/// stage - one row per next-stage step, admitted against the next
+/// stage's live capacity - and a full next stage defers.
 #[test]
 fn auto_advance_walks_the_stages_one_row_per_step() {
     let def = pipeline(&[
@@ -840,7 +840,7 @@ fn auto_advance_walks_the_stages_one_row_per_step() {
 
 /// The queue snapshot of a multi-stage line reports the stage (and
 /// step, when the record set one) per entry, and the pre-#200 entries
-/// carry nulls — the flat queue serialises exactly as before.
+/// carry nulls - the flat queue serialises exactly as before.
 #[test]
 fn the_queue_snapshot_reports_stage_metadata() {
     let staged = serde_json::json!({
@@ -869,7 +869,7 @@ fn the_queue_snapshot_reports_stage_metadata() {
 }
 
 /// The queue snapshot carries the requested model (issue #190): the
-/// queued span's own attr — read off the record, never recomputed
+/// queued span's own attr - read off the record, never recomputed
 /// from live config on the fold. Null when the queue carried none
 /// (the pre-#190 logs serialise exactly as before).
 #[test]
@@ -955,7 +955,7 @@ fn a_rename_rebinds_the_building_state_task_so_it_reaches_the_next_stage() {
     assert!(pipeline.stage_of(&ledger[0].stage).is_some());
 }
 
-/// A stranded row aborts the rename with a named error — and the
+/// A stranded row aborts the rename with a named error - and the
 /// whole plan aborts, including the definition-side edit (the pipeline
 /// reads exactly as it did before).
 #[test]
@@ -970,7 +970,7 @@ fn an_aborted_rename_leaves_the_definition_untouched() {
         ("verifying", &["check"], Some(3), false),
     ]);
     // A row parked on `legacy_stage`, which neither the renamed key nor
-    // the new pipeline names — the rename would strand it.
+    // the new pipeline names - the rename would strand it.
     let rows = vec![
         row(1, "d1", "building", "compile", 2, RowState::Running),
         row(9, "d9", "legacy_stage", "", 2, RowState::Waiting),

@@ -57,7 +57,7 @@ fn a_miss_warms_the_cache_and_the_next_lookup_hits() {
 }
 
 /// Issue #1777's core promise: invalidating session A leaves B
-/// intact — B's entries stay warm, its hits keep counting.
+/// intact - B's entries stay warm, its hits keep counting.
 #[test]
 fn invalidating_one_session_leaves_the_other_warm() {
     let cache = SessionCache::new();
@@ -88,7 +88,7 @@ fn invalidating_one_session_leaves_the_other_warm() {
 }
 
 /// The rebind-mid-lookup race (issue #1777): a fold made under an
-/// older generation is never *served* — the invalidation that landed
+/// older generation is never *served* - the invalidation that landed
 /// between the lookup and the install moves the generation, and the
 /// stale fold is discarded at install: the next lookup misses and
 /// re-folds under the new generation.
@@ -100,7 +100,7 @@ fn a_fold_made_under_an_old_generation_is_not_served() {
     // The rebind lands: the session's generation moves to 1 and its
     // entries are evicted while the fold is in flight.
     cache.invalidate_session("session-a");
-    // The fold finishes and tries to install — but the fold was made
+    // The fold finishes and tries to install - but the fold was made
     // under generation 0 and the session is at 1: the stale fold is
     // discarded, never installed.
     assert!(!cache.insert("session-a", "v1", "1", 0, view("1", "queued")));
@@ -129,7 +129,7 @@ fn a_version_change_is_a_miss_not_a_stale_hit() {
 }
 
 /// The reaper (issue #1777): settled sessions' entries go, active
-/// sessions' stay — N closed sessions do not grow the footprint.
+/// sessions' stay - N closed sessions do not grow the footprint.
 #[test]
 fn the_reaper_evicts_settled_sessions_only() {
     let cache = SessionCache::new();
@@ -138,7 +138,7 @@ fn the_reaper_evicts_settled_sessions_only() {
     }
     let evicted = cache.reap_settled(&["settled-1".to_string(), "settled-2".to_string()], 8);
     assert_eq!(evicted, 2);
-    // Settled sessions are gone — entries and counters.
+    // Settled sessions are gone - entries and counters.
     assert_eq!(cache.stats().len(), 1);
     assert_eq!(cache.stats()[0].session, "active");
     // Their lookups miss now.
@@ -158,7 +158,7 @@ fn the_reaper_evicts_settled_sessions_only() {
 
 /// An event storm on one session is that session's problem (issue
 /// #1777): the lookups a storm costs are proportional to the sessions
-/// it touches — other sessions pay nothing, their entries stay warm.
+/// it touches - other sessions pay nothing, their entries stay warm.
 #[test]
 fn an_event_storm_on_one_session_costs_only_that_session() {
     let cache = SessionCache::new();
@@ -188,7 +188,7 @@ fn an_event_storm_on_one_session_costs_only_that_session() {
     assert_eq!(storm.generation, 50);
 }
 
-/// The cache is `Send + Sync` — the serve threads and the daemon's
+/// The cache is `Send + Sync` - the serve threads and the daemon's
 /// ingest thread share one clone, the provenance index's pattern.
 #[test]
 fn the_cache_is_shareable_across_threads() {

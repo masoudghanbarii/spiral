@@ -1,7 +1,7 @@
 //! Tests for the retry store (issue #158): the round trip, the
 //! per-record document layout, the owner-only perms, the unknown
 //! schema's fail-closed refusal, and the listing that skips what it
-//! does not read. The pause's record is the retry's promise — no
+//! does not read. The pause's record is the retry's promise - no
 //! field may be lost between save and load.
 
 use spiral_core::quota::{QuotaExhausted, RetryCheckpoint, RetryStatus};
@@ -60,7 +60,7 @@ fn record(token: &str) -> RetryCheckpoint {
 
 // ------------------------------------------------------ the round trip
 
-/// Save and load: every field the pause wrote the resume reads back —
+/// Save and load: every field the pause wrote the resume reads back -
 /// the token, the item, the run, the attempt, the model and provider
 /// that named the quota, the marker, the tried steps, the worktree,
 /// both window halves, the status, the stamps.
@@ -90,7 +90,7 @@ fn a_record_survives_the_save_and_load_whole() {
     assert_eq!(read.created_at, "2026-12-10T21:00:00Z");
 }
 
-/// A token with no record loads `None` — the unknown token's refusal
+/// A token with no record loads `None` - the unknown token's refusal
 /// starts here.
 #[test]
 fn a_token_with_no_record_loads_none() {
@@ -101,7 +101,7 @@ fn a_token_with_no_record_loads_none() {
 }
 
 /// The resume's rewrite: the same token's record, closed `resumed`,
-/// replaces the open one — and only that one; a second pause's
+/// replaces the open one - and only that one; a second pause's
 /// record never moves.
 #[test]
 fn a_later_save_replaces_the_record_and_only_it() {
@@ -139,7 +139,7 @@ fn a_record_is_never_a_partial_document() {
     let home = tmp_home("atomic");
     let store = RetryStore::open(&home).expect("the store opens");
     store.save(&record("qr-c1")).expect("the record saves");
-    // The directory carries exactly the record's document — the
+    // The directory carries exactly the record's document - the
     // staging name never survives into the listing.
     let names: Vec<_> = fs::read_dir(home.join("retry"))
         .expect("the listing")
@@ -172,14 +172,14 @@ fn the_listing_names_every_record() {
 
 // ---------------------------------------------------- the fail-closed
 
-/// A record stamped with an unknown schema is refused — never
+/// A record stamped with an unknown schema is refused - never
 /// reinterpreted, never reset: the fail-closed precedent.
 #[test]
 fn an_unknown_schema_is_refused_fail_closed() {
     let home = tmp_home("schema");
     let store = RetryStore::open(&home).expect("the store opens");
     // A real record's document, its schema stamp overwritten: every
-    // field parses, the stamp alone refuses — the check lives after
+    // field parses, the stamp alone refuses - the check lives after
     // the read, not instead of it.
     let mut foreign =
         serde_json::to_string_pretty(&record("qr-e1")).expect("the record serialises");
@@ -197,7 +197,7 @@ fn an_unknown_schema_is_refused_fail_closed() {
 }
 
 /// A corrupt document is an I/O error on load and skipped by the
-/// listing — the reader never meets a half record as a record.
+/// listing - the reader never meets a half record as a record.
 #[test]
 fn a_corrupt_document_reads_an_error_and_skips_the_listing() {
     let home = tmp_home("corrupt");

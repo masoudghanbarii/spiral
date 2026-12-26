@@ -18,12 +18,12 @@
 //! Every pass is span-recorded ([`decided_span`]): the one
 //! `scheduling_decided` span carries which items were considered, the
 //! dispatch order, the deferred items with their reasons, the parked
-//! items with their retry counters and the per-group usage — the dash
+//! items with their retry counters and the per-group usage - the dash
 //! read the serve API re-serves. The pass holds no clock and reads no
 //! store (ADR-0001 D2): the caller folds the views in and stamps the
 //! span out. The same plan content always spans the same
 //! id ([`decided_span`]'s id is the hash of the plan), so a quiet queue
-//! re-planning identical decisions deduplicates in the store for free —
+//! re-planning identical decisions deduplicates in the store for free -
 //! the decision stream stays readable without being spammed.
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -46,7 +46,7 @@ pub const DEFAULT_RETRY_LIMIT: u32 = 3;
 #[serde(deny_unknown_fields)]
 pub struct SchedulingGroup {
     /// The label names whose items belong to the group. Empty is
-    /// refused by the factory's validate — a group nothing can join
+    /// refused by the factory's validate - a group nothing can join
     /// holds nothing, honestly configured-but-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
@@ -57,7 +57,7 @@ pub struct SchedulingGroup {
 
 /// The `[scheduling]` table (issue #242): priority weights, dependency
 /// declarations, per-group concurrency caps and retry limits, as the
-/// operator wrote them. Every field is optional — an absent field is
+/// operator wrote them. Every field is optional - an absent field is
 /// "no such behaviour configured", and a fully absent table is exactly
 /// the pre-scheduler fleet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -70,7 +70,7 @@ pub struct SchedulingConfig {
     pub priorities: BTreeMap<String, i64>,
     /// The dependency declarations, item reference → blocker references
     /// (`owner/repo#n`): an item with one unresolved blocker dispatches
-    /// not — see [`item_resolved`] for what "resolved" reads as.
+    /// not - see [`item_resolved`] for what "resolved" reads as.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, Vec<String>>,
     /// The concurrency groups, group name → membership and cap.
@@ -114,7 +114,7 @@ impl SchedulingConfig {
     }
 
     /// The first group (name, definition) whose labels intersect the
-    /// item's — the BTreeMap's key order keeps the reading
+    /// item's - the BTreeMap's key order keeps the reading
     /// deterministic. `None` when the item belongs to no group: groups
     /// cap their members only.
     pub fn group_of(&self, labels: &[String]) -> Option<(&str, &SchedulingGroup)> {
@@ -161,13 +161,13 @@ impl SchedulingConfig {
                 if !parseable_ref(blocker) {
                     errors.push(format!(
                         "factory.toml: scheduling.dependencies for {item:?} names \
-                         {blocker:?} — not an owner/repo#issue reference"
+                         {blocker:?} - not an owner/repo#issue reference"
                     ));
                 }
                 if blocker == item {
                     errors.push(format!(
                         "factory.toml: scheduling.dependencies for {item:?} names \
-                         itself — nothing can precede itself"
+                         itself - nothing can precede itself"
                     ));
                 }
             }
@@ -178,13 +178,13 @@ impl SchedulingConfig {
             }
             if group.labels.is_empty() {
                 errors.push(format!(
-                    "factory.toml: scheduling.groups.{name}.labels is empty — a \
+                    "factory.toml: scheduling.groups.{name}.labels is empty - a \
                      group nothing can join caps nothing, name a label"
                 ));
             }
             if group.max_runs < 1 {
                 errors.push(format!(
-                    "factory.toml: scheduling.groups.{name}.max_runs is {} — a \
+                    "factory.toml: scheduling.groups.{name}.max_runs is {} - a \
                      group that can never run caps nothing, use 1 or more",
                     group.max_runs
                 ));
@@ -209,7 +209,7 @@ impl SchedulingConfig {
             }
         }
         // The dependency graph's cycles (issue #242): a cycle can never
-        // resolve — both sides wait for each other forever — so a
+        // resolve - both sides wait for each other forever - so a
         // configuration that holds one is named, not silently dead.
         if let Some(cycle) = self.dependency_cycle() {
             errors.push(format!(
@@ -240,7 +240,7 @@ impl SchedulingConfig {
         errors
     }
 
-    /// The dependency graph's first cycle, as the item path around it —
+    /// The dependency graph's first cycle, as the item path around it -
     /// `None` on an acyclic configuration. Only declared items can
     /// close a cycle (a blocker outside the graph can still resolve),
     /// so the walk runs item to item; the deterministic order keeps
@@ -324,7 +324,7 @@ pub struct SchedItem {
     /// fold's `labels`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    /// Failed verdicts so far — the fold's retries counter.
+    /// Failed verdicts so far - the fold's retries counter.
     #[serde(default)]
     pub retries: usize,
     /// The newest span's timestamp; the tie-break reads older items
@@ -336,14 +336,14 @@ pub struct SchedItem {
     pub state: Option<ItemState>,
     /// The fold's force-start flag (issue #141 read through, issue
     /// #242): the operator asked for this run. A forced item bypasses
-    /// every gate — not parked, not deferred, not capped — the
+    /// every gate - not parked, not deferred, not capped - the
     /// scheduler never overrides an explicit order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
     /// The runner fleet the item's work resolves onto (issue #184), the
     /// fold's own record (`attrs.runner` of the queued or start span).
     /// `None` when nothing named one: a fleet-less job is capped under
-    /// no declared fleet — exactly its pre-#184 posture.
+    /// no declared fleet - exactly its pre-#184 posture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
 }
@@ -412,12 +412,12 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub park: Vec<SchedPark>,
     /// The per-group usage after this pass's dispatches (every
-    /// configured group, `0` included — the snapshot reads it plain).
+    /// configured group, `0` included - the snapshot reads it plain).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub group_usage: BTreeMap<String, usize>,
     /// The per-fleet usage after this pass's dispatches (issue #184):
-    /// one entry per declared capped fleet — `0` included, the same
-    /// plain read the groups' snapshot carries — the in-flight count
+    /// one entry per declared capped fleet - `0` included, the same
+    /// plain read the groups' snapshot carries - the in-flight count
     /// the pass started with plus the jobs it scheduled onto the fleet.
     /// Empty when no fleet cap is configured at all, so a cap-less
     /// deployment's plans serialise byte-identically.
@@ -446,9 +446,9 @@ impl Plan {
 // -------------------------------------------------------------- the plan
 
 /// Whether one blocker is resolved: its item is gone from the fleet
-/// read (`None`) it never is — fail-closed waits. The resolved states
+/// read (`None`) it never is - fail-closed waits. The resolved states
 /// are the deliver phases (merged, released, live, closed), a parked
-/// item (its budget was spent — the deadlock a resolved reading
+/// item (its budget was spent - the deadlock a resolved reading
 /// prevents), and a failed item whose retries have reached the limit
 /// the issue's own handoff names ("failed with retry exhausted").
 fn item_resolved(blocker: Option<&SchedItem>, config: &SchedulingConfig) -> bool {
@@ -472,8 +472,8 @@ fn item_resolved(blocker: Option<&SchedItem>, config: &SchedulingConfig) -> bool
 ///
 /// `waiting` is the line the scheduler plans (the runner pass reads the
 /// waiting jobs' items from the fold); `fleet` is the folded state of
-/// every item the trace store tracks — the blockers' states and retry
-/// counters read from here — and `running` names the item references
+/// every item the trace store tracks - the blockers' states and retry
+/// counters read from here - and `running` names the item references
 /// that are in flight right now (the caller's queue's current run; the
 /// folded `Building`/`Verifying`/`ReviewPending` items outside the
 /// waiting line join the count, the fold being where a parallel
@@ -481,7 +481,7 @@ fn item_resolved(blocker: Option<&SchedItem>, config: &SchedulingConfig) -> bool
 /// and `fleet_caps` the declared fleets' concurrent-run ceilings
 /// (issue #184, the `[[runner_fleets]].max_concurrent` reads): a
 /// waiting job whose resolved fleet is at its ceiling is deferred, not
-/// emitted — in-flight counts before the pass, the pass's own
+/// emitted - in-flight counts before the pass, the pass's own
 /// dispatches after it.
 pub fn plan(
     waiting: &[SchedItem],
@@ -501,7 +501,7 @@ pub fn plan(
     };
 
     // The waiting items, deduplicated by reference (one item may wait
-    // in several admission rounds — the planner plans the item once).
+    // in several admission rounds - the planner plans the item once).
     let wait_refs: BTreeSet<&String> = waiting.iter().map(|w| &w.item).collect();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut items: Vec<&SchedItem> = Vec::new();
@@ -533,7 +533,7 @@ pub fn plan(
     // cap before this pass dispatches anything. A running item whose
     // labels read no group (a label-less run) caps nothing. The fleets'
     // starting usage (issue #184) reads the same way, but only the
-    // *capped* fleets get entries — an uncapped fleet caps nothing and
+    // *capped* fleets get entries - an uncapped fleet caps nothing and
     // naming it would change the pre-#184 plan's serialisation for no
     // cap's sake.
     for reference in &in_flight {
@@ -556,7 +556,7 @@ pub fn plan(
 
     // Pass one: park the retry-spent, defer the dependency-blocked.
     // A force-started item (issue #141 read through, issue #242) skips
-    // the gates — the operator's explicit run is never parked or
+    // the gates - the operator's explicit run is never parked or
     // deferred by the scheduler.
     let mut candidates: Vec<&SchedItem> = Vec::new();
     for item in items {
@@ -591,9 +591,9 @@ pub fn plan(
         candidates.push(item);
     }
 
-    // Pass two: the eligible line, ranked — priority desc, then the
+    // Pass two: the eligible line, ranked - priority desc, then the
     // tie-breaks (the older activity first, then the reference, both
-    // deterministic) — walked against the caps.
+    // deterministic) - walked against the caps.
     candidates.sort_by(|a, b| {
         let priority_a = config.priority_of(&a.labels);
         let priority_b = config.priority_of(&b.labels);
@@ -622,7 +622,7 @@ pub fn plan(
             .group_of(&item.labels)
             .map(|(name, _)| name.to_string());
         // The job's own fleet stamp (issue #184): the declared fleet the
-        // pass may emit it to — a name no declaration caps is fleet-free.
+        // pass may emit it to - a name no declaration caps is fleet-free.
         let fleet_name = item
             .runner
             .as_deref()
@@ -630,7 +630,7 @@ pub fn plan(
             .filter(|name| !name.is_empty())
             .filter(|name| fleet_caps.contains_key(*name))
             .map(String::from);
-        // A forced item also passes the cap — the operator's order is
+        // A forced item also passes the cap - the operator's order is
         // not a group's line.
         if let Some(group) = group.as_ref().filter(|_| !item.force) {
             let Some(group_def) = config.groups.get(group) else {
@@ -648,7 +648,7 @@ pub fn plan(
             *plan.group_usage.entry(group.clone()).or_insert(0) += 1;
         }
         // The fleet's ceiling (issue #184): a declared `max_concurrent`
-        // consulted exactly as the groups are — in-flight counts before
+        // consulted exactly as the groups are - in-flight counts before
         // the pass, this pass's dispatches after it, and a force-started
         // job passes as always. The verdict names the fleet, so the
         // decision record (and the human reading it) sees the runner
@@ -678,7 +678,7 @@ pub fn plan(
 
 /// The span one plan pass records (issue #242, the observability
 /// criterion): one fleet-level `scheduling_decided` record whose attrs
-/// name everything the pass did — the considered count, the in-flight
+/// name everything the pass did - the considered count, the in-flight
 /// reads, the dispatch order, the deferrals with their reasons, the
 /// parks with their spent budgets, and the per-group usage. The id is
 /// the hash of the plan's content: the same decisions span the same id,
@@ -719,7 +719,7 @@ pub fn decided_span(plan: &Plan, ts: &str, factory: &str) -> Span {
     );
     attrs.insert("group_usage".into(), json!(plan.group_usage));
     // The per-fleet usage (issue #184): consulted only where caps are
-    // declared — an empty map serialises nowhere, so a cap-less
+    // declared - an empty map serialises nowhere, so a cap-less
     // deployment's decision span is byte-identical to the pre-#184 one.
     if !plan.fleet_usage.is_empty() {
         attrs.insert("fleet_usage".into(), json!(plan.fleet_usage));
@@ -738,7 +738,7 @@ pub fn decided_span(plan: &Plan, ts: &str, factory: &str) -> Span {
 }
 
 /// The span one parked item records (issue #242): the fold's `parked`
-/// kind — the same kind the executor's park rides — so the item folds
+/// kind - the same kind the executor's park rides - so the item folds
 /// to [`ItemState::Parked`] and the exclusion the pass just planned
 /// shows in the state table. The id rides the same raw the executor's
 /// park uses, so a pass and the reactor's park decision never double
@@ -773,7 +773,7 @@ mod tests {
     use crate::span::ItemRef;
 
     /// The tests' schedule read (the call sites predate the fleet caps):
-    /// the uncapped plan — no declared ceiling consults, exactly the
+    /// the uncapped plan - no declared ceiling consults, exactly the
     /// pre-#184 posture the non-cap tests pin.
     fn schedule(
         waiting: &[SchedItem],
@@ -1050,7 +1050,7 @@ mod tests {
     /// A force-started item bypasses the gates (issue #141 read
     /// through, issue #242): parked-budget, dependency-blocked and
     /// group-capped all pass for a forced item, and the plan dispatches
-    /// it — the operator's explicit order is never overridden.
+    /// it - the operator's explicit order is never overridden.
     #[test]
     fn the_force_started_item_bypasses_the_gates() {
         let config = SchedulingConfig {
@@ -1074,7 +1074,7 @@ mod tests {
             ..item("a/b#31")
         };
         // The forced item's own labels place it in the capped group,
-        // with a dependency declared, at its retry limit — force wins.
+        // with a dependency declared, at its retry limit - force wins.
         forced.force = true;
         let open = item("a/b#30");
         let running = waiting("a/b#32", &["web"]);
@@ -1194,7 +1194,7 @@ mod tests {
 
     /// A runner fleet at its ceiling defers the next job (issue #184's
     /// criterion): the fleet's cap is consulted exactly as the groups'
-    /// are — the in-flight membership counts first, one job dispatches,
+    /// are - the in-flight membership counts first, one job dispatches,
     /// its fleet-mate defers with the fleet named, and the usage reads
     /// the same arithmetic the groups' does.
     #[test]
@@ -1282,7 +1282,7 @@ mod tests {
 
     /// A force-started item passes the fleet cap too (issue #184): the
     /// operator's order is not a fleet's line, exactly as it is not a
-    /// group's — the consult is skipped whole (gate and consumption
+    /// group's - the consult is skipped whole (gate and consumption
     /// alike), so the forced job emits beside its fleet-mate while an
     /// unforced pair at the same cap holds one back (the first test).
     #[test]
@@ -1319,7 +1319,7 @@ mod tests {
 
     /// An uncapped (or fleet-less) job plans the pre-#184 line (issue
     /// #184's additive rule): no cap consults, the usage map stays
-    /// empty, and the decided span carries no fleet key at all — a
+    /// empty, and the decided span carries no fleet key at all - a
     /// cap-less deployment's decisions serialise byte-identically.
     #[test]
     fn an_uncapped_fleet_caps_nothing_and_serialises_not_at_all() {
@@ -1340,7 +1340,7 @@ mod tests {
         assert!(plan.fleet_usage.is_empty(), "no cap, no usage named");
 
         // A cap declared on another fleet only: the uncapped fleet's
-        // in-flight run stays out of the usage map — but the declared
+        // in-flight run stays out of the usage map - but the declared
         // fleet itself reads plain (the groups' snapshot shape, 0
         // included).
         let caps = BTreeMap::from([("fleet-a".to_string(), 1usize)]);
@@ -1365,7 +1365,7 @@ mod tests {
         assert!(!plan.fleet_usage.contains_key("uncapped"));
 
         // The decided span names the usage only where caps are declared
-        // — an empty map serialises nowhere.
+        // - an empty map serialises nowhere.
         let quiet = decided_span(&plan, "2026-12-15T00:00:00Z", "test");
         assert_eq!(quiet.attrs["fleet_usage"], json!({"fleet-a": 0}));
         let caps_less = super::plan(
@@ -1395,10 +1395,10 @@ mod tests {
     }
 
     /// The section's rule (issue #242's criterion): an invalid
-    /// `[scheduling]` section names its problems — the empty label,
+    /// `[scheduling]` section names its problems - the empty label,
     /// the unparseable dependency reference, the blocker outside the
     /// factory's targets being allowed (any repo), the self-dependency
-    /// and the cycle, the ceiling-crossing retry limit — and a clean
+    /// and the cycle, the ceiling-crossing retry limit - and a clean
     /// configuration names none.
     #[test]
     fn the_invalid_configuration_names_its_problems() {

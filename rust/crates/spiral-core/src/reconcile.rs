@@ -1,36 +1,36 @@
-//! spiral_core::reconcile — the task-lifecycle reconciliation layer (issue
+//! spiral_core::reconcile - the task-lifecycle reconciliation layer (issue
 //! #258). The factory's GitHub facts normally arrive driven by runs and
-//! webhooks; whenever the two sides drift anyway — an event the host never
+//! webhooks; whenever the two sides drift anyway - an event the host never
 //! delivered, an approval the tracker never saw, a repository that went
-//! away — this module is the pure half of the answer: given Spiral's
+//! away - this module is the pure half of the answer: given Spiral's
 //! tracked rows and the host's authoritative reads, decide what the next
 //! pass must record, bounded and idempotently, and never confuse a lost
 //! read for a fact.
 //!
 //! The pieces:
 //!
-//!   - **PR reconciliation** — [`TrackedPr`], [`HostPr`], [`RowError`] and
+//!   - **PR reconciliation** - [`TrackedPr`], [`HostPr`], [`RowError`] and
 //!     [`reconcile_prs`]: every tracked open-PR row is read back from the
 //!     host; a merged one records the merge, a closed one records the
 //!     close, and an **unreachable** one (a deleted repository or pull
-//!     request, a failed read) becomes an [`PrAction::Error`] — never a
+//!     request, a failed read) becomes an [`PrAction::Error`] - never a
 //!     silent closure. Rows in terminal states are skipped (idempotent),
 //!     the pass takes at most [`PR_RECONCILE_LIMIT`] rows (bounded), and
 //!     the caller runs the pass under `spiral_store`'s refresh lock
 //!     ([`crate::capabilities::RefreshLock`]'s file-backed twin) so
 //!     concurrent replicas never double-process one pass.
-//!   - **Review-event reconciliation** — [`HostReview`],
+//!   - **Review-event reconciliation** - [`HostReview`],
 //!     [`host_review_verdict`], [`preexisting_decision`]: the host's
 //!     review history is the authority read in **submission order**; a
 //!     read that failed (GitHub can 404 reviews it once served) is
-//!     [`HostReviewVerdict::Unknown`] — it never counts as an approval —
+//!     [`HostReviewVerdict::Unknown`] - it never counts as an approval -
 //!     and the newest deciding event stands, so a stale recorded event
 //!     never blocks a newer valid approval from being recognized.
-//!   - **Mergeability readiness** — [`readiness_from_merge_state`]: the
+//!   - **Mergeability readiness** - [`readiness_from_merge_state`]: the
 //!     visual indicator derives from the host's live mergeability, not
 //!     from any recorded (per-force stale) state.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The I/O sits with the callers: `spiral-exec` reads the
 //! host and appends the spans; the lock lives in `spiral-store`.
 
@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 // ------------------------------------------------------------------ bounds
 
 /// The most tracked open-PR rows one reconciliation pass reads (issue
-/// #258: bounded — page and cap per run, so a large tracker cannot make
+/// #258: bounded - page and cap per run, so a large tracker cannot make
 /// one pass unbounded). The rest is deferred to the next pass.
 pub const PR_RECONCILE_LIMIT: usize = 25;
 
@@ -54,17 +54,17 @@ pub const PR_RECONCILE_LIMIT: usize = 25;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostPrState {
-    /// Open (or draft, or still running checks) — nothing new.
+    /// Open (or draft, or still running checks) - nothing new.
     Open,
-    /// Closed unmerged — the merge will never come.
+    /// Closed unmerged - the merge will never come.
     Closed,
-    /// Merged — the one fact a lost webhook can hide.
+    /// Merged - the one fact a lost webhook can hide.
     Merged,
 }
 
 impl HostPrState {
     /// The parse of the host's state spelling (`open`, `closed`,
-    /// `merged`); unknown spellings answer `None` — the row is left
+    /// `merged`); unknown spellings answer `None` - the row is left
     /// alone rather than guessed about.
     #[must_use]
     pub fn parse(text: &str) -> Option<HostPrState> {
@@ -102,7 +102,7 @@ pub struct HostPr {
     pub closed_at: Option<String>,
 }
 
-/// One tracked row: Spiral's record of an open pull request — the work
+/// One tracked row: Spiral's record of an open pull request - the work
 /// item, the number and the folded state the tracker currently holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackedPr {
@@ -144,7 +144,7 @@ pub enum PrAction {
 /// The decision of one row against its host read (issue #258): the pure
 /// core [`reconcile_prs`] walks.
 pub fn row_decision(row: &TrackedPr, read: Result<HostPr, RowError>) -> PrAction {
-    // A row past its merge is done: its spans already say so — skip,
+    // A row past its merge is done: its spans already say so - skip,
     // idempotent (already-closed rows never reprocess).
     if !is_pr_candidate(Some(row.state)) {
         return PrAction::Keep;
@@ -168,7 +168,7 @@ pub fn row_decision(row: &TrackedPr, read: Result<HostPr, RowError>) -> PrAction
         // time of the merge, not the pass time.
         HostPrState::Merged => PrAction::RecordMerge,
         // Closed unmerged: the tracker keeps waiting for a merge that
-        // will never come — record the close so the row settles.
+        // will never come - record the close so the row settles.
         HostPrState::Closed => PrAction::RecordClose,
     }
 }
@@ -202,14 +202,14 @@ pub struct PrPlan {
     /// `RecordClose` decisions.
     pub closes: usize,
     /// Errors: rows the host could not answer authoritatively. They are
-    /// counted, not transitioned — never closures.
+    /// counted, not transitioned - never closures.
     pub errors: usize,
-    /// Terminal rows skipped before any read: the idempotency guard —
+    /// Terminal rows skipped before any read: the idempotency guard -
     /// an already-settled row is never reprocessed.
     pub already_terminal: usize,
     /// Candidate rows beyond [`PR_RECONCILE_LIMIT`], left to the next pass.
     pub deferred: usize,
-    /// Candidate rows the host said are still open — nothing to record.
+    /// Candidate rows the host said are still open - nothing to record.
     pub still_open: usize,
 }
 
@@ -280,22 +280,22 @@ pub enum HostReviewVerdict {
     /// (`changes_requested`, `dismissed`, none deciding).
     NotApproved(&'static str),
     /// The host history could not be read (GitHub 404s reviews it once
-    /// served, the call failed): **never** an approval — nothing stands
+    /// served, the call failed): **never** an approval - nothing stands
     /// on a lost read, the recorded trace keeps its say.
     Unknown,
 }
 
 /// The reconciled verdict of a host review history (issue #258). `host`
-/// is `None` exactly when the read failed — the unknown verdict, and
-/// never an approval. The reviews are ordered by **submission time** —
+/// is `None` exactly when the read failed - the unknown verdict, and
+/// never an approval. The reviews are ordered by **submission time** -
 /// the host's own order, not the arrival order of the events a webhook
-/// happened to deliver — and the newest deciding review by an eligible
+/// happened to deliver - and the newest deciding review by an eligible
 /// human reviewer stands, so a stale recorded event cannot block a
 /// newer valid approval: the recorded history is re-derived, not
 /// accumulated.
 ///
 /// `after` (a lower bound in the same RFC 3339 spelling) filters to
-/// events submitted strictly after it — the events of the current
+/// events submitted strictly after it - the events of the current
 /// round; omit it to reconcile the whole history (the pre-existing
 /// state's read at automation start).
 pub fn host_review_verdict(
@@ -305,10 +305,10 @@ pub fn host_review_verdict(
 ) -> HostReviewVerdict {
     let Some(reviews) = host else {
         // A failed read is a lost read: the answer is "nothing
-        // authoritative" — never an approval, ever (issue #258).
+        // authoritative" - never an approval, ever (issue #258).
         return HostReviewVerdict::Unknown;
     };
-    // Submission order: the host's timestamps, stable — ties keep the
+    // Submission order: the host's timestamps, stable - ties keep the
     // list order (the host answered one order; the reconciliation never
     // invents a different one).
     let mut ordered: Vec<&HostReview> = reviews
@@ -342,7 +342,7 @@ pub fn host_review_verdict(
 /// The explicit decision automation start owes a pre-existing approval
 /// (issue #258): when the automation initializes against a pull request
 /// that already carries one, the eligible approval is **recorded as an
-/// explicit decision** — never silently dropped, never taken as its own
+/// explicit decision** - never silently dropped, never taken as its own
 /// record. `None`: pre-existing state, but of a non-approving kind (the
 /// caller records nothing; the round opens and the gate waits on its
 /// own terms).
@@ -379,7 +379,7 @@ fn review_epoch(ts: &str) -> Option<i64> {
 // ---------------------------------------------------------- mergeability
 
 /// The visual readiness indicator (issue #258), derived from the host's
-/// **live** mergeability — never from a recorded state, which is stale
+/// **live** mergeability - never from a recorded state, which is stale
 /// the moment it is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -394,7 +394,7 @@ pub enum Readiness {
 }
 
 /// Derive the readiness from one live mergeability read (issue #258).
-/// `checks_failed` is the pass's own rollup read — a failed check set
+/// `checks_failed` is the pass's own rollup read - a failed check set
 /// the host has not folded into its merge state yet still refuses the
 /// indicator.
 pub fn readiness_from_merge_state(
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn terminal_rows_are_skipped_unchanged_and_are_not_read() {
         // Merged, released, closed, failed: none of them is read (the
-        // closure reads stay zero) — the idempotency guarantee.
+        // closure reads stay zero) - the idempotency guarantee.
         let rows = vec![
             row(1, 10, ItemState::Merged),
             row(2, 20, ItemState::Released),
@@ -548,7 +548,7 @@ mod tests {
     fn a_closing_row_that_cannot_be_read_is_an_error_not_a_closure() {
         // The deleted-repository case (issue #258): the read says the
         // row is unreachable. The plan records an error and NEVER a
-        // close — the row waits for a later pass.
+        // close - the row waits for a later pass.
         let rows = vec![row(1, 10, ItemState::Verifying)];
         let (plan, decisions) = reconcile_prs(
             &rows,
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_failed_host_read_is_never_an_approval() {
-        // The 404 case (issue #258): the read failed — the verdict is
+        // The 404 case (issue #258): the read failed - the verdict is
         // Unknown, never Approved. The gate keeps its recorded say.
         assert_eq!(
             host_review_verdict(None, &rules(), None),

@@ -1,6 +1,6 @@
 //! Route-table consistency (issue #362, deliverable 6): the dispatch
 //! chain in `serve.rs` and the `route_permission` table are two
-//! hand-written lists, and they can drift — the issue-#334 diagnostic
+//! hand-written lists, and they can drift - the issue-#334 diagnostic
 //! routes shipped dispatched-but-unauthorized until this test existed.
 //!
 //! The test scans `serve.rs`'s source, extracts the route literals the
@@ -8,7 +8,7 @@
 //! `RoutePermission` (minus a small documented ungated allowlist: the
 //! static pages and the infrastructure metrics scrape). It also asserts
 //! the permission table itself carries no duplicate (method, path)
-//! entries — the other half of "no duplicate route definitions".
+//! entries - the other half of "no duplicate route definitions".
 //!
 //! A source scan is deliberate here, not a shortcut: the dispatch chain
 //! is a 300-line if/else ladder that cannot be table-driven without a
@@ -53,7 +53,7 @@ fn some<T>(option: Option<T>, what: &str) -> T {
 /// entries, the GET section emits GET.
 fn dispatched_routes(source: &str) -> Vec<String> {
     // The scan covers the dispatch chain in `handle_conn` and the
-    // item-segment helpers it calls — but NOT `route_permission`
+    // item-segment helpers it calls - but NOT `route_permission`
     // itself, whose `path ==` comparisons would otherwise appear as
     // "dispatched" routes (they are the table, not the ladder).
     let handle = some(source.find("fn handle_conn"), "serve.rs lost handle_conn");
@@ -154,7 +154,7 @@ fn item_segment_call(line: &str) -> Option<(String, String)> {
 /// permission entry, each with the reason. Anything else must be
 /// covered. The keys match the extraction's tag format.
 const UNGATED_ALLOWLIST: &[&str] = &[
-    // The static console pages — the loopback-enforced bind is the gate.
+    // The static console pages - the loopback-enforced bind is the gate.
     "GET EXACT /",
     "GET EXACT /index.html",
     "GET EXACT /favicon.png",
@@ -173,7 +173,7 @@ const UNGATED_ALLOWLIST: &[&str] = &[
 /// arm, plus every item-segment helper call
 /// (`item_segment(path, "/api/...", "/suffix")`,
 /// `strip_prefix("/api/...")`). The helper calls are shared by both
-/// tables — that sharing is the point.
+/// tables - that sharing is the point.
 fn permission_routes(source: &str) -> Vec<String> {
     let start = some(
         source.find("fn route_permission"),
@@ -190,7 +190,7 @@ fn permission_routes(source: &str) -> Vec<String> {
     let mut method = "GET"; // the table's enclosing `if method ==` guard
     for line in body.lines() {
         // The table's method guards: `if method == "POST" {` /
-        // `if method != "GET" {` — they bracket the sections that
+        // `if method != "GET" {` - they bracket the sections that
         // follow until the guard's block closes.
         if let Some(guarded) = method_guard(line) {
             method = guarded;
@@ -205,7 +205,7 @@ fn permission_routes(source: &str) -> Vec<String> {
         if let Some(route) = starts_with_literal(line) {
             routes.push(format!("{method} PREFIX {route}"));
         }
-        // `path.strip_prefix("/api/...")` — a prefix comparison spelled
+        // `path.strip_prefix("/api/...")` - a prefix comparison spelled
         // as a strip (the session-detail route family).
         if let Some(route) = strip_prefix_literal(line) {
             routes.push(format!("{method} PREFIX {route}"));
@@ -226,7 +226,7 @@ fn permission_routes(source: &str) -> Vec<String> {
 
 /// One `if method == "POST"` / `if method != "GET"` guard line: the
 /// method the following section applies to. The table's structure is
-/// a POST section, then `return None;`, then a GET section — the
+/// a POST section, then `return None;`, then a GET section - the
 /// guards are the only thing that says which section each entry
 /// belongs to, so the scan tracks them.
 fn method_guard(line: &str) -> Option<&'static str> {
@@ -275,7 +275,7 @@ fn every_dispatched_route_has_a_permission_entry() {
     }
     assert!(
         missing.is_empty(),
-        "dispatched routes without a route_permission entry: {:?} — \
+        "dispatched routes without a route_permission entry: {:?} - \
          add the entry or, for a deliberately ungated route, add it to \
          UNGATED_ALLOWLIST with a reason",
         missing
@@ -312,13 +312,13 @@ fn ungated_allowlist_routes_really_dispatch_ungated() {
     for route in UNGATED_ALLOWLIST {
         assert!(
             dispatched.contains(*route),
-            "allowlisted ungated route {route} is not dispatched — \
+            "allowlisted ungated route {route} is not dispatched - \
              remove the stale allowlist entry"
         );
         assert!(
             !permitted.contains(*route),
             "allowlisted ungated route {route} carries a permission \
-             entry — move it out of UNGATED_ALLOWLIST"
+             entry - move it out of UNGATED_ALLOWLIST"
         );
     }
 }
@@ -408,7 +408,7 @@ fn spawn_gated_serve(
 /// One raw HTTP request to the serve port, with an optional bearer
 /// credential: the status code and the full response text. The response
 /// ends at `Connection: close`, but `read_to_string` alone waits for
-/// EOF — which the server sends only after the response — so the read
+/// EOF - which the server sends only after the response - so the read
 /// is a bounded loop with a deadline.
 fn send_request(port: u16, method: &str, path: &str, token: Option<&str>) -> (i32, String) {
     use std::io::{Read, Write};
@@ -470,7 +470,7 @@ fn diagnostic_routes_are_gated_when_a_token_is_configured() {
     // request to present the matching credential, gated routes included.
     let (mut child, port, stderr_log, _stdout_keepalive) = spawn_gated_serve(&home, "matrix-token");
 
-    // A bare request (no credential) to each gated diagnostic route —
+    // A bare request (no credential) to each gated diagnostic route -
     // the health probe included, it is gated like every other route.
     for (method, path) in [
         ("GET", "/api/corrupted_items"),
@@ -499,8 +499,8 @@ fn diagnostic_routes_are_gated_when_a_token_is_configured() {
 
 /// The health probe (issue #362, deliverable 7) reports real store
 /// readiness, not a bare liveness flag: a healthy store answers 200
-/// `{"status":"ok"}`; a store that cannot be listed — a file standing
-/// where `traces/` belongs — answers 503 `degraded` with the error.
+/// `{"status":"ok"}`; a store that cannot be listed - a file standing
+/// where `traces/` belongs - answers 503 `degraded` with the error.
 /// (A 000-mode `traces/` is NOT a trigger: `TraceStore::open` tightens
 /// it back to 0700, so the probe must fail on a genuinely unopenable
 /// store, which is what this test builds.)
@@ -534,7 +534,7 @@ fn health_probe_reports_store_readiness() {
 
     // The unreadable store: a regular file where `traces/` belongs.
     // `TraceStore::open` succeeds (home and cursors/ are creatable),
-    // but `read_all_items`'s `read_dir` fails with ENOTDIR — the probe
+    // but `read_all_items`'s `read_dir` fails with ENOTDIR - the probe
     // must surface that as 503 degraded, never as a false 200.
     let broken = base.join("broken");
     must(std::fs::create_dir_all(&broken), "broken home dir creates");

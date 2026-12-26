@@ -1,4 +1,4 @@
-//! spiral_core::task_chat — the persistent per-task chat policy (issue
+//! spiral_core::task_chat - the persistent per-task chat policy (issue
 //! #187). Where [`crate::chat`] carries the post-run chat *sessions*
 //! (issue #149), this module carries the **per-task conversation** on
 //! live work items: a durable message log keyed by the work item, a
@@ -10,48 +10,48 @@
 //! `tests/task_chat_tests.rs`:
 //!
 //! - **classification is computed once at intake and only ever
-//!   raised** ([`LifecycleClass::merge`], [`raise_class`]) — the
+//!   raised** ([`LifecycleClass::merge`], [`raise_class`]) - the
 //!   backend's recomputation may make the recorded class more
 //!   restrictive, never less, so a side-effect computation cannot lower
 //!   its own gate (pitfall 1). Unknown verbs read as the most
 //!   restrictive class: an unrecognized request asks before it acts.
-//! - **request ids are content-addressed** ([`intake_request`]) — the
+//! - **request ids are content-addressed** ([`intake_request`]) - the
 //!   full payload hashes ([`crate::action_class::payload_sha`]); the
 //!   same id with the same hash is the duplicate verdict (idempotent,
 //!   never re-executed), the same id with a different hash is a
 //!   conflict, refused (pitfall 2).
-//! - **base versions gate the state artifact** — the store module's
+//! - **base versions gate the state artifact** - the store module's
 //!   write reads the artifact's current version, compares it against
 //!   the caller's expected version and conflicts instead of
-//!   overwriting (pitfall 3: no silent clobber) — the regression lives
+//!   overwriting (pitfall 3: no silent clobber) - the regression lives
 //!   in `spiral-store`'s `chat_store_tests.rs`.
-//! - **questions expire** ([`review_questions`]) — a bot-initiated
+//! - **questions expire** ([`review_questions`]) - a bot-initiated
 //!   question holds its pending answer until it expires; the expiry
 //!   releases the hold and the run resumes in the recorded fallback
 //!   state, never deadlocking (pitfall 4).
 //! - **run commands bind and revalidate at execution time**
-//!   ([`bind`], [`revalidate`]) — a run-affecting command names one
+//!   ([`bind`], [`revalidate`]) - a run-affecting command names one
 //!   run and is refused against a run that has already reached a
 //!   terminal state; the execution-time revalidation recomputes the
 //!   status out of the **latest** spans, so the enqueue-time check
 //!   never stands alone (pitfall 5).
 //! - **final replies dedupe** ([`final_reply_once`], through
-//!   [`crate::action_class::dedupe_final_reply`]) — a closing reply
+//!   [`crate::action_class::dedupe_final_reply`]) - a closing reply
 //!   that repeats the last tool call's output records one message, not
 //!   two (pitfall 6).
 //!
 //! The timeline: every chat entry also folds into the work item's
 //! trace as one span ([`message_span`]) carrying
-//! `attrs.session_kind = "chat"` — [`crate::chat::is_chat_span`] and
+//! `attrs.session_kind = "chat"` - [`crate::chat::is_chat_span`] and
 //! the fold's chat write barrier keep the conversation from ever
 //! moving the work item it talks about, while its history still rides
 //! the trace timeline beside the run spans. The executed commands
 //! themselves (a confirmed `park`, a confirmed `retry`) append the
 //! fold's own transition kinds (`parked`, `retry_initiated`) with the
-//! chat provenance on attrs — a policy-checked action executed under
+//! chat provenance on attrs - a policy-checked action executed under
 //! confirmation is a real state move, recorded as one.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the I/O edges live in `spiral-store`'s
 //! `chat_store` and `spiral-cli::serve`.
 
@@ -76,7 +76,7 @@ use std::fmt;
 pub enum LifecycleClass {
     /// A read-only observation: reads the work item, changes nothing.
     Observe,
-    /// A mutation of local (thread-side) state — notes, tags, drafts.
+    /// A mutation of local (thread-side) state - notes, tags, drafts.
     /// Never a run, never a world effect.
     Mutate,
     /// A run-affecting command (cancel, retry, park, rerun): binds to
@@ -151,12 +151,12 @@ pub const OBSERVE_VERBS: [&str; 12] = [
     "scorecards",
 ];
 
-/// The verbs that mutate local state — [`LifecycleClass::Mutate`].
+/// The verbs that mutate local state - [`LifecycleClass::Mutate`].
 pub const MUTATE_VERBS: [&str; 10] = [
     "note", "annotate", "set", "tag", "save", "store", "write", "draft", "rename", "label",
 ];
 
-/// The verbs that affect a run — [`LifecycleClass::RunCommand`].
+/// The verbs that affect a run - [`LifecycleClass::RunCommand`].
 pub const RUN_COMMAND_VERBS: [&str; 10] = [
     "retry", "rerun", "restart", "requeue", "cancel", "stop", "pause", "resume", "park", "force",
 ];
@@ -177,7 +177,7 @@ pub fn action_verb(text: &str) -> Option<String> {
 /// The run number a request's action text targets: the number right
 /// after a `run` (or `/run`) token, any case, trailing punctuation
 /// forgiven ("cancel run 7", "/retry run 6,"). The last mention wins;
-/// a text naming no run answers [`None`] — the binding then asks the
+/// a text naming no run answers [`None`] - the binding then asks the
 /// caller for its run (or refuses). The body's explicit `run` always
 /// wins over this read at the API edge.
 pub fn target_run(text: &str) -> Option<u64> {
@@ -200,7 +200,7 @@ pub fn target_run(text: &str) -> Option<u64> {
 }
 
 /// One chat request's lifecycle class, from its action verb. An empty
-/// or unrecognized verb reads as [`LifecycleClass::RunCommand`] — the
+/// or unrecognized verb reads as [`LifecycleClass::RunCommand`] - the
 /// safe default: an unrecognized request asks before it acts. Computed
 /// **at intake**, before any effect, and only ever
 /// [`LifecycleClass::merge`]d afterwards.
@@ -212,7 +212,7 @@ pub fn classify_action(text: &str) -> LifecycleClass {
     }
 }
 
-/// Whether the message text *names* one of the known action verbs — a
+/// Whether the message text *names* one of the known action verbs - a
 /// plain conversational message ("what happened in run 4?") records
 /// without founding a typed request.
 pub fn names_action(text: &str) -> bool {
@@ -231,7 +231,7 @@ pub fn names_action(text: &str) -> bool {
 /// recorded value. Returns the effective class. The regression
 /// (handoff step 2): recording `Observe` then recomputing
 /// `RunCommand` raises to `RunCommand`; recomputing a **lower** class
-/// leaves the recorded one standing — pitfall 1 of the issue cannot
+/// leaves the recorded one standing - pitfall 1 of the issue cannot
 /// occur.
 pub fn raise_class(recorded: LifecycleClass, action_text: &str) -> LifecycleClass {
     LifecycleClass::merge(recorded, classify_action(action_text))
@@ -262,8 +262,8 @@ impl Default for Policy {
 
 impl Policy {
     /// Does this class owe a confirmation under this policy? The gate
-    /// reads the **effective** class — the recorded one, raised by any
-    /// later recomputation ([`raise_class`]) — never a recomputation
+    /// reads the **effective** class - the recorded one, raised by any
+    /// later recomputation ([`raise_class`]) - never a recomputation
     /// alone.
     pub fn needs_confirmation(&self, class: LifecycleClass) -> bool {
         match class {
@@ -311,7 +311,7 @@ pub struct LifecycleRecord {
     pub request_id: String,
     /// The action text the classifier saw.
     pub action: String,
-    /// The full payload's canonical hash — the id's fingerprint.
+    /// The full payload's canonical hash - the id's fingerprint.
     pub payload_sha: String,
     /// The class recorded at intake; never lowered.
     pub class: LifecycleClass,
@@ -341,9 +341,9 @@ pub enum Intake {
     /// New request: the record to store.
     New(LifecycleRecord),
     /// The id is already in the ledger **with the same payload hash**
-    /// — the duplicate verdict: idempotent, never re-executed.
+    /// the duplicate verdict: idempotent, never re-executed.
     Duplicate(LifecycleRecord),
-    /// The id carries a **different** payload — refused: a retried
+    /// The id carries a **different** payload - refused: a retried
     /// request must not execute different work under an id that
     /// already ran (pitfall 2).
     Conflict {
@@ -356,7 +356,7 @@ pub enum Intake {
 /// ([`payload_sha`]), look the id up in the ledger, classify the
 /// action once, record. The class is computed from the action text
 /// **here**, before any effect; the recorded status starts
-/// [`RequestStatus::Pending`] — only the confirm/execute/deny edges
+/// [`RequestStatus::Pending`] - only the confirm/execute/deny edges
 /// move it, never a re-intake.
 pub fn intake_request(
     ledger: &mut RequestLedger,
@@ -415,7 +415,7 @@ pub fn binding_mode(verb: &str) -> BindingMode {
 
 /// A run-affecting command's binding to one run (issue #187):
 /// created at intake, revalidated against the latest spans at
-/// execution time — both checks stand, never only the enqueue-time one.
+/// execution time - both checks stand, never only the enqueue-time one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunBinding {
     pub run: u64,
@@ -427,7 +427,7 @@ pub enum BindingRefusal {
     /// A run-affecting command named no run. It does not guess.
     MissingRun,
     /// The named run is unknown to the item's spans (no span ever
-    /// carried it) — nothing to act on.
+    /// carried it) - nothing to act on.
     UnknownRun { run: u64 },
     /// A live action against a run that has already reached a
     /// terminal state (any readable finish of any spelling).
@@ -464,7 +464,7 @@ impl fmt::Display for BindingRefusal {
             BindingRefusal::RunInFlight { run } => {
                 write!(
                     f,
-                    "run {run} has not finished — there is nothing to resubmit"
+                    "run {run} has not finished - there is nothing to resubmit"
                 )
             }
         }
@@ -473,7 +473,7 @@ impl fmt::Display for BindingRefusal {
 
 impl std::error::Error for BindingRefusal {}
 
-/// One run's status out of the item's spans — the same fold the stage
+/// One run's status out of the item's spans - the same fold the stage
 /// view reads ([`run_statuses`]); a run no span carries reads as
 /// `None`.
 pub fn run_status_of(spans: &[Span], run: u64) -> Option<RunStatus> {
@@ -489,7 +489,7 @@ pub fn run_status_of(spans: &[Span], run: u64) -> Option<RunStatus> {
 /// handoff step 6): the enqueue-time check. A live action refuses a
 /// run already terminal; a resubmission refuses a run still in
 /// flight. The check repeats at execution time
-/// ([`revalidate`]) — the enqueue-time check never stands alone.
+/// ([`revalidate`]) - the enqueue-time check never stands alone.
 pub fn bind(
     spans: &[Span],
     run: Option<u64>,
@@ -497,7 +497,7 @@ pub fn bind(
 ) -> Result<RunBinding, BindingRefusal> {
     let run = run.ok_or(BindingRefusal::MissingRun)?;
     let status = run_status_of(spans, run);
-    // A run no span carries is refused outright for a live action —
+    // A run no span carries is refused outright for a live action -
     // nothing to act on; a resubmission reads the same absence as "no
     // finish yet" ([`BindingRefusal::RunInFlight`], the check below).
     if status.is_none() && mode == BindingMode::LiveAction {
@@ -526,10 +526,10 @@ fn check_state(
 
 /// The execution-time revalidation (issue #187, pitfall 5): recompute
 /// the bound run's status out of the **latest** spans and enforce the
-/// same mode rule the bind made — a live action against a run that
+/// same mode rule the bind made - a live action against a run that
 /// has since finished is refused here, a resubmission against a run
 /// that is somehow not finished too. The regression (handoff step 6):
-/// enqueue a cancel, complete the run, execute the binding — the
+/// enqueue a cancel, complete the run, execute the binding - the
 /// rejection names the terminal state.
 pub fn revalidate(
     spans: &[Span],
@@ -542,7 +542,7 @@ pub fn revalidate(
 // --------------------------------------------------------------- questions
 
 /// A bot-initiated question holding one pending answer (issue #187).
-/// The hold is live until answered or expired — the expiry is not
+/// The hold is live until answered or expired - the expiry is not
 /// optional: a past-expiry hold releases itself and the run resumes
 /// in the recorded fallback state, never deadlocking (pitfall 4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -564,7 +564,7 @@ pub struct PendingQuestion {
 }
 
 /// What one expiry pass did: the holds released and the runs that
-/// resumed with their recorded fallbacks — the caller records the
+/// resumed with their recorded fallbacks - the caller records the
 /// trail.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QuestionReview {
@@ -597,7 +597,7 @@ pub fn review_questions(questions: &mut Vec<PendingQuestion>, now: f64) -> Quest
 
 /// The final-reply dedup (issue #187, pitfall 6), through
 /// [`crate::action_class::dedupe_final_reply`]: a closing reply that
-/// repeats the run's last tool call's output verbatim is suppressed —
+/// repeats the run's last tool call's output verbatim is suppressed -
 /// the thread records **one** final reply, not two. `None` means
 /// suppressed (the tool call's line already carries the words); the
 /// `Some` text is the reply to record, trimmed. An empty closing is
@@ -610,7 +610,7 @@ pub fn final_reply_once(last_tool_output: Option<&str>, closing: &str) -> Option
 
 /// The observation reply ([`LifecycleClass::Observe`] requests
 /// execute at once): one deterministic summary of the work item's
-/// folded state and its runs' readable statuses. No clock, no I/O —
+/// folded state and its runs' readable statuses. No clock, no I/O -
 /// the same spans fold the same words.
 pub fn observe_reply(spans: &[Span]) -> String {
     let view = crate::state::fold(spans);
@@ -670,16 +670,16 @@ pub const ATTR_REQUEST_ID: &str = "request_id";
 pub const ATTR_CLASS: &str = "class";
 
 /// The timeline-span attribute the bound run rides under (a bound run
-/// rides attrs, never the span's `run` field — the conversation is no
+/// rides attrs, never the span's `run` field - the conversation is no
 /// pipeline run and never touches the run bookkeeping).
 pub const ATTR_BOUND_RUN: &str = "bound_run";
 
 /// The cap on a timeline-recorded message body (conversational, not
-/// archival — the chat log holds the full text).
+/// archival - the chat log holds the full text).
 pub const TIMELINE_BODY_MAX_CHARS: usize = 2_000;
 
 /// The timeline-recorded body: trimmed, and cut (with the truncation
-/// note) past [`TIMELINE_BODY_MAX_CHARS`] — the same clip shape the
+/// note) past [`TIMELINE_BODY_MAX_CHARS`] - the same clip shape the
 /// session spans carry.
 pub fn timeline_body(text: &str) -> String {
     let text = text.trim();
@@ -695,7 +695,7 @@ pub fn timeline_body(text: &str) -> String {
 /// One timeline span for a task-chat entry (issue #187): the span id
 /// derives from the entry's id, so a re-recorded (deduped) entry
 /// folds once, and `attrs.session_kind = "chat"` holds the fold's
-/// write barrier — the conversation never moves the work item it
+/// write barrier - the conversation never moves the work item it
 /// talks about (the state fold skips every chat span
 /// wholesale). `message_kind` is the entry's kind word; `body` is the
 /// (optional) text the timeline records, clipped to
@@ -737,7 +737,7 @@ pub fn message_span(
 }
 
 /// The durable log entry id of a plain thread message: stable per
-/// (item, author, kind, body, ts, nonce) — the nonce (a counter or
+/// (item, author, kind, body, ts, nonce) - the nonce (a counter or
 /// tick, the edge's choice) keeps two genuinely identical messages
 /// distinct while a *re-send* of the same call still lands on the
 /// same id.
@@ -756,7 +756,7 @@ pub fn message_entry_id(
 }
 
 /// The durable log entry id of a request-ledger transition: stable
-/// per (request id, transition) — a replayed intake, confirmation or
+/// per (request id, transition) - a replayed intake, confirmation or
 /// execution folds the same timeline span once.
 pub fn request_entry_id(request_id: &str, transition: &str) -> String {
     span_id("task-chat-req", &format!("{request_id}\u{1f}{transition}"))

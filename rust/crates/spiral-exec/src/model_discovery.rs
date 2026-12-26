@@ -1,4 +1,4 @@
-//! spiral_exec::model_discovery — the probe layer of the model
+//! spiral_exec::model_discovery - the probe layer of the model
 //! discovery subsystem (issue #352): the part that touches the outside
 //! world. Like every effect in this crate it sits behind a trait: the
 //! probe takes a [`crate::sandbox_http::HttpTransport`], asks the
@@ -11,24 +11,24 @@
 //!
 //! Two listing dialects, per the provider's [`spiral_core::model_discovery::ProviderKind`]:
 //!
-//! - `local` — the tags dialect (`/api/tags`): ollama- and
+//! - `local` - the tags dialect (`/api/tags`): ollama- and
 //!   llama.cpp-style local inference servers. The JSON carries
 //!   `models: [{name, parameter_size?, …}]`; each `name` becomes one
 //!   [`spiral_core::model_discovery::DiscoveredModel`] identifier, the
 //!   parameter size (when present) becomes a context-length hint.
-//! - `remote` — the models dialect (`/v1/models`): OpenAI-compatible
+//! - `remote` - the models dialect (`/v1/models`): OpenAI-compatible
 //!   hosted APIs. The JSON carries `data: [{id, …}]`; each `id` is one
 //!   identifier.
 //!
 //! The identifier parser is the pure one in
-//! [`spiral_core::model_discovery::split_ref`] — identifiers ride
+//! [`spiral_core::model_discovery::split_ref`] - identifiers ride
 //! through whole, never truncated at slashes or colons.
 
 use spiral_core::model_discovery::{
     DiscoveredModel, Provider, ProviderAuth, ProviderKind, ProviderListing,
 };
 
-/// How long one probe may take, in seconds — the prober's bounded-call
+/// How long one probe may take, in seconds - the prober's bounded-call
 /// rule (ADR-0001 D5): a dead endpoint must not stall the fleet.
 pub const PROBE_TIMEOUT_SECS: u64 = 5;
 
@@ -38,7 +38,7 @@ pub const REMOTE_MODELS_PATH: &str = "/v1/models";
 
 /// The endpoint a provider's kind queries: the tags dialect for a
 /// local server, the models dialect for a remote API. The provider's
-/// own URL is the base — a trailing slash is trimmed before the path
+/// own URL is the base - a trailing slash is trimmed before the path
 /// joins it, so `http://host/` and `http://host` probe the same
 /// endpoint.
 #[must_use]
@@ -75,7 +75,7 @@ pub fn auth_headers(provider: &Provider) -> Result<Vec<(String, String)>, String
 }
 
 /// One probe's outcome: the parsed listing, or the failure's words.
-/// The failure never carries a credential — the transport error's
+/// The failure never carries a credential - the transport error's
 /// detail is curl's own words about URLs and exit statuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeOutcome {
@@ -166,12 +166,12 @@ fn parse_listing(provider: &Provider, body: &str) -> Result<ProviderListing, Str
 }
 
 /// The tags dialect (issue #352): `{"models": [{"name": "…",
-/// "parameter_size": "…"}, …]}` — the shape ollama- and llama.cpp-
+/// "parameter_size": "…"}, …]}` - the shape ollama- and llama.cpp-
 /// style local servers answer `/api/tags` with. Every model entry's
 /// `name` is one identifier; the parameter size (when present) is a
 /// context-length hint (the server does not declare a real context
 /// window, so the hint is the parameter count in billions scaled to a
-/// plausible window — the discovery cache treats it as metadata only).
+/// plausible window - the discovery cache treats it as metadata only).
 fn parse_tags_listing(provider: &Provider, body: &str) -> Result<ProviderListing, String> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("tags body does not parse: {e}"))?;
@@ -207,7 +207,7 @@ fn parse_tags_listing(provider: &Provider, body: &str) -> Result<ProviderListing
 }
 
 /// The models dialect (issue #352): `{"data": [{"id": "…", …}, …]}`
-/// — the shape OpenAI-compatible hosted APIs answer `/v1/models`
+/// the shape OpenAI-compatible hosted APIs answer `/v1/models`
 /// with. Every entry's `id` is one identifier.
 fn parse_models_listing(provider: &Provider, body: &str) -> Result<ProviderListing, String> {
     let value: serde_json::Value =
@@ -235,7 +235,7 @@ fn parse_models_listing(provider: &Provider, body: &str) -> Result<ProviderListi
 
 /// A context-length hint from a tags-dialect parameter size:
 /// `"7.8B"` → `7_800_000_000` (the parameter count in billions scaled
-/// to a plausible window — the server's own window is not declared in
+/// to a plausible window - the server's own window is not declared in
 /// the listing, and the hint is metadata only). A size the hint cannot
 /// read (`"unknown"`, garbage) is no hint.
 fn hint_from_parameter_size(size: &str) -> Option<u64> {

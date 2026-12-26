@@ -7,8 +7,8 @@ date: 2026-12-14
 ---
 # Task-lifecycle reconciliation for agent runs
 
-When the tracker and the Git host drift apart — a lost webhook, an unseen
-review event, a check result the dashboard never showed — the verifier
+When the tracker and the Git host drift apart - a lost webhook, an unseen
+review event, a check result the dashboard never showed - the verifier
 now re-derives the truth instead of waiting for a fact that already
 happened: pull requests read back reconciled bounded and idempotently
 (a merged one records the merge, an unread-able one is reported, never

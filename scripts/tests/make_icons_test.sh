@@ -245,7 +245,7 @@ import os
 iconset = f"{dir_}/AppIcon.iconset"
 # the iconset exists only on tool-backed platforms (sips + iconutil);
 # on a tool-less runner the member assertions are vacuous (issue #191
-# fork-PR hosted-runner case — the generation section asserts the
+# fork-PR hosted-runner case - the generation section asserts the
 # iconset's absence above).
 if os.path.isdir(iconset):
     # the iconset members: the square above 32 px, spiral-only at 32 px and below
@@ -279,7 +279,7 @@ if os.path.isdir(iconset):
             assert counts["sq"] > 0, (name, "the square is missing", counts["sq"])
     print("iconset member checks passed")
 else:
-    print("iconset member checks skipped — no sips/iconutil")
+    print("iconset member checks skipped - no sips/iconutil")
 
 # the SVGs: parse, one polyline with round caps, ring only in the full logo,
 # re-rasterised spiral vs the PNG it belongs to

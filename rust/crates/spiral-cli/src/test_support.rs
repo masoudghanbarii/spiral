@@ -1,13 +1,13 @@
-//! spiral_cli::test_support — the test-isolation helpers (issue #143).
+//! spiral_cli::test_support - the test-isolation helpers (issue #143).
 //!
-//! The suite's process-global state — the connection lifecycle's
-//! process-wide open-connection counter among them — leaks across tests
+//! The suite's process-global state - the connection lifecycle's
+//! process-wide open-connection counter among them - leaks across tests
 //! when a test leaves one behind. The pieces here make the suite
 //! order-independent:
 //!
 //!   - [`GlobalGuard`], a Drop guard: on drop (including unwind on a
 //!     panicking test) it restores every process-global this crate's
-//!     tests know about — the open-connection counter in particular —
+//!     tests know about - the open-connection counter in particular -
 //!     to its pristine value;
 //!   - [`fresh_store`], the JSONL "truncate-all-in-order" equivalent: a
 //!     fresh trace store in a unique temp home IS an empty store (every
@@ -26,7 +26,7 @@ pub fn reset_globals() {
     spi_reset_connection_count();
 }
 
-// The counter reset needs access to the private static — a pub hook on
+// The counter reset needs access to the private static - a pub hook on
 // the lifecycle module is the single seam (no import cycle: same crate).
 fn spi_reset_connection_count() {
     crate::connection_lifecycle::reset_connection_count_for_tests();
@@ -37,11 +37,11 @@ pub fn assert_no_leaked_connections() {
     assert_eq!(
         crate::connection_lifecycle::connection_count(),
         0,
-        "a test leaked an open connection — wrap it in GlobalGuard"
+        "a test leaked an open connection - wrap it in GlobalGuard"
     );
 }
 
-/// A Drop guard: on drop (including unwind on a panicking test — Rust
+/// A Drop guard: on drop (including unwind on a panicking test - Rust
 /// unwinds Drop) it restores the globals to pristine (issue #143,
 /// handoff step 5: the cleanup hook, registered by construction).
 pub struct GlobalGuard;
@@ -65,7 +65,7 @@ impl Drop for GlobalGuard {
     }
 }
 
-/// A fresh trace store in a unique temp home, removed on drop — the
+/// A fresh trace store in a unique temp home, removed on drop - the
 /// "truncate every table in dependency order" helper (a new home is an
 /// empty store for every JSONL artifact; no ordering left to get wrong).
 pub struct FreshStore {

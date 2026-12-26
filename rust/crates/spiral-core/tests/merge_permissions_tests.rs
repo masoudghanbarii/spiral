@@ -1,4 +1,4 @@
-//! spiral_core::merge_permissions — the merge step's token-scope gate
+//! spiral_core::merge_permissions - the merge step's token-scope gate
 //! (issue #246). Pure tests over inline TOML and canned JSON; the
 //! committed `factory/factory.toml` is read from the repo root (the
 //! same posture `factory_tests.rs` holds).
@@ -42,7 +42,7 @@ fn required_scopes_parse_and_display_the_manifest_spelling() {
             .level,
         Level::Write
     );
-    // The parse errors name the text — the factory check shows the
+    // The parse errors name the text - the factory check shows the
     // operator the configuration path.
     assert!(RequiredScope::parse("actions").is_err());
     assert!(RequiredScope::parse("actions:").is_err());
@@ -86,7 +86,7 @@ fn the_manifest_effective_reads_the_operator_list_and_the_default() {
         manifest.effective().expect("parses").texts(),
         ["contents:write".to_string(), "actions:read".to_string()]
     );
-    // An unparseable list is an error naming the text — the factory
+    // An unparseable list is an error naming the text - the factory
     // check refuses it at load, the run never sees half a manifest.
     let bad = MergeManifest {
         required_scopes: Some(vec!["actions:read".into(), "nope".into()]),
@@ -160,7 +160,7 @@ fn token_permissions_parse_the_installation_shapes() {
     let permissions = TokenPermissions::parse(&none).expect("parses");
     assert!(!permissions.levels.contains_key("contents"));
     assert_eq!(permissions.levels.get("actions"), Some(&Level::Read));
-    // An empty permissions map parses — the token carries nothing, and
+    // An empty permissions map parses - the token carries nothing, and
     // the check denies everything (fail closed by construction).
     let nothing: serde_json::Value = serde_json::json!({ "permissions": {} });
     assert_eq!(
@@ -395,7 +395,7 @@ fn the_permission_check_span_routes_the_merge_stage_verdict() {
 
 // ------------------------------------------------------------- factory
 
-/// A valid factory body with the given `extra` tables appended — the
+/// A valid factory body with the given `extra` tables appended - the
 /// same minimal factory `factory_tests.rs` builds.
 fn factory_text(extra: &str) -> String {
     format!(
@@ -414,7 +414,7 @@ const INVARIANTS_OK: &str = "schema = 1\n[ceilings]\nretries_per_item = 5\nrun_m
 
 #[test]
 fn the_merge_table_is_an_optional_factory_key() {
-    // The table absent: the field is None and the pair validates —
+    // The table absent: the field is None and the pair validates -
     // existing configurations stay valid unchanged.
     let factory = Factory::parse(&factory_text("")).expect("parses");
     assert!(factory.merge.is_none());
@@ -482,7 +482,7 @@ fn the_merge_table_rejects_unknown_keys_and_the_committed_factory_is_inert() {
         .expect("factory/factory.toml exists on the default branch");
     let factory = Factory::parse(&text).expect("the committed factory.toml parses");
     // The schema range (issue #199): the committed definition is not
-    // required to carry the newest stamp — only `[switch]` demands it.
+    // required to carry the newest stamp - only `[switch]` demands it.
     assert!((1..=SCHEMA_VERSION).contains(&factory.schema));
     assert!(
         factory.merge.is_none(),

@@ -1,4 +1,4 @@
-# AGENTS.md — Spiral UI implementation rules
+# AGENTS.md - Spiral UI implementation rules
 
 These rules bind every implementation agent and human working on the Spiral desktop UI
 (`rust/crates/spiral-gpui`). They implement SPR-2585 and the decision in
@@ -6,8 +6,8 @@ These rules bind every implementation agent and human working on the Spiral desk
 
 ## Source of truth
 
-- The design spec is `docs/design/kite/` — exported from the Kite file
-  “Spiral — Warp parity desktop UI”. Read `docs/design/kite/README.md` for the frame index
+- The design spec is `docs/design/kite/` - exported from the Kite file
+  “Spiral - Warp parity desktop UI”. Read `docs/design/kite/README.md` for the frame index
   and tiers, and `docs/design/kite/tokens/tokens.md` for tokens.
 - Kite is the editable master. **Never edit the exported files by hand.** A frame change is
   re-exported in its own PR.
@@ -35,7 +35,7 @@ These rules bind every implementation agent and human working on the Spiral desk
 Choose the option closest to the frame and tokens, document it in the PR body under
 **Decisions**, and keep moving. A direct contradiction between a frame, its ticket and
 the tokens stops that ticket: record the evidence on the Kite frame and the Jira ticket,
-then work the next ticket. "The framework made it hard" is not a decision — state what
+then work the next ticket. "The framework made it hard" is not a decision - state what
 GPUI cannot match and why.
 
 ## PR discipline

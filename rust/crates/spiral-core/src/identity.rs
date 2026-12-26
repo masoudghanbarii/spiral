@@ -1,8 +1,8 @@
-//! spiral_core::identity — the shared identity-label helper (issue #1881).
+//! spiral_core::identity - the shared identity-label helper (issue #1881).
 //!
-//! Every Spiral surface that shows who or what did something — fleet
+//! Every Spiral surface that shows who or what did something - fleet
 //! list rows, run scorecards, item timelines, the dashboard, the JSON
-//! API, the planned egui live run view — renders identities through
+//! API, the planned egui live run view - renders identities through
 //! this ONE module. Per-surface formatting of agent/account display
 //! labels is banned (pitfall 1 of #1881): a surface that invents its
 //! own convention resolves collisions differently, and attribution
@@ -11,7 +11,7 @@
 //! Two rules shape the API:
 //!
 //! 1. **Deterministic disambiguation.** Identities that collide on
-//!    their short name or initials never render raw — [`label_for`]
+//!    their short name or initials never render raw - [`label_for`]
 //!    appends a stable suffix derived from the full identity so
 //!    colliding agents/accounts stay distinguishable on every surface.
 //! 2. **Item-scoped lookups.** [`IdentityContext`] carries the item's
@@ -21,7 +21,7 @@
 //!    resolves identically regardless of which surface asks (pitfall 2
 //!    of #1881).
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -38,7 +38,7 @@ const DISAMBIGUATION_PREFIX: &str = "id:";
 /// initials, runner short name, …).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Identity {
-    /// The full, immutable identity — the disambiguation key.
+    /// The full, immutable identity - the disambiguation key.
     pub name: String,
     /// The short/display form the surface would otherwise render.
     pub initials: String,
@@ -59,7 +59,7 @@ impl Identity {
     }
 }
 
-/// The item's own context — project, factory and account — a label
+/// The item's own context - project, factory and account - a label
 /// lookup is scoped to (issue #1881). Lookups never fall back to a
 /// coarse environment-wide snapshot: threading the item's context into
 /// every lookup is what keeps the same item resolving identically on
@@ -89,8 +89,8 @@ pub type IdentityRoster = Vec<Identity>;
 
 /// The canonical display label for one identity (issue #1881).
 ///
-/// Collisions — two identities in the roster sharing the same
-/// `initials` (or the same full name shortened to the same thing) —
+/// Collisions - two identities in the roster sharing the same
+/// `initials` (or the same full name shortened to the same thing) -
 /// are disambiguated deterministically: the colliding identity
 /// renders as `initials (qualifier)` where `qualifier` is, in order of
 /// preference: the item's account, its project, or the tail of the
@@ -128,8 +128,8 @@ pub fn labels_for(roster: &[Identity]) -> Vec<(String, String)> {
 }
 
 /// The item-scoped lookup (issue #1881): resolve `identity`'s display
-/// label against the roster of its OWN context — the identities of the
-/// item's project/factory/account — never an environment snapshot.
+/// label against the roster of its OWN context - the identities of the
+/// item's project/factory/account - never an environment snapshot.
 ///
 /// The context participates in the result only through the
 /// disambiguator (account, then project), so an item under two
@@ -158,7 +158,7 @@ pub fn label_in_context(
 
 fn disambiguator(roster: &[Identity], identity: &Identity) -> String {
     // Prefer the tail (the part after the last `/` or `:`) so the
-    // suffix stays short — `acme/alice-runs` qualifies as `alice-runs`.
+    // suffix stays short - `acme/alice-runs` qualifies as `alice-runs`.
     // A roster whose colliding members share the same full name (two
     // same-named runners on one factory) falls back to the full
     // identity, which is then itself the only stable key left.
@@ -192,7 +192,7 @@ fn context_qualifier(context: &IdentityContext, identity: &Identity) -> String {
     }
 }
 
-/// The tail of an identity after its last `/` or `:` — the part that
+/// The tail of an identity after its last `/` or `:` - the part that
 /// distinguishes same-named agents across accounts or runners.
 fn tail(name: &str) -> &str {
     name.rsplit(['/', ':']).next().unwrap_or(name)

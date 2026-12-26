@@ -69,7 +69,7 @@ fn table_row_queued_is_queued() {
 /// question was closed at intake, with the intent riding the view.
 #[test]
 fn table_row_fast_path_resolved_is_answered() {
-    // The fast-path span carries no run number — the intake resolved
+    // The fast-path span carries no run number - the intake resolved
     // the item without ever starting one.
     let view = fold(&[sp(
         "2026-12-10T21:00:00Z",
@@ -121,7 +121,7 @@ fn table_row_fast_path_resolved_never_drags_a_run_back() {
 }
 
 /// An `agent_startup_failed` span's structured recovery (issue #169)
-/// rides the view — the operator (and the next attempt's context) read
+/// rides the view - the operator (and the next attempt's context) read
 /// it off the item, and the newest failure's instructions win.
 #[test]
 fn an_agent_startup_failed_span_carries_the_recovery() {
@@ -176,7 +176,7 @@ fn table_row_pr_opened_is_verifying() {
 
 /// `verdict` with `attrs.overall == "fail"` → `Building`, and the
 /// verdict's `attrs.sha` folds into `verified_sha` (issue #237): the
-/// reviewed commit the merge gate holds a merge against — a later push
+/// reviewed commit the merge gate holds a merge against - a later push
 /// moves `head_sha` while this stays, and the mismatch is a stale
 /// verdict. The newest verdict's sha wins.
 #[test]
@@ -199,7 +199,7 @@ fn table_row_failed_verdict_is_building() {
 }
 
 /// The fold's `verified_sha` (issue #237): the newest `verdict` span's
-/// `attrs.sha` — the reviewed commit — riding with the verdict itself.
+/// `attrs.sha` - the reviewed commit - riding with the verdict itself.
 #[test]
 fn verified_sha_follows_the_newest_verdict() {
     let view = fold(&[
@@ -236,7 +236,7 @@ fn verified_sha_follows_the_newest_verdict() {
 }
 
 /// A verdict without a readable sha leaves `verified_sha` at its
-/// default (`None` — no reviewed commit on record), while the verdict
+/// default (`None` - no reviewed commit on record), while the verdict
 /// itself still folds.
 #[test]
 fn verified_sha_stays_none_without_a_verdict_sha() {
@@ -287,7 +287,7 @@ fn table_row_unsuccessful_run_finished_from_building_is_failed() {
 
 /// `run_finished` with the runner's `split` spelling (issue #217) from
 /// `Building` → `Partial`: the agent marked the work a deliberate
-/// split — the item waits for the rest, never failed.
+/// split - the item waits for the rest, never failed.
 #[test]
 fn table_row_split_run_finished_from_building_is_partial() {
     let view = fold(&[
@@ -303,7 +303,7 @@ fn table_row_split_run_finished_from_building_is_partial() {
 }
 
 /// The split fold is masked by the run's own negative facts (issue
-/// #217): a marked run whose discrete action failed is a failure —
+/// #217): a marked run whose discrete action failed is a failure -
 /// the agent's word never hides one.
 #[test]
 fn table_row_split_run_finished_with_a_failed_action_is_failed() {
@@ -326,7 +326,7 @@ fn table_row_split_run_finished_with_a_failed_action_is_failed() {
 }
 
 /// `run_finished` with the runner's `interrupted` spelling (issue
-/// #217) — and the legacy `timeout` spelling — from `Building` →
+/// #217) - and the legacy `timeout` spelling - from `Building` →
 /// `Interrupted`: the harness ended the run, the item waits to be
 /// retried, never failed.
 #[test]
@@ -347,7 +347,7 @@ fn table_row_interrupted_run_finished_from_building_is_interrupted() {
 
 /// `run_finished` with the runner's `no_change_needed` spelling (issue
 /// #217) from `Building` → `Closed`: the agent's mark agreed with the
-/// measured no-op — the item closes without a failure.
+/// measured no-op - the item closes without a failure.
 #[test]
 fn table_row_no_change_needed_run_finished_from_building_is_closed() {
     let view = fold(&[
@@ -407,7 +407,7 @@ fn table_row_empty_run_from_building_is_failed() {
 
 /// An `empty_run` while the state is not `Building` leaves it alone
 /// (issue #177): an item already verifying carries a pull request
-/// with real commits from an earlier round — that work is not empty.
+/// with real commits from an earlier round - that work is not empty.
 #[test]
 fn table_row_empty_run_off_building_is_ignored() {
     let view = fold(&[
@@ -429,7 +429,7 @@ fn table_row_empty_run_off_building_is_ignored() {
 
 /// `anti_churn` from `Building` → `Failed` (issue #180): the
 /// anti-churn gate's verdict terminates a run the gate rejected the
-/// same way the empty-run gate's does — the ingest pass never
+/// same way the empty-run gate's does - the ingest pass never
 /// opens, verifies or merges on a churn branch.
 #[test]
 fn table_row_anti_churn_from_building_is_failed() {
@@ -446,7 +446,7 @@ fn table_row_anti_churn_from_building_is_failed() {
 }
 
 /// An `anti_churn` while the state is not `Building` leaves it alone
-/// (issue #180): the churn-rejection precedent — an item already
+/// (issue #180): the churn-rejection precedent - an item already
 /// verifying carries an earlier round's real work.
 #[test]
 fn table_row_anti_churn_off_building_is_ignored() {
@@ -469,7 +469,7 @@ fn table_row_anti_churn_off_building_is_ignored() {
 
 /// `governance_intake` with a `rejected` decision from `Building` →
 /// `Failed` (issue #180): the improvement-PR intake's rejection
-/// terminates the run exactly as the anti-churn verdict does — the
+/// terminates the run exactly as the anti-churn verdict does - the
 /// fold reads the span's `decision`, not its kind alone.
 #[test]
 fn table_row_governance_intake_rejection_from_building_is_failed() {
@@ -507,7 +507,7 @@ fn table_row_governance_intake_acceptance_changes_nothing() {
 }
 
 /// A `governance_intake` rejection while the state is not `Building`
-/// leaves it alone (issue #180): the anti-churn precedent — an item
+/// leaves it alone (issue #180): the anti-churn precedent - an item
 /// already verifying carries an earlier round's real work.
 #[test]
 fn table_row_governance_intake_off_building_is_ignored() {
@@ -530,7 +530,7 @@ fn table_row_governance_intake_off_building_is_ignored() {
 
 /// `diff_size_exceeded` from `Building` → `Failed` (issue #243):
 /// the diff-size guardrail's verdict terminates an otherwise-clean
-/// run whose changeset overflowed the configured ceiling — the
+/// run whose changeset overflowed the configured ceiling - the
 /// ingest pass never opens a pull request on it.
 #[test]
 fn table_row_diff_size_exceeded_from_building_is_failed() {
@@ -547,7 +547,7 @@ fn table_row_diff_size_exceeded_from_building_is_failed() {
 }
 
 /// A `diff_size_exceeded` while the state is not `Building` leaves
-/// it alone (issue #243): the empty-run and anti-churn precedent —
+/// it alone (issue #243): the empty-run and anti-churn precedent -
 /// an item already verifying carries an earlier round's real work.
 #[test]
 fn table_row_diff_size_exceeded_off_building_is_ignored() {
@@ -569,7 +569,7 @@ fn table_row_diff_size_exceeded_off_building_is_ignored() {
 }
 
 /// The stop rule's park span (issue #180): the fold's existing
-/// `parked` arm folds the item `Parked` — the empty-run path keeps
+/// `parked` arm folds the item `Parked` - the empty-run path keeps
 /// the item `Failed`, the park ends the item's churn loop at `Parked`.
 #[test]
 fn the_park_span_folds_the_item_parked() {
@@ -711,7 +711,7 @@ fn the_park_reason_code_names_the_park_when_no_note_rides() {
 
 /// A dispatch denial (`run_denied`, issue #208) parks too: its `detail`
 /// prose is the note; one with neither `detail` nor `note` speaks the
-/// stable `reason` code — the refusal the ticket reads.
+/// stable `reason` code - the refusal the ticket reads.
 #[test]
 fn the_run_denial_carries_its_own_note() {
     let detailed = fold(&[sp(
@@ -720,12 +720,12 @@ fn the_run_denial_carries_its_own_note() {
         None,
         json!({
             "reason": "owner_unresolved",
-            "detail": "the owner lost mid queue — the account's membership lapsed",
+            "detail": "the owner lost mid queue - the account's membership lapsed",
         }),
     )]);
     assert_eq!(
         detailed.park_note.as_deref(),
-        Some("the owner lost mid queue — the account's membership lapsed")
+        Some("the owner lost mid queue - the account's membership lapsed")
     );
     let coded = fold(&[sp(
         "2026-12-10T21:00:00Z",
@@ -762,8 +762,8 @@ fn the_newest_park_note_wins() {
 }
 
 /// The note rides only a live `Parked` state: a re-queued (or delivered)
-/// item's park note is a stale inference the view never carries — the
-/// failure-reason precedent — and the field never serialises on it.
+/// item's park note is a stale inference the view never carries - the
+/// failure-reason precedent - and the field never serialises on it.
 #[test]
 fn the_park_note_leaves_the_view_with_the_parked_state() {
     let parked = fold(&[
@@ -1089,7 +1089,7 @@ fn item_state_serialises_in_snake_case() {
 
 /// The item view carries the first-carried attribution spellings
 /// (issue #106): the identity and label the intake spans spelled at
-/// ingestion time — the historical query's answer even after the
+/// ingestion time - the historical query's answer even after the
 /// automation was renamed.
 #[test]
 fn fold_carries_the_first_carried_attribution() {
@@ -1201,7 +1201,7 @@ fn fold_carries_the_first_carried_provenance_across_transitions() {
 /// The provenance pill speaks the automation's name, never its markup
 /// (issue #117, the plain-text trap): a creator stamped by a
 /// link-template name reaches the dashboard as the name's text, and a
-/// stamp that carries markup only — no readable name — is no name.
+/// stamp that carries markup only - no readable name - is no name.
 #[test]
 fn a_link_named_creators_provenance_reaches_the_view_plain() {
     let mut stamped = sp("2026-12-10T09:00:00Z", "event_seen", None, json!({}));
@@ -1262,7 +1262,7 @@ fn fold_reads_the_run_started_issue_url() {
     );
 }
 
-/// A run without a URL leaves the field unset — absent, never an empty
+/// A run without a URL leaves the field unset - absent, never an empty
 /// string or a placeholder, never computed from the item ref.
 #[test]
 fn fold_keeps_the_issue_url_unset_when_no_run_carries_one() {
@@ -1328,7 +1328,7 @@ fn fold_keeps_the_newest_carried_issue_url() {
 
 /// The fold hands the first-carried non-empty `attrs.owner` to the view
 /// (issue #126): the intake-time spelling of the item's owner, the same
-/// email the queued span carried — read exactly as the other first_in
+/// email the queued span carried - read exactly as the other first_in
 /// fields, and `None` (absent, not empty) for a pre-#126 item.
 #[test]
 fn fold_reads_the_owner_the_intake_first_carried() {
@@ -1385,7 +1385,7 @@ fn failed_action(ts: &str, status: &str, run: Option<u64>) -> Span {
     )
 }
 
-/// A failed action flips a `Building` item to `Failed` at the span — and
+/// A failed action flips a `Building` item to `Failed` at the span - and
 /// the in-run success mask keeps a `run_finished` success from folding
 /// the item back to `Answered` (the green-run-with-failures mask).
 #[test]
@@ -1406,7 +1406,7 @@ fn a_failed_action_fails_the_building_item_and_masks_the_in_run_success() {
 
 /// An ambiguous action (an empty change list, say) is surfaced for
 /// review: it counts in its own counter and its review mask keeps a
-/// `run_finished` success from folding the item to `Answered` — flagged,
+/// `run_finished` success from folding the item to `Answered` - flagged,
 /// never silently a success (issue #151, the empty-change-list pitfall).
 #[test]
 fn an_ambiguous_action_surfaced_not_silently_success() {
@@ -1427,7 +1427,7 @@ fn an_ambiguous_action_surfaced_not_silently_success() {
 }
 
 /// The explicit `succeeded` status is the recorded success outcome: it
-/// counts nothing, masks nothing — the fold's default assumption, and
+/// counts nothing, masks nothing - the fold's default assumption, and
 /// every discrete action still carries an explicit outcome (issue #151).
 #[test]
 fn a_succeeded_action_records_its_explicit_outcome_and_flips_nothing() {
@@ -1497,7 +1497,7 @@ fn a_failed_action_counts_without_rewriting_reached_states() {
 
 // ----------------------------------------------- the drain re-queue (#155)
 
-/// `run_requeued` (issue #155) — the drain's hand-off row — lands in the
+/// `run_requeued` (issue #155) - the drain's hand-off row - lands in the
 /// table exactly as `queued` does: the item is waiting again.
 #[test]
 fn table_row_run_requeued_is_queued() {
@@ -1571,7 +1571,7 @@ fn the_newest_check_conclusion_is_surfaced_in_the_view() {
     assert_eq!(view.ci_conclusion.as_deref(), Some("success"));
     assert_eq!(view.head_sha.as_deref(), Some("def456"));
     // No readable conclusion leaves the field unset (a span with no
-    // conclusion never invents one) — and an earlier conclusion stays
+    // conclusion never invents one) - and an earlier conclusion stays
     // when the newer span carries none.
     let view = one(
         "2026-12-10T21:00:00Z",
@@ -1628,7 +1628,7 @@ fn ref_of(n: u64) -> ItemRef {
 }
 
 /// The batch fold folds every item in one pass, per-item results exactly
-/// `fold`'s — the parity the listing rewires stand on.
+/// `fold`'s - the parity the listing rewires stand on.
 #[test]
 fn fold_batch_parity_with_per_item_fold() {
     let a = ref_of(1);
@@ -1667,7 +1667,7 @@ fn fold_batch_parity_with_per_item_fold() {
     assert_eq!(folded.len(), 2);
     assert_eq!(folded[&a], fold(&spans_by_item[&a]));
     assert_eq!(folded[&b], fold(&spans_by_item[&b]));
-    // The fail verdict counts a retry and holds the item `Building` —
+    // The fail verdict counts a retry and holds the item `Building` -
     // per-item fold semantics carried through the batch map.
     assert_eq!(folded[&a].state, Some(ItemState::Building));
     assert_eq!(folded[&a].retries, 1);
@@ -1675,7 +1675,7 @@ fn fold_batch_parity_with_per_item_fold() {
 }
 
 /// A view the fold left item-less (nothing in the file carried a ref)
-/// adopts its map key — the store-file-authoritative fill rule every
+/// adopts its map key - the store-file-authoritative fill rule every
 /// listing loop used to inline, now uniform in the one pass. A span's own
 /// ref still wins over the key where present (parity with per-item fold:
 /// the fill only ever fills, never overrides).
@@ -1689,7 +1689,7 @@ fn fold_batch_fills_the_item_from_the_store_file_key() {
     assert_eq!(folded[&ref_of(9)].item, Some(ref_of(9)));
     assert_eq!(folded[&ref_of(9)].state, None);
 
-    // The no-override path: a span's own ref wins over the map key — a
+    // The no-override path: a span's own ref wins over the map key - a
     // file of `key` holding a span that carries `other` folds to
     // `view.item == other`, exactly what a per-item `fold` produced.
     let key = ref_of(7);
@@ -1922,7 +1922,7 @@ fn a_refusal_from_review_pending_parks_too_and_a_foreign_one_does_not() {
     );
     assert_eq!(view.merge_refusal_reasons, vec!["ci_not_green".to_string()]);
     // A foreign-source refusal of either kind: recorded by nothing, state
-    // where it was — the park arm's guard keeps the gate's records trusted.
+    // where it was - the park arm's guard keeps the gate's records trusted.
     let mut foreign = span_merge_refused(
         "2026-12-10T21:31:00Z",
         &item,
@@ -1968,7 +1968,7 @@ fn a_refusal_never_parks_a_building_or_merged_item() {
         vec!["ci_not_green".to_string()],
         "the reasons still ride the view wherever the item sits"
     );
-    // Merged: the refusal is late (the merge already rode) — the merged
+    // Merged: the refusal is late (the merge already rode) - the merged
     // state never regresses.
     let mut merged = vec![
         sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
@@ -2028,7 +2028,7 @@ fn a_refusal_supersedes_an_earlier_refusal_wholesale() {
 }
 
 /// The pinned rotation agent (issue #210): the item's *newest* run's
-/// pin is the view's present truth — an older run's pin is superseded
+/// pin is the view's present truth - an older run's pin is superseded
 /// by a newer run's, and an item never pinned serialises exactly as
 /// before (no key on the wire).
 #[test]
@@ -2224,7 +2224,7 @@ fn snapshot(ts: &str, reviewer: &str, state: &str, submission: u64) -> Span {
 }
 
 /// The fold's `reviewer_decision` rides the view from the newest
-/// `review_snapshot` span (issue #204) — and only from a `spiral`-sourced
+/// `review_snapshot` span (issue #204) - and only from a `spiral`-sourced
 /// one.
 #[test]
 fn reviewer_decision_follows_the_newest_snapshot_span() {
@@ -2276,7 +2276,7 @@ fn a_foreign_source_review_snapshot_is_inert() {
     assert_eq!(state_of(&view), None);
 }
 
-/// The snapshot moves no state — the gate's verdicts still read the
+/// The snapshot moves no state - the gate's verdicts still read the
 /// round spans, the item stays where its pipeline put it.
 #[test]
 fn a_review_snapshot_never_moves_the_state() {
@@ -2291,7 +2291,7 @@ fn a_review_snapshot_never_moves_the_state() {
 // ------------------------------------------------- script spans (#201)
 
 /// The script step's spans (issue #201) fold as records: they move no
-/// item state — the fold's readers for pipeline steps stay exact, and
+/// item state - the fold's readers for pipeline steps stay exact, and
 /// a script run's started/ended spans are unknown kinds to them.
 #[test]
 fn script_spans_fold_inert() {
@@ -2341,7 +2341,7 @@ mod failure_log_field {
     const LOG_B: &str = "20261210T110000Z-run12-spiral-i14.log";
 
     /// A failed round (issue #193): the fold names the stop run's own
-    /// log — the run the `action_failed` moved the item with, read from
+    /// log - the run the `action_failed` moved the item with, read from
     /// that run's `run_started` `attrs.log`.
     #[test]
     fn a_failed_item_names_the_stop_runs_log() {
@@ -2365,7 +2365,7 @@ mod failure_log_field {
 
     /// The stop run is the newest stop, not the newest run: a later
     /// round's unmasked success finish (the fold's `Answered`) owns
-    /// the name then — the attention state moves on and the name goes
+    /// the name then - the attention state moves on and the name goes
     /// with it.
     #[test]
     fn the_newest_stop_owns_the_name_and_a_moving_state_names_none() {
@@ -2382,8 +2382,8 @@ mod failure_log_field {
                 Some(11),
                 json!({"status": "failed"}),
             ),
-            // The retry round: it starts (Building — no link now) and
-            // its finish is an unmasked success (Answered — still no
+            // The retry round: it starts (Building - no link now) and
+            // its finish is an unmasked success (Answered - still no
             // link).
             sp(
                 "2026-12-10T11:00:00Z",
@@ -2441,7 +2441,7 @@ mod failure_log_field {
     }
 
     /// Interrupted (issue #217, #193): a non-failure wait state still
-    /// owes the operator the diagnostic — the stop run's log name.
+    /// owes the operator the diagnostic - the stop run's log name.
     #[test]
     fn an_interrupted_item_names_the_stop_runs_log() {
         let view = fold(&[
@@ -2462,7 +2462,7 @@ mod failure_log_field {
         assert_eq!(view.failure_log.as_deref(), Some(LOG_A));
     }
 
-    /// Parked (issue #193): no stop run sits behind a park — the name
+    /// Parked (issue #193): no stop run sits behind a park - the name
     /// anchors on the newest run's log (the work the park froze).
     #[test]
     fn a_parked_item_names_the_newest_runs_log() {
@@ -2480,7 +2480,7 @@ mod failure_log_field {
     }
 
     /// Rolled back (issue #193): the undrawn deploy's undo names the
-    /// newest run's log — the run whose work rolled back.
+    /// newest run's log - the run whose work rolled back.
     #[test]
     fn a_rolled_back_item_names_the_newest_runs_log() {
         let view = fold(&[
@@ -2509,7 +2509,7 @@ mod failure_log_field {
     }
 
     /// Pre-#124 traces (issues #124, #193): a run that recorded no log
-    /// name names none — the view never serialises a guess, and the
+    /// name names none - the view never serialises a guess, and the
     /// surfaces show a failed card without a diagnostic link.
     #[test]
     fn a_failed_item_without_a_recorded_log_name_names_none() {
@@ -2625,7 +2625,7 @@ fn the_run_context_folds_from_the_run_records() {
 }
 
 /// A context on a non-run record is a misplaced stamp: counted, never
-/// applied — a `verdict` span's context can never pose as the run's.
+/// applied - a `verdict` span's context can never pose as the run's.
 #[test]
 fn a_run_context_on_a_non_run_record_is_surfaced_not_applied() {
     use spiral_core::factory::RunContext;
@@ -2649,9 +2649,9 @@ fn a_run_context_on_a_non_run_record_is_surfaced_not_applied() {
 }
 
 /// The runner fleet rides the fold (issue #184): a queued or
-/// run-family record's `attrs.runner` names the view's fleet — the
+/// run-family record's `attrs.runner` names the view's fleet - the
 /// newest carries (a start replaces the queue's stamp, a later run
-/// replaces the earlier one) — and a stamp on any other kind, a blank
+/// replaces the earlier one) - and a stamp on any other kind, a blank
 /// name, or no stamp at all reads never-carried.
 #[test]
 fn the_runner_fleet_folds_off_the_newest_run_record() {
@@ -2736,7 +2736,7 @@ fn the_runner_fleet_folds_off_the_newest_run_record() {
 
 /// The pause, resume, cancel and expiry rows: each of the four
 /// checkpoint kinds is a one-gate move the fold flips only from the
-/// state it names — a replayed or stale record's span never drags a
+/// state it names - a replayed or stale record's span never drags a
 /// delivered, failed or mid-flight item along.
 ///
 ///   - `checkpoint` (the pause) moves `Building` → `AwaitingInput`.
@@ -2771,7 +2771,7 @@ fn table_row_checkpoint_pause_resume_cancel_and_expiry() {
     assert_eq!(state_of(&view), Some(ItemState::Building));
 
     // The cancel: the operator ends the pause, the item fails in
-    // place — a cancelled step does not resume.
+    // place - a cancelled step does not resume.
     let view = fold(&[
         sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
         sp("2026-12-10T21:01:00Z", "checkpoint", Some(11), json!({})),
@@ -2800,7 +2800,7 @@ fn table_row_checkpoint_pause_resume_cancel_and_expiry() {
 
 /// The checkpoint kinds are one-gate moves: a pause span on an item
 /// that is not building moves nothing, a resume on a failed item
-/// moves nothing — the gates' flips never leak.
+/// moves nothing - the gates' flips never leak.
 #[test]
 fn the_checkpoint_kinds_flip_only_from_their_named_states() {
     // A pause with no building state: no move.
@@ -2856,7 +2856,7 @@ fn the_checkpoint_kinds_flip_only_from_their_named_states() {
 
 /// The pause's state survives a replayed queued span (issue #160's
 /// `queued` guard): a resume enqueues the job, the intake's queued
-/// span arrives while the item sits `AwaitingInput` — the fold never
+/// span arrives while the item sits `AwaitingInput` - the fold never
 /// drags the paused item back to `Queued`.
 #[test]
 fn a_queued_span_never_drags_an_awaiting_input_item_back() {
@@ -2869,8 +2869,8 @@ fn a_queued_span_never_drags_an_awaiting_input_item_back() {
 }
 
 /// The finish's own `checkpoint` status (issue #160) is the same
-/// pause the span names: `Building` → `AwaitingInput` — masked by the
-/// run's negative facts exactly the `split` mark is — and a plain
+/// pause the span names: `Building` → `AwaitingInput` - masked by the
+/// run's negative facts exactly the `split` mark is - and a plain
 /// no-status finish never pauses.
 #[test]
 fn a_run_finished_checkpoint_status_is_awaiting_input() {
@@ -2886,7 +2886,7 @@ fn a_run_finished_checkpoint_status_is_awaiting_input() {
     ]);
     assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
     // The mask: a pausing run whose discrete action failed is a
-    // failure whatever the finish said — the agent's word never
+    // failure whatever the finish said - the agent's word never
     // hides one.
     let view = fold(&[
         sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
@@ -2935,7 +2935,7 @@ fn an_awaiting_input_item_names_no_failure_and_reads_snake_case() {
 // ------------------------------------------------------- (issue #158)
 
 /// The quota wait's four rows, the checkpoint set's mirror: each kind
-/// is a one-gate move the fold flips only from the state it names —
+/// is a one-gate move the fold flips only from the state it names -
 ///
 ///   - `quota_wait` (the wait) moves `Building` → `AwaitingInput`.
 ///   - `quota_resumed` moves `AwaitingInput` → `Building`.
@@ -2969,7 +2969,7 @@ fn table_row_quota_wait_resume_cancel_and_expiry() {
     assert_eq!(state_of(&view), Some(ItemState::Building));
 
     // The cancel: the operator ends the wait, the item fails in
-    // place — a cancelled wait does not resume.
+    // place - a cancelled wait does not resume.
     let view = fold(&[
         sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
         sp("2026-12-10T21:01:00Z", "quota_wait", Some(11), json!({})),
@@ -2997,7 +2997,7 @@ fn table_row_quota_wait_resume_cancel_and_expiry() {
 }
 
 /// The quota kinds are one-gate moves: a wait on an item that is not
-/// building moves nothing, a resume on a failed item moves nothing —
+/// building moves nothing, a resume on a failed item moves nothing -
 /// the checkpoint set's discipline held again.
 #[test]
 fn the_quota_kinds_flip_only_from_their_named_states() {
@@ -3125,7 +3125,7 @@ fn checkpoint_run_persists_no_result() {
 
     assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
 
-    // AwaitingInput (checkpoint/parked) is NOT terminal for results —
+    // AwaitingInput (checkpoint/parked) is NOT terminal for results -
     // no result is persisted.
     assert!(!is_terminal_state(&ItemState::AwaitingInput));
 }
@@ -3237,7 +3237,7 @@ fn sp_stage(ts: &str, kind: &str, run: Option<u64>, stage: Stage) -> Span {
 }
 
 /// Pitfall 1 (issue #1545): a build phase with a model fallback step
-/// resolves to two traceable children — the attempt and the fallback —
+/// resolves to two traceable children - the attempt and the fallback -
 /// each naming the span that carries it.
 #[test]
 fn a_build_phase_with_a_fallback_step_resolves_two_children() {
@@ -3259,9 +3259,9 @@ fn a_build_phase_with_a_fallback_step_resolves_two_children() {
     let view = fold(&spans);
     // The build phase resolves to three children: the attempt
     // (run_started), the failed agent exit, and the fallback step
-    // (model_retry) — every busy indicator traceable to a named child.
+    // (model_retry) - every busy indicator traceable to a named child.
     assert_eq!(view.children.len(), 3, "{:?}", view.children);
-    // Every child names its carrying span — the traceable anchor.
+    // Every child names its carrying span - the traceable anchor.
     for (child, span) in view.children.iter().zip(&spans) {
         assert_eq!(child.id, span.id);
         assert_eq!(child.phase, "build");
@@ -3300,7 +3300,7 @@ fn an_item_with_no_child_kind_spans_is_indeterminate_when_active() {
 }
 
 /// Pitfall 4 (issue #1545): an automation-only run's children stay
-/// visible until the terminal span — no source-based filtering drops
+/// visible until the terminal span - no source-based filtering drops
 /// them.
 #[test]
 fn automation_children_stay_visible_until_the_terminal_span() {
@@ -3315,7 +3315,7 @@ fn automation_children_stay_visible_until_the_terminal_span() {
     ];
     let children = spiral_core::state::derive_children(&spans);
     assert_eq!(children.len(), 2);
-    // The open child (no later child of the same run) stays open — the
+    // The open child (no later child of the same run) stays open - the
     // live end of the child's activity.
     assert_eq!(children[1].ended_at, None);
     assert_eq!(
@@ -3368,7 +3368,7 @@ fn child_attempts_number_from_one_within_the_run() {
 }
 
 /// Pitfall 2, the direct read: an active fold (Building or Verifying)
-/// with no child span resolves `indeterminate: true`, never busy — the
+/// with no child span resolves `indeterminate: true`, never busy - the
 /// row has nothing to expand, so the API must say so.
 #[test]
 fn an_active_fold_without_children_flags_indeterminate() {
@@ -3406,7 +3406,7 @@ fn a_resolved_active_fold_is_not_indeterminate() {
 }
 
 /// Pitfall 2, the terminal read: a finished run with no child spans is
-/// not active, so it is simply childless — never indeterminate.
+/// not active, so it is simply childless - never indeterminate.
 #[test]
 fn a_terminal_fold_without_children_is_not_indeterminate() {
     let spans = [
@@ -3427,7 +3427,7 @@ fn a_terminal_fold_without_children_is_not_indeterminate() {
     assert!(!view.children.is_empty());
     assert!(!view.indeterminate);
 
-    // A fold that is terminal and childless is not active — no
+    // A fold that is terminal and childless is not active - no
     // indeterminate flag.
     let terminal_childless = fold(&[sp_stage(
         "2026-12-10T21:00:00Z",

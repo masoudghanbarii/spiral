@@ -5,7 +5,7 @@
 
 use super::{Face::*, Ink::*, Layout::*, Look, Node, Page, Part::*, Run, Width};
 
-/// Settings — About (5e839170-6290-4a36-9d78-bb9653907c13)
+/// Settings - About (5e839170-6290-4a36-9d78-bb9653907c13)
 pub const ABOUT: Page = Page { name: "about", nodes: &[
     Node { top: 180.0, bottom: 0.0, part: Group { layout: Middle, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Words { face: Logo, line: None, room: None, lines: &[&[Run(Logo, Text, "◉ spiral")]] } },
@@ -14,7 +14,7 @@ pub const ABOUT: Page = Page { name: "about", nodes: &[
     ] } },
 ] };
 
-/// Settings — Account (37795d2b-8b58-47a9-a687-e0258d078f31)
+/// Settings - Account (37795d2b-8b58-47a9-a687-e0258d078f31)
 pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Account")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -39,7 +39,7 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     Node { top: 20.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: true, label: "Log out" } },
 ] };
 
-/// Settings — API keys (c126bba3-4429-4cc8-8c17-24fc690fda1b)
+/// Settings - API keys (c126bba3-4429-4cc8-8c17-24fc690fda1b)
 pub const API_KEYS: Page = Page { name: "api-keys", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
         Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "API keys")]] } },
@@ -53,7 +53,7 @@ pub const API_KEYS: Page = Page { name: "api-keys", nodes: &[
     ] } },
 ] };
 
-/// Settings — Appearance — Input (420fc47e-62c6-446b-9974-a112cf6f1932)
+/// Settings - Appearance - Input (420fc47e-62c6-446b-9974-a112cf6f1932)
 pub const APPEARANCE_INPUT: Page = Page { name: "appearance-input", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Input")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -154,7 +154,7 @@ pub const APPEARANCE_INPUT: Page = Page { name: "appearance-input", nodes: &[
     ] } },
 ] };
 
-/// Settings — Appearance — Tabs (40abca86-bb9e-4526-9816-77aadedac60a)
+/// Settings - Appearance - Tabs (40abca86-bb9e-4526-9816-77aadedac60a)
 pub const APPEARANCE_TABS: Page = Page { name: "appearance-tabs", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Cursor")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -247,7 +247,7 @@ pub const APPEARANCE_TABS: Page = Page { name: "appearance-tabs", nodes: &[
     ] } },
 ] };
 
-/// Settings — Appearance (53f14e13-1663-4e42-b788-1033986608b0)
+/// Settings - Appearance (53f14e13-1663-4e42-b788-1033986608b0)
 pub const APPEARANCE: Page = Page { name: "appearance", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Themes")]] } },
     Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Link, "Create your own custom theme")]] } },
@@ -339,7 +339,7 @@ pub const APPEARANCE: Page = Page { name: "appearance", nodes: &[
     ] } },
 ] };
 
-/// Settings — Billing and Usage (756da1d5-3db2-4977-85b8-0fb55af4f39f)
+/// Settings - Billing and Usage (756da1d5-3db2-4977-85b8-0fb55af4f39f)
 pub const BILLING_AND_USAGE: Page = Page { name: "billing-and-usage", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Billing and Usage")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -385,7 +385,7 @@ pub const BILLING_AND_USAGE: Page = Page { name: "billing-and-usage", nodes: &[
     ] } },
 ] };
 
-/// Settings — Codebase Indexing (ad9541d9-cf60-49a5-8ab3-a3fcacee4b17)
+/// Settings - Codebase Indexing (ad9541d9-cf60-49a5-8ab3-a3fcacee4b17)
 pub const CODEBASE_INDEXING: Page = Page { name: "codebase-indexing", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Codebase Indexing")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -409,7 +409,7 @@ pub const CODEBASE_INDEXING: Page = Page { name: "codebase-indexing", nodes: &[
     Node { top: 12.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "No folders have been initialized yet.")]] } },
 ] };
 
-/// Settings — Editor and Code Review (6a66a4c2-5957-4295-b400-9f1c08cb5112)
+/// Settings - Editor and Code Review (6a66a4c2-5957-4295-b400-9f1c08cb5112)
 pub const EDITOR_AND_CODE_REVIEW: Page = Page { name: "editor-and-code-review", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Editor and Code Review")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -507,7 +507,7 @@ pub const EDITOR_AND_CODE_REVIEW: Page = Page { name: "editor-and-code-review", 
     ] } },
 ] };
 
-/// Settings — Environments (a88315a2-52c0-4f47-b6cf-72b5bd6f8d97)
+/// Settings - Environments (a88315a2-52c0-4f47-b6cf-72b5bd6f8d97)
 pub const ENVIRONMENTS: Page = Page { name: "environments", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Environments")]] } },
     Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Environments define where your ambient agents run. Set one up in minutes via GitHub (recommended), Spiral-assisted setup, or manual configuration.")]] } },
@@ -522,7 +522,7 @@ pub const ENVIRONMENTS: Page = Page { name: "environments", nodes: &[
     ] } },
 ] };
 
-/// Settings — Features — General (49b5c02b-b8cc-4d60-a16e-05472b462451)
+/// Settings - Features - General (49b5c02b-b8cc-4d60-a16e-05472b462451)
 pub const FEATURES_GENERAL: Page = Page { name: "features-general", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "General")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -627,7 +627,7 @@ pub const FEATURES_GENERAL: Page = Page { name: "features-general", nodes: &[
     ] } },
 ] };
 
-/// Settings — Features — Notifications (4f3eb57d-ac94-44ed-ac67-63af23cef85f)
+/// Settings - Features - Notifications (4f3eb57d-ac94-44ed-ac67-63af23cef85f)
 pub const FEATURES_NOTIFICATIONS: Page = Page { name: "features-notifications", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Terminal")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -690,7 +690,7 @@ pub const FEATURES_NOTIFICATIONS: Page = Page { name: "features-notifications", 
     ] } },
 ] };
 
-/// Settings — Features — Terminal Input (1e477ab2-ed03-489f-9eb9-e407b49a64f0)
+/// Settings - Features - Terminal Input (1e477ab2-ed03-489f-9eb9-e407b49a64f0)
 pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Terminal Input")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -823,7 +823,7 @@ pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input"
     ] } },
 ] };
 
-/// Settings — Keyboard shortcuts (ea12ee98-7944-4c45-b83c-46686ba44197)
+/// Settings - Keyboard shortcuts (ea12ee98-7944-4c45-b83c-46686ba44197)
 pub const KEYBOARD_SHORTCUTS: Page = Page { name: "keyboard-shortcuts", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Configure keyboard shortcuts")]] } },
     Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add your own custom keybindings to existing actions below. Use ⌘/ to reference these keybindings in a side pane at anytime.")]] } },
@@ -885,7 +885,7 @@ pub const KEYBOARD_SHORTCUTS: Page = Page { name: "keyboard-shortcuts", nodes: &
     ] } },
 ] };
 
-/// Settings — Knowledge (2c4bc19b-4ba4-418a-9ef2-5876a53c358b)
+/// Settings - Knowledge (2c4bc19b-4ba4-418a-9ef2-5876a53c358b)
 pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Knowledge")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -915,7 +915,7 @@ pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
     ] } },
 ] };
 
-/// Settings — MCP Servers (77d0611f-f0f8-444a-b3e3-ad42118f5c49)
+/// Settings - MCP Servers (77d0611f-f0f8-444a-b3e3-ad42118f5c49)
 pub const MCP_SERVERS: Page = Page { name: "mcp-servers", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "MCP Servers")]] } },
     Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add MCP servers to extend the Spiral Agent's capabilities. MCP servers expose data sources or tools to agents through a standardized interface, essentially acting like plugins.")]] } },
@@ -989,7 +989,7 @@ pub const MCP_SERVERS: Page = Page { name: "mcp-servers", nodes: &[
     ] } },
 ] };
 
-/// Settings — Privacy (e3f0e4f8-8b92-4eba-99ac-eebf57a689d9)
+/// Settings - Privacy (e3f0e4f8-8b92-4eba-99ac-eebf57a689d9)
 pub const PRIVACY: Page = Page { name: "privacy", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Privacy")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -1028,13 +1028,13 @@ pub const PRIVACY: Page = Page { name: "privacy", nodes: &[
     Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Link, "Read Spiral's privacy policy")]] } },
 ] };
 
-/// Settings — Profiles (5a9f0af7-62e4-4d75-8b32-fd20579f3261)
+/// Settings - Profiles (5a9f0af7-62e4-4d75-8b32-fd20579f3261)
 pub const PROFILES: Page = Page { name: "profiles", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
         Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Profiles")]] } },
         Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Add Profile" } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Profiles let you define how your Agent operates — from the actions it can take and when it needs approval, to the models it uses for tasks like coding and planning. You can also scope them to individual projects.")]] } },
+    Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Profiles let you define how your Agent operates - from the actions it can take and when it needs approval, to the models it uses for tasks like coding and planning. You can also scope them to individual projects.")]] } },
     Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Split, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Default")]] } },
@@ -1047,7 +1047,7 @@ pub const PROFILES: Page = Page { name: "profiles", nodes: &[
     ] } },
 ] };
 
-/// Settings — Referrals (410625e8-141d-4593-8c56-b0b1fd576655)
+/// Settings - Referrals (410625e8-141d-4593-8c56-b0b1fd576655)
 pub const REFERRALS: Page = Page { name: "referrals", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Invite a friend to Spiral")]] } },
     Node { top: 10.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Link")]] } },
@@ -1111,13 +1111,13 @@ pub const REFERRALS: Page = Page { name: "referrals", nodes: &[
     ] } },
 ] };
 
-/// Settings — Shared blocks (74d0524c-ec3f-42db-9c4b-2e1ec1d63f49)
+/// Settings - Shared blocks (74d0524c-ec3f-42db-9c4b-2e1ec1d63f49)
 pub const SHARED_BLOCKS: Page = Page { name: "shared-blocks", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Shared blocks")]] } },
     Node { top: 20.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "You don't have any shared blocks yet.")]] } },
 ] };
 
-/// Settings — Shell integration (e2cd01ff-86c1-4a49-8f53-5b3e76f05de5)
+/// Settings - Shell integration (e2cd01ff-86c1-4a49-8f53-5b3e76f05de5)
 pub const SHELL_INTEGRATION: Page = Page { name: "shell-integration", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Shell integration")]] } },
     Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Configure whether Spiral attempts to add support for blocks, input modes, etc. to certain shells. Learn more")]] } },
@@ -1151,7 +1151,7 @@ pub const SHELL_INTEGRATION: Page = Page { name: "shell-integration", nodes: &[
     ] } },
 ] };
 
-/// Settings — Spiral Agent — Attribution (d3a71fbe-99fa-4307-a4dc-3b81ce723cf3)
+/// Settings - Spiral Agent - Attribution (d3a71fbe-99fa-4307-a4dc-3b81ce723cf3)
 pub const SPIRAL_AGENT_ATTRIBUTION: Page = Page { name: "spiral-agent-attribution", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Agent Attribution")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -1215,7 +1215,7 @@ pub const SPIRAL_AGENT_ATTRIBUTION: Page = Page { name: "spiral-agent-attributio
     ] } },
 ] };
 
-/// Settings — Spiral Agent — Inference (9ed8df90-ee7f-4fce-b867-d9421ccdb6fe)
+/// Settings - Spiral Agent - Inference (9ed8df90-ee7f-4fce-b867-d9421ccdb6fe)
 pub const SPIRAL_AGENT_INFERENCE: Page = Page { name: "spiral-agent-inference", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Cloud handoff")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -1272,7 +1272,7 @@ pub const SPIRAL_AGENT_INFERENCE: Page = Page { name: "spiral-agent-inference", 
     Node { top: 6.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Add router" } },
 ] };
 
-/// Settings — Spiral Agent (56a22d66-e29b-4bcc-aa14-249283fcf5cf)
+/// Settings - Spiral Agent (56a22d66-e29b-4bcc-aa14-249283fcf5cf)
 pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Spiral Agent")]] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Active AI")]] } },
@@ -1365,7 +1365,7 @@ pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     ] } },
 ] };
 
-/// Settings — Spiral Drive (664ba313-91f7-4e88-92f0-7a4bb3be8b4c)
+/// Settings - Spiral Drive (664ba313-91f7-4e88-92f0-7a4bb3be8b4c)
 pub const SPIRAL_DRIVE: Page = Page { name: "spiral-drive", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
@@ -1376,7 +1376,7 @@ pub const SPIRAL_DRIVE: Page = Page { name: "spiral-drive", nodes: &[
     ] } },
 ] };
 
-/// Settings — Teams (19e7f6f0-16ff-4be2-bb7e-46c8370a1dd2)
+/// Settings - Teams (19e7f6f0-16ff-4be2-bb7e-46c8370a1dd2)
 pub const TEAMS: Page = Page { name: "teams", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
         Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Your team "), Run(Tag, Soft, "Free")]] } },
@@ -1413,7 +1413,7 @@ pub const TEAMS: Page = Page { name: "teams", nodes: &[
     Node { top: 22.0, bottom: 0.0, part: Button { look: Look::Danger, wide: true, label: "Delete team" } },
 ] };
 
-/// Settings — Third party CLI agents (8ed74108-18be-4cc8-9e21-3b8189696439)
+/// Settings - Third party CLI agents (8ed74108-18be-4cc8-9e21-3b8189696439)
 pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Third party CLI agents")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[

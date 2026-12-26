@@ -1,15 +1,15 @@
-//! RunType — the run's origin kind, rendered as a human label (issue #289).
+//! RunType - the run's origin kind, rendered as a human label (issue #289).
 //!
 //! The run detail view must never guess a run's type from a shared field
 //! (command id, command text, or any other value two different origins can
-//! produce the same one). Two runs dispatched by different triggers — a
+//! produce the same one). Two runs dispatched by different triggers - a
 //! schedule tick and a manual click, or a fresh run and a retry of the
-//! same command — carry the same command identifier, and labelling them
+//! same command - carry the same command identifier, and labelling them
 //! from that shared field silently mislabels one of them. RunType is the
 //! dedicated discriminator: it is set where the run is *created* (the
 //! trigger path), never inferred downstream.
 //!
-//! Pure domain data — takes data, returns data (ADR-0001 D2).
+//! Pure domain data - takes data, returns data (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -32,7 +32,7 @@ pub enum RunType {
 
 impl RunType {
     /// The human-readable label the run detail view renders next to the
-    /// run timeline. One label per variant, fixed vocabulary — the UI must
+    /// run timeline. One label per variant, fixed vocabulary - the UI must
     /// not synthesise labels from other run fields.
     pub fn label(self) -> &'static str {
         match self {
@@ -55,7 +55,7 @@ impl RunType {
     }
 
     /// Parse the wire spelling. Unknown strings are rejected rather than
-    /// guessed at — a run with an unrecognised origin renders no badge
+    /// guessed at - a run with an unrecognised origin renders no badge
     /// instead of a wrong one.
     pub fn parse(s: &str) -> Option<RunType> {
         match s.trim() {
@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(RunType::Manual.label(), "Manual");
         assert_eq!(RunType::Retry.label(), "Retry");
         assert_eq!(RunType::Fallback.label(), "Fallback");
-        // Pitfall regression (issue #289): labels must never collide —
+        // Pitfall regression (issue #289): labels must never collide -
         // two origins sharing a command id must render distinct labels.
         let all = [
             RunType::Schedule,
@@ -116,8 +116,8 @@ mod tests {
     #[test]
     fn same_command_id_different_origin_renders_distinct_labels() {
         // Pitfall regression (issue #289, acceptance criterion 2): two runs
-        // that share a command identifier — a scheduled dispatch and a
-        // manual click on the same command — must render distinct labels.
+        // that share a command identifier - a scheduled dispatch and a
+        // manual click on the same command - must render distinct labels.
         // The discriminator is RunType itself, never the shared field.
         struct FakeRun {
             command_id: &'static str,

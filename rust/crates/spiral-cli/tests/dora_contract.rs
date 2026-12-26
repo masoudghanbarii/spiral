@@ -1,5 +1,5 @@
 //! `GET /api/dora` end-to-end (issue #239): the real server on an
-//! ephemeral port against a seeded temp store — the house contract-test
+//! ephemeral port against a seeded temp store - the house contract-test
 //! shape of `metrics_contract.rs`. Pins the row shape, the
 //! `?repo=`/`?from=`/`?to=` narrowing, the fail-soft bounds, the empty
 //! store, and the parity acceptance item: the payload module returns
@@ -94,7 +94,7 @@ fn sp(item: Option<&str>, ts: &str, kind: &str, attrs: Value) -> Span {
 }
 
 /// octo/app#1 ships twice around a rollback (the restore fold), and
-/// octo/lib#1 ships once — all inside 2026-W48.
+/// octo/lib#1 ships once - all inside 2026-W48.
 fn seed(store: &TraceStore) {
     for span in [
         sp(
@@ -165,7 +165,7 @@ fn http_dora_serves_the_weekly_rows_and_their_narrowing() {
     // case the core fold test pins).
     assert_eq!(rows[1]["change_failure_rate"], serde_json::json!(0.0));
 
-    // `?repo=` narrows to the one repository — encoded or not.
+    // `?repo=` narrows to the one repository - encoded or not.
     let (status, one) = get(port, "/api/dora?repo=octo/lib");
     assert_eq!(status, 200);
     assert_eq!(one["rows"].as_array().unwrap().len(), 1);
@@ -182,14 +182,14 @@ fn http_dora_serves_the_weekly_rows_and_their_narrowing() {
     assert_eq!(status, 200);
     assert!(none["rows"].as_array().unwrap().is_empty());
 
-    // An unreadable bound is no bound — the fail-soft house rule.
+    // An unreadable bound is no bound - the fail-soft house rule.
     let (status, soft) = get(port, "/api/dora?from=soonish");
     assert_eq!(status, 200);
     assert_eq!(soft["rows"].as_array().unwrap().len(), 2);
 
     // The parity acceptance item: the payload module returns the same
     // numbers the route serves for the same store. The HTTP body
-    // carries the response envelope (issue #292) on top — removed
+    // carries the response envelope (issue #292) on top - removed
     // here, the envelope being the transport's, not the module's.
     let payload = dora_payload(home.to_str().unwrap(), None, None, None).unwrap();
     let mut sealed = payload.clone();

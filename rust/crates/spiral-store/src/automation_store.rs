@@ -1,4 +1,4 @@
-//! spiral_store::automation — the durable half of the automation
+//! spiral_store::automation - the durable half of the automation
 //! lifecycle (issue #101): the live-state document, an mkdir-based row
 //! lock, the apply fold with its optimistic revision check, batched
 //! credential validation, rotation that never invalidates in-flight
@@ -13,8 +13,8 @@
 //!                           freshness signal: a lease-expired lock is
 //!                           reclaimed, a fresh one is Busy)
 //!
-//! The lock is one atomic `mkdir`. Its age — the directory's mtime,
-//! set at creation and untouched until release — decides staleness;
+//! The lock is one atomic `mkdir`. Its age - the directory's mtime,
+//! set at creation and untouched until release - decides staleness;
 //! there is NO separate marker file, because a marker written after
 //! the mkdir leaves a window in which a concurrent waiter sees no
 //! marker and steals a lock that is already held (a lost update). A
@@ -23,7 +23,7 @@
 //! becomes [`StoreError::Busy`], never an error.
 //! ```
 //!
-//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` —
+//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` -
 //! the state names credentials and ownership and stays owner-only.
 
 use spiral_core::automation::{
@@ -123,7 +123,7 @@ impl AutomationStore {
         Self::open_with_lease(home, STALE_LOCK_AFTER)
     }
 
-    /// [`AutomationStore::open`] with an explicit lock lease — the test
+    /// [`AutomationStore::open`] with an explicit lock lease - the test
     /// seam for reclaim behavior without waiting a full minute.
     pub fn open_with_lease(
         home: impl Into<PathBuf>,
@@ -168,7 +168,7 @@ impl AutomationStore {
         self.lock_path().exists()
     }
 
-    /// The live state at `home`, read without creating anything — the
+    /// The live state at `home`, read without creating anything - the
     /// read-only peek a read-only consumer (the switch preview, issue
     /// #199) uses, where `open`'s first-run directory creation would
     /// itself be a write. A store never written is the empty state.
@@ -205,7 +205,7 @@ impl AutomationStore {
     /// api side's own mutations) under the compare-and-swap `expected`:
     /// the write lands only when the on-disk revision still is
     /// `expected` (an unwritten store is revision 0); anything else is a
-    /// `Conflict` — never a lost update (issue #101).
+    /// `Conflict` - never a lost update (issue #101).
     pub fn save(&self, state: &LiveState, expected_revision: u64) -> Result<(), StoreError> {
         let _lock = self.acquire_lock()?;
         let current = self.read_state()?;
@@ -228,7 +228,7 @@ impl AutomationStore {
     }
 
     /// Validate credential refs against the index. The index is read
-    /// ONCE no matter how many refs arrive — credential validation is a
+    /// ONCE no matter how many refs arrive - credential validation is a
     /// batched read, never an N+1 (issue #101). `queries` counts index
     /// reads; every call adds exactly one.
     pub fn validate_credentials(
@@ -252,7 +252,7 @@ impl AutomationStore {
     /// Rotate credential `id` to `new_fingerprint`. Bumps the
     /// `credential_epoch` and NEVER the automation `revision`, so a plan
     /// token cut before the rotation stays valid (issue #101).
-    /// `rotated_at` is passed by the caller — the CLI owns the clock.
+    /// `rotated_at` is passed by the caller - the CLI owns the clock.
     pub fn rotate_credentials(
         &self,
         id: &str,
@@ -274,7 +274,7 @@ impl AutomationStore {
     }
 
     /// Apply a presented plan token: the row lock, a reload, the pure
-    /// fold (which re-derives the token — any drift between plan and
+    /// fold (which re-derives the token - any drift between plan and
     /// apply rejects), then an atomic replace of the state document.
     /// A no-op plan writes nothing and bumps no revision.
     pub fn apply(&self, token: &str, doc: &AutomationDoc) -> Result<ApplyOutcome, StoreError> {
@@ -370,11 +370,11 @@ impl AutomationStore {
     }
 
     /// Take the row lock: one atomic `mkdir`. An already-held FRESH
-    /// lock is [`StoreError::Busy`] — never a blocking wait; a lock
+    /// lock is [`StoreError::Busy`] - never a blocking wait; a lock
     /// whose age is past the lease is left behind by a crashed writer
     /// and is reclaimed, once per acquire. A reclaim that cannot
     /// remove the directory means a live holder re-created it, so the
-    /// answer is [`StoreError::Busy`] as well — a reclaim NEVER
+    /// answer is [`StoreError::Busy`] as well - a reclaim NEVER
     /// surfaces as an error and never steals a fresh lock.
     fn acquire_lock(&self) -> Result<RowLock, StoreError> {
         let mut reclaim_tried = false;
@@ -382,7 +382,7 @@ impl AutomationStore {
             match fs::create_dir(self.lock_path()) {
                 // No marker file: the directory's own mtime is the
                 // freshness signal, so a held lock is held from the
-                // mkdir to the release — there is no setup window for
+                // mkdir to the release - there is no setup window for
                 // a waiter to misread as staleness.
                 Ok(()) => {
                     return Ok(RowLock {
@@ -411,7 +411,7 @@ impl AutomationStore {
     /// Whether the lock directory is older than the lease: a writer
     /// that crashed mid-apply left a directory whose age grows past
     /// the lease and is reclaimed by the next acquirer. An unreadable
-    /// lock is NOT claimed stale — a Busy answer is recoverable; a
+    /// lock is NOT claimed stale - a Busy answer is recoverable; a
     /// phantom reclaim loses an update.
     fn lock_lease_expired(&self) -> Result<bool, StoreError> {
         let metadata = match fs::metadata(self.lock_path()) {
@@ -446,7 +446,7 @@ pub struct ApplyOutcome {
 }
 
 /// The monitor diff of one apply: what provisioning must install and
-/// retire, computed from the applied state. Never silently dropped —
+/// retire, computed from the applied state. Never silently dropped -
 /// the caller sees every move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorPlan {
@@ -472,7 +472,7 @@ fn desired_monitors(state: &LiveState) -> Vec<String> {
 }
 
 /// The provisioning diff between two desired sets: what must be
-/// installed and what retired. Every move is explicit — none is
+/// installed and what retired. Every move is explicit - none is
 /// silently dropped (issue #101).
 fn monitor_plan(before: &[String], after: &[String]) -> MonitorPlan {
     MonitorPlan {
@@ -515,7 +515,7 @@ impl StoreError {
 }
 
 /// The row lock guard: releasing removes the lock directory, however the
-/// scope leaves — on a return, an error or a panic.
+/// scope leaves - on a return, an error or a panic.
 struct RowLock {
     path: PathBuf,
 }

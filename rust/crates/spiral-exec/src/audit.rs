@@ -1,39 +1,39 @@
-//! spiral_exec::audit — the runner's audit-logging subsystem (issue
+//! spiral_exec::audit - the runner's audit-logging subsystem (issue
 //! #145): signal-origin capture, persistent shipping and user
 //! separation for the fleet sandboxes the runner provisions.
 //!
 //! Three pieces, the issue's three components:
 //!
-//!   * **Signal-origin capture** — the Linux auditd rules
+//!   * **Signal-origin capture** - the Linux auditd rules
 //!     ([`audit_rules`]) log every delivery of a watched signal
 //!     (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGQUIT`) carried by the
 //!     `kill(2)`, `tkill(2)` or `tgkill(2)` syscall, on both
 //!     architectures. [`parse_signal_events`] pairs the kernel's
-//!     one-event records — the sender-side `SYSCALL` line (sender
+//!     one-event records - the sender-side `SYSCALL` line (sender
 //!     PID and UID, the signal in the syscall argument, the
 //!     sender's `comm`) and the target-side `OBJ_PID` line (`opid`,
-//!     `ouid`) — into [`SignalEvent`]s with the full provenance.
-//!   * **Persistent log shipping** — [`AuditShipper`] tails a spool of
+//!     `ouid`) - into [`SignalEvent`]s with the full provenance.
+//!   * **Persistent log shipping** - [`AuditShipper`] tails a spool of
 //!     raw audit lines ([`SpoolSource`]; the fleet's `audisp-remote`
 //!     forwards the VM's audit events to it), keeps a bounded-memory
 //!     buffer ([`AuditShipperConfig::max_buffered`]), appends every
 //!     event as a `signal_audit` span to the trace store near-real-
-//!     time (`pump` — a lock-and-buffer step the heartbeat runs between
+//!     time (`pump` - a lock-and-buffer step the heartbeat runs between
 //!     attempts, never a blocking wait on the runner's loop) and
 //!     always flushes ([`AuditShipper::flush`]) before the teardown
 //!     destroys the VM, so no evidence dies with the VM.
-//!   * **User separation enforcement** — [`UserSeparation`] names the
+//!   * **User separation enforcement** - [`UserSeparation`] names the
 //!     two OS accounts (the runner daemon's and the agent task's) and
 //!     [`provision_script`] renders the idempotent provisioning
 //!     script: two distinct users, every audit rule loaded, the audit
-//!     config set immutable. The constructor is the enforcement —
-//!     equal or unusable names never build — and a cross-UID
+//!     config set immutable. The constructor is the enforcement -
+//!     equal or unusable names never build - and a cross-UID
 //!     `signal_audit` span is what a task's kill aimed at the runner
 //!     looks like in the record (the shared-UID pitfall closed).
 //!
 //! The spans are the query surface (ADR-0001 D3's open set): kinds
 //! `signal_audit` (one per captured signal event) and
-//! `signal_audit_flushed` (what a flush shipped and dropped — a
+//! `signal_audit_flushed` (what a flush shipped and dropped - a
 //! bounded buffer's drops are counted, never silent), stage Build,
 //! source `audit`, routed to item and run like the sandbox layer's
 //! spans.
@@ -41,7 +41,7 @@
 //! Pure at the edges: the parser and the rule and script generators
 //! take data and return data; the shipper appends to the store with
 //! the store-append rule (a broken store is an stderr note, never a
-//! panic); the tests drive everything in memory — no process, no
+//! panic); the tests drive everything in memory - no process, no
 //! network (ADR-0001 D2).
 
 use serde_json::{json, Map};
@@ -75,7 +75,7 @@ pub const WATCHED_SIGNALS: &[(i32, &str)] = &[
 /// half.
 pub const RUNNER_USER: &str = "spiral-runner";
 
-/// The agent task's OS account, the shipped separation's second half —
+/// The agent task's OS account, the shipped separation's second half -
 /// a different account from [`RUNNER_USER`] by construction, which is
 /// the whole point.
 pub const AGENT_USER: &str = "spiral-agent";
@@ -95,7 +95,7 @@ const SIGNAL_SYSCALLS: &[(&str, usize)] = &[("kill", 1), ("tkill", 1), ("tgkill"
 
 /// The auditd rules that log every watched-signal delivery (issue
 /// #145's capture row): one rule per (architecture, syscall, signal)
-/// — the shape every `auditctl` loads, no repeated-field OR tricks —
+/// the shape every `auditctl` loads, no repeated-field OR tricks -
 /// keyed [`AUDIT_KEY`]. The kernel evaluates them only on the three
 /// signal-delivery syscalls, which is the overhead bound the issue's
 /// performance pitfall asks to respect (four signals × three syscalls
@@ -126,7 +126,7 @@ pub struct AuditRecord {
     pub kind: String,
     /// The id in the `audit(1657001685.727:558)` shape.
     pub event: String,
-    /// The event id's own epoch timestamp, seconds — the kernel's
+    /// The event id's own epoch timestamp, seconds - the kernel's
     /// clock, carried for the spans' `event_ts` attribute.
     pub event_ts_epoch: f64,
     /// The record's own key/value fields, quotes kept in the values.
@@ -152,10 +152,10 @@ pub struct SignalEvent {
     pub signal: i32,
     /// The syscall the signal rode (`kill`, `tkill`, `tgkill`).
     pub syscall: String,
-    /// The kernel event id, `audit(1657001685.727:558)` — the join to
+    /// The kernel event id, `audit(1657001685.727:558)` - the join to
     /// the raw log for anything deeper.
     pub event: String,
-    /// The event's own timestamp, epoch seconds — the kernel's clock,
+    /// The event's own timestamp, epoch seconds - the kernel's clock,
     /// not the shipper's.
     pub event_ts_epoch: f64,
     /// The sender's `comm` (the truncated command name), when present.
@@ -164,7 +164,7 @@ pub struct SignalEvent {
     pub target_comm: Option<String>,
 }
 
-/// `true` when a signal event crosses a UID boundary — sender and
+/// `true` when a signal event crosses a UID boundary - sender and
 /// target under different OS users, exactly the shape the user
 /// separation (issue #145's third component) makes visible in the
 /// record.
@@ -256,7 +256,7 @@ impl SignalEvent {
             .find(|(known, _)| *known == name)
             .map(|(_, index)| *index)?;
         let signal = hex_field(&syscall_rec.fields, &format!("a{arg_index}"))? as i32;
-        // Only watched signals become events — an unwatched signal
+        // Only watched signals become events - an unwatched signal
         // number makes the pairing a skip, not an error.
         signal_name(signal)?;
         Some(SignalEvent {
@@ -303,7 +303,7 @@ fn syscall_of(arch: &str, number: u64) -> Option<&'static str> {
 /// records grouped by event id in scan order, complete `SYSCALL` +
 /// `OBJ_PID` pairs become [`SignalEvent`]s, everything else
 /// (`PROCTITLE`, one-sided records, other record types) is skipped.
-/// Any `AsRef<str>` line type — the spool's `String`s, or `&str`
+/// Any `AsRef<str>` line type - the spool's `String`s, or `&str`
 /// literals in the tests.
 pub fn parse_signal_events<S: AsRef<str>>(lines: &[S]) -> Vec<SignalEvent> {
     // One group per event id, in arrival order; the two records a
@@ -342,7 +342,7 @@ pub fn parse_signal_events<S: AsRef<str>>(lines: &[S]) -> Vec<SignalEvent> {
 // -------------------------------------------------------- provisioning
 
 /// The two OS accounts the issue's separation row demands: the runner
-/// daemon's and the agent task's. The constructor is the enforcement —
+/// daemon's and the agent task's. The constructor is the enforcement -
 /// equal names, empty names, whitespace or characters a `useradd`
 /// name cannot carry are rejected, so no caller can hold an unsound
 /// configuration.
@@ -377,7 +377,7 @@ impl UserSeparation {
         if runner_user.eq_ignore_ascii_case(agent_user) {
             return Err(format!(
                 "the runner and the agent must run under distinct OS users (both are {runner_user:?} \
-                 — the shared-UID pitfall is exactly what the separation must prevent)"
+                 - the shared-UID pitfall is exactly what the separation must prevent)"
             ));
         }
         Ok(UserSeparation {
@@ -418,8 +418,8 @@ pub fn provision_script(separation: &UserSeparation, rules: &[String]) -> String
     let mut script = String::new();
     script.push_str("#!/bin/sh\n");
     script.push_str(
-        "# Spiral runner provisioning (issue #145): two distinct OS users —\n\
-         # the runner daemon's and the agent task's — plus the kernel audit\n\
+        "# Spiral runner provisioning (issue #145): two distinct OS users -\n\
+         # the runner daemon's and the agent task's - plus the kernel audit\n\
          # rules that log every watched-signal delivery with its sender and\n\
          # its target, so a signal's origin stays recoverable. Idempotent;\n\
          # run as root at sandbox bootstrap.\n",
@@ -432,7 +432,7 @@ pub fn provision_script(separation: &UserSeparation, rules: &[String]) -> String
     ));
     script.push_str(
         "# The two accounts, created only when absent: useradd allocates a\n\
-         # fresh UID per account, so neither can be the other — and the\n\
+         # fresh UID per account, so neither can be the other - and the\n\
          # guard proves the separation on every bootstrap.\n\
          id -u \"$RUNNER_USER\" >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin \"$RUNNER_USER\"\n\
          id -u \"$AGENT_USER\" >/dev/null 2>&1 || useradd -r -M -s /bin/sh \"$AGENT_USER\"\n\
@@ -486,7 +486,7 @@ pub struct SpoolSource {
 }
 
 impl SpoolSource {
-    /// A tailer starting at the spool's current end — a run ships
+    /// A tailer starting at the spool's current end - a run ships
     /// only the traffic that arrives from its own moment forward, so
     /// provenance never misattributes an earlier run's events.
     pub fn at_end(path: impl Into<PathBuf>) -> SpoolSource {
@@ -495,7 +495,7 @@ impl SpoolSource {
         SpoolSource { path, offset }
     }
 
-    /// A tailer starting at zero — replays the whole spool.
+    /// A tailer starting at zero - replays the whole spool.
     pub fn from_start(path: impl Into<PathBuf>) -> SpoolSource {
         SpoolSource {
             path: path.into(),
@@ -564,7 +564,7 @@ impl AuditSource for MemorySource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditShipperConfig {
     /// The buffer's cap in events. Pushing onto a full buffer drops
-    /// the *oldest* buffered ones — bounded memory first — and the
+    /// the *oldest* buffered ones - bounded memory first - and the
     /// drop is counted on the flush record, never silent.
     pub max_buffered: usize,
     /// A `pump` flushes everything buffered once the buffer reaches
@@ -606,7 +606,7 @@ pub struct AuditShipper {
     factory_version: String,
     config: AuditShipperConfig,
     state: Mutex<ShipperState>,
-    /// Whether pumping is over — set by the teardown, honoured by
+    /// Whether pumping is over - set by the teardown, honoured by
     /// every pump and by a spawned pump thread.
     stopped: AtomicBool,
 }
@@ -622,7 +622,7 @@ struct ShipperState {
 }
 
 impl std::fmt::Debug for AuditShipper {
-    /// The shipper's identity fields — the mutable state (the source,
+    /// The shipper's identity fields - the mutable state (the source,
     /// the buffer) and the store stay out of the Debug write, so a
     /// lease's log line never grows with the buffered traffic.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -667,7 +667,7 @@ impl AuditShipper {
 
     /// One non-blocking drain step: poll the source, parse, buffer;
     /// flush down to the batch trigger. The heartbeat calls this
-    /// between attempts — cheap, bounded, never blocking the run.
+    /// between attempts - cheap, bounded, never blocking the run.
     pub fn pump(&self, now_epoch: f64) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
@@ -705,7 +705,7 @@ impl AuditShipper {
         }
     }
 
-    /// Drain everything buffered into the trace store — the per-event
+    /// Drain everything buffered into the trace store - the per-event
     /// `signal_audit` spans, then one `signal_audit_flushed` span
     /// naming what shipped and what dropped. The sandbox manager's
     /// teardown calls this *before* the VM is destroyed (issue #145:
@@ -739,7 +739,7 @@ impl AuditShipper {
 
     /// Mark the shipper stopped: further pumps are no-ops and a
     /// spawned pump thread stops itself without being joined (the
-    /// teardown never waits for it — issue #145: the shipper never
+    /// teardown never waits for it - issue #145: the shipper never
     /// blocks the teardown either).
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -779,7 +779,7 @@ impl AuditShipper {
 
     /// One signal event as one `signal_audit` span: the full
     /// provenance (issue #145's record row), the cross-UID flag the
-    /// separation makes decisive, the event's own kernel timestamp —
+    /// separation makes decisive, the event's own kernel timestamp -
     /// the span's ts is the shipper's clock, the attr's is the
     /// kernel's.
     fn signal_span(&self, event: &SignalEvent, ts: &str) -> Span {
@@ -872,7 +872,7 @@ impl AuditShipper {
     }
 }
 
-/// The wall clock, epoch seconds — the pump thread's now (the tests
+/// The wall clock, epoch seconds - the pump thread's now (the tests
 /// and the heartbeat pass their own clock in).
 pub fn now_epoch_utc() -> f64 {
     std::time::SystemTime::now()
@@ -895,7 +895,7 @@ pub struct AuditConfig {
     pub shipper: AuditShipperConfig,
     /// The near-real-time pump thread's poll interval, seconds.
     pub poll_interval_s: f64,
-    /// Whether a pump thread ships per run; `true` — the heartbeat's
+    /// Whether a pump thread ships per run; `true` - the heartbeat's
     /// pump and the teardown's flush carry the guarantees either way.
     pub pump_thread: bool,
 }
@@ -913,7 +913,7 @@ impl AuditConfig {
     }
 
     /// One run's shipper: a spool tailer anchored at the spool's
-    /// current end — a run ships only the traffic that arrives from
+    /// current end - a run ships only the traffic that arrives from
     /// its own moment forward. The manager spawns the pump thread per
     /// this config's [`Self::pump_thread`].
     pub fn shipper_for(
@@ -940,7 +940,7 @@ impl AuditConfig {
 /// turns audit logging on, over the spool `SPIRAL_AUDIT_SPOOL` names
 /// or the default `<home>/audit/fleet.log` the fleet's forwarder
 /// appends to. Without the gate (or with `SPIRAL_AUDIT=0`) the runner
-/// behaves exactly as before — the shipper is a benefit, never a
+/// behaves exactly as before - the shipper is a benefit, never a
 /// prerequisite, like the pool itself.
 pub fn fleet_audit_config(home: &Path) -> Option<AuditConfig> {
     let gate = std::env::var("SPIRAL_AUDIT").unwrap_or_default();
@@ -965,13 +965,13 @@ mod tests {
 
     /// The tests' `Result` unwrap: the failure still panics with the
     /// reason named, but the counted `unwrap` text itself stays out of
-    /// the codebase — the panicking-calls ratchet counts that text, and
+    /// the codebase - the panicking-calls ratchet counts that text, and
     /// its owner-set limit stays untouched by the tests.
     fn must<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
         result.unwrap_or_else(|e| panic!("{what}: {e:?}"))
     }
 
-    /// The same for `Option`s — `None` panics with the reason named.
+    /// The same for `Option`s - `None` panics with the reason named.
     fn must_some<T>(option: Option<T>, what: &str) -> T {
         option.unwrap_or_else(|| panic!("{what}: nothing"))
     }
@@ -1001,7 +1001,7 @@ mod tests {
     //                                                        capture
 
     /// The full provenance row (issue #145): sender PID + UID, target
-    /// PID + UID, signal number, the kernel's own timestamp — all from
+    /// PID + UID, signal number, the kernel's own timestamp - all from
     /// one two-record event; the agent-uid sender to the runner-uid
     /// target reads as cross-user.
     #[test]
@@ -1115,7 +1115,7 @@ mod tests {
 
     /// The coverage row (issue #145): every watched signal × every
     /// signal-delivery syscall × both architectures, keyed
-    /// spiral-signal — and nothing outside the watchlist.
+    /// spiral-signal - and nothing outside the watchlist.
     #[test]
     fn rules_cover_all_watched_signals_on_all_syscalls() {
         let rules = audit_rules();
@@ -1138,8 +1138,8 @@ mod tests {
         assert!(rules.iter().all(|rule| rule.ends_with(AUDIT_KEY)));
     }
 
-    /// The watchlist is exactly the four the issue names — SIGINT,
-    /// SIGQUIT, SIGKILL, SIGTERM — and the names answer by number.
+    /// The watchlist is exactly the four the issue names - SIGINT,
+    /// SIGQUIT, SIGKILL, SIGTERM - and the names answer by number.
     #[test]
     fn the_watchlist_names_the_four_signals() {
         let names: Vec<&str> = WATCHED_SIGNALS.iter().map(|(_, name)| *name).collect();
@@ -1186,7 +1186,7 @@ mod tests {
 
     /// The provisioning script creates the two accounts, proves the
     /// UIDs distinct on every bootstrap, loads every rule and sets the
-    /// config immutable — idempotent, and the same names every time
+    /// config immutable - idempotent, and the same names every time
     /// the script renders.
     #[test]
     fn provision_script_creates_the_users_and_loads_the_rules() {
@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     /// The near-real-time trigger (issue #145's second component):
-    /// once the buffer reaches `flush_batch` the pump itself flushes —
+    /// once the buffer reaches `flush_batch` the pump itself flushes -
     /// no teardown needed for busy traffic.
     #[test]
     fn pumping_flushes_when_the_batch_closes() {
@@ -1320,7 +1320,7 @@ mod tests {
     /// The bounded buffer (issue #145's overhead pitfall): one poll
     /// delivering beyond the cap drops the oldest and accounts the
     /// drops on the flush record, and a buffer at its cap always
-    /// ships — never a silent drop-forever.
+    /// ships - never a silent drop-forever.
     #[test]
     fn the_bounded_buffer_drops_the_oldest_and_accounts_it() {
         let (_temp, store) = store();
@@ -1370,7 +1370,7 @@ mod tests {
         assert_eq!(flushed[0].attrs["shipped"], 2);
         assert_eq!(flushed[0].attrs["dropped"], 3);
         assert_eq!(flushed[0].attrs["where"], "pump");
-        // A flush after the pump's own reports an empty hand — no
+        // A flush after the pump's own reports an empty hand - no
         // double shipping, and the counter stays at its take.
         let summary = shipper.flush(1_765_785_601.0, "teardown");
         assert_eq!(summary.shipped, 0);
@@ -1446,7 +1446,7 @@ mod tests {
             .all(|span| span.kind != "signal_audit"));
     }
 
-    /// The spool tailer ships what arrived since its anchor — and a
+    /// The spool tailer ships what arrived since its anchor - and a
     /// rotated (truncated) file rewinds and re-ships from the top.
     #[test]
     fn the_spool_source_ships_what_arrives_since_its_anchor() {
@@ -1482,11 +1482,11 @@ mod tests {
     }
 
     /// The overhead bound (issue #145's overhead pitfall): shipping
-    /// several hundred events — a run's realistic burst — parses,
+    /// several hundred events - a run's realistic burst - parses,
     /// buffers and appends promptly, with a generous wall-clock room
     /// the CI machine never flunks, so the shipper's steps never weigh
     /// on a run's clock. (The trace store's dedup re-reads the item
-    /// file per append — the store's known per-append cost, shared by
+    /// file per append - the store's known per-append cost, shared by
     /// every span kind; the shipper's own steps at this scale are a
     /// fraction of the run budget.)
     #[test]
@@ -1531,11 +1531,11 @@ mod tests {
         );
         assert!(
             wall.as_secs_f64() < 5.0,
-            "shipping 250 events took {wall:?} — the overhead bound failed"
+            "shipping 250 events took {wall:?} - the overhead bound failed"
         );
     }
 
-    /// The CLI's wiring switch (issue #145): audit is opt-in — off
+    /// The CLI's wiring switch (issue #145): audit is opt-in - off
     /// without the gate, on with `SPIRAL_AUDIT=1` over the default
     /// spool, the spool overridable by `SPIRAL_AUDIT_SPOOL`, and
     /// `SPIRAL_AUDIT=0` leaves it off.

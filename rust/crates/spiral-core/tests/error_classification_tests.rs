@@ -1,11 +1,11 @@
 //! Spiral's structured error classification regression tests (issue
 //! #123): one test per known pitfall, over the public contract of
 //! [`spiral_core::error_classification`] and the span it feeds. Pure
-//! data in, pure data out — no test touches a network (ADR-0001 D2).
+//! data in, pure data out - no test touches a network (ADR-0001 D2).
 //!
 //! The six pitfalls under regression guard:
 //!
-//!   1. generic messages hide root causes — firewall blocks get
+//!   1. generic messages hide root causes - firewall blocks get
 //!      specific words, never a catch-all;
 //!   2. an HTML error page is never mistaken for an application error;
 //!   3. an infrastructure 403 (HTML) and an API 403 (JSON) are

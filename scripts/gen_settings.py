@@ -406,7 +406,7 @@ def generate_menus() -> str:
     out, names = [MENU_HEADER], []
     for path in sorted(FRAMES.glob("menu-*.html")):
         source = path.read_text()
-        frame = re.search(r"Frame: Menu — (.+?) \(([0-9a-f-]+)\)", source)
+        frame = re.search(r"Frame: Menu - (.+?) \(([0-9a-f-]+)\)", source)
         reader = Reader()
         reader.feed(source)
         rows = list(rows_of(reader.root))
@@ -419,7 +419,7 @@ def generate_menus() -> str:
             for row in rows
         )
         out.append(
-            f"/// Menu — {frame[1]} ({frame[2]})\n"
+            f"/// Menu - {frame[1]} ({frame[2]})\n"
             f"pub const {name}: Menu = Menu {{ name: {text_lit(frame[1])}, items: &[{items}\n] }};\n"
         )
     out.append(f"pub const ALL: [Menu; {len(names)}] = [{', '.join(names)}];\n")

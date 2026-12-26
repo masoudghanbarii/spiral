@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A temporary store home, unique per construction (process id +
-/// counter), removed on drop — even when the test body panics.
+/// counter), removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -112,7 +112,7 @@ fn credential_validation_is_a_batched_read() {
     state.credentials.pop(); // one hundred + gh-token + ci-token
     store.save(&state, 0).expect("seed");
 
-    // One hundred refs, ONE index read — credential validation is
+    // One hundred refs, ONE index read - credential validation is
     // batched, never an N+1 (issue #101).
     let mut queries = 0;
     let mut refs = hundred.clone();
@@ -245,7 +245,7 @@ fn rebinding_preserves_subscriptions_and_plans_the_monitors() {
         !nightly.bindings.iter().any(|b| b.target == "repo:org/repo"),
         "the old target is gone"
     );
-    // And provisioning sees one install, one retire — explicit moves,
+    // And provisioning sees one install, one retire - explicit moves,
     // never silent drops.
     assert_eq!(
         outcome.monitors,
@@ -326,7 +326,7 @@ fn a_fresh_lock_is_busy_and_a_stale_one_is_reclaimed() {
     let lock = store.home().join("automation/lock");
     std::fs::create_dir(&lock).expect("a foreign writer holds the lock");
 
-    // Fresh: refused, never waited on — and never stolen, which is
+    // Fresh: refused, never waited on - and never stolen, which is
     // exactly the race the marker-based variant lost (issue #104 fix).
     let busy = store.rotate_credentials("gh-token", "f1", 1.0);
     assert!(

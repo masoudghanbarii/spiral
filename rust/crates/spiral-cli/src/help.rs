@@ -1,4 +1,4 @@
-//! spiral_cli::help — the grouped CLI help edge (issue #236) and the
+//! spiral_cli::help - the grouped CLI help edge (issue #236) and the
 //! structured error edge every dispatcher-level failure prints.
 //!
 //! Subcommands are grouped into named categories, so the ever-growing
@@ -9,8 +9,8 @@
 //! `serve::USAGE` stays the long-form help `spiral serve` itself keeps.
 //!
 //! Dispatcher-level errors (unknown subcommand, missing subcommand)
-//! print one structured JSON line on stderr — error code, human
-//! message, context — and exit 2. They never print help text as a
+//! print one structured JSON line on stderr - error code, human
+//! message, context - and exit 2. They never print help text as a
 //! substitute for the error: a script that greps output for JSON sees a
 //! failure, and automation never mistakes usage output for success.
 
@@ -230,7 +230,7 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
 /// then every category heading followed by its entries.
 pub fn render() -> String {
     let mut out = String::from(
-        "spiral — the loop engine's mission control\n\
+        "spiral - the loop engine's mission control\n\
          \n\
          usage: spiral <subcommand> [...]\n\
          \x20      spiral --version | --help\n\

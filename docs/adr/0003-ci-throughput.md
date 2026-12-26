@@ -1,9 +1,9 @@
 # ADR-0003: CI throughput (and where the runners live)
 
-- Status: ACCEPTED (owner decision 2026-12-25 — "create a PR and implement your
+- Status: ACCEPTED (owner decision 2026-12-25 - "create a PR and implement your
   recommendation and keep the details on the PR to have the history and reason of changes").
 - Supersedes nothing; narrows nothing in ADR-0001. D14 (one CI script) and D16
-  (PR full → master fast, release gate) are preserved exactly — this ADR
+  (PR full → master fast, release gate) are preserved exactly - this ADR
   explains how the same checks run FASTER and why some waits are accepted.
 
 ## Evidence (2026-12-24/25 sweep, all timestamps UTC)
@@ -14,7 +14,7 @@
   5-second `ci ok` job of `feat/gpui-fleet-parity` waited **37 minutes**
   behind its sibling (checks done 23:23, ok ran 23:55).
 - Execution itself is healthy: full check = **5m55s** steady state
-  (`feat/gpui-fleet-parity`, run 51676086831 — persistent
+  (`feat/gpui-fleet-parity`, run 51676086831 - persistent
   `CARGO_TARGET_DIR=$HOME/.cache/spiral-ci/target` doing its job). The lag is
   QUEUEING, not the checks.
 - **Phantom red**: run `51676335948` (`agent/issue-1565`) concluded `failure`
@@ -28,13 +28,13 @@
 - Runner hardware measured 10× 2026-12-25 01:0x on this M5 Pro host: 18 cores,
   64 GB RAM, ~709 GiB free disk. Load 1m 14.5 / 15m 21.9 during the cross-repo
   burst (≈1.2× oversubscription, everything still completed). **Swap was
-  16.7/17.1 GiB used** — memory is the binding constraint, not CPU or disk.
+  16.7/17.1 GiB used** - memory is the binding constraint, not CPU or disk.
 
 ## Decisions
 
 1. **Second runner, same host, split build cache.** `spiral-hmac-2` on
    `/Users/hmac` with labels `self-hosted,hmac,macOS,ARM64` (identical to
-   runner 1 — jobs `runs-on` the `CI_RUNNER` variable, so **zero workflow
+   runner 1 - jobs `runs-on` the `CI_RUNNER` variable, so **zero workflow
    edits** are needed; the scheduler balances by label). Its
    `CARGO_TARGET_DIR` is `$HOME/.cache/spiral-ci/target-2` set in the runner's
    env file: a concurrent cargo build must never share a target cache (lock
@@ -49,14 +49,14 @@
    `launchctl unload` runner 2 (or retire one Nyx runner) until the burst
    passes. The queue halving is worth slower individual tails; thrash is not.
 3. **Shard the PR full-run into three parallel jobs** (`ci.yml`):
-   `checks-fmt` (ci.sh `lint` — no compiles), `checks-cargo` (check + clippy +
+   `checks-fmt` (ci.sh `lint` - no compiles), `checks-cargo` (check + clippy +
    lockfile + factory), `checks-tests` (cargo test + script tests + pytest).
    The single-job path remains for master pushes (fast) and
-   workflow_dispatch (full — release-gate proof 1). `ci ok` needs all four
+   workflow_dispatch (full - release-gate proof 1). `ci ok` needs all four
    with `skipped` counted as pass for the lanes not in play, so run-level
    truth (`release_gate.sh` proof 2) is unchanged. `scripts/ci.sh` gains
    additive modes (`lint`, `cargo`, `tests`) built from the SAME step
-   functions `full` runs — the shard union is exactly `full`; D14's
+   functions `full` runs - the shard union is exactly `full`; D14's
    "one entry point, run locally" holds.
 4. **Scripted cancel policy + phantom-red rerun** (`ci-queue-hygiene` workflow
    + `scripts/ci_queue_hygiene.sh`, every 10 min): cancel only QUEUED runs of
@@ -68,7 +68,7 @@
    persistent cargo cache, `release_gate.sh` unchanged (run-level conclusion
    matching survives the rename), agent-frozen workflows now that the owner
    (2026-12-25, this ADR) has explicitly sanctioned these workflow edits.
-6. **Not adopted:** GitHub-hosted guard/ok jobs (blocked on billing history —
+6. **Not adopted:** GitHub-hosted guard/ok jobs (blocked on billing history -
    revisit only if Actions billing is fixed); staggering agent-PR opens at the
    issue-agent producer (out of repo files; open follow-up); vitest/pytest
    per-shard timing baselines (measure a week of post-change walls first).
@@ -87,5 +87,5 @@ are governed by the guard above.
   pytest further (`gh run list --workflow ci.yml` durations).
 - Retry runner-2 registration if the `/actions/runners/registration-token`
   endpoint recovers (it 404'd for BOTH repos 2026-12-25 after one Nyx success;
-  recheck: `gh api repos/masoudghanbarii/spiral/actions/runners/registration-token -q .token` —
+  recheck: `gh api repos/masoudghanbarii/spiral/actions/runners/registration-token -q .token` -
   may need a PAT with fine-grained `administration:write` for Actions).

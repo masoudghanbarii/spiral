@@ -8,7 +8,7 @@ date: 2026-12-16
 # Archived work-item view with an explicit restore path
 
 `POST /api/items/{item}/archive` (body `{"confirm": true}`) appends one
-`archived` span — the append-only store is never rewritten — and the
+`archived` span - the append-only store is never rewritten - and the
 fold answers `archived`, remembering the pre-archive state; later
 ambient spans fold back to `archived` with no fake transitions, so the
 item cannot regress mid-loop. `POST /api/items/{item}/restore` refuses

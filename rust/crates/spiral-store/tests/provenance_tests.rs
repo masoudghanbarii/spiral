@@ -1,6 +1,6 @@
 //! The task-to-run provenance (issue #113): the stamp survives the
 //! store, the index observes and caches it, and each of the four known
-//! pitfalls holds — retroactively deleted run records, one run with
+//! pitfalls holds - retroactively deleted run records, one run with
 //! many tasks, a cancelled creating run, and a timeline that shows only
 //! the task's own spans.
 
@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store home, unique per construction, removed on drop —
+/// A temporary store home, unique per construction, removed on drop -
 /// even when the test body panics (the trace tests' pattern).
 struct TempHome {
     path: PathBuf,
@@ -58,7 +58,7 @@ fn item(text: &str) -> ItemRef {
 }
 
 /// One span of `item`; `run` is the run the span itself is part of,
-/// which on a created task's intake spans is nothing — the two name
+/// which on a created task's intake spans is nothing - the two name
 /// different runs, and that is the point (issue #113).
 fn span(ts: &str, item: &ItemRef, run: Option<u64>, kind: &str) -> Span {
     Span::new(
@@ -75,7 +75,7 @@ fn span(ts: &str, item: &ItemRef, run: Option<u64>, kind: &str) -> Span {
 }
 
 /// The creation stamp for `item`: a self-identified `issues.opened`
-/// judged while run `run` is in flight — the intake path's pure half.
+/// judged while run `run` is in flight - the intake path's pure half.
 fn stamp(ts: &str, item: &ItemRef, run: u64, agent: Option<&str>) -> Span {
     let body = format!("follow-up opened by run {run}\n{MARKER}");
     let body =
@@ -102,7 +102,7 @@ fn stamp(ts: &str, item: &ItemRef, run: u64, agent: Option<&str>) -> Span {
 
 /// Pitfall 1 (retroactive loss): the provenance is written on the new
 /// task's very first span, so deleting or archiving the creating run's
-/// whole record changes nothing — the task's own file still answers,
+/// whole record changes nothing - the task's own file still answers,
 /// cold index and warm.
 #[test]
 fn provenance_survives_a_retroactively_deleted_run_record() {
@@ -143,8 +143,8 @@ fn provenance_survives_a_retroactively_deleted_run_record() {
         ))
         .unwrap();
 
-    // The run's whole record — its item file, its fleet trail, its
-    // everything — is deleted afterwards.
+    // The run's whole record - its item file, its fleet trail, its
+    // everything - is deleted afterwards.
     let record = home.path.join("traces/masoudghanbarii__spiral/112.jsonl");
     assert!(record.exists(), "the creating run's record is on disk");
     fs::remove_file(&record).unwrap();
@@ -167,7 +167,7 @@ fn provenance_survives_a_retroactively_deleted_run_record() {
 }
 
 /// Pitfall 2 (multi-task linking): one run creating three tasks links
-/// each task independently — no overwrite, no first-only stamping, and
+/// each task independently - no overwrite, no first-only stamping, and
 /// the reverse mapping names all three.
 #[test]
 fn one_run_links_three_tasks_independently() {
@@ -214,8 +214,8 @@ fn one_run_links_three_tasks_independently() {
     }
 }
 
-/// Pitfall 3 (cancelled run): after the creating run's record ends —
-/// cancelled or otherwise gone from the queue — the task's link still
+/// Pitfall 3 (cancelled run): after the creating run's record ends -
+/// cancelled or otherwise gone from the queue - the task's link still
 /// resolves to the run id and the automation name, and the view the
 /// dashboard serves renders it without error.
 #[test]
@@ -258,7 +258,7 @@ fn provenance_outlives_a_cancelled_creating_run() {
 }
 
 /// Pitfall 4 (history scoping): the created task's timeline is its own
-/// file and nothing more — the creating run's spans (and its many-span
+/// file and nothing more - the creating run's spans (and its many-span
 /// history) never fold into the task's view.
 #[test]
 fn the_created_tasks_timeline_carries_only_its_own_spans() {
@@ -323,7 +323,7 @@ fn the_created_tasks_timeline_carries_only_its_own_spans() {
     }
     assert_eq!(trace.spans.len(), 3, "three of its own spans, not 452's");
 
-    // The view answers the link and the task's own state — 452's
+    // The view answers the link and the task's own state - 452's
     // verdicts are not in it.
     let view = fold(&trace.spans);
     assert_eq!(view.created_by_run, Some(452));
@@ -344,7 +344,7 @@ fn the_index_stays_consistent_with_the_span_data() {
     assert!(index.lookup(&store, &item(CREATED)).is_none());
     assert!(index.is_empty(), "a miss is never cached");
 
-    // The stamp lands after the lookup — in this process, through the
+    // The stamp lands after the lookup - in this process, through the
     // store's file. The next lookup sees it.
     store
         .append(&stamp(
@@ -358,7 +358,7 @@ fn the_index_stays_consistent_with_the_span_data() {
     assert_eq!(found.created_by_run, Some(452));
     assert_eq!(index.len(), 1);
 
-    // A later observation — a re-queue, a stray stamp — never rewrites
+    // A later observation - a re-queue, a stray stamp - never rewrites
     // the creation link (keep-first; issue #113).
     let mut stray = stamp("2026-12-13T02:01:00Z", &item(CREATED), 999, Some("other"));
     stray.kind = "queued".into();

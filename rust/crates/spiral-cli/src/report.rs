@@ -1,7 +1,7 @@
-//! spiral-cli::report — the builder's reporter command (issue #41):
+//! spiral-cli::report - the builder's reporter command (issue #41):
 //! `spiral report <num> <phase> [message...]`, the two `{{reporter_command}}`
 //! occurrences of `factory/prompts/builder.md` resolve to. The shape of the
-//! comment is the core's [`spiral_core::runner::report_comment`] — the
+//! comment is the core's [`spiral_core::runner::report_comment`] - the
 //! daemon's `agent-report.sh` body, byte for byte: the icon, the
 //! `**Issue agent · run N · phase** · \`model\`` title, the message, the
 //! anti-loop marker last.
@@ -12,7 +12,7 @@
 //! fallbacks for the cutover window (ADR-0001 Phase 5). The marker also
 //! falls back to the spiral home's `local.toml` and then to the default.
 //!
-//! Exit codes: 0 posted, 2 otherwise — a missing environment, an unknown
+//! Exit codes: 0 posted, 2 otherwise - a missing environment, an unknown
 //! phase, or gh failing (offline, rate limit). Nothing is ever printed
 //! for a successful report.
 
@@ -31,7 +31,7 @@ pub struct ReporterEnv {
     pub run: u64,
     /// The model of the report (`SPIRAL_MODEL`; empty renders `auto`).
     pub model: String,
-    /// The repository full name (`SPIRAL_REPO`) — required.
+    /// The repository full name (`SPIRAL_REPO`) - required.
     pub repo: String,
     /// The reporter marker (`SPIRAL_MARKER`, else the spiral home's
     /// `local.toml`, else the default).
@@ -39,7 +39,7 @@ pub struct ReporterEnv {
 }
 
 impl ReporterEnv {
-    /// Read the environment through `lookup` — the tests inject a map,
+    /// Read the environment through `lookup` - the tests inject a map,
     /// the command reads the process environment. `None` when the
     /// repository is unnamed: without it no comment can be addressed.
     pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Option<ReporterEnv> {
@@ -81,7 +81,7 @@ pub fn run(flags: &[String]) -> i32 {
 
 /// The command with the environment lookup spelled out (the tests'
 /// entry). One flag set: `<issue-number> <phase> [message words...]`;
-/// the words join with spaces — the reporter's one message.
+/// the words join with spaces - the reporter's one message.
 pub fn run_lookup(flags: &[String], lookup: &dyn Fn(&str) -> Option<String>) -> i32 {
     let number = match flags.first().map(|flag| flag.parse::<u64>()) {
         Some(Ok(number)) => number,
@@ -204,7 +204,7 @@ mod tests {
     }
 
     /// The body of a posted comment, captured instead of sent: the
-    /// gh-bound path is exercised above only for its exit codes — the
+    /// gh-bound path is exercised above only for its exit codes - the
     /// byte shape lives in the core's report_comment tests.
     #[test]
     fn the_body_carries_the_reporter_shape() {

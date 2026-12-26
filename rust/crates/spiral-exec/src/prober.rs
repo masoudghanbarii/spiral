@@ -1,4 +1,4 @@
-//! spiral_exec::prober — the health probe of the post-release watch
+//! spiral_exec::prober - the health probe of the post-release watch
 //! (ADR-0001 D7, issue #34). Probing is an external effect like any
 //! other: it sits behind the [`Prober`] trait, so the executor's tests
 //! run the watch with the in-memory [`FakeProber`] and no process is
@@ -6,7 +6,7 @@
 //! [`CurlProber`] runs `curl` once per probe, bounded, and reads the
 //! HTTP status off its `-w` line.
 //!
-//! The URL the prober is handed never lands in a span (issue #34) —
+//! The URL the prober is handed never lands in a span (issue #34) -
 //! the caller records repo, tag and result only.
 
 use std::process::{Command, Stdio};
@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 pub const PROBE_TIMEOUT_SECS: u64 = 5;
 
 /// The lower bound of an OK health status: anything below is a
-/// redirect, client or server error — a failed probe.
+/// redirect, client or server error - a failed probe.
 pub const OK_STATUS_MIN: u16 = 200;
 /// The inclusive upper bound of an OK health status.
 pub const OK_STATUS_MAX: u16 = 399;
@@ -36,7 +36,7 @@ pub struct ProbeOutcome {
 
 impl ProbeOutcome {
     /// A healthy answer with `status` and a nominal one-millisecond
-    /// latency — fakes and tests.
+    /// latency - fakes and tests.
     pub fn healthy(status: u16) -> Self {
         ProbeOutcome {
             ok: (OK_STATUS_MIN..=OK_STATUS_MAX).contains(&status),
@@ -45,7 +45,7 @@ impl ProbeOutcome {
         }
     }
 
-    /// A failed answer with `status` and a nominal latency — fakes and
+    /// A failed answer with `status` and a nominal latency - fakes and
     /// tests. Status `0` means no answer at all.
     pub fn failed(status: u16) -> Self {
         ProbeOutcome {
@@ -57,9 +57,9 @@ impl ProbeOutcome {
 }
 
 /// One health probe against one URL (issue #34): the implementation
-/// decides how — `curl` for the shipped [`CurlProber`], a configured
+/// decides how - `curl` for the shipped [`CurlProber`], a configured
 /// answer for the tests' [`FakeProber`]. Infallible by contract: a
-/// probe that cannot run is a failed probe, not an error — the span it
+/// probe that cannot run is a failed probe, not an error - the span it
 /// produces is evidence either way.
 pub trait Prober {
     fn probe(&self, url: &str) -> ProbeOutcome;
@@ -120,7 +120,7 @@ impl Prober for CurlProber {
 
 /// The in-memory [`Prober`] (ADR-0001 D2): the tests' fake. Answers the
 /// queued results first, in order, then falls through to the configured
-/// fallback — the healthy-by-default answer no test has to configure.
+/// fallback - the healthy-by-default answer no test has to configure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeProber {
     results: std::collections::VecDeque<ProbeOutcome>,
@@ -157,7 +157,7 @@ impl Prober for FakeProber {
 }
 
 impl FakeProber {
-    /// The nth answer as the queue computes it — the queued results
+    /// The nth answer as the queue computes it - the queued results
     /// first, then the fallback. A test-inspection helper; `probe`
     /// itself is stateless across the executor's reads.
     pub fn probe_at(&self, at: usize) -> ProbeOutcome {

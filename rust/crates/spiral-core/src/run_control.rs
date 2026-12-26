@@ -1,4 +1,4 @@
-//! spiral_core::run_control — Agent run lifecycle commands: pause, resume, cancel.
+//! spiral_core::run_control - Agent run lifecycle commands: pause, resume, cancel.
 //!
 //! Issue #339: Builds lifecycle control surface with ownership leases,
 //! subprocess cancellation, session versioning, and workspace cleanup.
@@ -7,7 +7,7 @@
 //! Time is passed as a parameter (Unix timestamp in seconds).
 //!
 //! The plan layer (the API's gate) and the span builder (the trail's
-//! record) live here too — pure, taking the item's spans and a
+//! record) live here too - pure, taking the item's spans and a
 //! timestamp, so the edge layers (serve, runner) stay thin and the
 //! rules are testable in one place.
 
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 /// The span kinds the server appends on accepted lifecycle commands.
 /// The kinds are open (ADR-0001 D4); the fold currently reads none of
-/// them as state-setting — the commands steer the runner, and the
+/// them as state-setting - the commands steer the runner, and the
 /// runner's own `run_finished` closes the item's state.
 pub const PAUSE_KIND: &str = "run_paused";
 pub const RESUME_KIND: &str = "run_resumed";
@@ -37,13 +37,13 @@ pub const LEASE_ID_ATTR: &str = "lease_id";
 /// `reason` spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejection {
-    /// The item has no runs to steer — pause, resume or cancel of
+    /// The item has no runs to steer - pause, resume or cancel of
     /// nothing is a conflict, not a silent no-op.
     NoRun,
     /// The item's latest run already finished (success or failure):
     /// the run the command would steer is over.
     RunFinished { state: Option<ItemState> },
-    /// A pause was requested while the run is not in flight — nothing
+    /// A pause was requested while the run is not in flight - nothing
     /// to pause (a paused run's resume is the way back).
     NotInFlight,
 }
@@ -62,22 +62,22 @@ impl Rejection {
     pub fn message(&self) -> String {
         match self {
             Rejection::NoRun => {
-                "the work item has no run to steer — pause, resume and cancel apply to \
+                "the work item has no run to steer - pause, resume and cancel apply to \
                  an in-flight run"
                     .to_string()
             }
             Rejection::RunFinished { state: Some(state) } => format!(
-                "the work item's latest run is over (state {}) — lifecycle commands \
+                "the work item's latest run is over (state {}) - lifecycle commands \
                  apply to an in-flight run",
                 state.as_name()
             ),
             Rejection::RunFinished { state: None } => {
-                "the work item's latest run is over — lifecycle commands apply to an \
+                "the work item's latest run is over - lifecycle commands apply to an \
                  in-flight run"
                     .to_string()
             }
             Rejection::NotInFlight => {
-                "the run is not in flight — pause applies to a building run, resume to \
+                "the run is not in flight - pause applies to a building run, resume to \
                  a paused one, cancel to any live state"
                     .to_string()
             }
@@ -91,14 +91,14 @@ impl Rejection {
 /// The `spans` slice is one item's trace in store order (`ts`, then
 /// `id`). The checks:
 ///
-///   1. an empty trace means no run ever started — the command would
+///   1. an empty trace means no run ever started - the command would
 ///      steer nothing ([`Rejection::NoRun`]);
 ///   2. the item's state must not be one the run is over in
-///      ([`Rejection::RunFinished`]) — merged, closed, live, failed,
+///      ([`Rejection::RunFinished`]) - merged, closed, live, failed,
 ///      parked, rolled back, answered or archived items hold no live
 ///      run;
 ///   3. a pause (only) additionally needs the run in flight
-///      ([`Rejection::NotInFlight`]) — the states a run lives in.
+///      ([`Rejection::NotInFlight`]) - the states a run lives in.
 ///
 /// Resume and cancel accept every state check 2 leaves standing; the
 /// runner is what turns the recorded command into the effect.
@@ -136,7 +136,7 @@ pub fn plan(spans: &[Span], command: RunCommand) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// The latest run number the spans carry, when any do — the run a
+/// The latest run number the spans carry, when any do - the run a
 /// lifecycle command steers. Pure; the API echoes it into the span's
 /// attrs so the trail names what the command addressed.
 #[must_use]
@@ -147,7 +147,7 @@ pub fn latest_run(spans: &[Span]) -> Option<u64> {
 /// The lifecycle span (issue #339): one new record linked to the work
 /// item, appended on an accepted pause, resume or cancel. The same
 /// house shape the retry and archive spans use (`spiral`-sourced, run
-/// stage, ISO timestamp) — append-only, the item's history is never
+/// stage, ISO timestamp) - append-only, the item's history is never
 /// rewritten.
 #[must_use]
 pub fn control_span(
@@ -201,7 +201,7 @@ pub fn control_span(
     )
 }
 
-/// The command's span-kind spelling — the trail's open vocabulary
+/// The command's span-kind spelling - the trail's open vocabulary
 /// (ADR-0001 D4): `run_paused`, `run_resumed`, `run_cancelled`.
 #[must_use]
 pub fn command_kind(command: RunCommand) -> &'static str {
@@ -212,7 +212,7 @@ pub fn command_kind(command: RunCommand) -> &'static str {
     }
 }
 
-/// The command's wire name — the snake_case spelling the API body and
+/// The command's wire name - the snake_case spelling the API body and
 /// the span's `command` attr carry.
 #[must_use]
 pub fn command_name(command: RunCommand) -> &'static str {
@@ -223,7 +223,7 @@ pub fn command_name(command: RunCommand) -> &'static str {
     }
 }
 
-/// The command a wire name names — the inverse of [`command_name`].
+/// The command a wire name names - the inverse of [`command_name`].
 #[must_use]
 pub fn parse_command(name: &str) -> Option<RunCommand> {
     match name {
@@ -237,7 +237,7 @@ pub fn parse_command(name: &str) -> Option<RunCommand> {
 /// The newest lifecycle command on the item's trail (issue #339): the
 /// last `run_paused`, `run_resumed` or `run_cancelled` span in store
 /// order, mapped to its command. `None` when the trail carries no
-/// lifecycle span yet — nothing recorded to steer. The runner reads
+/// lifecycle span yet - nothing recorded to steer. The runner reads
 /// this per action, fresh from the store, so a pause or cancel takes
 /// effect at the next boundary; the dashboard's [`status`] reads it to
 /// decide which button shows.
@@ -255,7 +255,7 @@ pub fn latest_command(spans: &[Span]) -> Option<RunCommand> {
 }
 
 /// The dashboard's lifecycle-button state (issue #339): the pure fold
-/// of one item's spans — whether a pause is on record (the latest
+/// of one item's spans - whether a pause is on record (the latest
 /// lifecycle span is a pause, with no later resume or cancel after
 /// it), and what each command would be refused with right now (the
 /// [`plan`] verdict per command, `None` when it would be accepted).

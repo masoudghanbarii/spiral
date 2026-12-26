@@ -1,4 +1,4 @@
-//! Server contract tests — loopback-only binding (foreign bind refused,
+//! Server contract tests - loopback-only binding (foreign bind refused,
 //! mapped to process exit 2 by the binary), CLI/env options plumbing,
 //! discovery helpers, and live HTTP round-trips on ephemeral ports.
 //! Originally the 1:1 mirror of the Python server-contract suite
@@ -392,7 +392,7 @@ fn test_log_export_state_on_the_lifecycle_payload() {
     let _ = std::fs::remove_dir_all(&home);
 
     // Enabled with the service account: the scope rides, retention is
-    // honestly unverified (pitfall 6) — nothing claims otherwise.
+    // honestly unverified (pitfall 6) - nothing claims otherwise.
     let home = tmp_path("log-export-on");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(
@@ -503,8 +503,8 @@ fn test_workitems_serves_the_provenance_fields() {
 }
 
 /// The served work-items endpoint carries the newest park's status note
-/// (issue #186): the row the fold produced — the same words the trace
-/// store's span holds — so the dashboard reads *why* an item sits
+/// (issue #186): the row the fold produced - the same words the trace
+/// store's span holds - so the dashboard reads *why* an item sits
 /// parked without re-folding raw spans. A never-parked row serialises
 /// no note at all: the field's own absence is the additive contract.
 #[test]
@@ -589,7 +589,7 @@ fn test_workitems_serves_the_park_note() {
 
 /// The failed-item fixture (issue #193): one failed round whose
 /// `run_started` recorded its run-log name, and that log file written
-/// under the store's `logs/runs/` — ~90 KiB, its failure marker near
+/// under the store's `logs/runs/` - ~90 KiB, its failure marker near
 /// the end, a head-only marker at the very top, nothing else.
 fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
     let store = TraceStore::open(home).unwrap();
@@ -632,7 +632,7 @@ fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
 
 /// The endpoint answers a failed item with the canonical log name, the
 /// failure reason, both slices, and the anchored tail showing the
-/// failure region ~90% into a large log — not a prefix read (a prefix
+/// failure region ~90% into a large log - not a prefix read (a prefix
 /// would serve only the filler and the head marker). The body never
 /// carries a filesystem path: the store home and its directories stay
 /// off the wire (the caller cannot reconstruct them from the response).
@@ -658,7 +658,7 @@ fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
     );
     assert_eq!(payload["state"], serde_json::json!("failed"));
     assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
-    // The name — the same field the work-items payload carries, and a
+    // The name - the same field the work-items payload carries, and a
     // bare name: no separator, no path, no home on the wire.
     assert_eq!(payload["failure_log"], serde_json::json!(log_name));
     let text = String::from_utf8_lossy(&body);
@@ -673,7 +673,7 @@ fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
         serde_json::json!(payload["log_slices"][0]["next_offset"])
     );
     let terminal = slices[0]["lines"].as_array().unwrap();
-    // The terminal spans name the log too — the field the fold read.
+    // The terminal spans name the log too - the field the fold read.
     assert!(
         terminal.iter().any(|line| line
             .as_str()
@@ -724,7 +724,7 @@ fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
 }
 
 /// A healthy item answers 404 with the no-failure error (the dashboard
-/// link only renders when the fold names a log — this is the direct
+/// link only renders when the fold names a log - this is the direct
 /// fetch's honest answer); a failed item whose log was rotated away
 /// answers 200 with the file named in `missing`, the failure reason
 /// still included (issue #193).
@@ -814,7 +814,7 @@ fn test_failure_log_404s_a_healthy_item_and_reports_a_rotated_log() {
 }
 
 /// The page-back (issue #193: the full-log fallback): `?offset=` on the
-/// same route answers the window ending there — older content, one
+/// same route answers the window ending there - older content, one
 /// 512 KiB window at a time, and the response's `before` reports when
 /// still older lines remain. The log here is grown past two windows'
 /// worth so the queried window cannot reach the file's head in one
@@ -827,7 +827,7 @@ fn test_failure_log_page_back_serves_the_window_before() {
     // Overwrite with a log well past two 512 KiB windows (~1.2 MiB):
     // the queried anchor (900_000) sits inside the file, so the window
     // it names has real older content, and the failure marker stays
-    // near the end — past every window this test reads.
+    // near the end - past every window this test reads.
     let log_path = std::path::PathBuf::from(&home)
         .join("logs")
         .join("runs")
@@ -925,8 +925,8 @@ fn test_workitems_empty_store_is_empty_list_with_200() {
 }
 
 /// The N+1 regression seam (issue #179): a 100-item fleet answers the
-/// queue snapshot with a **constant** number of store read operations —
-/// `trace_reads` counts them, one bulk fetch regardless of fleet size —
+/// queue snapshot with a **constant** number of store read operations -
+/// `trace_reads` counts them, one bulk fetch regardless of fleet size -
 /// while every row still agrees with the per-item reference the old
 /// read loop computed (fold + the store-file item fill, `run_count` from
 /// the fold's run list), and parse errors still surface.
@@ -966,7 +966,7 @@ fn test_workitems_hundred_item_store_batches_the_reads() {
     let (status, body, _) = get(port, "/api/workitems");
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
-    // The constant: one bulk fetch's store operations — the per-item
+    // The constant: one bulk fetch's store operations - the per-item
     // pattern this replaced would read 101 (the listing + one per item).
     assert!(
         payload["trace_reads"].as_u64().unwrap() <= 4,
@@ -991,7 +991,7 @@ fn test_workitems_hundred_item_store_batches_the_reads() {
 }
 
 /// GET /api/actions (issue #207): the shared runner action catalog's
-/// snapshot — the schema, the one-time construction count and one row
+/// snapshot - the schema, the one-time construction count and one row
 /// per runner action with its capability and permission class. Static
 /// data: no store, and stable across repeated reads.
 #[test]
@@ -1043,8 +1043,8 @@ fn test_api_actions_serves_the_catalog_snapshot() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The batch fetch's per-item parity over a **mixed** store — present,
-/// malformed lines and the row build's additive keys — against the
+/// The batch fetch's per-item parity over a **mixed** store - present,
+/// malformed lines and the row build's additive keys - against the
 /// endpoint the per-item loop served, on the same bytes of store (issue
 /// #179): the payload's read-shape keys are unchanged except the new
 /// additive `trace_reads`.
@@ -1272,7 +1272,7 @@ fn test_workitems_lists_items_newest_first_with_counts() {
 
 // ------------------------------------------------- stage history (issue #103)
 
-/// A stage-tagged span of `(run, ts, kind)` for the item — the
+/// A stage-tagged span of `(run, ts, kind)` for the item - the
 /// stage field is what the stage-scoped queries slice by.
 fn stage_span(
     item: &str,
@@ -1332,8 +1332,8 @@ fn test_stage_history_empty_store_is_200_with_empty_runs() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Five runs of one item all stamped with the same timestamp — the
-/// keyset hazard the issue names — walked two per page: every run
+/// Five runs of one item all stamped with the same timestamp - the
+/// keyset hazard the issue names - walked two per page: every run
 /// exactly once, no skips, no duplicates.
 #[test]
 fn test_stage_history_pagination_walks_every_run_exactly_once() {
@@ -1438,8 +1438,8 @@ fn test_stage_history_status_filter_and_run_context() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The run rows carry the run's `cost_scope` (issue #106) — read off the
-/// run's own record spans — and a pre-#106 run (no field) omits the key
+/// The run rows carry the run's `cost_scope` (issue #106) - read off the
+/// run's own record spans - and a pre-#106 run (no field) omits the key
 /// entirely, so old readers see the old row shape.
 #[test]
 fn test_stage_history_rows_carry_the_run_cost_scope() {
@@ -1488,7 +1488,7 @@ fn test_stage_history_rows_carry_the_run_cost_scope() {
 }
 
 /// Twelve runs of one item: the newest run's predecessor chain is cut at
-/// the default depth and says so with `chain_truncated` — the truncation
+/// the default depth and says so with `chain_truncated` - the truncation
 /// is explicit, never silent (issue #103).
 #[test]
 fn test_stage_history_chain_truncation_is_explicit() {
@@ -1583,8 +1583,8 @@ fn test_workitems_cards_carry_run_context() {
 }
 
 /// The work-item cards carry the item's intake attribution (issue
-/// #106): the first-carried spellings — the intake-time label, not a
-/// later rename's — flat under the span schema's names; a pre-#106
+/// #106): the first-carried spellings - the intake-time label, not a
+/// later rename's - flat under the span schema's names; a pre-#106
 /// card serialises without any of the keys.
 #[test]
 fn test_workitems_cards_carry_the_intake_attribution() {
@@ -1637,7 +1637,7 @@ fn test_workitems_cards_carry_the_intake_attribution() {
 }
 
 /// A pre-#106 work item (no attribution anywhere in its spans) answers
-/// a card with none of the new keys — the API surface never grows
+/// a card with none of the new keys - the API surface never grows
 /// nullable noise (issue #106's legacy requirement).
 #[test]
 fn test_workitems_legacy_card_omits_the_attribution_keys() {
@@ -1671,7 +1671,7 @@ fn test_workitems_legacy_card_omits_the_attribution_keys() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Page contract (issue #260): the active-run poll backs off — a fixed
+/// Page contract (issue #260): the active-run poll backs off - a fixed
 /// interval poll on `/api/lifecycle` is replaced by the exponential
 /// backoff controller, fast while runs are in flight or queued, doubling
 /// up to the idle ceiling while the fleet sleeps.
@@ -1716,7 +1716,7 @@ fn test_page_contract_active_run_poll_backoff() {
 /// filter and the stage-history wiring are present in the served page.
 #[test]
 fn test_page_contract_board_and_debounced_stage_filter() {
-    // The page constant itself — this is a static contract test in the
+    // The page constant itself - this is a static contract test in the
     // suite's style.
     let text = spiral_cli::page::PAGE;
     for needle in [
@@ -1895,7 +1895,7 @@ fn test_retry_endpoint_requeues_a_failed_run() {
 }
 
 /// A retry carrying the follow-up steering (issue #174) rides the SAME
-/// retry POST — no new route, the reply path the button already speaks —
+/// retry POST - no new route, the reply path the button already speaks -
 /// and lands on the `retry_initiated` span's attrs beside `note`; a
 /// blank or non-string follow-up is simply none, the note's lenient
 /// shape.
@@ -1903,7 +1903,7 @@ fn test_retry_endpoint_requeues_a_failed_run() {
 fn test_retry_endpoint_carries_the_follow_up_steering() {
     let home = tmp_path("retry-followup");
     let (port, _) = retry_dashboard(home.clone());
-    // The steering rides the existing retry endpoint — the reply path.
+    // The steering rides the existing retry endpoint - the reply path.
     let (status, body, _) = post(
         port,
         RETRY_PATH,
@@ -1944,7 +1944,7 @@ fn test_retry_endpoint_carries_the_follow_up_steering() {
 
 /// The in-flight guard answers steering too (issue #174's pitfall): a
 /// follow-up against a work item whose run is in the building state is
-/// rejected 409 `attempt_in_flight` — and nothing is appended.
+/// rejected 409 `attempt_in_flight` - and nothing is appended.
 #[test]
 fn test_retry_refuses_a_follow_up_on_a_run_in_flight() {
     let home = tmp_path("retry-followup-flight");
@@ -1981,7 +1981,7 @@ fn test_retry_refuses_a_follow_up_on_a_run_in_flight() {
 }
 
 /// A second POST inside the guard window is refused with the pending
-/// conflict — the double-submit pitfall — while the guard's window
+/// conflict - the double-submit pitfall - while the guard's window
 /// itself expires (the TTL is what a stuck re-queue waits out).
 #[test]
 fn test_retry_refuses_double_submit_inside_the_window() {
@@ -2027,8 +2027,8 @@ fn test_retry_refuses_double_submit_inside_the_window() {
 }
 
 /// The guard's in-memory run slots are retained, not immortal (issue #176):
-/// a slot nobody revisits — the accepted retry whose work completed
-/// elsewhere, no release ever arriving — leaves on the next prune pass by
+/// a slot nobody revisits - the accepted retry whose work completed
+/// elsewhere, no release ever arriving - leaves on the next prune pass by
 /// the time fallback alone. The prune is unconditional: a full pass with
 /// nothing to remove answers zero and keeps every live slot, and the count
 /// it returns is exactly the removals.
@@ -2042,7 +2042,7 @@ fn test_retry_guard_prunes_expired_slots_unconditionally() {
     // A tick inside every window: nothing is prunable, nothing is removed,
     // and the prune is not gated on any count or signal.
     assert_eq!(guard.prune(1250.0, 300.0), 0);
-    // Successive passes keep draining the abandoned slots on schedule —
+    // Successive passes keep draining the abandoned slots on schedule -
     // exactly the window edge the double-submit TTL answers.
     assert_eq!(guard.prune(1301.0, 300.0), 1); // the 1000.0 retry slot
     assert_eq!(guard.prune(1401.0, 300.0), 1); // the 1100.0 force-start slot
@@ -2085,7 +2085,7 @@ fn test_retry_refusal_releases_the_slot() {
     options.home = home.clone();
     {
         let store = TraceStore::open(&home).unwrap();
-        // A clean success — nothing failed, nothing to retry.
+        // A clean success - nothing failed, nothing to retry.
         store
             .append(&work_span(
                 item,
@@ -2118,7 +2118,7 @@ fn test_retry_refusal_releases_the_slot() {
 }
 
 /// Pitfall: a retry colliding with a live attempt. A run the item's
-/// trace opened and never finished answers 409 `attempt_in_flight` —
+/// trace opened and never finished answers 409 `attempt_in_flight` -
 /// and the refusal releases, so the same answer comes again.
 #[test]
 fn test_retry_refuses_a_run_in_flight() {
@@ -2167,7 +2167,7 @@ fn test_retry_refuses_a_run_in_flight() {
 }
 
 /// Pitfall: the root event missing. A failure standing without its
-/// `run_started` span — and an item the store has never seen — both
+/// `run_started` span - and an item the store has never seen - both
 /// answer 422 `root_event_missing`. The retried-but-not-stored attempt
 /// released its slot, so asking again answers the same way.
 #[test]
@@ -2218,14 +2218,14 @@ fn test_retry_refuses_when_root_event_missing() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A misspelled item ref (404 `invalid_key` — the classification
+/// A misspelled item ref (404 `invalid_key` - the classification
 /// layer, issue #282) and a body that is neither empty nor a JSON
 /// object (400 `bad_body`) never reach the store.
 #[test]
 fn test_retry_refuses_bad_item_and_bad_body() {
     let home = tmp_path("retry-bad");
     let (port, _) = retry_dashboard(home.clone());
-    // No '#' in the item text: a malformed reference — classified to
+    // No '#' in the item text: a malformed reference - classified to
     // the not-found status, never a 500 (issue #282).
     let (status, body, _) = post(port, "/api/runs/masoudghanbarii%2Fspiral/retry", b"{}");
     assert_eq!(status, 404);
@@ -2246,10 +2246,10 @@ fn test_retry_refuses_bad_item_and_bad_body() {
 /// The subscription-runner flag gate on the retry route (issue #162):
 /// an item whose queued work named the subscription fleet is refused
 /// with the named `flag_off` denial while
-/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off — the fleet declaration
+/// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off - the fleet declaration
 /// resolves through the factory root the options name, and the denial
 /// is the one every layer shares. The fixture carries the fleet on the
-/// `queued` span — the gate's own read — on a fresh home so the shared
+/// `queued` span - the gate's own read - on a fresh home so the shared
 /// retry fixture keeps serving the general path.
 #[test]
 fn test_retry_refuses_a_subscription_item_while_the_flag_is_off() {
@@ -2302,7 +2302,7 @@ fn test_retry_refuses_a_subscription_item_while_the_flag_is_off() {
 /// The classification layer across the read routes (issue #282): a
 /// malformed item reference on the logs, trace, failure-log and chat
 /// routes answers the classified not-found with the stable
-/// `invalid_key` code — and the unknown path keeps its plain
+/// `invalid_key` code - and the unknown path keeps its plain
 /// `not_found`: only item-reference classification moved.
 #[test]
 fn test_malformed_item_references_answer_the_classified_not_found() {
@@ -2331,7 +2331,7 @@ fn test_malformed_item_references_answer_the_classified_not_found() {
             "{path} names its message"
         );
     }
-    // The unknown route keeps its plain `not_found` — only item
+    // The unknown route keeps its plain `not_found` - only item
     // reference classification moved.
     let (status, body, _) = get(port, "/api/definitely-not-a-route");
     assert_eq!(status, 404);
@@ -2360,7 +2360,7 @@ fn test_stream_classifies_a_malformed_item_before_the_upgrade() {
 
     // A well-formed item passes the gate and proceeds to the
     // non-websocket answer (the `get` helper sends no upgrade headers)
-    // — the classification refused nothing on the reference itself.
+    // - the classification refused nothing on the reference itself.
     let (status, body, _) = get(port, "/api/stream?item=masoudghanbarii%2Fspiral%23141");
     assert_eq!(status, 400, "plain GET reaches the upgrade check: {status}");
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -2415,7 +2415,7 @@ fn test_runner_image_startup_check() {
     assert!(warnings.is_empty());
 }
 
-/// An oversized body is refused unread with 413 — the retry endpoint
+/// An oversized body is refused unread with 413 - the retry endpoint
 /// takes a note, not a payload.
 #[test]
 fn test_retry_refuses_an_oversized_body() {
@@ -2441,7 +2441,7 @@ fn test_retry_refuses_an_oversized_body() {
     let (status, _, _) = post(port, RETRY_PATH, b"{}");
     assert_eq!(
         status, 200,
-        "the oversized refusal held no guard slot — the retry still wins"
+        "the oversized refusal held no guard slot - the retry still wins"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2548,7 +2548,7 @@ fn test_page_contract_lifecycle_buttons() {
 /// An owner dashboard with its own trace store, serving on a loopback
 /// port; the item sits **seen** (one `event_seen` span, the work item
 /// issue #141 names: one that would fail pre-analysis) and, when
-/// `with_trigger` stands, one enabled trigger rule covers its repo —
+/// `with_trigger` stands, one enabled trigger rule covers its repo -
 /// the same rules table `GET /api/triggers` serves.
 fn force_start_dashboard(home: String, with_trigger: bool) -> u16 {
     let mut options = make_options(None, None);
@@ -2659,7 +2659,7 @@ fn test_force_start_endpoint_queues_a_manual_run() {
 
 /// Every refusal of the gate vocabulary, over the same endpoint: an
 /// unconfigured trigger, a state outside the invokable window, and the
-/// double submit inside the guard window — each 409 with its reason,
+/// double submit inside the guard window - each 409 with its reason,
 /// and a refused request never wedges the slot (the reason repeats).
 #[test]
 fn test_force_start_refuses_per_the_gate_vocabulary() {
@@ -2705,7 +2705,7 @@ fn test_force_start_refuses_per_the_gate_vocabulary() {
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("not_invokable"));
 
-    // The refusal released the slot: the same refusal answers again —
+    // The refusal released the slot: the same refusal answers again -
     // never a stale `run_already_pending` from a refused accept.
     let (again, _, _) = post(port, FORCE_START_PATH, b"{}");
     assert_eq!(again, 409);
@@ -2734,7 +2734,7 @@ fn test_force_start_refuses_per_the_gate_vocabulary() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A run in flight is refused — and the in-flight moment keeps the
+/// A run in flight is refused - and the in-flight moment keeps the
 /// button **rendered but disabled** in the work items payload (the
 /// acceptance criterion's disabled state), never blanked away.
 #[test]
@@ -2785,7 +2785,7 @@ fn test_force_start_refuses_an_in_flight_run_but_keeps_the_button() {
 }
 
 /// Pitfall two, served: the manual-run button renders exactly when an
-/// enabled trigger covers the item — only the configuration's enabled
+/// enabled trigger covers the item - only the configuration's enabled
 /// flag moves it, and a toggling sequence (off, on, off) lands it back
 /// where it was, with the spans never consulted twice differently.
 #[test]
@@ -2827,7 +2827,7 @@ fn test_workitems_manual_run_follows_the_trigger_toggle() {
     assert_eq!(run["visible"], serde_json::json!(true));
     assert_eq!(run["allowed"], serde_json::json!(true));
     assert_eq!(run["reason"], serde_json::json!(""));
-    // Toggled off again: gone — no wedged rendering.
+    // Toggled off again: gone - no wedged rendering.
     spiral_store::trigger_state::delete_rule(std::path::Path::new(&home), "fleet-wide").unwrap();
     let run = manual_run(port);
     assert_eq!(run["visible"], serde_json::json!(false));
@@ -2877,8 +2877,8 @@ fn test_force_start_contract_shapes() {
 }
 
 /// The manual-run route permissions (issue #141): the POST needs
-/// `write:runs` on the named item — the same write resource the retry
-/// names — and an item-scoped credential is checked against it.
+/// `write:runs` on the named item - the same write resource the retry
+/// names - and an item-scoped credential is checked against it.
 #[test]
 fn test_force_start_route_permission() {
     let permission = server::route_permission(
@@ -2910,7 +2910,7 @@ fn test_force_start_route_permission() {
 /// (issue #162): an item whose queued work named the subscription fleet
 /// is refused with the named `flag_off` denial while
 /// `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` is off. The fixture carries the
-/// fleet on a `queued` span — the gate's own read — and the factory
+/// fleet on a `queued` span - the gate's own read - and the factory
 /// root resolves the fleet declaration from the checkout.
 #[test]
 fn test_force_start_refuses_a_subscription_item_while_the_flag_is_off() {
@@ -3051,7 +3051,7 @@ fn test_rename_endpoint_records_a_title() {
 
 /// The optimistic lock (issue #1595's contract): an editor carrying a
 /// stale `expected_revision` is refused with 409 and the current
-/// revision, and the refusal never wedges the row — a fresh editor with
+/// revision, and the refusal never wedges the row - a fresh editor with
 /// the current revision still wins.
 #[test]
 fn test_rename_refuses_a_stale_revision() {
@@ -3117,7 +3117,7 @@ fn test_rename_contract_shapes() {
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
     // An empty body is refused too (the rename body is always
-    // required — unlike force-start, which accepts an empty one).
+    // required - unlike force-start, which accepts an empty one).
     let (status, body, _) = post(port, RENAME_PATH, b"");
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -3185,13 +3185,13 @@ fn test_rename_contract_shapes() {
     );
     assert_eq!(
         status, 200,
-        "the refusals held no revision — the rename still wins"
+        "the refusals held no revision - the rename still wins"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
 
 /// A blank or malformed title is not a rename: the endpoint refuses
-/// with 400 `bad_title` — and the refusal never wedges the row (a valid
+/// with 400 `bad_title` - and the refusal never wedges the row (a valid
 /// rename afterwards still wins).
 #[test]
 fn test_rename_refuses_a_blank_title() {
@@ -3208,7 +3208,7 @@ fn test_rename_refuses_a_blank_title() {
         assert_eq!(payload["error"], serde_json::json!("bad_title"));
     }
     // A body without the required expected_revision is refused with
-    // `bad_revision` — the lock's handle is not optional.
+    // `bad_revision` - the lock's handle is not optional.
     let (status, resp, _) = post(
         port,
         RENAME_PATH,
@@ -3229,14 +3229,14 @@ fn test_rename_refuses_a_blank_title() {
     );
     assert_eq!(
         status, 200,
-        "the bad-title refusals held no revision — the rename still wins"
+        "the bad-title refusals held no revision - the rename still wins"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
 
 /// The rename route permissions (issue #1595): the POST needs
-/// `write:runs` on the named item — the same write resource the retry
-/// and the manual run name — and an item-scoped credential is checked
+/// `write:runs` on the named item - the same write resource the retry
+/// and the manual run name - and an item-scoped credential is checked
 /// against it.
 #[test]
 fn test_rename_route_permission() {
@@ -3293,8 +3293,8 @@ fn test_outbox_route_permission() {
 }
 
 /// The reviews ledger endpoint reads review spans back from the store:
-/// one row per round-opening item — the round's token, sha, reviewer
-/// and stamp, the fold state, and the recorded decisions — and an
+/// one row per round-opening item - the round's token, sha, reviewer
+/// and stamp, the fold state, and the recorded decisions - and an
 /// empty store answers an empty list. Items with no review span are
 /// absent (issue #129).
 #[test]
@@ -3381,7 +3381,7 @@ fn test_reviews_empty_store_is_empty_list_with_200() {
 
 /// The decision endpoint refuses a malformed body before anything
 /// else: not one JSON object, or a decision outside the three it
-/// records — both 400, nothing appended (issue #129).
+/// records - both 400, nothing appended (issue #129).
 #[test]
 fn test_reviews_post_refuses_malformed_bodies() {
     let home = tmp_path("reviews-post");
@@ -3414,7 +3414,7 @@ fn test_reviews_post_refuses_malformed_bodies() {
 
 // ------------------------------------------- lifecycle owner grouping (#360)
 
-/// The JSON array at `key` — no panic text, so the panicking_calls
+/// The JSON array at `key` - no panic text, so the panicking_calls
 /// ratchet never sees a test that only asserts shape.
 fn payload_arr(payload: &Value, key: &str) -> Vec<Value> {
     payload
@@ -3440,7 +3440,7 @@ fn test_lifecycle_group_by_owner_resolves_in_one_batch() {
     mk(&home);
 
     // One live account, one departed: the departed owner's id resolves
-    // to nothing and must read back raw — never dropped, never panic.
+    // to nothing and must read back raw - never dropped, never panic.
     let directory =
         match spiral_store::owner_directory::OwnerDirectory::open(std::path::Path::new(&home)) {
             Ok(d) => d,
@@ -3561,7 +3561,7 @@ fn test_lifecycle_group_by_owner_resolves_in_one_batch() {
 
 /// The merge-gate read route (issue #235): a GET needs `read:merge_gate`
 /// and the resource is in the shipped scope vocabulary; POST is
-/// un-routed (a None permission, the 501 Python parity) — the gate is
+/// un-routed (a None permission, the 501 Python parity) - the gate is
 /// read-only, holds live in the traces, never in a dashboard write.
 #[test]
 fn test_merge_gate_route_is_read_only() {
@@ -3688,8 +3688,8 @@ fn test_merge_gate_lists_holds_observations_and_evaluations() {
 }
 
 /// The outbox endpoint (issue #1594): the delivery state of the owner
-/// notification outbox — per-status counts and the per-item delivery
-/// history — one JSON object. Without a factory root the log answers
+/// notification outbox - per-status counts and the per-item delivery
+/// history - one JSON object. Without a factory root the log answers
 /// empty state; with a seeded store the counts and the history reflect
 /// the log.
 #[test]
@@ -3701,7 +3701,7 @@ fn test_outbox_endpoint_reports_counts_and_history() {
     let port = httpd.listener.local_addr().unwrap().port();
     std::thread::spawn(move || httpd.serve_forever());
 
-    // An empty store answers 200 with zero counts — the API is there
+    // An empty store answers 200 with zero counts - the API is there
     // whenever the server is.
     let (status, body, headers) = get(port, "/api/outbox");
     assert_eq!(status, 200);
@@ -3760,7 +3760,7 @@ fn test_outbox_endpoint_reports_counts_and_history() {
 }
 
 /// The scheduling route is read-only (issue #242): the plan is a read,
-/// the reorders happen in the runner's own process — no dashboard
+/// the reorders happen in the runner's own process - no dashboard
 /// write ever reaches the waiting line.
 #[test]
 fn test_scheduling_route_is_read_only() {
@@ -3772,7 +3772,7 @@ fn test_scheduling_route_is_read_only() {
 }
 
 /// The DORA route is read-only (issue #239): the weekly metrics fold
-/// off the traces — a GET needs `read:dora`, and nothing writes.
+/// off the traces - a GET needs `read:dora`, and nothing writes.
 #[test]
 fn test_dora_route_is_read_only() {
     let read = server::route_permission("GET", "/api/dora", "").expect("a GET permission");
@@ -3805,7 +3805,7 @@ fn test_scheduling_lists_fleet_and_plan_preview() {
             .unwrap();
         // The retry-spent item: three failed verdicts on the default
         // limit of 3, then its run's unsuccessful close (the fold
-        // settles Failed) and the queued span of the re-admission —
+        // settles Failed) and the queued span of the re-admission -
         // the line member the pass plans (waiting, spent).
         for attempt in 0..3u64 {
             store
@@ -4118,7 +4118,7 @@ fn pipeline_loop_span(
 /// its recorded elapsed and final iteration, the fleet-file loop a
 /// pipeline ran without an item is in flight with its elapsed running
 /// to `?now=`, and another pipeline's loops never leak into the answer.
-/// The fold is the trace's truth — a pipeline name with no stored
+/// The fold is the trace's truth - a pipeline name with no stored
 /// definition still reads.
 #[test]
 fn test_pipelines_status_folds_loop_spans() {
@@ -4156,7 +4156,7 @@ fn test_pipelines_status_folds_loop_spans() {
             ))
             .unwrap();
         // The fleet-file loop: a "canary" run stamped without an item,
-        // still in flight — the elapsed runs to `?now=`.
+        // still in flight - the elapsed runs to `?now=`.
         store
             .append(&pipeline_loop_span(
                 None,
@@ -4210,7 +4210,7 @@ fn test_pipelines_status_folds_loop_spans() {
     );
 
     // A name the trace never heard of answers an empty fold, not a
-    // 404 — the definition's presence never decides the read.
+    // 404 - the definition's presence never decides the read.
     let (status, body, _) = get(port, "/api/pipelines/absent/status?now=1796896890");
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -4229,7 +4229,7 @@ fn test_pipelines_status_folds_loop_spans() {
 
 /// The board is a pure reader (issue #198): a GET on a home that does not
 /// exist answers the empty board with 200, tags the payload with a
-/// parseable attempt id, and — the structural side of the promise —
+/// parseable attempt id, and - the structural side of the promise -
 /// creates nothing: the read never grew directories, never took a lock
 /// the writer holds, never wrote a cursor.
 #[test]
@@ -4258,7 +4258,7 @@ fn test_workitems_reader_answers_empty_and_creates_nothing() {
 }
 
 /// The sanitized taxonomy at the user-facing edge (issue #198): a
-/// genuinely failed internal read is a classified error — the JSON
+/// genuinely failed internal read is a classified error - the JSON
 /// carries the taxonomy sentence, the class name and the attempt id, and
 /// never the raw cause (that stays in the log, spelled beside the same
 /// attempt id by the server's `eprintln!`). The endpoint never fails the
@@ -4298,7 +4298,7 @@ fn test_workitems_internal_error_is_sanitized_and_attempt_tagged() {
     );
     assert!(
         !error.to_lowercase().contains("denied") && !error.to_lowercase().contains("os error"),
-        "never the raw cause — that is the log's detail: {error}"
+        "never the raw cause - that is the log's detail: {error}"
     );
     // The log side spells the cause beside the same attempt id (the
     // correlation seam, mirrored from `SyncPlanError::detail`).
@@ -4338,7 +4338,7 @@ fn stored_spans(home: &str, item: &str) -> usize {
 }
 
 /// A panicking-free dashboard start: an ephemeral loopback port serving
-/// `home` with these options, or `None` when the bind itself fails —
+/// `home` with these options, or `None` when the bind itself fails -
 /// the test then fails on the assert, not on a panic mid-setup.
 fn start_dashboard(options: Options) -> Option<u16> {
     let httpd = AgentDashboard::new("127.0.0.1", 0, options).ok()?;
@@ -4398,7 +4398,7 @@ fn urlencode(item: &str) -> String {
 }
 
 /// The archive needs the explicit confirmation (issue #189): anything
-/// else is refused with 400 and — the pitfall the issue names — **no
+/// else is refused with 400 and - the pitfall the issue names - **no
 /// span is ever appended**.
 #[test]
 fn test_archive_without_confirmation_is_refused_and_appends_nothing() {
@@ -4516,7 +4516,7 @@ fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
             store.append(&span).unwrap();
         }
     }
-    // Restore of a live building item: the explicit named refusal —
+    // Restore of a live building item: the explicit named refusal -
     // never a silent success, and the store stays untouched.
     let (status, payload) = post_restore(port, building, b"{}");
     assert_eq!(status, 409);
@@ -4524,7 +4524,7 @@ fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
     assert!(payload["message"].as_str().unwrap().contains("building"));
     assert_eq!(stored_spans(&home, building), 2);
     // Archive the building item, then restore: the fold answers
-    // `building` — the archive moment's own state.
+    // `building` - the archive moment's own state.
     let (status, _) = post_archive(port, building, b"{\"confirm\":true}");
     assert_eq!(status, 200);
     let (status, payload) = post_restore(port, building, b"{}");
@@ -4553,7 +4553,7 @@ fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
         );
     }
     // A never-started item: archive with no prior state, restore to
-    // `queued` — the fold's deterministic answer `pre_archive` None.
+    // `queued` - the fold's deterministic answer `pre_archive` None.
     {
         let store = TraceStore::open(&home).unwrap();
         store
@@ -4579,7 +4579,7 @@ fn test_restore_returns_the_item_and_refuses_the_non_archived_explicitly() {
 }
 
 /// The archive of an already-archived item refuses with the named
-/// conflict — after a restart, when the guard's slots are gone, the
+/// conflict - after a restart, when the guard's slots are gone, the
 /// store's own fold is the authority (the same 409, the other reason).
 #[test]
 fn test_archive_refuses_an_already_archived_item_after_restart() {
@@ -4648,8 +4648,8 @@ fn test_archive_routes_alias_and_the_oversized_body_refuses() {
 }
 
 /// The status filter enumerates every word it accepts (issue #189's
-/// test demand): all sixteen fold spellings serve 200 — `archived`
-/// alongside `closed`, `parked` and `rolled_back` — merged across
+/// test demand): all sixteen fold spellings serve 200 - `archived`
+/// alongside `closed`, `parked` and `rolled_back` - merged across
 /// comma and repeated params, and an unknown word is a 400.
 #[test]
 fn test_status_filter_enumerates_every_word_and_merges_the_spellings() {
@@ -4677,7 +4677,7 @@ fn test_status_filter_enumerates_every_word_and_merges_the_spellings() {
     }
     let (status, _) = post_archive(port, archived, b"{\"confirm\":true}");
     assert_eq!(status, 200, "an item with no history archives too");
-    // Every accepted word, one query each — all 200, the right rows only.
+    // Every accepted word, one query each - all 200, the right rows only.
     for (word, want) in [
         ("building", building),
         ("archived", archived),
@@ -4767,7 +4767,7 @@ fn test_dashboard_renders_the_archived_board_and_its_buttons() {
         "the explicit confirmation body"
     );
     assert!(text.contains("initArchiveEvents()"), "the archive dispatch");
-    // The pipeline board filters archived rows into their own panel —
+    // The pipeline board filters archived rows into their own panel -
     // the stage fallback must never claim them.
     assert!(
         text.contains("it.archived===true||it.state==='archived'"),
@@ -4780,7 +4780,7 @@ fn test_dashboard_renders_the_archived_board_and_its_buttons() {
 // ---------------------------------------------------------------------------
 
 /// The whole prose a plugin denial carries (issue #293): the failing
-/// reference, its classified failure and the resolution's own detail —
+/// reference, its classified failure and the resolution's own detail -
 /// long past any historical 200- or 250-character cut, ending in a tag
 /// the assertions can name.
 fn long_plugin_prose() -> String {
@@ -4793,8 +4793,8 @@ fn long_plugin_prose() -> String {
 }
 
 /// The plugin denials' detail reaches the board JSON untruncated
-/// (issue #293): both validation points' denial spans — the queue-time
-/// `plugin_denied` and the dispatch-time `run_denied` — fold their
+/// (issue #293): both validation points' denial spans - the queue-time
+/// `plugin_denied` and the dispatch-time `run_denied` - fold their
 /// whole `detail` into the item's status note, so the dashboard's rows
 /// speak the failure verbatim, never a cut of it.
 #[test]
@@ -4879,20 +4879,20 @@ fn post_lifecycle(port: u16, item: &str, verb: &str, body: &[u8]) -> (u16, Value
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-// The lifecycle failure modes (issue #339) — one regression per mode
+// The lifecycle failure modes (issue #339) - one regression per mode
 // the design names, over the real HTTP loop, with the store on disk:
 //
 // 1. stale leases: an expired lease refuses a reclaim, and the stale
 //    sweep reclaims it for the new holder.
 // 2. cancel timeout: a cancel of a finished run refuses with the
-//    terminal-state code — the refusal a timed-out cancel's retry
-//    meets — and the double submit inside the guard window refuses
+//    terminal-state code - the refusal a timed-out cancel's retry
+//    meets - and the double submit inside the guard window refuses
 //    with its own code.
 // 3. session migration: the session state migrates forward carrying
 //    its data, and refuses a downgrade; the route carries the lease id
 //    onto the recorded span.
 // 4. cache expiry: the tracker expires on its window, and the expired
-//    cache leaves the recorded trail intact — the store, not the
+//    cache leaves the recorded trail intact - the store, not the
 //    cache, is the authority.
 // 5. workspace cleanup: the cleanup tracker marks the run's workspace
 //    cleaned, and the cancel span names the run the cleanup addresses.
@@ -4902,7 +4902,7 @@ fn post_lifecycle(port: u16, item: &str, verb: &str, body: &[u8]) -> (u16, Value
 //
 // The pure rules (the plan, the registry, the tracker) have their own
 // suite in `spiral-core/tests/run_control_tests.rs`; these six prove
-// the seam — that the edge layer refuses, accepts and records with the
+// the seam - that the edge layer refuses, accepts and records with the
 // vocabulary the pure layer speaks.
 
 /// The seeded in-flight item: queued → run_started, still building.
@@ -4913,8 +4913,8 @@ fn seed_in_flight(home: &str, item: &str) {
     }
 }
 
-/// Failure mode 1 — the stale lease. The registry refuses a reclaim
-/// while the lease is active, and reclaims it once it has expired —
+/// Failure mode 1 - the stale lease. The registry refuses a reclaim
+/// while the lease is active, and reclaims it once it has expired -
 /// the stale-lease detection the runner's admission rides on.
 #[test]
 fn test_lifecycle_refuses_a_stale_lease() {
@@ -4939,7 +4939,7 @@ fn test_lifecycle_refuses_a_stale_lease() {
         1100, // still inside the first lease's window
     );
     assert!(refused.is_err(), "the active lease refuses the reclaim");
-    // Once expired, the same reclaim is admitted — the stale sweep is
+    // Once expired, the same reclaim is admitted - the stale sweep is
     // what the runner calls before admitting a new owner.
     let reclaimed = registry.acquire(
         "lease-2".into(),
@@ -4962,7 +4962,7 @@ fn test_lifecycle_refuses_a_stale_lease() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Failure mode 2 — the cancel timeout's refusal path: a cancel of a
+/// Failure mode 2 - the cancel timeout's refusal path: a cancel of a
 /// run that has already finished refuses with the terminal-state code
 /// (what a timed-out cancel's retry meets), and the double submit
 /// inside the guard window refuses with its own code first.
@@ -5010,7 +5010,7 @@ fn test_lifecycle_cancel_after_finish_refuses() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Failure mode 3 — the session migration carries its data forward and
+/// Failure mode 3 - the session migration carries its data forward and
 /// refuses a downgrade; the route's duty is that the lease id the body
 /// names rides the recorded span, so the migration's audit trail names
 /// the session that held the run.
@@ -5059,7 +5059,7 @@ fn test_lifecycle_session_migration_and_lease_on_the_span() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Failure mode 4 — the cache expiry. The tracker expires on its window
+/// Failure mode 4 - the cache expiry. The tracker expires on its window
 /// (a never-warmed cache is expired from the start), and the expiry
 /// leaves the recorded trail intact: the store, not the cache, is the
 /// authority.
@@ -5089,7 +5089,7 @@ fn test_lifecycle_cache_expiry_leaves_the_trail_intact() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Failure mode 5 — the workspace cleanup. The cleanup tracker marks
+/// Failure mode 5 - the workspace cleanup. The cleanup tracker marks
 /// the run's workspace cleaned (once, with a timestamp), and the cancel
 /// span names the run the cleanup addresses.
 #[test]
@@ -5122,7 +5122,7 @@ fn test_lifecycle_cancel_names_the_run_for_cleanup() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Failure mode 6 — the mid-turn cancellation: a cancel of a run still
+/// Failure mode 6 - the mid-turn cancellation: a cancel of a run still
 /// in flight is accepted mid-pause, recorded after it, and the board's
 /// lifecycle fold reads the cancel as the latest command.
 #[test]
@@ -5132,7 +5132,7 @@ fn test_lifecycle_cancels_a_mid_turn_run() {
     let item = "masoudghanbarii/spiral#339";
     seed_in_flight(&home, item);
     // The pause first, then the cancel: both accept the in-flight
-    // states, the pause's span stays on the trail (never rewritten) —
+    // states, the pause's span stays on the trail (never rewritten) -
     // the cancel lands after it. The guard keys per command, so the
     // pause's pending slot does not hold the cancel.
     let (status, payload) = post_lifecycle(port, item, "pause", b"{}");
@@ -5169,8 +5169,8 @@ fn test_lifecycle_cancels_a_mid_turn_run() {
 // -------------------------------------------- credential source (#357)
 
 /// The API carries the resolved credential source (issue #357): a run
-/// whose credential resolved from the environment default alone — the
-/// pre-#357 invisible case — shows `credential_source` on both the
+/// whose credential resolved from the environment default alone - the
+/// pre-#357 invisible case - shows `credential_source` on both the
 /// workitems card and the lifecycle's recent runs. The source is always
 /// shown: an ambient resolution reads no differently from a named one,
 /// and the secret value never rides the payload.
@@ -5180,7 +5180,7 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
     std::fs::create_dir_all(&base).unwrap();
     let item = "masoudghanbarii/spiral#357";
     // The daemon-log side: the run_started record carries the ambient
-    // credential source — the fold's run rows read it off the record.
+    // credential source - the fold's run rows read it off the record.
     let log_path = format!("{base}/daemon.jsonl");
     let lines = [
         serde_json::json!({"ts": "2026-12-15T09:00:00+00:00", "kind": "queued",
@@ -5251,9 +5251,9 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
     );
 
     // The lifecycle payload: the in-flight run's dedicated key, the
-    // same ambient source — never the secret value, never a shared
+    // same ambient source - never the secret value, never a shared
     // field. (The run carries no exit, so it rides `in_flight` rather
-    // than `recent_runs` — the same row, same pass-through.)
+    // than `recent_runs` - the same row, same pass-through.)
     let (status, body, _) = get(port, "/api/lifecycle");
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -5275,7 +5275,7 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
         run.get("credential_source").is_some(),
         "the source is always shown, even the ambient default: {run}"
     );
-    // The secret never rides the payload — the card and the run row
+    // The secret never rides the payload - the card and the run row
     // carry the kind, never a value.
     let text = serde_json::to_string(&payload).unwrap();
     assert!(
@@ -5289,7 +5289,7 @@ fn test_workitems_and_lifecycle_carry_the_ambient_credential_source() {
 // ------------------------------------------------------------- graph route
 
 /// The fixture the graph route walks (issue #1775): a repo whose home
-/// `local.toml` names, with two worktrees of item 4711 — the newest one
+/// `local.toml` names, with two worktrees of item 4711 - the newest one
 /// carrying a real branch ref, plus a decoy file literally named `HEAD`
 /// in the older worktree that must never hijack the revision arguments.
 fn graph_home(tag: &str) -> String {
@@ -5417,7 +5417,7 @@ fn test_item_graph_route_caps_a_long_history_and_says_so() {
     // drop the commit the ref just moved to ("could not parse HEAD", fsck:
     // invalid sha1 pointer). Plumbing writes the objects and moves the ref
     // in one step, so no window in which a concurrent repack can orphan the
-    // branch — and the cap semantics under test (record cap, total,
+    // branch - and the cap semantics under test (record cap, total,
     // marker) are unchanged.
     // The chain builds on the branch tip the fixture left (base + the
     // worktree commit), so the ref's true total is 2 + 600.
@@ -5493,7 +5493,7 @@ fn test_item_graph_route_caps_a_long_history_and_says_so() {
 // ------------------------------------------------- worktree diff (#1567)
 
 /// The fixture the diff route reads (issue #1567): a repo whose home
-/// `local.toml` names, with one worktree of item 4711 — a real `git
+/// `local.toml` names, with one worktree of item 4711 - a real `git
 /// worktree add` checkout with a modified tracked file and an untracked
 /// file on top, so `git diff HEAD` and `git status` both have something
 /// to report and the freshness scan has a tree to walk.
@@ -5520,7 +5520,7 @@ fn diff_home(tag: &str) -> String {
     run(&repo, &["add", "."]);
     run(&repo, &["commit", "-q", "-m", "base"]);
     // The worktree: a real checkout the diff route can read, with two
-    // dirty paths — a tracked file rewritten and an untracked file.
+    // dirty paths - a tracked file rewritten and an untracked file.
     run(
         &repo,
         &[
@@ -5601,7 +5601,7 @@ fn test_item_diff_route_reports_worktree_state() {
 fn test_item_diff_route_reflects_a_raw_write() {
     // Pitfall 1 of the issue: the freshness stamp is driven by the raw
     // worktree, not by trace events. A plain filesystem write between
-    // two reads moves the stamp — no run, no span, no trace.
+    // two reads moves the stamp - no run, no span, no trace.
     let home = diff_home("item-diff-raw");
     let port = serve_home(&home);
     let worktree = format!("{home}/repo/wt/issue-4711-261221220000");
@@ -5683,7 +5683,7 @@ fn register_host(port: u16, id: &str, name: &str) {
 }
 
 /// The open-folder request against the plain dashboard (issue #1695):
-/// no host registered, the request is not delivered — `ok: false`,
+/// no host registered, the request is not delivered - `ok: false`,
 /// `status: no-host`, a fresh command id, and the path echoed back.
 #[test]
 fn test_desktop_open_folder_without_a_host_is_not_delivered() {
@@ -5714,8 +5714,8 @@ fn test_desktop_open_folder_without_a_host_is_not_delivered() {
 }
 
 /// The open-folder path gate (issue #1695): only the home's own `traces/`
-/// and `logs/` trees are openable. A path outside them — a system
-/// directory, the home root, a file, a nonexistent path — is refused
+/// and `logs/` trees are openable. A path outside them - a system
+/// directory, the home root, a file, a nonexistent path - is refused
 /// 400 `path_refused` with the reason in the message, and no command
 /// is queued.
 #[test]
@@ -5760,7 +5760,7 @@ fn test_desktop_open_folder_refuses_paths_outside_the_known_dirs() {
 }
 
 /// The delivered flow (issue #1695): a registered host polls, claims
-/// the one queued command, opens the folder and reports the result —
+/// the one queued command, opens the folder and reports the result -
 /// the open-folder request answers `ok: true`, `status: delivered`,
 /// the poll hands the command over exactly once, the result lands, and
 /// a second report of the same command is a 409 (already finished).
@@ -5878,7 +5878,7 @@ fn test_desktop_result_refusals() {
 /// request appends `desktop_open_requested` (status `no-host` when no
 /// host is live), a delivered result appends `desktop_open_delivered`
 /// (status `delivered`), and both carry the command id, the path and
-/// the status on their attrs — on the item's trace when the request
+/// the status on their attrs - on the item's trace when the request
 /// named one. The state fold is not broken by the unknown kinds: the
 /// item's fold is unchanged.
 #[test]
@@ -5962,7 +5962,7 @@ fn test_desktop_spans_land_on_the_record() {
         assert_eq!(span.attrs["host"], serde_json::json!("hmac"));
     }
 
-    // An empty store answers 200 with zero counts — the API is there
+    // An empty store answers 200 with zero counts - the API is there
     // whenever the server is.
     let (status, body, headers) = get(port, "/api/outbox");
     assert_eq!(status, 200);
@@ -6103,7 +6103,7 @@ fn test_stop_control_cancel_round_trip() {
     let home = tmp_path("stop-control");
     let port = archive_dashboard(home.clone());
     let item = "masoudghanbarii/spiral#1570";
-    // Nothing seeded: a cancel of a run that is not in flight refuses —
+    // Nothing seeded: a cancel of a run that is not in flight refuses -
     // the refusal the button's gate never lets through, but the API
     // owes anyway.
     let (status, payload) = post_lifecycle(port, item, "cancel", b"{}");
@@ -6140,7 +6140,7 @@ fn test_stop_control_cancel_round_trip() {
 /// The served work-items endpoint carries every active run's children
 /// (issue #1545): each child names the span that carries it, so the
 /// fleet UI's drill-down resolves a busy indicator to a named child
-/// through the API — the attempt and the model fallback step of one
+/// through the API - the attempt and the model fallback step of one
 /// build phase both appear, no indeterminate flag while children
 /// resolve.
 #[test]
@@ -6197,7 +6197,7 @@ fn test_workitems_serves_the_run_children() {
         .unwrap_or_else(|| panic!("the children resolve over the API: {item}"));
     assert_eq!(children.len(), 3, "the attempt and the fallback resolve");
     for child in children {
-        // Every child names the span that carries it — the traceable
+        // Every child names the span that carries it - the traceable
         // anchor the drill-down hangs on.
         assert!(child["id"].is_string(), "the child names its span");
         assert_eq!(child["run"], serde_json::json!(7));
@@ -6217,7 +6217,7 @@ fn test_workitems_serves_the_run_children() {
 }
 
 /// Pitfall 2 (issue #1545) over the API: an active item with no child
-/// span resolves `indeterminate: true` — never a false busy.
+/// span resolves `indeterminate: true` - never a false busy.
 #[test]
 fn test_workitems_flags_an_active_item_without_children() {
     let home = tmp_path("workitems-indeterminate");
@@ -6260,7 +6260,7 @@ fn test_workitems_flags_an_active_item_without_children() {
 }
 
 /// Pitfall 4 (issue #1545) over the API: an automation-only run's
-/// children stay visible until the terminal span — the fold never
+/// children stay visible until the terminal span - the fold never
 /// filters by source, so the served children are the full trail.
 #[test]
 fn test_workitems_keeps_automation_children_until_the_terminal_span() {
@@ -6303,7 +6303,7 @@ fn test_workitems_keeps_automation_children_until_the_terminal_span() {
         .expect("the automation run");
     let children = item["children"].as_array().unwrap();
     assert_eq!(children.len(), 2, "the automation run's children ride");
-    // The open child stays open — the live end of its activity — until
+    // The open child stays open - the live end of its activity - until
     // the terminal span lands.
     assert_eq!(children[1].get("ended_at"), None);
     let _ = std::fs::remove_dir_all(&home);

@@ -1,10 +1,10 @@
-//! spiral-app::settings — the app's own settings file (design system D6,
+//! spiral-app::settings - the app's own settings file (design system D6,
 //! issue #50): `settings.json` under the Spiral home. The one file the
 //! onboarding flow ever writes (the trace store stays strictly read-only,
-//! ADR-0001 D15) — `save` exists for [`spiral_core::app::Effect::SaveSettings`],
+//! ADR-0001 D15) - `save` exists for [`spiral_core::app::Effect::SaveSettings`],
 //! `load` for the shell's startup read that folds the values back through
-//! `Msg::SettingsLoaded`. Every read failure — no home, no file, JSON the
-//! app cannot parse — is answered with the defaults, which is what makes
+//! `Msg::SettingsLoaded`. Every read failure - no home, no file, JSON the
+//! app cannot parse - is answered with the defaults, which is what makes
 //! a broken file behave like a first launch.
 
 use std::fs;
@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn saved_efforts_survive_the_file_and_a_model_leaving_the_listing() {
         // Issue #105's UI persistence: the operator's effort config is
-        // settings-file state — it survives app restarts — and a model
+        // settings-file state - it survives app restarts - and a model
         // the provider's current listing no longer names keeps its row
         // (and stays editable), never silently dropped.
         let home = temp_home("efforts");
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn an_older_settings_file_without_efforts_loads_empty() {
         // A settings.json written before issue #105 carries no
-        // `model_efforts` at all: the serde default reads it as empty —
+        // `model_efforts` at all: the serde default reads it as empty -
         // an app upgrade never breaks on the old file.
         let home = temp_home("no-efforts-field");
         fs::create_dir_all(&home).unwrap();
@@ -163,8 +163,8 @@ mod tests {
     #[test]
     fn the_identity_entry_survives_the_file_and_an_old_file_reads_none() {
         // Issue #291's settings persistence: the runner's git commit
-        // identity is settings-file state — the same `GitIdentity`
-        // struct the app wrote, read back whole — and a settings.json
+        // identity is settings-file state - the same `GitIdentity`
+        // struct the app wrote, read back whole - and a settings.json
         // written before the entry existed reads as no identity: the
         // ambient global config stays the pre-#291 spelling.
         let home = temp_home("identity");
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn the_grouping_preference_roundtrips_through_the_file() {
-        // Issue #360: the operator's lifecycle grouping is persisted —
+        // Issue #360: the operator's lifecycle grouping is persisted -
         // an owner grouping survives a restart, and the file stays the
         // settings file's one shape.
         let home = temp_home("group-by");
@@ -236,7 +236,7 @@ mod tests {
         } {
             panic!("the fixture must land on disk");
         }
-        // An unknown enum variant fails the whole parse — the defaults
+        // An unknown enum variant fails the whole parse - the defaults
         // read as status grouping, which is exactly the fallback the
         // criterion asks for.
         let loaded = load(&home);

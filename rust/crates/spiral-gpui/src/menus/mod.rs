@@ -1,4 +1,4 @@
-//! The title bar's menus, as the Kite frames "Menu — …" draw them. What
+//! The title bar's menus, as the Kite frames "Menu - …" draw them. What
 //! each says is [`items`], generated from the frames.
 
 use gpui::prelude::*;
@@ -11,6 +11,8 @@ use crate::theme::{CONTROL_LINE, CONTROL_SIZE, FONT_UI, GROUND, RADIUS_LG, TEXT,
 
 #[rustfmt::skip]
 mod items;
+
+pub mod native;
 
 pub struct Menu {
     pub name: &'static str,
@@ -32,6 +34,7 @@ pub enum Command {
     HideOthers,
     ShowAll,
     Quit,
+    CloseWindow,
     Paste,
     ClearField,
     FocusTerminal,
@@ -50,6 +53,13 @@ pub enum Command {
     Zoom,
     FullScreen,
     Front,
+    /// The field edits (issue #3947): the keys the Edit menu prints, on
+    /// whichever keyed field is open.
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    SelectAll,
 }
 
 /// Every menu that has a frame.
@@ -72,10 +82,16 @@ pub fn command(label: &str) -> Option<Command> {
         "Show All" => Command::ShowAll,
         "Quit Spiral" => Command::Quit,
         "Paste" => Command::Paste,
+        "Undo" => Command::Undo,
+        "Redo" => Command::Redo,
+        "Cut" => Command::Cut,
+        "Copy" => Command::Copy,
+        "Select All" => Command::SelectAll,
         "Clear Command Editor" => Command::ClearField,
         "Focus Terminal Input" => Command::FocusTerminal,
         "Open Left Panel" => Command::TogglePanel,
         "Command Palette" => Command::Palette,
+        "Command Search" => Command::Palette,
         "New Agent Pane" => Command::NewConversation,
         "Left Panel: Agent Conversations" | "✓ New agent conversation" => Command::Conversation,
         "Left Panel: Global Search" => Command::Find,
@@ -95,6 +111,63 @@ pub fn command(label: &str) -> Option<Command> {
         "Bring All to Front" => Command::Front,
         _ => return None,
     })
+}
+
+/// One menu command on its way through GPUI (issue #3946): the native
+/// menu bar carries it as a menu item, the bound keys as a keystroke, and
+/// the window answers it the same way a click on the drawn menu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuCommand(pub Command);
+
+impl gpui::Action for MenuCommand {
+    fn boxed_clone(&self) -> Box<dyn gpui::Action> {
+        Box::new(*self)
+    }
+
+    fn partial_eq(&self, action: &dyn gpui::Action) -> bool {
+        action.as_any().downcast_ref::<Self>() == Some(self)
+    }
+
+    fn name(&self) -> &'static str {
+        Self::name_for_type()
+    }
+
+    fn name_for_type() -> &'static str {
+        "MenuCommand"
+    }
+
+    /// Commands reach the keymap only as `keys()` builds them from real
+    /// values; there is nothing to load a JSON command from.
+    fn build(_: gpui::private::serde_json::Value) -> gpui::Result<Box<dyn gpui::Action>> {
+        Err(std::io::Error::other("MenuCommand has no JSON form").into())
+    }
+}
+
+/// The keystroke each command answers, with its spot: a command of the
+/// whole window is on everywhere, the field edits only where a field is
+/// typing (`TextField`). The native menu bar shows these as a line's ⌘.
+pub fn keys() -> Vec<gpui::KeyBinding> {
+    let bound = |strokes: &'static str, command: Command, in_field: bool| {
+        gpui::KeyBinding::new(
+            strokes,
+            MenuCommand(command),
+            in_field.then_some("TextField"),
+        )
+    };
+    vec![
+        bound("cmd-q", Command::Quit, false),
+        bound("cmd-h", Command::Hide, false),
+        bound("alt-cmd-h", Command::HideOthers, false),
+        bound("cmd-m", Command::Minimize, false),
+        bound("cmd-w", Command::CloseWindow, false),
+        bound("ctrl-r", Command::Palette, false),
+        bound("cmd-z", Command::Undo, true),
+        bound("shift-cmd-z", Command::Redo, true),
+        bound("cmd-x", Command::Cut, true),
+        bound("cmd-c", Command::Copy, true),
+        bound("cmd-v", Command::Paste, true),
+        bound("cmd-a", Command::SelectAll, true),
+    ]
 }
 
 /// An open menu: its panel, as wide as the frame draws it. A line without
@@ -165,22 +238,115 @@ mod tests {
             .iter()
             .flat_map(|menu| menu.items.iter().map(|item| item.label))
             .collect();
-        for label in ["Quit Spiral", "Open Left Panel", "Clear Blocks", "Zoom"] {
+        for label in [
+            "Quit Spiral",
+            "Open Left Panel",
+            "Clear Blocks",
+            "Zoom",
+            "Undo",
+            "Select All",
+        ] {
             assert!(labels.contains(&label), "{label}");
             assert!(command(label).is_some(), "{label}");
         }
         let wired = labels.iter().filter(|label| command(label).is_some());
         // "Open Left Panel", "Open AI Rules" and "Open MCP Servers" are each
         // on more than one menu.
-        assert_eq!(wired.count(), 35);
+        assert_eq!(wired.count(), 41);
+    }
+
+    /// A keystroke as the drawn hints say it: ⌘ is the platform key,
+    /// then ⇧ ⌥ ⌃, then the key itself.
+    type Hint = (bool, bool, bool, bool, String);
+
+    /// One keystroke answers one printed hint (issue #3946): a key the
+    /// `keys()` table binds is the same ⌘ the drawn menus print for the
+    /// same line. ⌘W closes the window by the Mac's own habit; no drawn
+    /// line prints it.
+    #[test]
+    fn every_bound_key_is_a_line_printed_hint() {
+        fn hint_keystroke(hint: &str) -> Hint {
+            let mut modifiers = (false, false, false, false);
+            let mut key = "";
+            for glyph in hint.chars() {
+                match glyph {
+                    '⌘' => modifiers.0 = true,
+                    '⇧' => modifiers.1 = true,
+                    '⌥' => modifiers.2 = true,
+                    '⌃' => modifiers.3 = true,
+                    _ => key = &hint[hint.len() - glyph.len_utf8()..],
+                }
+            }
+            let lowered = key.to_lowercase();
+            assert!(
+                matches!(
+                    lowered.as_str(),
+                    "a" | "c" | "h" | "m" | "q" | "r" | "v" | "x" | "z"
+                ),
+                "a printed key this table does not check: {lowered}"
+            );
+            (modifiers.0, modifiers.1, modifiers.2, modifiers.3, lowered)
+        }
+
+        let strokes: Vec<(Command, Hint)> = keys()
+            .into_iter()
+            .map(|key| {
+                let keystroke = &key.keystrokes()[0];
+                let command = key
+                    .action()
+                    .as_any()
+                    .downcast_ref::<MenuCommand>()
+                    .expect("keys binds menu commands")
+                    .0;
+                (
+                    command,
+                    (
+                        keystroke.modifiers().platform,
+                        keystroke.modifiers().shift,
+                        keystroke.modifiers().alt,
+                        keystroke.modifiers().control,
+                        keystroke.key().to_string(),
+                    ),
+                )
+            })
+            .collect();
+        for (bound, keystroke) in strokes {
+            let labels: Vec<(&str, &str)> = MENUS
+                .iter()
+                .flat_map(|menu| menu.items.iter())
+                .filter(|item| command(item.label) == Some(bound))
+                .map(|item| (item.label, item.hint))
+                .collect();
+            let (label, hint) = if bound == Command::Palette {
+                // The palette answers two lines; ⌃R is the Command Search's.
+                *(labels
+                    .iter()
+                    .find(|(label, _)| *label == "Command Search")
+                    .expect("Command Search is drawn"))
+            } else {
+                if labels.is_empty() {
+                    assert!(
+                        bound == Command::CloseWindow,
+                        "{bound:?} is bound but no drawn line carries it"
+                    );
+                    continue;
+                }
+                labels[0]
+            };
+            assert_eq!(
+                hint_keystroke(hint),
+                keystroke,
+                "{label} prints {hint} where the key answers otherwise"
+            );
+        }
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 35 do something and 72 wait, drawn disabled.
+    /// lines, of which 41 do something and 66 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 35));
+        assert_eq!((all.len(), wired.count()), (107, 41));
     }
 }

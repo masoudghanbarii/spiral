@@ -1,7 +1,7 @@
-//! spiral_core::memory — agent long-term memory for cross-session knowledge
+//! spiral_core::memory - agent long-term memory for cross-session knowledge
 //! retention (issue #342). A native memory subsystem that lets agents persist
-//! and retrieve knowledge across sessions — covering repo conventions, past
-//! fixes, architectural decisions, and failure patterns — without depending
+//! and retrieve knowledge across sessions - covering repo conventions, past
+//! fixes, architectural decisions, and failure patterns - without depending
 //! on any external memory provider.
 //!
 //! The pieces, all pure:
@@ -22,9 +22,9 @@
 //!     them into the agent's context.
 //!
 //! Memory is about knowledge retention, not run deduplication or scheduling
-//! state — the daemon's per-issue cooldowns and deduplication remain separate.
+//! state - the daemon's per-issue cooldowns and deduplication remain separate.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no process spawning
+//! Pure: takes data and returns data - no I/O, no clock, no process spawning
 //! (ADR-0001 D2). Time arrives as epoch-second `now` parameters.
 
 use crate::span::{ItemRef, Span};
@@ -45,7 +45,7 @@ pub enum MemoryCategory {
 }
 
 /// One memory entry: the unit of knowledge (issue #342). Every entry is
-/// bound to a repository and a run — there is no such thing as an orphan
+/// bound to a repository and a run - there is no such thing as an orphan
 /// memory entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryEntry {

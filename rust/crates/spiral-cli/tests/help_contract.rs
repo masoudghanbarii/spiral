@@ -1,5 +1,5 @@
 //! The `spiral` dispatcher contract (issue #236): the grouped help
-//! categories and the structured error edge. Runs the real binary —
+//! categories and the structured error edge. Runs the real binary -
 //! the top-level help renders under category headings, `help <cmd>`
 //! still answers per command, and every dispatcher-level failure exits
 //! 2 with one structured JSON error line on stderr and never prints

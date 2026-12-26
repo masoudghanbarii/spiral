@@ -1,4 +1,4 @@
-//! spiral_store::checkpoint_store — the durable half of the mid-step
+//! spiral_store::checkpoint_store - the durable half of the mid-step
 //! human input checkpoint (issue #160), under the store home:
 //!
 //! ```text
@@ -8,7 +8,7 @@
 //! ```
 //!
 //! The pause's record is written once at the checkpoint and rewritten
-//! exactly at its endings — the resume carries the answer, the
+//! exactly at its endings - the resume carries the answer, the
 //! cancel and the expiry stamp their end. [`save`] is the whole write
 //! window: a temp file and an atomic rename-into-place, so a reader
 //! never meets a half-written record and an interrupted writer leaves
@@ -43,7 +43,7 @@ impl std::fmt::Display for CheckpointStoreError {
             CheckpointStoreError::Schema(found) => {
                 write!(
                     f,
-                    "unknown checkpoint schema {found} — the record is not read"
+                    "unknown checkpoint schema {found} - the record is not read"
                 )
             }
             CheckpointStoreError::Io(message) => write!(f, "{message}"),
@@ -66,7 +66,7 @@ impl CheckpointStore {
         let dir = home.join(DIR);
         fs::create_dir_all(&dir)?;
         // The directory the store owns stays owner-only (ADR-0001
-        // D12); an existing directory keeps whatever it already had —
+        // D12); an existing directory keeps whatever it already had -
         // the mode set is a best-effort on creation, never a chmod
         // pass on open.
         #[cfg(unix)]
@@ -117,7 +117,7 @@ impl CheckpointStore {
 
     /// Reads one record by token: `None` when no record of the token
     /// exists. A schema-stamped-otherwise record is refused
-    /// (`Schema`) — fail-closed, the rotation precedent.
+    /// (`Schema`) - fail-closed, the rotation precedent.
     pub fn load(&self, token: &str) -> Result<Option<CheckpointRecord>, CheckpointStoreError> {
         let path = self.path(token);
         let text = match fs::read_to_string(&path) {
@@ -130,7 +130,7 @@ impl CheckpointStore {
 
     /// Every record in the store, in `read_dir` order (the listing
     /// order is the directory's; callers that display sort). Records
-    /// of unknown schema are skipped, never reset and never listed —
+    /// of unknown schema are skipped, never reset and never listed -
     /// the fail-closed precedent, one honest record at a time.
     pub fn list(&self) -> Result<Vec<CheckpointRecord>, CheckpointStoreError> {
         let entries = match fs::read_dir(&self.dir) {
@@ -173,7 +173,7 @@ fn parse_record(text: &str) -> Result<CheckpointRecord, CheckpointStoreError> {
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The home a caller names relative (tests mostly resolve
-/// `SPIRAL_HOME`) — kept for the trace store's parity of shape.
+/// `SPIRAL_HOME`) - kept for the trace store's parity of shape.
 pub fn checkpoint_path(home: &Path, token: &str) -> PathBuf {
     home.join(DIR).join(format!("{token}.json"))
 }

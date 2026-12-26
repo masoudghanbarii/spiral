@@ -226,7 +226,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(envelope["schema"], 1);
     assert_eq!(envelope["item"], ITEM);
     assert_eq!(envelope["title"], "The origin issue");
-    // The fold's lifecycle state — `building` from the run start —
+    // The fold's lifecycle state - `building` from the run start -
     // never the payload's gh state (`open`).
     assert_eq!(envelope["state"], "building");
     assert_eq!(envelope["runs"], serde_json::json!([7]));
@@ -253,7 +253,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(envelope["caller_context"], serde_json::Value::Null);
 
     // The dispatch's span records the assembled envelope (the envelope
-    // itself never rides the span — only its field list and digest).
+    // itself never rides the span - only its field list and digest).
     let trail = store.read_item(&item()).spans;
     let assembled = trail
         .iter()
@@ -266,7 +266,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     // The kinds: the run start, its credential resolution (issue #357),
     // the dispatch's record, and the skill router's decision beside it
     // (issue #153). The registry is empty here, so the decision is
-    // `none` — recorded, still no skill rides the envelope.
+    // `none` - recorded, still no skill rides the envelope.
     assert_eq!(
         item_kinds(&store),
         [
@@ -293,7 +293,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
 #[test]
 fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     // Assembly happens once per attempt: the second attempt's envelope
-    // carries the first attempt's dispatch, exit and retry as history —
+    // carries the first attempt's dispatch, exit and retry as history -
     // the retry evidence a fresh attempt needs, read off the trail.
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new()
@@ -333,7 +333,7 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
             status: "success".into()
         }
     );
-    // Two dispatches, the same file — each attempt's envelope overwrote
+    // Two dispatches, the same file - each attempt's envelope overwrote
     // it, the last one on disk.
     assert_eq!(agent.build_calls(), 2);
     let file_1 = agent.builder_calls()[0]

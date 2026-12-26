@@ -1,19 +1,19 @@
-//! spiral_core::repo_slug — the one repository-slug validator
-//! (issue #225): every `owner/name` the pipeline accepts — the factory
+//! spiral_core::repo_slug - the one repository-slug validator
+//! (issue #225): every `owner/name` the pipeline accepts - the factory
 //! definition's targets, a webhook payload's `repository.full_name`, a
-//! trigger rule's repo scope, a work-item ref's `owner/repo` half —
+//! trigger rule's repo scope, a work-item ref's `owner/repo` half -
 //! parses through [`parse`], so a slug is judged the same way at every
 //! entry point and a malformed or adversarial one is refused with the
 //! same reason wherever it entered (the issue's partial-fix pitfall).
 //!
 //! The rules follow GitHub's naming:
 //!
-//!   - the owner is 1–39 characters of GitHub's login alphabet — letters,
-//!     digits, hyphens — never starting or ending with a hyphen;
+//!   - the owner is 1–39 characters of GitHub's login alphabet - letters,
+//!     digits, hyphens - never starting or ending with a hyphen;
 //!   - the name is 1–100 characters of letters, digits, `-`, `_`, `.`;
-//!   - the name may start with a dot: GitHub's special repositories —
+//!   - the name may start with a dot: GitHub's special repositories -
 //!     the organisation-wide `.github` configuration repository among
-//!     them — are legitimate, and an over-strict alphabet check here
+//!     them - are legitimate, and an over-strict alphabet check here
 //!     would silently drop every event they carry (the issue's pitfall);
 //!   - the name never contains a `..` sequence or consists only of dots:
 //!     those names escape a checkout directory (path traversal) or
@@ -30,7 +30,7 @@ pub const OWNER_MAX: usize = 39;
 pub const REPO_MAX: usize = 100;
 
 /// A validated repository slug: the parse of one `owner/name` string.
-/// Both halves are the literal text the caller passed — validation never
+/// Both halves are the literal text the caller passed - validation never
 /// rewrites a slug (the case GitHub is not sensitive to is a case a
 /// filesystem is).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -47,9 +47,9 @@ pub struct RepoSlug {
 /// bad-item reason, a factory report line, an intake skip).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlugError {
-    /// The text carries no `/` at all — there is no owner/name split.
+    /// The text carries no `/` at all - there is no owner/name split.
     MissingSlash(String),
-    /// The owner half — before the `/` — is empty.
+    /// The owner half - before the `/` - is empty.
     EmptyOwner(String),
     /// The owner half is empty after a leading slash or exceeds GitHub's 39.
     OwnerTooLong(String),
@@ -57,7 +57,7 @@ pub enum SlugError {
     OwnerHyphenEdge(String),
     /// The owner carries a character outside GitHub's login alphabet.
     OwnerChar(String),
-    /// The repository half — after the `/` — is empty.
+    /// The repository half - after the `/` - is empty.
     EmptyRepo(String),
     /// The repository name exceeds GitHub's 100.
     RepoTooLong(String),
@@ -66,7 +66,7 @@ pub enum SlugError {
     /// The repository name consists only of dots.
     RepoAllDots(String),
     /// The repository name carries a character outside GitHub's
-    /// repository alphabet (`/` among them — one slash splits the pair).
+    /// repository alphabet (`/` among them - one slash splits the pair).
     RepoChar(String),
 }
 
@@ -75,7 +75,7 @@ impl SlugError {
     /// callers print the text themselves, once).
     pub fn reason(&self) -> &'static str {
         match self {
-            SlugError::MissingSlash(_) => "no '/' — the slug is not owner/name",
+            SlugError::MissingSlash(_) => "no '/' - the slug is not owner/name",
             SlugError::EmptyOwner(_) => "the owner half is empty",
             SlugError::OwnerTooLong(_) => "the owner is over 39 characters",
             SlugError::OwnerHyphenEdge(_) => "the owner starts or ends with '-'",
@@ -119,7 +119,7 @@ impl std::fmt::Display for SlugError {
 impl std::error::Error for SlugError {}
 
 /// `owner/name` → [`RepoSlug`]. Exactly one `/` splits the halves; the
-/// slug is never trimmed — whitespace is a bad character like any other.
+/// slug is never trimmed - whitespace is a bad character like any other.
 pub fn parse(text: &str) -> Result<RepoSlug, SlugError> {
     let Some((owner, repo)) = text.split_once('/') else {
         return Err(SlugError::MissingSlash(text.to_string()));
@@ -132,7 +132,7 @@ pub fn parse(text: &str) -> Result<RepoSlug, SlugError> {
     })
 }
 
-/// Whether `text` is a valid `owner/name` slug — [`parse`]'s verdict as
+/// Whether `text` is a valid `owner/name` slug - [`parse`]'s verdict as
 /// a boolean, for the call sites that only branch on validity.
 pub fn is_valid(text: &str) -> bool {
     parse(text).is_ok()
@@ -157,7 +157,7 @@ fn validate_owner(owner: &str) -> Result<(), SlugError> {
 }
 
 /// The repository rules: 1–100 characters, letters, digits, `-`, `_`,
-/// `.` — a leading dot allowed (the special repositories), never a `..`
+/// `.` - a leading dot allowed (the special repositories), never a `..`
 /// sequence, never all dots.
 fn validate_repo(repo: &str) -> Result<(), SlugError> {
     if repo.is_empty() {
@@ -233,7 +233,7 @@ mod tests {
             "the repository name carries a character outside GitHub's repository alphabet \
              (letters, digits, '-', '_', '.')"
         );
-        assert_eq!(refused("").reason(), "no '/' — the slug is not owner/name");
+        assert_eq!(refused("").reason(), "no '/' - the slug is not owner/name");
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
         let e = refused("no-slash");
         assert_eq!(
             e.to_string(),
-            "\"no-slash\": no '/' — the slug is not owner/name"
+            "\"no-slash\": no '/' - the slug is not owner/name"
         );
     }
 

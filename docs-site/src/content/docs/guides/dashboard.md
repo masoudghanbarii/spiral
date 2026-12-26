@@ -1,6 +1,6 @@
 ---
 title: Run the dashboard
-description: The loopback-only mission control at :8321 — no login, no egress.
+description: The loopback-only mission control at :8321 - no login, no egress.
 ---
 
 ```bash

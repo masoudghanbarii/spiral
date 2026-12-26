@@ -1,4 +1,4 @@
-//! spiral_store::runtime_record — the durable runtime record for mobile
+//! spiral_store::runtime_record - the durable runtime record for mobile
 //! companion mirroring (issue #1582). A runtime record is a durable snapshot
 //! of a work item's state, built from the JSONL span fold plus liveness
 //! markers. It carries every field the mobile list row renders so rows survive
@@ -13,7 +13,7 @@
 //!   - Replay is deterministic and idempotent: re-running the fold over the
 //!     same JSONL yields identical record set and versions.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning.
+//! Pure: takes data and returns data - no I/O, no clock, no spawning.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub enum Liveness {
 }
 
 /// The durable runtime record of one work item: a snapshot of the folded state
-/// plus liveness and provenance. This is the source for the mobile list —
+/// plus liveness and provenance. This is the source for the mobile list -
 /// never computed on request from a live desktop query.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeRecord {
@@ -106,7 +106,7 @@ impl RuntimeRecord {
     }
 
     /// Mark this record as asleep (no recent heartbeat). The record remains
-    /// complete — all fields are preserved.
+    /// complete - all fields are preserved.
     pub fn mark_asleep(&mut self) {
         self.liveness = Liveness::Asleep;
     }

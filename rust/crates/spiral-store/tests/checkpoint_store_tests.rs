@@ -1,7 +1,7 @@
 //! Tests for the checkpoint store (issue #160): the round trip, the
 //! per-record document layout, the owner-only perms, the unknown
 //! schema's fail-closed refusal, and the listing that skips what it
-//! does not read. The pause's record is the resume's promise — no
+//! does not read. The pause's record is the resume's promise - no
 //! field may be lost between save and load.
 
 use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest, CheckpointStatus};
@@ -54,7 +54,7 @@ fn record(token: &str) -> CheckpointRecord {
 
 // ------------------------------------------------------ the round trip
 
-/// Save and load: every field the pause wrote the resume reads back —
+/// Save and load: every field the pause wrote the resume reads back -
 /// the token, the item, the run, the question, the position, the
 /// worktree, both deadline halves, the status, the stamps.
 #[test]
@@ -80,7 +80,7 @@ fn a_record_survives_the_save_and_load_whole() {
     assert_eq!(read.created_at, "2026-12-10T21:00:00Z");
 }
 
-/// A token with no record loads `None` — the unknown token's refusal
+/// A token with no record loads `None` - the unknown token's refusal
 /// starts here.
 #[test]
 fn a_token_with_no_record_loads_none() {
@@ -91,7 +91,7 @@ fn a_token_with_no_record_loads_none() {
 }
 
 /// The resume's rewrite: the same token's record, closed `resumed`
-/// with the answer, replaces the open one — and only that one; a
+/// with the answer, replaces the open one - and only that one; a
 /// second pause's record never moves.
 #[test]
 fn a_later_save_replaces_the_record_and_only_it() {
@@ -130,7 +130,7 @@ fn a_record_is_never_a_partial_document() {
     let home = tmp_home("atomic");
     let store = CheckpointStore::open(&home).expect("the store opens");
     store.save(&record("cp-c1")).expect("the record saves");
-    // The directory carries exactly the record's document — the
+    // The directory carries exactly the record's document - the
     // staging name never survives into the listing.
     let names: Vec<_> = fs::read_dir(home.join("checkpoints"))
         .expect("the listing")
@@ -163,7 +163,7 @@ fn the_listing_names_every_record() {
 
 // ---------------------------------------------------- the fail-closed
 
-/// A record stamped with an unknown schema is refused — never
+/// A record stamped with an unknown schema is refused - never
 /// reinterpreted, never reset: the fail-closed precedent.
 #[test]
 fn an_unknown_schema_is_refused_fail_closed() {
@@ -188,7 +188,7 @@ fn an_unknown_schema_is_refused_fail_closed() {
 }
 
 /// A corrupt document is an I/O error on load and skipped by the
-/// listing — the reader never meets a half record as a record.
+/// listing - the reader never meets a half record as a record.
 #[test]
 fn a_corrupt_document_reads_an_error_and_skips_the_listing() {
     let home = tmp_home("corrupt");

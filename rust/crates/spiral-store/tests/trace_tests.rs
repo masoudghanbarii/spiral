@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary store home, unique per construction (process id + counter),
-/// removed on drop — even when the test body panics.
+/// removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -389,8 +389,8 @@ fn nested_attrs_survive_a_store_lap() {
 
 /// The per-action failure record (issue #151) round-trips the JSONL
 /// trace format exactly: `kind` `action_failed`, the item and run
-/// routing, and every attrs field — `action`, `target`, the explicit
-/// authoritative `status`, `reason` — byte-identical through an append
+/// routing, and every attrs field - `action`, `target`, the explicit
+/// authoritative `status`, `reason` - byte-identical through an append
 /// and a re-read. A failed action and an ambiguous one, the two bad
 /// outcomes the schema names, plus a succeeded one: all three statuses
 /// survive the store without loss or inference.
@@ -431,8 +431,8 @@ fn the_action_record_round_trips_the_jsonl_trace_format() {
 }
 
 /// Issue #220's log-write race regression: many threads appending spans
-/// at once leave one whole, parseable line per append — no partial
-/// lines, no duplicates, no lost spans — because the store serializes
+/// at once leave one whole, parseable line per append - no partial
+/// lines, no duplicates, no lost spans - because the store serializes
 /// the dedup scan and the append.
 #[test]
 fn concurrent_appends_stay_whole_lines() {
@@ -495,7 +495,7 @@ fn strict_item_read_tolerates_a_missing_file_only() {
     let store = home.store();
     let item: ItemRef = "octo/sp#212".parse().unwrap();
 
-    // Never written: an Ok empty trace — the decision paths must treat
+    // Never written: an Ok empty trace - the decision paths must treat
     // an absent item as empty, not as an error to escalate.
     let trace = store.read_item_strict(&item).expect("absent is Ok");
     assert!(trace.spans.is_empty());

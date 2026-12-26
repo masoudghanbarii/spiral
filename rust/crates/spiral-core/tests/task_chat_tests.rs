@@ -1,5 +1,5 @@
 //! spiral_core::task_chat acceptance tests (issue #187): the pure
-//! policy's contracts, fakes only — no I/O, no clock (ADR-0001 D2).
+//! policy's contracts, fakes only - no I/O, no clock (ADR-0001 D2).
 //!
 //! The regressions the issue's per-task chat layer names:
 //!
@@ -10,13 +10,13 @@
 //! 2. **The recorded class only ever rises** ([`raise_class`]): a later
 //!    recomputation raises the gate, never lowers it (pitfall 1).
 //! 3. **The request ids are content-addressed** ([`intake_request`]):
-//!    the same id + payload is the duplicate verdict — idempotent,
-//!    never re-executed — the same id with a different payload is a
+//!    the same id + payload is the duplicate verdict - idempotent,
+//!    never re-executed - the same id with a different payload is a
 //!    conflict, refused (pitfall 2).
 //! 4. **The run bindings validate at both ends** ([`bind`] and
 //!    [`revalidate`]): a live action refuses a terminal run, a
 //!    resubmission refuses an in-flight one, and the execution-time
-//!    revalidation recomputes from the latest spans — the enqueue-time
+//!    revalidation recomputes from the latest spans - the enqueue-time
 //!    check never stands alone (pitfall 5).
 //! 5. **The questions expire** ([`review_questions`]): a past-expiry
 //!    hold releases with its recorded fallback, unexpired holds stay,
@@ -127,7 +127,7 @@ fn the_target_run_reads_the_text() {
     assert_eq!(target_run(""), None);
 }
 
-/// Pitfall 1: the recorded class only ever rises — a recomputation
+/// Pitfall 1: the recorded class only ever rises - a recomputation
 /// that names a more restrictive class raises the gate; one that names
 /// a less restrictive class leaves the recorded one standing.
 #[test]
@@ -177,7 +177,7 @@ fn the_policy_gates_the_effective_class() {
 
 // --------------------------------------------------------------- intake
 
-/// Pitfall 2: the request ids are content-addressed — the same id with
+/// Pitfall 2: the request ids are content-addressed - the same id with
 /// the same payload is the duplicate verdict, the same id with a
 /// different payload is the conflict, and nothing re-executes.
 #[test]
@@ -234,7 +234,7 @@ fn the_intake_addresses_content_and_refuses_conflicts() {
     );
 }
 
-/// A different id with the same payload is a different request — the
+/// A different id with the same payload is a different request - the
 /// content addressing rides the id, and the id gates the ledger.
 #[test]
 fn the_intake_keys_on_the_id() {
@@ -295,7 +295,7 @@ fn the_bind_checks_the_lifecycle_point() {
 }
 
 /// Pitfall 5, the execution-time leg: the binding the intake accepted
-/// is revalidated against the **latest** spans — a run that finished
+/// is revalidated against the **latest** spans - a run that finished
 /// in between is refused at execution, its enqueue-time check never
 /// standing alone.
 #[test]
@@ -338,7 +338,7 @@ fn the_binding_mode_reads_the_verb() {
 
 // ------------------------------------------------------------- questions
 
-/// Pitfall 4: the questions expire — a past-expiry hold releases with
+/// Pitfall 4: the questions expire - a past-expiry hold releases with
 /// its recorded fallback, an unexpired hold stays, and the pass is
 /// idempotent. A born-expired question (its expiry at or past its
 /// asking moment) releases on the very next pass.
@@ -425,8 +425,8 @@ fn the_final_reply_dedupes_against_the_last_tool_output() {
     );
     // A different closing records.
     assert_eq!(
-        final_reply_once(Some("run 4 was cancelled"), "done — the run is stopped"),
-        Some("done — the run is stopped".to_string())
+        final_reply_once(Some("run 4 was cancelled"), "done - the run is stopped"),
+        Some("done - the run is stopped".to_string())
     );
     // An empty tool text is never a duplicate to trip over.
     assert_eq!(final_reply_once(Some("   "), "ok"), Some("ok".to_string()));
@@ -441,7 +441,7 @@ fn the_final_reply_dedupes_against_the_last_tool_output() {
 // ------------------------------------------------------------ observations
 
 /// The observation reply is a deterministic read of the folded state
-/// and the runs' statuses — the same spans fold the same words.
+/// and the runs' statuses - the same spans fold the same words.
 #[test]
 fn the_observe_reply_is_deterministic() {
     let spans = spans();
@@ -459,7 +459,7 @@ fn the_observe_reply_is_deterministic() {
 
 /// The timeline span carries the fold's chat write barrier: the fold
 /// skips every chat span wholesale, so the conversation never moves
-/// the work item it talks about — while the span still rides the
+/// the work item it talks about - while the span still rides the
 /// trace's timeline with the entry's provenance.
 #[test]
 fn the_timeline_spans_carry_the_write_barrier_and_never_move_the_item() {

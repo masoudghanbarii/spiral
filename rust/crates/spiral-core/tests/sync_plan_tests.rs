@@ -1,6 +1,6 @@
 //! The lock-free eligibility planning vocabulary (issue #198): the
 //! state-side window a scheduling decision reads, and the owner stamp.
-//! Everything here folds from spans — no store, no lock, no mutation.
+//! Everything here folds from spans - no store, no lock, no mutation.
 
 use serde_json::json;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};

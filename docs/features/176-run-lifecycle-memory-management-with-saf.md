@@ -10,12 +10,12 @@ date: 2026-12-16
 The long-lived server no longer holds a slot for every run it ever served: the
 dashboard's retry/force-start/archive/restore guard drains expired in-memory
 run slots on a fixed schedule with a pure retention policy, so process memory
-tracks the work in flight — including runs that completed somewhere else and
+tracks the work in flight - including runs that completed somewhere else and
 never released their slot.
 
 Malformed, multibyte or absurd-magnitude timestamps from any producer are
 answered with typed errors and dropped rows through the ingest edges, never a
-panic — the hand-rolled clock's layered safety contract is pinned by
+panic - the hand-rolled clock's layered safety contract is pinned by
 regression tests.
 
 The five conversation routes share one handler plumbing (one JSON sender, one

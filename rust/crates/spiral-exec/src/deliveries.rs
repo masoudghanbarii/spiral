@@ -1,4 +1,4 @@
-//! spiral_exec::deliveries — the fact collection of the delivery-quality
+//! spiral_exec::deliveries - the fact collection of the delivery-quality
 //! sweep (spiral #91): closed issues of a watched repo, the pull request
 //! merge resolved for each, and the release/target-commit pairs. The
 //! policy applies in spiral-core (`classify`); this crate only collects

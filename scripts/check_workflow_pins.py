@@ -2,7 +2,7 @@
 """Pin lint for the CI/CD workflow `uses:` references (issue #362).
 
 The workflows are owner-maintained (ADR-0001 D11), so this check does
-not rewrite them — it *verifies* them: every `uses:` reference in the
+not rewrite them - it *verifies* them: every `uses:` reference in the
 workflow files must be pinned to an immutable target.
 
 Rules:
@@ -118,7 +118,7 @@ def check(workflows_dir: Path, baseline_path: Path, repo_root: Path) -> int:
             seen_refs.add(ref)
             if "@" not in ref:
                 violations.append(
-                    f"{workflow}:{number}: `{ref}` has no ref at all — "
+                    f"{workflow}:{number}: `{ref}` has no ref at all - "
                     f"pin it to a commit SHA"
                 )
                 continue
@@ -128,13 +128,13 @@ def check(workflows_dir: Path, baseline_path: Path, repo_root: Path) -> int:
             if target in BRANCH_LIKE_REFS:
                 violations.append(
                     f"{workflow}:{number}: `{ref}` points at a moving "
-                    f"branch ({target}) — pin it to a commit SHA"
+                    f"branch ({target}) - pin it to a commit SHA"
                 )
                 continue
             if ref not in baseline:
                 violations.append(
                     f"{workflow}:{number}: `{ref}` is a mutable ref and "
-                    f"is not in the baseline ({baseline_path}) — pin it "
+                    f"is not in the baseline ({baseline_path}) - pin it "
                     f"to a commit SHA, or baseline it deliberately"
                 )
                 continue
@@ -142,7 +142,7 @@ def check(workflows_dir: Path, baseline_path: Path, repo_root: Path) -> int:
             if ref not in audit_text:
                 violations.append(
                     f"{workflow}:{number}: `{ref}` is baselined but "
-                    f"{AUDIT_REPORT} does not mention it — the baseline "
+                    f"{AUDIT_REPORT} does not mention it - the baseline "
                     f"entry has no SHA resolution record"
                 )
 
@@ -150,7 +150,7 @@ def check(workflows_dir: Path, baseline_path: Path, repo_root: Path) -> int:
     for ref in sorted(baseline - seen_refs):
         violations.append(
             f"{baseline_path}: `{ref}` is baselined but no workflow "
-            f"uses it — remove the stale entry"
+            f"uses it - remove the stale entry"
         )
 
     if violations:

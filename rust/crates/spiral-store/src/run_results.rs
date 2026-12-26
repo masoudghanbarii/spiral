@@ -1,10 +1,10 @@
-//! spiral-store::run_results — persistence of workflow output values for
+//! spiral-store::run_results - persistence of workflow output values for
 //! finished runs (issue #2033).
 //!
 //! The store captures the top-level output of a run (not any intermediate
 //! step record) when the run reaches a terminal state (merged, released,
 //! closed, failed, rolled back). Parked or suspended runs persist no
-//! result at all — the result field is absent or null, never a partial
+//! result at all - the result field is absent or null, never a partial
 //! value. The workflow's result shape is identical across engines (the
 //! daemon-observed path and the planned Rust intake/runner), and a
 //! step-shaped record cannot type-check as a workflow output.
@@ -14,7 +14,7 @@
 //! path normalizes pre-existing bad-shape rows at read time, so old
 //! data migrates transparently without a manual pass.
 //!
-//! Pure: takes data and returns data — the edges (serve, the worker) do
+//! Pure: takes data and returns data - the edges (serve, the worker) do
 //! every byte of I/O and hand the results here.
 
 use serde::{Deserialize, Serialize};
@@ -327,7 +327,7 @@ mod tests {
 
         // This compiles because we're explicitly creating a RunOutput from
         // a Value. The guard is that a caller cannot accidentally pass a
-        // step record where a workflow output is expected — the type system
+        // step record where a workflow output is expected - the type system
         // enforces the distinction.
         let _output = RunOutput::new(step_record);
 

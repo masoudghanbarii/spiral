@@ -1,4 +1,4 @@
-//! spiral_core::intake_registry — the single source of truth for intake
+//! spiral_core::intake_registry - the single source of truth for intake
 //! routing across pipeline definitions (issue #127): the event identity
 //! the registry claims under, the routing match semantics, the
 //! definition-level validation, the registry's first-record-wins
@@ -461,7 +461,7 @@ fn the_first_record_for_a_key_is_the_authority() {
 fn redeclaring_a_claim_bypasses_nothing() {
     // The issue's regression: a definition re-declares the claim (same
     // definition, any number of attempts) and the registry answers
-    // held — nobody's run fires twice for one event.
+    // held - nobody's run fires twice for one event.
     let mut registry = IntakeRegistry::from_claims(vec![claim("key", "/checkout/a", "t0")]);
     for _ in 0..3 {
         assert_eq!(
@@ -478,7 +478,7 @@ fn redeclaring_a_claim_bypasses_nothing() {
 fn removing_the_routing_does_not_reassign_the_claims() {
     // The issue's regression: the definition's [intake_routing] is
     // removed (or the definition retired). The claim record knows
-    // nothing of routings — the authority stays where the file put it.
+    // nothing of routings - the authority stays where the file put it.
     let mut registry = IntakeRegistry::from_claims(vec![claim("key", "/checkout/a", "t0")]);
     let a_later_definition = definition(
         "/checkout/b",

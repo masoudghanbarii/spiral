@@ -3,7 +3,7 @@ name = "spiral-activity"
 version.workspace = true
 edition.workspace = true
 license = "MIT"
-description = "Live activity model — streaming tool-call visibility (issue #1857)"
+description = "Live activity model - streaming tool-call visibility (issue #1857)"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

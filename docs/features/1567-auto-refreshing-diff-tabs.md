@@ -10,7 +10,7 @@ date: 2026-12-24
 The desktop app's Diff tab and the `spiral serve` JSON API now show a worktree diff
 that refreshes on its own while the run is live. A per-run worktree watcher polls the
 worktree directory, coalesces write bursts into ~250 ms debounce windows, and drives
-incremental diff re-reads with a freshness stamp — so an editor save or a `touch` that
+incremental diff re-reads with a freshness stamp - so an editor save or a `touch` that
 never produced a trace event still moves the diff.
 
 The scroll position survives the refresh (anchored to the file region, released only

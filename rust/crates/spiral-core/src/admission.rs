@@ -1,20 +1,20 @@
-//! spiral_core::admission — the event-admission identity and the
+//! spiral_core::admission - the event-admission identity and the
 //! ledger's record types (issue #249). Three pieces:
 //!
-//! * the *admission key* — [`admission_key`]: the event's
+//! * the *admission key* - [`admission_key`]: the event's
 //!   delivery-independent identity with the webhook body fixed onto it
 //!   ("source, event type, subject identifier and occurrence
 //!   discriminator"). Two relays delivering one event derive one key,
 //!   a redelivery derives the same key, and any genuinely new
-//!   occurrence — a new comment, another label, an edit's new changes —
+//!   occurrence - a new comment, another label, an edit's new changes -
 //!   derives a fresh one. The same derivation walks the queued job's
 //!   payload ([`admission_key_from_job`]), so the ledger can note the
 //!   run id at enqueue time without re-parsing a webhook frame;
-//! * the *record* — one [`AdmissionRecord`], one JSONL line of the
+//! * the *record* - one [`AdmissionRecord`], one JSONL line of the
 //!   ledger under the store home (`intake/admissions.jsonl`,
 //!   `spiral_store::intake_admissions` holds the file side): admitted once,
 //!   disposition-updated by appends, never removed;
-//! * the *fold* — [`fold_records`] reads the records back into
+//! * the *fold* - [`fold_records`] reads the records back into
 //!   [`LedgerEntry`]s: the first record for a key is the admission (and
 //!   the identity), the later ones carry the run id and the
 //!   disposition, and the newest write timestamp of a key is the
@@ -22,11 +22,11 @@
 //!   never meet the window may be compacted away, the rest never are).
 //!
 //! Pure: takes data and returns data. No file, no clock, no process
-//! (ADR-0001 D2) — the file side and the wiring live at the edges.
+//! (ADR-0001 D2) - the file side and the wiring live at the edges.
 //!
 //! The disposition vocabulary ([`Disposition`]) is the ledger's whole
 //! state machine: a failed acknowledgement updates the disposition and
-//! keeps the entry — a consumed event is consumed whatever came of the
+//! keeps the entry - a consumed event is consumed whatever came of the
 //! acknowledgement, and nothing re-admits it.
 
 use crate::intake::{IntakeJob, WebhookEvent};
@@ -35,8 +35,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The compaction's retention floor, in seconds (issue #249, pitfall
-/// 3): fourteen days — the delivery-dedupe's full 7-day window plus a
-/// week — so an admission record outlives the 7-day delivery ledger
+/// 3): fourteen days - the delivery-dedupe's full 7-day window plus a
+/// week - so an admission record outlives the 7-day delivery ledger
 /// cleanup and every per-item cooldown window with room to spare. The
 /// intake compacts with the floor and the configured cooldown
 /// (`admission_retention`); records younger than the retention are
@@ -44,7 +44,7 @@ use serde_json::Value;
 pub const ADMISSION_RETENTION: f64 = 14.0 * 24.0 * 3600.0;
 
 /// The retention the intake compacts with: at least
-/// [`ADMISSION_RETENTION`] and at least twice the configured cooldown —
+/// [`ADMISSION_RETENTION`] and at least twice the configured cooldown -
 /// twice, because a re-admitted event's cooldown is measured from the
 /// *new* queueing, not the old one, and one full window of slack keeps
 /// the ledger's judgement ahead of every gate that reads it.
@@ -83,7 +83,7 @@ impl Disposition {
 }
 
 /// One ledger line: an admission, a run-id note or a disposition
-/// update — the key names the event, the rest of the fields say what
+/// update - the key names the event, the rest of the fields say what
 /// the line does. A record reads leniently on every field but
 /// `event_key` and `at`, so an older schema's line (or a line a
 /// half-written write left behind) still folds or is skipped by the
@@ -96,7 +96,7 @@ pub struct AdmissionRecord {
     /// admission line, the update epoch on the later ones.
     pub at: f64,
     /// The delivery GUID the lead line was admitted for
-    /// (`None` on a note line — the key carries the identity).
+    /// (`None` on a note line - the key carries the identity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
     /// The work item the event runs for (the canonical
@@ -109,7 +109,7 @@ pub struct AdmissionRecord {
     /// queue push answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u64>,
-    /// The disposition the line sets (`None` on a run-id note — the
+    /// The disposition the line sets (`None` on a run-id note - the
     /// current disposition stands).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Disposition>,
@@ -118,7 +118,7 @@ pub struct AdmissionRecord {
     pub ts: String,
     /// The writer's per-attempt tag: unique per admission attempt, so
     /// of two racing writers of one key exactly one finds its own tag
-    /// leading the key's records and answers "admitted" — the others
+    /// leading the key's records and answers "admitted" - the others
     /// answer "consumed" (the ledger's insert-or-check, issue #249
     /// pitfall 5).
     #[serde(default)]
@@ -138,18 +138,18 @@ pub struct LedgerEntry {
     pub item: Option<String>,
     /// The run id noted for the event's job, `None` when no run id
     /// ever landed (an intake without a runner wiring, or a crash
-    /// between the admission and the push — the reconcile names both).
+    /// between the admission and the push - the reconcile names both).
     pub run: Option<u64>,
     /// The admission epoch: when the event was first admitted.
     pub admitted_at: f64,
     /// The current disposition.
     pub disposition: Disposition,
-    /// The epoch of the key's newest record — the recency the
+    /// The epoch of the key's newest record - the recency the
     /// compaction's retention window reads.
     pub recency: f64,
     /// RFC 3339 UTC of the admission (the lead record's `ts`).
     pub admitted_ts: String,
-    /// The lead record's per-attempt tag — the writer the ledger's
+    /// The lead record's per-attempt tag - the writer the ledger's
     /// insert-or-check credits the admission to; the compaction
     /// re-emits it, so a compacted key keeps its admission's identity.
     pub tag: String,
@@ -205,7 +205,7 @@ pub fn fold_records(records: &[AdmissionRecord]) -> Vec<LedgerEntry> {
 /// (issue #249, pitfall 4): run-less, still `admitted`, and their
 /// recency older than the grace window. One is either a claim that
 /// consumed the event at another layer (never queued) or an intake
-/// that died between the admission and the enqueue — consumed either
+/// that died between the admission and the enqueue - consumed either
 /// way (the ledger refuses the event forever); the reconcile names the
 /// keys so the warning rides the startup instead of surfacing as a
 /// surprise duplicate.
@@ -243,7 +243,7 @@ impl AdmissionRecord {
 
 /// The admission key of a webhook event (issue #249): the event-identity
 /// of the registry (issue #127) with the webhook body's own occurrence
-/// discriminator FNV-1a'd onto it — `…|<16 hex>`. The same body derives
+/// discriminator FNV-1a'd onto it - `…|<16 hex>`. The same body derives
 /// the same key whatever relay carried it; a new comment, a new label
 /// or an edit's new changes derive fresh bodies and fresh keys.
 ///
@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// Pitfall 4: the run-less, still-admitted, stale entries are the
-    /// orphans — and nothing else is. A run-noted entry ran; a
+    /// orphans - and nothing else is. A run-noted entry ran; a
     /// failed-acknowledgement's intake is elsewhere; a fresh entry may
     /// still be in-flight between the admission and the push.
     #[test]
@@ -404,7 +404,7 @@ mod tests {
             };
         let entries = vec![
             // The orphan: admitted, never queued, recency past the
-            // grace — an intake died between its ledger append and its
+            // grace - an intake died between its ledger append and its
             // queue push. Consumed either way; the reconcile names it.
             make(
                 "o/r#7:issues:opened:1111111111111111",
@@ -420,14 +420,14 @@ mod tests {
                 Disposition::Admitted,
                 3999.5,
             ),
-            // A run-noted entry: the job ran — never an orphan.
+            // A run-noted entry: the job ran - never an orphan.
             make(
                 "o/r#7:issues:opened:3333333333333333",
                 Some(9),
                 Disposition::Admitted,
                 10.0,
             ),
-            // A failed acknowledgement: the intake lives elsewhere —
+            // A failed acknowledgement: the intake lives elsewhere -
             // never an orphan either.
             make(
                 "o/r#7:issues:opened:4444444444444444",

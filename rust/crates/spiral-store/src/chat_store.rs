@@ -1,4 +1,4 @@
-//! spiral_store::chat_store — the durable per-task chat store
+//! spiral_store::chat_store - the durable per-task chat store
 //! (issue #187). One work item's conversation lives in one append-only
 //! JSONL log beside its trace span file, and the thread's run-lifecycle
 //! bookkeeping (the request ledger and the held questions) lives in one
@@ -13,14 +13,14 @@
 //! written, deduplicated by entry id (a re-send lands on the same id
 //! and is reported, never written twice), modes `0700`/`0600` like the
 //! trace store (ADR-0001 D4, D12). A daemon restart reopens the store
-//! and replays the log in file order — order and content survive the
+//! and replays the log in file order - order and content survive the
 //! process, which is the issue's first requirement and the first
 //! regression below.
 //!
 //! The state artifact is the optimistic-concurrency edge (issue #187,
 //! pitfall 3): every write names the `expected_version` it was cut
 //! against, the fresh version is read back, and a mismatch is an
-//! explicit [`ChatStoreError::Conflict`] **before any rewrite** — a
+//! explicit [`ChatStoreError::Conflict`] **before any rewrite** - a
 //! stale writer never silently clobbers another operator's change. The
 //! write is atomic (temp file + rename) and bumps the version, so the
 //! next writer's snapshot is exactly one generation ahead.
@@ -28,13 +28,13 @@
 //! [`ChatStore::sync`] runs the question-expiry pass ([`review_questions`]
 //! in `spiral-core::task_chat`): the expired holds are released, each
 //! release is recorded as a `question_expired` system entry in the log,
-//! and the state artifact is refreshed — under one CAS loop, so a
+//! and the state artifact is refreshed - under one CAS loop, so a
 //! concurrent writer's bump re-arms the pass rather than losing one.
 //!
 //! The timeline mirror (every chat entry also folds into the work
 //! item's trace as one `chat_message` span with the fold's chat write
-//! barrier) is the serve edge's job — `spiral-cli::serve` appends both
-//! edges with the deterministic span id the entry's id derives — so the
+//! barrier) is the serve edge's job - `spiral-cli::serve` appends both
+//! edges with the deterministic span id the entry's id derives - so the
 //! store stays one concern: the log, its state, and their files.
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The home's chat directory — a sibling of the trace store's
+/// The home's chat directory - a sibling of the trace store's
 /// `traces/` (issue #187: "stored alongside the JSONL spans").
 const CHAT_DIR: &str = "chat";
 
@@ -65,7 +65,7 @@ pub enum AppendStatus {
 /// re-send carries the same `id` and is deduplicated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatEntry {
-    /// The entry's stable id (never empty — the dedup key).
+    /// The entry's stable id (never empty - the dedup key).
     pub id: String,
     /// The work item the conversation rides (`owner/repo#n`).
     pub item: String,
@@ -133,7 +133,7 @@ impl ChatEntry {
 /// token ([`ChatStore::write_state`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatState {
-    /// The artifact's version — bumped on every write; fresh reads
+    /// The artifact's version - bumped on every write; fresh reads
     /// start at `0`.
     #[serde(default)]
     pub version: u64,
@@ -162,7 +162,7 @@ pub enum ChatStoreError {
     Io(String),
     /// The mutation named a version other than the artifact's fresh
     /// one: the caller's snapshot is stale and was refused before any
-    /// rewrite (issue #187, pitfall 3 — no silent overwrite).
+    /// rewrite (issue #187, pitfall 3 - no silent overwrite).
     Conflict {
         /// The version the caller's snapshot was cut against.
         expected: u64,
@@ -170,7 +170,7 @@ pub enum ChatStoreError {
         actual: u64,
     },
     /// The log line or artifact document is one this build does not
-    /// read — fail-closed, never reinterpreted, never reset.
+    /// read - fail-closed, never reinterpreted, never reset.
     Corrupt(String),
 }
 
@@ -341,8 +341,8 @@ impl ChatStore {
 
     /// Write the state artifact under optimistic concurrency control
     /// (issue #187, pitfall 3): the artifact's fresh version is read
-    /// and compared against `expected_version` — a mismatch returns
-    /// [`ChatStoreError::Conflict`] **before any rewrite** — then the
+    /// and compared against `expected_version` - a mismatch returns
+    /// [`ChatStoreError::Conflict`] **before any rewrite** - then the
     /// document is written atomically (temp file + rename) with its
     /// version bumped. Returns the version just written.
     pub fn write_state(
@@ -369,7 +369,7 @@ impl ChatStore {
 
     /// One expiry pass (issue #187, pitfall 4): release the expired
     /// question holds, record each release as a `question_expired`
-    /// system entry in the log, and refresh the state artifact — all
+    /// system entry in the log, and refresh the state artifact - all
     /// under one CAS loop, so a concurrent writer's bump re-runs the
     /// pass (an expired question already released is gone from the
     /// artifact, and a clean pass writes nothing). Returns the
@@ -415,7 +415,7 @@ impl ChatStore {
                 }
                 Err(ChatStoreError::Conflict { expected, actual }) => {
                     // Another writer moved the artifact mid-pass: re-arm
-                    // on the fresh version — the released questions are
+                    // on the fresh version - the released questions are
                     // already logged (dedup handles the repeat).
                     stale = Some(ChatStoreError::Conflict { expected, actual });
                 }
@@ -474,7 +474,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ChatStoreError> {
 
 /// Whether the log at `path` already holds an entry with this id.
 /// Lines that do not parse cannot match: they are malformed, and
-/// their id — if any — is not schema-valid enough to read.
+/// their id - if any - is not schema-valid enough to read.
 fn log_has_id(path: &Path, id: &str) -> io::Result<bool> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -509,7 +509,7 @@ fn release_entry(item: &ItemRef, question: &PendingQuestion, now: f64) -> ChatEn
         author: spiral_core::chat::SOURCE.to_string(),
         identity: None,
         text: format!(
-            "question {} expired: {run} released, its answer never arrived — resumes with the fallback {:?}",
+            "question {} expired: {run} released, its answer never arrived - resumes with the fallback {:?}",
             question.question_id, question.fallback
         ),
         ts,

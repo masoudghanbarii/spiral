@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# log_export_test.sh — the host log export's artifact-level contract
+# log_export_test.sh - the host log export's artifact-level contract
 # (issue #194), with no docker and no network:
 #
 #   * the runner image stages the dedicated ops-agent config BEFORE
-#     the SDK/runner copies — provisioning sets the logging agent up
+#     the SDK/runner copies - provisioning sets the logging agent up
 #     first, so early boot output is captured (pitfall 2);
 #   * the config renders exactly three pipelines, every one writing
 #     to the log scope;
-#   * the system journal pipeline is FILTERED — the unit allowlist
-#     plus the kernel-OOM and reboot/shutdown records — and no
+#   * the system journal pipeline is FILTERED - the unit allowlist
+#     plus the kernel-OOM and reboot/shutdown records - and no
 #     unfiltered export path exists anywhere (pitfall 4);
 #   * the config carries the honest retention note: UNVERIFIED, never
 #     a survival claim that nothing observed (pitfall 6);
@@ -36,7 +36,7 @@ MODULE="$ROOT/rust/crates/spiral-core/src/runner_log.rs"
 # ------------------------------------------------- pitfall 2: the order
 # The ops-agent config is staged BEFORE any runner binary bit: the
 # logging agent is set up first in provisioning, so the early boot
-# sequence — exactly what explains why a runner never came up — is
+# sequence - exactly what explains why a runner never came up - is
 # captured.
 log_line="$(grep -n 'COPY log-export.toml' "$DOCKERFILE" | cut -d: -f1)"
 sdk_line="$(grep -n 'COPY sdk/' "$DOCKERFILE" | cut -d: -f1)"
@@ -50,7 +50,7 @@ deps_line="$(grep -n 'COPY deps/' "$DOCKERFILE" | cut -d: -f1)"
 
 # --------------------------------------------- pitfall 4: the filtering
 # The dedicated config renders exactly three pipelines, and the system
-# journal pipeline carries its filter — the unit allowlist plus the
+# journal pipeline carries its filter - the unit allowlist plus the
 # kernel-OOM and reboot/shutdown records. No unfiltered journal export
 # exists.
 pipelines="$(grep -c '^\[\[pipeline\]\]' "$CONFIG")"

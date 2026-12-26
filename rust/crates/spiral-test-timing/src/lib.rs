@@ -1,29 +1,29 @@
-//! spiral-test-timing — the deterministic test-timing infrastructure
-//! (issue #156). The suite's timing-sensitive tests — concurrency,
-//! timeouts, clock ordering, expensive shared fixtures — must not lean on
+//! spiral-test-timing - the deterministic test-timing infrastructure
+//! (issue #156). The suite's timing-sensitive tests - concurrency,
+//! timeouts, clock ordering, expensive shared fixtures - must not lean on
 //! wall-clock sleeps or arbitrary delays: they flake under CI load and
 //! erode the CI signal. The harness here removes the clock from the
 //! equation, the same way `wait_for` (spiral #16) removed the process:
 //!
-//!   - [`TestClock`], [`WallClock`] and [`VirtualClock`] — the injectable
+//!   - [`TestClock`], [`WallClock`] and [`VirtualClock`] - the injectable
 //!     clock: production code calls `clock.now()` / `clock.sleep(..)`,
 //!     tests hand in a virtual clock whose sleeps advance simulated time
 //!     instantly and deterministically (manual [`VirtualClock::advance`],
 //!     auto-advance on every wait, monotonic by construction);
-//!   - [`ReadinessGate`] and [`ReadinessGuard`] — the channel-style
+//!   - [`ReadinessGate`] and [`ReadinessGuard`] - the channel-style
 //!     barrier: a spawned task signals readiness and the test blocks on
 //!     the signal, never on a guessed delay;
-//!   - [`BuildOnce`] — the build-once harness: an expensive fixture or
+//!   - [`BuildOnce`] - the build-once harness: an expensive fixture or
 //!     artifact is built at most once per test binary invocation, shared
 //!     by every parallel test that asks (a `OnceLock` underneath);
-//!   - [`check_headroom`] and [`assert_headroom`] — the timeout-headroom
+//!   - [`check_headroom`] and [`assert_headroom`] - the timeout-headroom
 //!     validator: a test's timeout must hold at least
 //!     [`HEADROOM_FACTOR`] (3x) tick intervals, or the configuration is
 //!     rejected with a clear message instead of flaking under load.
 //!
 //! Test plumbing only, std only: no external dependency (ADR-0001 D13),
 //! no production behavior beyond [`WallClock`]'s honest mapping to real
-//! time. Every piece is fail-loud — a failed shared build fails the
+//! time. Every piece is fail-loud - a failed shared build fails the
 //! waiting tests with its name, never a silent hang.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -48,7 +48,7 @@ pub trait TestClock {
 /// [`TestClock`]. `now` is the elapsed real time since the clock was
 /// built (a monotonic `Instant` underneath); `sleep` is an ordinary
 /// blocking sleep. Code under test receives one of these by default,
-/// and tests never see it — they inject the virtual clock instead.
+/// and tests never see it - they inject the virtual clock instead.
 #[derive(Debug, Clone)]
 pub struct WallClock {
     start: Instant,
@@ -88,13 +88,13 @@ struct VirtualCore {
 }
 
 /// The virtual clock (issue #156): time moves only when the test moves
-/// it, and a wait is an instant advance — the test controls the whole
+/// it, and a wait is an instant advance - the test controls the whole
 /// timeline, nothing waits on wall-clock time, and every ordering
 /// assertion is reproducible under any load.
 ///
 /// Handles clone and share state across threads, so one clock drives
 /// every concurrent party of a test. Monotonic by construction: `now`
-/// only ever grows — a zero step keeps it where it is, and there is no
+/// only ever grows - a zero step keeps it where it is, and there is no
 /// way to set it back.
 #[derive(Debug, Clone, Default)]
 pub struct VirtualClock {
@@ -126,7 +126,7 @@ impl VirtualClock {
 
     /// Emit an event stamp for timestamp-ordering tests: advance time
     /// and hand the new point back, so the caller stamps the event with
-    /// the same value the clock now holds — no wall clock involved.
+    /// the same value the clock now holds - no wall clock involved.
     pub fn tick(&self, step: Duration) -> Duration {
         self.advance(step);
         self.now()
@@ -135,7 +135,7 @@ impl VirtualClock {
     fn lock(&self) -> std::sync::MutexGuard<'_, Duration> {
         // Poisoned while a party holds it across a panic: the value is
         // still coherent (each advance is atomic), so read through the
-        // poison — the same tolerance the suite's stores use.
+        // poison - the same tolerance the suite's stores use.
         self.core
             .now
             .lock()
@@ -149,7 +149,7 @@ impl TestClock for VirtualClock {
     }
 
     /// Auto-advance on wait (issue #156): sleeping steps the clock by
-    /// the requested duration and returns at once — the same contract a
+    /// the requested duration and returns at once - the same contract a
     /// real sleep has for the caller, minus the wall-clock time. A long
     /// "sleep" costs nothing, so a timeout test that would flake under
     /// CI load never waits on real time.
@@ -160,7 +160,7 @@ impl TestClock for VirtualClock {
 
 /// Why a [`ReadinessGate::wait`] ended: the gate signalled, or the
 /// timeout closed the wait (the caller then fails the test with its own
-/// message — `wait` itself never panics).
+/// message - `wait` itself never panics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
     /// The concurrent party signalled readiness.
@@ -172,7 +172,7 @@ pub enum Readiness {
 /// The channel-style readiness barrier (issue #156): a spawned task
 /// signals, the test blocks on the signal. The structure makes the
 /// arbitrary-delay pattern ("sleep 200 ms and hope the task has
-/// started") impossible to write by accident — a wait ends on the
+/// started") impossible to write by accident - a wait ends on the
 /// actual state change or on an explicit, headroom-checked timeout,
 /// never on a guessed duration.
 ///
@@ -197,7 +197,7 @@ impl ReadinessGate {
 
     /// Signal readiness (idempotent): every current and future waiter
     /// wakes. Call it at the point the task is actually ready
-    /// (started, parked, listening — whatever the test needs).
+    /// (started, parked, listening - whatever the test needs).
     pub fn ready(&self) {
         let mut ready = self
             .inner
@@ -209,7 +209,7 @@ impl ReadinessGate {
         self.inner.signalled.notify_all();
     }
 
-    /// Whether the gate has been signalled — never blocks.
+    /// Whether the gate has been signalled - never blocks.
     pub fn is_ready(&self) -> bool {
         *self.flag()
     }
@@ -242,7 +242,7 @@ impl ReadinessGate {
 
     /// A drop guard for the task side (issue #156): the spawned closure
     /// binds it (`let _ready = gate.guard();`) and the signal fires the
-    /// moment the guard drops — or while the task unwinds. Readiness
+    /// moment the guard drops - or while the task unwinds. Readiness
     /// then never depends on the task returning.
     pub fn guard(&self) -> ReadinessGuard {
         ReadinessGuard { gate: self.clone() }
@@ -276,7 +276,7 @@ pub const HEADROOM_FACTOR: u64 = 3;
 
 /// The timeout-headroom validation (issue #156): `timeout` must hold at
 /// least `factor` (the default is [`HEADROOM_FACTOR`]) `tick` intervals,
-/// or the configuration is rejected — at the top of the test, loudly,
+/// or the configuration is rejected - at the top of the test, loudly,
 /// where the fix is a two-line edit, instead of as a spurious timeout in
 /// CI under load. A zero tick or a zero factor is rejected too:
 /// headroom against no tick means nothing.
@@ -313,7 +313,7 @@ pub fn check_headroom(tick: Duration, timeout: Duration) -> Result<u64, Headroom
 }
 
 /// Why a headroom configuration was rejected: [`assert_headroom`]'s
-/// message names the numbers — the tick, the timeout and the factor the
+/// message names the numbers - the tick, the timeout and the factor the
 /// timeout fell short of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadroomError {
@@ -331,14 +331,14 @@ impl std::fmt::Display for HeadroomError {
         write!(
             f,
             "insufficient timeout headroom: the timeout {:?} is below the required \
-             {:?} ({}x the {:?} tick) — the margin must absorb load-induced tick \
+             {:?} ({}x the {:?} tick) - the margin must absorb load-induced tick \
              overruns, or the test times out spuriously under CI load",
             self.timeout, need, self.factor, self.tick
         )
     }
 }
 
-/// The panicking form of [`check_headroom`]: a setup-time assertion —
+/// The panicking form of [`check_headroom`]: a setup-time assertion -
 /// the test never starts on an under-margined configuration.
 ///
 /// # Panics
@@ -352,7 +352,7 @@ pub fn assert_headroom(tick: Duration, timeout: Duration) {
 }
 
 /// The build-once harness (issue #156, agent handoff step 3): an
-/// expensive artifact — a compiled binary, a built fixture — is built at
+/// expensive artifact - a compiled binary, a built fixture - is built at
 /// most once per test binary invocation, and every parallel test that
 /// asks for it shares the same `Arc`. The pattern is the lazy `OnceLock`
 /// under a counted, test-observable surface: [`BuildOnce::builds`]
@@ -382,7 +382,7 @@ impl<T> std::fmt::Debug for BuildOnce<T> {
 
 impl<T: Send + Sync + 'static> BuildOnce<T> {
     /// A cache for one `build` closure. The closure runs at most once,
-    /// on whichever caller gets there first — every other caller shares
+    /// on whichever caller gets there first - every other caller shares
     /// its result.
     pub fn new(build: impl FnOnce() -> T + Send + 'static) -> Self {
         BuildOnce {
@@ -419,7 +419,7 @@ impl<T: Send + Sync + 'static> BuildOnce<T> {
         match self.built.wait() {
             // A successful build: the shared artifact.
             Some(value) => value.clone(),
-            // The build panicked: fail loudly here too — the owning
+            // The build panicked: fail loudly here too - the owning
             // thread's test already failed on the build itself.
             None => panic!(
                 "test timing: the shared build-once fixture panicked; \
@@ -428,7 +428,7 @@ impl<T: Send + Sync + 'static> BuildOnce<T> {
         }
     }
 
-    /// How many builds ran — `1` after the first successful
+    /// How many builds ran - `1` after the first successful
     /// [`BuildOnce::get`], still `1` after the hundredth, `1` even when
     /// the build panicked (the attempt happened), `0` when nobody
     /// asked yet.

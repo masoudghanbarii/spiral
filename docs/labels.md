@@ -2,7 +2,7 @@
 
 The label set lives in `labels.yml` (single source of truth). Apply it with
 `just labels`; preview with `just labels --dry-run`. The sync only creates and
-updates labels — it never deletes. Put at most **one label per group** on an issue.
+updates labels - it never deletes. Put at most **one label per group** on an issue.
 
 | Group | Labels | Meaning |
 |---|---|---|

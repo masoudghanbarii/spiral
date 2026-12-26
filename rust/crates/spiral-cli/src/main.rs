@@ -1,4 +1,4 @@
-//! `spiral` — the CLI binary of the spiral cargo workspace (ADR-0001 D2).
+//! `spiral` - the CLI binary of the spiral cargo workspace (ADR-0001 D2).
 //!
 //! `spiral serve` runs the loopback lifecycle dashboard (same flags and
 //! env overrides as the former `spiral-dashboard` binary). `spiral
@@ -16,7 +16,7 @@
 //! workspace template registry and initialization (issue #128).
 //! `spiral help` prints the grouped command listing (issue #236); a
 //! dispatcher-level failure (unknown or missing subcommand) prints one
-//! structured JSON error line on stderr and exits 2 — never the help text.
+//! structured JSON error line on stderr and exits 2 - never the help text.
 
 use spiral_cli::analyze;
 use spiral_cli::assignment;
@@ -112,7 +112,7 @@ fn main() {
         },
         Some(other) => {
             // Structured error edge (issue #236): one JSON line on stderr
-            // — code, message, context — and exit 2. Never the help text.
+            // - code, message, context - and exit 2. Never the help text.
             help::fail(
                 help::UNKNOWN_SUBCOMMAND,
                 &format!("spiral: unrecognized subcommand: {}", other),
@@ -150,7 +150,7 @@ fn serve_cmd(flags: &[String]) {
     // The trace store's initialization (issue #3913): pending schema
     // migrations run once, before the dashboard's first read. Fail-open:
     // the reads tolerate legacy shapes (the serde defaults), so a store
-    // problem here is a loud line, never a hard stop — the next start
+    // problem here is a loud line, never a hard stop - the next start
     // retries.
     match spiral_store::migrate::initialize(&home) {
         Ok(report) => {
@@ -196,7 +196,7 @@ fn serve_cmd(flags: &[String]) {
     // The routable LAN advertisement (issue #1839): the host other
     // devices could reach this dashboard at, selected by the
     // lan_endpoint rules (routable-first, link-local filtered, explicit
-    // binds verbatim). Purely informational — the server still binds
+    // binds verbatim). Purely informational - the server still binds
     // loopback only and refuses foreign binds.
     let enumerator = spiral_cli::lan_endpoint::SystemEnumerator;
     if let Some(endpoint) = spiral_cli::lan_endpoint::advertised_endpoint(&bind, &enumerator) {
@@ -205,7 +205,7 @@ fn serve_cmd(flags: &[String]) {
         if endpoint.kind == spiral_cli::lan_endpoint::EndpointKind::LinkLocalFallback {
             eprintln!(
                 "spiral serve: warning: no routable address found; advertising link-local \
-                 {label} — other devices may not be able to reach it"
+                 {label} - other devices may not be able to reach it"
             );
         }
     }

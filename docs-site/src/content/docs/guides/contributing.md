@@ -9,7 +9,7 @@ Pages live in `docs-site/src/content/docs/<area>/`. Frontmatter carries `title` 
 
 ## Add a page
 
-1. Pick the area folder — the path becomes the URL
+1. Pick the area folder - the path becomes the URL
 2. Frontmatter (`title`, `description`, `owner`)
 3. Register the page in the sidebar (astro.config.mjs)
 4. Add redirects for old addresses
@@ -25,4 +25,4 @@ Reusable facts go in `src/data/<collection>/<id>.yaml` against a zod schema in `
 
 ## Agent rules
 
-Read [`AGENTS.md`](https://github.com/masoudghanbarii/spiral/blob/master/docs-site/AGENTS.md) first — the same rules apply to AI agents and humans.
+Read [`AGENTS.md`](https://github.com/masoudghanbarii/spiral/blob/master/docs-site/AGENTS.md) first - the same rules apply to AI agents and humans.

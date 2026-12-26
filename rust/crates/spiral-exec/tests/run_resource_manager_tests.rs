@@ -49,7 +49,7 @@ fn spans_of(store: &TraceStore, item: &str, kind: &str) -> Vec<spiral_core::span
         .collect()
 }
 
-/// Test 1: Long-running children — a step that times out is killed, the
+/// Test 1: Long-running children - a step that times out is killed, the
 /// whole tree is reaped, and the outcome reports rc 124.
 #[test]
 fn test_long_running_child_timeout() {
@@ -90,7 +90,7 @@ fn test_long_running_child_timeout() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Test 2: Zero-usage during active steps — incremental heartbeat spans
+/// Test 2: Zero-usage during active steps - incremental heartbeat spans
 /// are emitted, so operators see the run is alive.
 #[test]
 fn test_incremental_usage_heartbeat() {
@@ -122,7 +122,7 @@ fn test_incremental_usage_heartbeat() {
         "should have at least one heartbeat span"
     );
 
-    // The heartbeats must be distinct spans — a duplicate would collapse
+    // The heartbeats must be distinct spans - a duplicate would collapse
     // to one and hide the incremental progress.
     let mut ids: Vec<&str> = heartbeats.iter().map(|s| s.id.as_str()).collect();
     let before = ids.len();
@@ -133,7 +133,7 @@ fn test_incremental_usage_heartbeat() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Test 3: Incomplete cancellation — a cancelled step reaps its whole
+/// Test 3: Incomplete cancellation - a cancelled step reaps its whole
 /// process tree, and nothing of it is left behind.
 #[test]
 fn test_full_process_tree_cancellation() {
@@ -188,7 +188,7 @@ fn test_full_process_tree_cancellation() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Test 4: Orphaned children blocking subsequent jobs — the execution
+/// Test 4: Orphaned children blocking subsequent jobs - the execution
 /// slot is held until teardown is complete, so orphans cannot block the
 /// next job.
 #[test]

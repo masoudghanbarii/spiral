@@ -1,7 +1,7 @@
 //! Work-session contract tests (issue #1646): the session-centric fleet
 //! view over the JSON API. `GET /api/work-sessions` lists every work
-//! session — one per issue, keyed by the stable `ws-…` id of the issue's
-//! identity — grouped by repo identity and lifecycle badge, and `GET
+//! session - one per issue, keyed by the stable `ws-…` id of the issue's
+//! identity - grouped by repo identity and lifecycle badge, and `GET
 //! /api/work-sessions/{id}` reads one session's detail. The four pitfalls
 //! of the issue are the assertions: sessions outlive worktrees, a
 //! worktree-less task is a visible session, a local checkout and a remote
@@ -32,7 +32,7 @@ fn item(text: &str) -> Option<ItemRef> {
     ItemRef::parse(text).ok()
 }
 
-/// The `sessions` array of a list answer — an assertion on the payload's
+/// The `sessions` array of a list answer - an assertion on the payload's
 /// shape, not a panic path.
 fn sessions_of(body: &serde_json::Value) -> &Vec<serde_json::Value> {
     body["sessions"]
@@ -57,7 +57,7 @@ fn group_array<'a>(group: &'a serde_json::Value, name: &str) -> &'a Vec<serde_js
 /// One pipeline span appended the way ingest does, with the run's
 /// context recorded (the worktree the run ran in, when it ran in one).
 /// A `&[(&str, serde_json::Value)]` attrs list keeps the signature to
-/// seven arguments — the clippy limit — and the builder style the
+/// seven arguments - the clippy limit - and the builder style the
 /// other contract fixtures use.
 fn fact(
     home: &Path,
@@ -172,7 +172,7 @@ fn work_sessions_are_first_class_and_survive_the_worktree() {
         .unwrap_or_else(|error| panic!("temp home create failed: {error}"));
     let a: Option<ItemRef> = item("owner/repo#1");
     // A worktree run, then the worktree is gone: the session is keyed by
-    // the item, so it stays visible — the deletion never reached it.
+    // the item, so it stays visible - the deletion never reached it.
     fact(
         &home,
         "w1",
@@ -194,7 +194,7 @@ fn work_sessions_are_first_class_and_survive_the_worktree() {
             ("run_context", serde_json::json!("worktree")),
         ],
     );
-    // Pitfall 3: a no-isolation task — a run with no worktree context —
+    // Pitfall 3: a no-isolation task - a run with no worktree context -
     // is a fully visible session.
     let b = item("owner/other#2");
     fact(
@@ -222,7 +222,7 @@ fn work_sessions_are_first_class_and_survive_the_worktree() {
     );
     // The id is the FNV-1a of the item identity: recomputing it here
     // proves the id never keys on a worktree path.
-    // The id is the FNV-1a of the item identity — the identity the
+    // The id is the FNV-1a of the item identity - the identity the
     // module's own `session_id` hashes (owner/repo#issue, lowercased):
     // recomputing it here proves the id never keys on a worktree path.
     let expected = format!("ws-{:016x}", fnv1a("owner/repo#1"));
@@ -279,7 +279,7 @@ fn repo_identity_normalization_merges_spellings() {
     std::fs::create_dir_all(&home)
         .unwrap_or_else(|error| panic!("temp home create failed: {error}"));
     // The same repository spelled four ways: an https clone, an ssh
-    // remote, a bare local path and a plain slug — with a case wobble.
+    // remote, a bare local path and a plain slug - with a case wobble.
     let spellings = [
         "https://github.com/owner/repo.git",
         "git@github.com:owner/repo.git",
@@ -403,7 +403,7 @@ fn large_session_sets_group_without_loss() {
     }
 }
 
-/// The FNV-1a of a string, the module's own hash — recomputed here so the
+/// The FNV-1a of a string, the module's own hash - recomputed here so the
 /// contract pins the id derivation without importing the module's private
 /// helper.
 fn fnv1a(text: &str) -> u64 {

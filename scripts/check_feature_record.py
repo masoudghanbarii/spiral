@@ -115,7 +115,7 @@ def check_index(root, records):
     except OSError:
         current = None
     if current != rendered:
-        return fail("docs/capabilities.md is stale — run scripts/gen_capabilities.py")
+        return fail("docs/capabilities.md is stale - run scripts/gen_capabilities.py")
     return 0
 
 
@@ -184,7 +184,7 @@ def main(argv):
 
     config = fr.load_config(root)
     if not config.get("product_paths"):
-        print("feature records: no product_paths configured — skipping")
+        print("feature records: no product_paths configured - skipping")
         return 0
 
     if args.changed_files:
@@ -199,7 +199,7 @@ def main(argv):
         if not event_path or not os.path.isfile(event_path):
             branch = None if os.environ.get("GITHUB_ACTIONS") else local_branch(root)
             if branch is None:
-                print("feature records: not a pull_request event — skipping")
+                print("feature records: not a pull_request event - skipping")
                 return 0
             return check(root, config, *branch, skip_index=args.skip_index,
                          local=True)
@@ -207,13 +207,13 @@ def main(argv):
             event = json.load(fh)
         if (event.get("pull_request") is None
                 or os.environ.get("GITHUB_EVENT_NAME", "pull_request") != "pull_request"):
-            print("feature records: not a pull_request event — skipping")
+            print("feature records: not a pull_request event - skipping")
             return 0
         body = (event.get("pull_request") or {}).get("body") or ""
         changed = changed_files_from_event(event, root)
         if changed is None:
             return fail("feature records: could not determine the PR's changed files "
-                        "(gh API and git diff both failed) — failing closed")
+                        "(gh API and git diff both failed) - failing closed")
 
     return check(root, config, changed, body, skip_index=args.skip_index)
 
@@ -235,7 +235,7 @@ def check(root, config, changed, body, skip_index=False, local=False):
                        if local else "."),
                     "Product files changed:",
                     *["  " + name for name in product])
-            print("feature records: opted out — %s" % reason)
+            print("feature records: opted out - %s" % reason)
         else:
             errors = validate_new_records(new_records, config)
             if errors:
@@ -243,7 +243,7 @@ def check(root, config, changed, body, skip_index=False, local=False):
                             *["  " + err for err in errors])
             print("feature records: %d record(s) ok" % len(new_records))
     else:
-        print("feature records: no product code changed — no record required")
+        print("feature records: no product code changed - no record required")
 
     if not skip_index:
         return check_index(root, fr.iter_records(root))

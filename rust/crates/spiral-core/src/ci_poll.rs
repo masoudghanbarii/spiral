@@ -1,4 +1,4 @@
-//! spiral_core::ci_poll — the CI check poller with dependency-aware
+//! spiral_core::ci_poll - the CI check poller with dependency-aware
 //! grace periods (issue #233). The pure half of the CI-wait step the
 //! daemon calls every interval between opening a pull request and its
 //! merge decision; the edge is `spiral ci poll`, which reads the
@@ -11,19 +11,19 @@
 //! The evaluator then applies the grace rule the pull request's merge
 //! waits under:
 //!
-//!   - A check that concluded `failure` fails the poll immediately —
+//!   - A check that concluded `failure` fails the poll immediately -
 //!     the run is marked failed with the check and the reason, and no
 //!     grace window is spent on it.
 //!   - A check that has not yet registered because its prerequisite
 //!     jobs are still running never expires the grace clock: while any
 //!     registered check is `pending` or `in_progress` the clock is
-//!     reset to zero (issue #233 pitfalls 1 and 2) — the system does
+//!     reset to zero (issue #233 pitfalls 1 and 2) - the system does
 //!     not give up on a PR that is perfectly healthy.
 //!   - The clock only advances once every registered prerequisite is
 //!     terminal. A genuinely absent check (nothing running, nothing
 //!     registered) burns its grace window and expires (pitfall 3), and
 //!     the run is marked failed with the reason
-//!     [`GRACE_EXPIRED_REASON`] — "grace period expired while waiting
+//!     [`GRACE_EXPIRED_REASON`] - "grace period expired while waiting
 //!     for dependent check registration."
 //!
 //! The clock the caller carries between polls is pure state: this
@@ -35,7 +35,7 @@
 //! own kind ([`expired_span`]), so the dashboard and the factory's
 //! later decisions can read the CI-wait trail (ADR-0001 D4).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -48,9 +48,9 @@ use serde_json::{json, Map};
 /// the grace clock held; the three terminal states do not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
-    /// Not yet started (`queued`, `pending`, …) — non-terminal.
+    /// Not yet started (`queued`, `pending`, …) - non-terminal.
     Pending,
-    /// Running (`in_progress`) — non-terminal.
+    /// Running (`in_progress`) - non-terminal.
     InProgress,
     /// Concluded a pass (`completed` + `success`).
     Success,
@@ -74,7 +74,7 @@ impl CheckStatus {
         }
     }
 
-    /// Whether the check has reached a terminal state — the gate the
+    /// Whether the check has reached a terminal state - the gate the
     /// grace clock waits behind (issue #233 handoff 2).
     pub fn is_terminal(self) -> bool {
         matches!(
@@ -88,7 +88,7 @@ impl CheckStatus {
     /// [`CheckStatus`]. An unknown status reads as [`CheckStatus::Pending`]
     /// (fail safe: non-terminal never expires a healthy PR's clock), and
     /// a terminal conclusion this module cannot read as a pass folds to
-    /// [`CheckStatus::Failure`] — only `success`, `skipped` and `neutral`
+    /// [`CheckStatus::Failure`] - only `success`, `skipped` and `neutral`
     /// are terminal without being failures.
     pub fn from_gh(status: &str, conclusion: Option<&str>) -> CheckStatus {
         match status {
@@ -106,7 +106,7 @@ impl CheckStatus {
 // ------------------------------------------------------------------ poll
 
 /// One registered check of the poll result (issue #233 handoff 1): the
-/// check's `name`, its folded `status`, and `dependent` — whether it is
+/// check's `name`, its folded `status`, and `dependent` - whether it is
 /// one of the expected aggregator / dependent checks the merge waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReport {
@@ -125,14 +125,14 @@ pub struct Poll {
     /// Every check the rollup named, in rollup order.
     pub checks: Vec<CheckReport>,
     /// The names of the expected dependent / aggregator checks the
-    /// caller configured — empty when the caller expects no specific
+    /// caller configured - empty when the caller expects no specific
     /// check and the poll waits on the rollup itself.
     pub expected: Vec<String>,
     /// Expected checks that have not yet registered: either a
     /// prerequisite is still running under them, or the check is
     /// genuinely absent and burning its grace window.
     pub missing: Vec<String>,
-    /// Registered prerequisite checks still pending or in progress —
+    /// Registered prerequisite checks still pending or in progress -
     /// non-empty holds the grace clock (issue #233).
     pub running: Vec<String>,
 }
@@ -173,7 +173,7 @@ pub fn poll(checks: &[CheckReport], expected: &[String]) -> Poll {
 
 /// The grace window one poll evaluates against (issue #233 handoff 2):
 /// the budget the dependent check's registration has once its
-/// prerequisites are all terminal. The clock itself is the caller's —
+/// prerequisites are all terminal. The clock itself is the caller's -
 /// carried in, advanced here, never the wall clock (ADR-0001 D2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grace {
@@ -224,11 +224,11 @@ pub enum Verdict {
     Held {
         /// The prerequisite checks still in flight.
         running: Vec<String>,
-        /// The clock after the step: always zero — it was reset.
+        /// The clock after the step: always zero - it was reset.
         grace_elapsed_s: u64,
     },
     /// Every expected check registered, but registered checks are still
-    /// running: the clock is untouched — the check, not the grace
+    /// running: the clock is untouched - the check, not the grace
     /// window, is what is pending.
     Waiting {
         /// The checks still running.
@@ -271,7 +271,7 @@ impl Verdict {
 
     /// The clock this verdict leaves behind: `Held` resets it to zero,
     /// `InGrace` advanced it, `Waiting` carries it, and a terminal
-    /// verdict (`ready`/`failed`/`expired`) spends no clock at all —
+    /// verdict (`ready`/`failed`/`expired`) spends no clock at all -
     /// `None`.
     pub fn grace_elapsed_s(&self) -> Option<u64> {
         match self {
@@ -345,7 +345,7 @@ pub fn evaluate(grace: &Grace, carried_s: u64, interval_s: u64, poll: &Poll) -> 
     }
     // Nothing running and an expected check unregistered: the check is
     // genuinely absent (issue #233: the distinction the poller makes).
-    // The clock advances only here — the countdown starts once every
+    // The clock advances only here - the countdown starts once every
     // prerequisite is terminal.
     absent_step(grace, carried_s, interval_s, poll.missing.clone())
 }
@@ -404,10 +404,10 @@ fn attrs(pairs: &[(&str, serde_json::Value)]) -> Map<String, serde_json::Value> 
 
 // ----------------------------------------------------------------- spans
 
-/// `ci_poll` — one poll step's verdict (issue #233 handoff 4): the
+/// `ci_poll` - one poll step's verdict (issue #233 handoff 4): the
 /// poll's shape and the verdict's detail ride the `attrs`, so the trail
 /// records why the daemon kept waiting or why it stopped. Stage
-/// `verify`, source `spiral` — the decision the merge waits behind.
+/// `verify`, source `spiral` - the decision the merge waits behind.
 pub fn poll_span(
     item: Option<ItemRef>,
     run: Option<u64>,
@@ -455,7 +455,7 @@ pub fn poll_span(
     )
 }
 
-/// `ci_grace_expired` — the failed run's record (issue #233 handoff 3):
+/// `ci_grace_expired` - the failed run's record (issue #233 handoff 3):
 /// the window closed while the dependent check never registered, the
 /// names in `missing` and the [`GRACE_EXPIRED_REASON`] text in `reason`.
 pub fn expired_span(

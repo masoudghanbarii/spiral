@@ -1,14 +1,14 @@
-//! spiral_core::migrate — the pure line migrations of issue #106. The
+//! spiral_core::migrate - the pure line migrations of issue #106. The
 //! attribution fields (`source_identity`, `source_label`,
 //! `creator_identity`, `origin_ticket`) and `cost_scope` arrived after
 //! the store did, so the store needs two file-level passes around them:
 //!
-//!   - **forward** — a span that carries no `source_identity` predates
+//!   - **forward** - a span that carries no `source_identity` predates
 //!     attribution; it is backfilled with the literal `"unknown"`
 //!     (`source_label`, `creator_identity`, `origin_ticket` stay unset:
 //!     there is nothing to invent), so historical data classifies under
 //!     a bucket like every fresh query answer and never fails.
-//!   - **reverse** — the code rolled back, the shipped data must not
+//!   - **reverse** - the code rolled back, the shipped data must not
 //!     hold the new field spellings (a data repair, not a code revert):
 //!     the five fields are stripped wherever present, and every
 //!     rewritten line is proven to still parse under schema v1.
@@ -34,7 +34,7 @@ pub enum LineMigration {
     /// The line is already in the target shape; nothing to do.
     Unchanged,
     /// The line is not a schema span (blank counts as well); a migration
-    /// never rewrites what it cannot parse — the store's reader counts
+    /// never rewrites what it cannot parse - the store's reader counts
     /// the line as it always did.
     Skipped,
 }
@@ -110,7 +110,7 @@ fn stripped(span: Span) -> Span {
 /// The report of one applied migration over a store (issue #106): every
 /// count the caller answers "what happened to my data" with. `changed`
 /// counts rewritten lines (`backfilled` under forward, `stripped` under
-/// reverse — the CLI spells the field for the mode it ran).
+/// reverse - the CLI spells the field for the mode it ran).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MigrationReport {
     /// The pass that ran: `"forward"` or `"reverse"`.
@@ -122,7 +122,7 @@ pub struct MigrationReport {
     /// The lines rewritten by the pass.
     pub changed: usize,
     /// The lines a pass left untouched because they are not schema
-    /// spans — the store's readers count these as parse errors already.
+    /// spans - the store's readers count these as parse errors already.
     pub parse_errors: usize,
     /// Files that could not be rewritten, as `<path>: <error>` strings.
     /// Never the span data itself.
@@ -135,12 +135,12 @@ pub struct MigrationReport {
 /// The trace store's current schema version (issue #3913): what a fully
 /// initialized store's marker records. v1 is the store before the
 /// attribution fields arrived; v2 added them, backfilled with
-/// [`SOURCE_UNKNOWN`] — the store's one shipped migration.
+/// [`SOURCE_UNKNOWN`] - the store's one shipped migration.
 pub const TRACE_STORE_SCHEMA_VERSION: u64 = 2;
 
 /// One ordered trace-store migration: the version range it covers and
 /// the idempotent line pass that brings a store from `from` to `to`.
-/// A pass is safe to run repeatedly — a line already in the target
+/// A pass is safe to run repeatedly - a line already in the target
 /// shape is [`LineMigration::Unchanged`], and the pass reports it.
 #[derive(Clone, Copy)]
 pub struct TraceMigration {
@@ -162,7 +162,7 @@ impl TraceMigration {
 }
 
 /// The ordered registry (issue #3913): the store climbs from v1 to
-/// [`TRACE_STORE_SCHEMA_VERSION`] by running each entry in order — the
+/// [`TRACE_STORE_SCHEMA_VERSION`] by running each entry in order - the
 /// runner applies every entry whose `to` is above the store's recorded
 /// version, so an already-current store runs nothing.
 pub fn trace_migrations() -> Vec<TraceMigration> {

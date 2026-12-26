@@ -1,4 +1,4 @@
-//! spiral_exec::pipeline_runner — the runner's half of the iterative
+//! spiral_exec::pipeline_runner - the runner's half of the iterative
 //! pipeline loop steps (issue #206): the bridge from the pure loop
 //! engine (`spiral_core::pipeline`) to the real executor seam and the
 //! trace store.
@@ -14,12 +14,12 @@
 //!     [`PipelineExecutor`] and consults the shared action catalog
 //!     (issue #207) first: every run action a pipeline names must be a
 //!     catalog action. A name the catalog does not hold is an explicit
-//!     unsupported outcome — never an empty success (the issue's
+//!     unsupported outcome - never an empty success (the issue's
 //!     pitfall: a pipeline must not parse and then execute as nothing).
 //!   - [`run_pipeline_def`] runs one definition through the engine and
-//!     appends every span the run produced — the step spans and the
+//!     appends every span the run produced - the step spans and the
 //!     per-iteration `pipeline_loop_iteration` spans (
-//!     `attrs.iteration` stamped, issue #206 handoff 2) — to the trace
+//!     `attrs.iteration` stamped, issue #206 handoff 2) - to the trace
 //!     store, the runner's recording path
 //!     (`record_playbook_checks`'s append discipline: a span that
 //!     cannot be appended is logged on stderr and the run carries on).
@@ -38,7 +38,7 @@ use spiral_store::trace::{AppendStatus, TraceStore};
 
 /// The runner's action seam (issue #206): what one pipeline step calls
 /// into. `Ok(pass)` is the action's outcome; `Err(message)` is an
-/// explicit failure or unsupported action — the engine never reads an
+/// explicit failure or unsupported action - the engine never reads an
 /// empty success out of one.
 pub trait PipelineActions {
     /// Run one action by name; `Ok(pass)` or `Err(why)`.
@@ -57,7 +57,7 @@ pub trait PipelineActions {
     // script half-way and never answers an SDK op as an empty success.
 
     /// The script step's grant: what one script step may take from the
-    /// world this run — the ladder mode, the budget envelope and the
+    /// world this run - the ladder mode, the budget envelope and the
     /// run context every op's permission check consults. Default: the
     /// refuser ([`ScriptGrant::refused`]), the ladder off, so a
     /// backend without a script attestation ends script steps loudly.
@@ -68,7 +68,7 @@ pub trait PipelineActions {
     /// One SDK op's answer from the world. `op` is the seam's op name
     /// (`queue`, `item`, `note`, `metrics`, `verdict`, `park` or
     /// `retry`) and `payload` its JSON arguments. `Ok(value)` is the
-    /// world's answer; `Err(why)` a failed op — the interpreter ends
+    /// world's answer; `Err(why)` a failed op - the interpreter ends
     /// the script with it, never a silently skipped side effect.
     /// Default: the loud refusal (the backend supplies no SDK host).
     fn script_sdk(
@@ -84,7 +84,7 @@ pub trait PipelineActions {
 }
 
 /// The script step's grant (issue #201): what the seam lets one script
-/// run take. `mode` is the factory's script ladder — `off` refuses
+/// run take. `mode` is the factory's script ladder - `off` refuses
 /// every script step loudly, `shadow` runs reads and rehearses the
 /// mutations (no effects, the run's own spans record), `on` runs the
 /// scripts with exactly the permissions of the invoking task. The
@@ -121,7 +121,7 @@ impl ScriptGrant {
 
 /// One SDK op's permission row (issue #201): the catalog entry the op
 /// maps to and whether the op reads (a read the shadow rehearsal
-/// still performs — observing harms nothing; the mutation rehearses).
+/// still performs - observing harms nothing; the mutation rehearses).
 /// The table is the seam's whole permission surface: seven ops, one
 /// entry each, all permission-checked before any effect.
 fn sdk_entry(op: &str) -> Option<(&'static str, bool)> {
@@ -129,7 +129,7 @@ fn sdk_entry(op: &str) -> Option<(&'static str, bool)> {
         "queue" => ("probe", true),
         "item" => ("probe", true),
         "note" => ("post_comment", false),
-        // metrics appends to the run's own trace — a record, whose
+        // metrics appends to the run's own trace - a record, whose
         // class reads: the shadow rehearsal records too.
         "metrics" => ("probe", true),
         "verdict" => ("set_status", false),
@@ -148,22 +148,22 @@ fn sdk_target(op: &str, payload: &serde_json::Value) -> Option<String> {
             .get("key")
             .and_then(|key| key.as_str())
             .map(String::from),
-        // queue, note and metrics belong to the run itself — no
+        // queue, note and metrics belong to the run itself - no
         // tracker target, the scope check passes them by.
         _ => None,
     }
 }
 
 /// The SDK host over the runner's action seam (issue #201): every
-/// `spiral.*` call passes its permission gate — the action catalog's
-/// gates at the seam — then either forwards to the backend,
+/// `spiral.*` call passes its permission gate - the action catalog's
+/// gates at the seam - then either forwards to the backend,
 /// rehearses (shadow: the mutation is recorded by the run's own
 /// script spans and lands nothing) or is denied (the script ends
 /// with the denial, never a silent skip).
 struct ScriptSdk<'a, 'b> {
     actions: &'a mut dyn PipelineActions,
     grant: &'b ScriptGrant,
-    /// The mutation ops the shadow rehearsal absorbed, in order — the
+    /// The mutation ops the shadow rehearsal absorbed, in order - the
     /// step's outcome message names them.
     rehearsed: Vec<String>,
 }
@@ -179,7 +179,7 @@ impl ScriptSdk<'_, '_> {
         payload: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, OpFailure> {
         // The op table first: an op the seam does not name is an
-        // interpreter bug — loud, never empty.
+        // interpreter bug - loud, never empty.
         let Some((entry_name, read_only)) = sdk_entry(op) else {
             return Err(OpFailure::failed(format!(
                 "the SDK seam names no {op:?} op"
@@ -215,7 +215,7 @@ impl ScriptSdk<'_, '_> {
             Ok(None)
         } else {
             // An authorization of neither perform nor record (the
-            // ladder off) never reaches the seam — the step gate
+            // ladder off) never reaches the seam - the step gate
             // refuses first. Loud all the same.
             Err(OpFailure::denied(format!(
                 "spiral.{op} denied: the script ladder is off"
@@ -295,7 +295,7 @@ impl OpFailure {
 fn run_script_step(actions: &mut dyn PipelineActions, step: &PipelineStep) -> ScriptRun {
     let grant = actions.script_grant();
     let start = std::time::Instant::now();
-    // The ladder gate first: off refuses the step loudly — an
+    // The ladder gate first: off refuses the step loudly - an
     // automation's script must never read as a silent no-op because
     // the factory's mode was never promoted.
     if grant.mode == Mode::Off {
@@ -420,7 +420,7 @@ fn run_script_step(actions: &mut dyn PipelineActions, step: &PipelineStep) -> Sc
         }
         Outcome::Error(reason) => (
             Some(format!(
-                "the script failed: {reason} — the step and the run stop with it"
+                "the script failed: {reason} - the step and the run stop with it"
             )),
             false,
         ),
@@ -487,7 +487,7 @@ impl PipelineExecutor for CatalogBridge<'_> {
                 ran: false,
                 pass: false,
                 message: Some(format!(
-                    "the action catalog names no {action:?} — pipeline run actions dispatch \
+                    "the action catalog names no {action:?} - pipeline run actions dispatch \
                      catalog actions only (issue #207)"
                 )),
             };
@@ -527,11 +527,11 @@ impl PipelineExecutor for CatalogBridge<'_> {
 }
 
 /// Run one pipeline definition against the runner's action seam and
-/// record every span the run produced — the step spans
+/// record every span the run produced - the step spans
 /// (`pipeline_step`) and the per-iteration spans
 /// (`pipeline_loop_iteration`, `attrs.iteration` stamped). The append
 /// discipline is the playbook checks': a span the store refuses is
-/// logged on stderr and the run carries on — the run result already
+/// logged on stderr and the run carries on - the run result already
 /// holds the outcome, and a store problem is not an action result.
 #[allow(clippy::too_many_arguments)]
 pub fn run_pipeline_def(

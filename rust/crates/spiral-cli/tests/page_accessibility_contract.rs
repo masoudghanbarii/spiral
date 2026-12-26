@@ -3,8 +3,8 @@
 //! is a focus-trapped dialog, the dynamic error and state regions carry
 //! the alert and live semantics a screen reader announces, and the
 //! fleet list, the run tables and the stage history navigate on the
-//! arrow keys. Static contract tests on the served page constant — the
-//! suite's style — plus no page runtime here.
+//! arrow keys. Static contract tests on the served page constant - the
+//! suite's style - plus no page runtime here.
 
 fn page() -> &'static str {
     spiral_cli::page::PAGE
@@ -143,7 +143,7 @@ fn the_pipelines_section_reads_the_control_plane() {
         "function renderPipelines(",
         "'/api/pipelines'",
         "'/status?now='+now",
-        "no pipelines artifact yet — the first stored definition creates it",
+        "no pipelines artifact yet - the first stored definition creates it",
         "no pipeline definitions yet",
         "no live loops in the trace store",
         "live loops (",
@@ -155,7 +155,7 @@ fn the_pipelines_section_reads_the_control_plane() {
 /// The in-page failure-log viewer (issue #193): a failed (or parked,
 /// rolled back, interrupted, partial) card's `failure log` button opens
 /// a focus-trapped dialog whose content is fetched through the item's
-/// JSON route — never a filesystem path — with a page-back that
+/// JSON route - never a filesystem path - with a page-back that
 /// re-queries the same route at the shown window's start offset and an
 /// alert line when the store no longer holds the log.
 #[test]

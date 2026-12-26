@@ -3,7 +3,7 @@
 #
 # All checks live in scripts/ci.sh, which also runs on any machine by hand.
 # A pull request runs the FULL checks as three parallel shards (lint / cargo /
-# tests — the shard union is exactly `full`, docs/adr/0003-ci-throughput.md),
+# tests - the shard union is exactly `full`, docs/adr/0003-ci-throughput.md),
 # so two runners can work on one PR at once; pushes to master run only the fast
 # checks. The release gate (scripts/release_gate.sh) proves that a released
 # commit came from a pull request whose full checks passed on its final commit,
@@ -162,7 +162,7 @@ jobs:
   checks:
     name: checks (${{ github.event_name == 'push' && 'fast' || 'full' }})
     # Single-job path kept for: (a) master pushes (the release gate's fast run),
-    # (b) workflow_dispatch (an always "full" proof — release_gate.sh proof 1),
+    # (b) workflow_dispatch (an always "full" proof - release_gate.sh proof 1),
     # (c) any single-runner fallback. On pull_request this job is skipped; the
     # three shards above carry the full checks.
     if: github.event_name != 'pull_request'
@@ -231,7 +231,7 @@ jobs:
     needs: [checks-fmt, checks-cargo, checks-tests, checks]
     if: always()
     steps:
-      # Shard jobs skip on master pushes (and `checks` skips on PRs) — a skipped
+      # Shard jobs skip on master pushes (and `checks` skips on PRs) - a skipped
       # dependency is a pass for the lane that runs; a FAILED one fails here.
       - name: All checks passed
         env:

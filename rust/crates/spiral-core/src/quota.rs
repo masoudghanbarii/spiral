@@ -1,45 +1,45 @@
-//! spiral_core::quota — the quota-aware step retry with checkpoint and
+//! spiral_core::quota - the quota-aware step retry with checkpoint and
 //! requeue (issue #158). A run whose model fallback chain walked its
 //! end with nothing started may have failed on a transient provider
 //! quota refusal: the attempt's own words carry the class (the
 //! error taxonomy's quota markers) and the provider's reset window.
-//! Instead of failing the item — and discarding the work its
-//! worktree already holds — the runner checkpoints the run:
+//! Instead of failing the item - and discarding the work its
+//! worktree already holds - the runner checkpoints the run:
 //!
 //!   - a [`RetryCheckpoint`] record opens under the store home (the
 //!     durable half, the mirror of a checkpoint record) with the
-//!     capture the issue names — the attempt number the budget
+//!     capture the issue names - the attempt number the budget
 //!     reads, the completed steps the walk tried and the worktree
 //!     the partial work lives in;
 //!   - one `quota_wait` span lands on the trail (the fold's one-gate
 //!     move, `Building` → `AwaitingInput`, beside the pause's own
-//!     `run_finished` — the public status is the checkpoint pause,
+//!     `run_finished` - the public status is the checkpoint pause,
 //!     so every #160 surface reads it without change);
 //!   - the run's slot releases (the queue simply runs the next job)
 //!     and the serve loop parks the job until the retry-at instant,
 //!     requeueing it then with a `{"quota_resume": {"token": …}}`
 //!     payload;
 //!   - the retried run reuses the record's worktree and resumes the
-//!     prompt — the committed work still in the tree, nothing
+//!     prompt - the committed work still in the tree, nothing
 //!     restarting from scratch.
 //!
 //! The pause honours a hard, configurable maximum (the factory's
 //! `[budgets] retries_per_item`, carried on the runner config) and
 //! validates its own metadata before
 //! acting: the retry-at must sit inside a sane horizon and the
-//! record must still be open at the retry's dispatch — a cancelled
-//! or expired wait never dispatches. Every refusal — budget,
-//! horizon, unknown token, an already-closed wait — is a typed
+//! record must still be open at the retry's dispatch - a cancelled
+//! or expired wait never dispatches. Every refusal - budget,
+//! horizon, unknown token, an already-closed wait - is a typed
 //! [`Refusal`], never a silent loop.
 //!
-//! The signal itself: [`QuotaExhausted`] — the provider identifier
+//! The signal itself: [`QuotaExhausted`] - the provider identifier
 //! and the parsed reset hint the attempt's words named (the attempt
 //! number the budget reads is decided at the pause itself, where the
 //! lineage is known, and lives on the record). Detected with
 //! [`crate::error_classification`]'s quota markers over the
 //! attempt's bounded output text.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the clock's epoch rides the calls that need it.
 
 use crate::error_classification::quota_marker_in;
@@ -53,10 +53,10 @@ use serde_json::{json, Map, Value};
 /// precedents: the rotation's SCHEMA, the checkpoint record's).
 pub const SCHEMA: u64 = 1;
 
-/// The record's token prefix — the mirror of a checkpoint's `cp-`.
+/// The record's token prefix - the mirror of a checkpoint's `cp-`.
 pub const TOKEN_PREFIX: &str = "qr-";
 
-/// The span kinds the quota pause's record speaks (issue #158) —
+/// The span kinds the quota pause's record speaks (issue #158) -
 /// the checkpoint spans' one-kind-four-states shape: the wait (the
 /// pause, item `Building` → `AwaitingInput`), the resume
 /// (`AwaitingInput` → `Building`) and the cancelled / expired end
@@ -72,18 +72,18 @@ pub const EXPIRED_KIND: &str = "quota_expired";
 pub const DEFAULT_WAIT_SECONDS: u64 = 900;
 
 /// The horizon a retry-at may not pass: a parsed reset hint beyond
-/// a day ahead is absurd metadata — the pause is refused and the run
+/// a day ahead is absurd metadata - the pause is refused and the run
 /// fails with the clear error the issue names, never a loop on a
 /// bogus window.
 pub const MAX_WAIT_SECONDS: u64 = 86_400;
 
 /// The grace the pause's deadline carries beyond its reset (issue
-/// #158): a wait the window's end left open gets half an hour more —
-/// the sweep's expiry reads past it — so a retry whose dispatch raced
+/// #158): a wait the window's end left open gets half an hour more -
+/// the sweep's expiry reads past it - so a retry whose dispatch raced
 /// the clock never expires under its own requeue.
 pub const WAIT_GRACE_SECONDS: u64 = 1_800;
 
-/// The payload key a requeued retry job carries its token on —
+/// The payload key a requeued retry job carries its token on -
 /// the machine contract the resume validation reads.
 pub const RESUME_KEY: &str = "quota_resume";
 
@@ -94,22 +94,22 @@ pub const CANCEL_KEY: &str = "cancel_quota";
 /// The quota exhaustion signal a provider's refusal carries
 /// (issue #158): the model and provider the attempt ran, the marker
 /// that named the class, and the reset hint parsed from the
-/// attempt's own words (`None` — the caller's default backoff
+/// attempt's own words (`None` - the caller's default backoff
 /// applies). The retry attempt number the budget reads is decided
-/// at the pause itself — where the resume's lineage is known — and
+/// at the pause itself - where the resume's lineage is known - and
 /// rides the record, not the signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaExhausted {
     /// The chain entry the attempt ran (the raw `provider/model`).
     pub model: String,
-    /// The provider the entry names — the prefix before its `/`,
+    /// The provider the entry names - the prefix before its `/`,
     /// the whole entry without one.
     pub provider: String,
     /// The marker that named the class (the taxonomy's word, never
     /// a raw credential-shaped transcript echo).
     pub marker: &'static str,
     /// The reset hint the attempt's words named, in seconds
-    /// (`None` — the default backoff applies).
+    /// (`None` - the default backoff applies).
     pub reset_hint_seconds: Option<u64>,
 }
 
@@ -122,7 +122,7 @@ impl QuotaExhausted {
 }
 
 /// The quota signal an attempt's (bounded) output carries, or
-/// `None` — the probe the chain-walk's failure branch reads. Pure
+/// `None` - the probe the chain-walk's failure branch reads. Pure
 /// text: the provider's own words, not the daemon's, decide the
 /// class. The provider is read off the entry, the hint off the
 /// bounded text.
@@ -142,7 +142,7 @@ pub fn provider_of(model: &str) -> &str {
     model.split('/').next().unwrap_or(model)
 }
 
-/// The reset hint an attempt's output names, in seconds, or `None` —
+/// The reset hint an attempt's output names, in seconds, or `None` -
 /// a small, bounded scan of the phrasings provider refusals spell:
 /// `try again in 45s`, `retry after 2m`, `reset in 5 minutes`,
 /// `quota resets in 1h`. Never a full clock grammar: anything the
@@ -166,7 +166,7 @@ pub fn parse_reset_hint(text: &str) -> Option<u64> {
     None
 }
 
-/// The byte windows where `needle` occurs in `haystack` — plain
+/// The byte windows where `needle` occurs in `haystack` - plain
 /// slice compares, never regex machinery.
 fn lowercase_windows<'a>(haystack: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let needle = needle.as_bytes();
@@ -176,7 +176,7 @@ fn lowercase_windows<'a>(haystack: &'a str, needle: &'a str) -> impl Iterator<It
 }
 
 /// The duration one label's tail names: a number and a unit after
-/// bounded whitespace — `s`, `m`, `h` as bare letters or the words
+/// bounded whitespace - `s`, `m`, `h` as bare letters or the words
 /// `sec`, `min`, `hour`/`hrs` in the shapes refusals state.
 /// `None` when the tail names none.
 fn parse_duration_after(tail: &str) -> Option<u64> {
@@ -224,7 +224,7 @@ fn parse_duration_after(tail: &str) -> Option<u64> {
 
 // ------------------------------------------------------------- record
 
-/// The pause's lifecycle, spelled snake_case — `closed` statuses name
+/// The pause's lifecycle, spelled snake_case - `closed` statuses name
 /// why the wait ended; only `open` resumes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,21 +239,21 @@ pub enum RetryStatus {
     Expired,
 }
 
-/// One quota pause's durable checkpoint (issue #158) — one JSON
+/// One quota pause's durable checkpoint (issue #158) - one JSON
 /// document under `<home>/retry/<token>.json` (the checkpoint
-/// record's layout: directories `0700`, files `0600` — ADR-0001 D12).
+/// record's layout: directories `0700`, files `0600` - ADR-0001 D12).
 ///
 /// The record carries what the resume needs the way the issue names
 /// it: the attempt number the budget reads, the model/provider/marker
 /// the trail renders, the completed steps the walk tried (`tried`),
-/// the original job's worktree — the partial work the retry keeps —
+/// the original job's worktree - the partial work the retry keeps -
 /// and the two windows the wait honours: the reset (when the retry
 /// dispatches) and the deadline (when the sweep gives up).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetryCheckpoint {
     /// The record's [`SCHEMA`] stamp.
     pub schema: u64,
-    /// The checkpoint's token — the key the retry and the cancel
+    /// The checkpoint's token - the key the retry and the cancel
     /// speak.
     pub token: String,
     /// The paused work item, `owner/repo#issue`.
@@ -269,16 +269,16 @@ pub struct RetryCheckpoint {
     pub provider: String,
     /// The marker that named the class.
     pub marker: String,
-    /// The chain's completed steps, the walk's `tried` — display
+    /// The chain's completed steps, the walk's `tried` - display
     /// name and exit code, the context the resume carries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tried: Vec<String>,
-    /// The worktree the run worked in — the retry reuses it, the
+    /// The worktree the run worked in - the retry reuses it, the
     /// committed work still there (absent when unknown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     /// The paused job's queued payload (issue #158): the snapshot the
-    /// sweep's durable requeue reads after a restart — the issue
+    /// sweep's durable requeue reads after a restart - the issue
     /// material the prompt renders rides it exactly as it did the
     /// first time. `None` when the pause holds none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,9 +288,9 @@ pub struct RetryCheckpoint {
     pub wait_seconds: u64,
     /// The retry-at's human spelling (RFC3339).
     pub reset_at: String,
-    /// The retry-at's epoch — the dispatch's pure compare.
+    /// The retry-at's epoch - the dispatch's pure compare.
     pub reset_at_epoch: f64,
-    /// The deadline's human spelling — the wait past the deadline
+    /// The deadline's human spelling - the wait past the deadline
     /// expires (the sweep, or a too-late retry).
     pub deadline: String,
     /// The deadline's epoch the pure compare reads.
@@ -306,9 +306,9 @@ pub struct RetryCheckpoint {
 }
 
 impl RetryCheckpoint {
-    /// A fresh open record — the pause just recorded. The windows
-    /// ride as the caller-stamped pairs — the RFC3339 spelling and
-    /// its epoch — the way the checkpoint record takes its deadline:
+    /// A fresh open record - the pause just recorded. The windows
+    /// ride as the caller-stamped pairs - the RFC3339 spelling and
+    /// its epoch - the way the checkpoint record takes its deadline:
     /// the RFC3339 arithmetic lives by the I/O layers' clock helpers,
     /// the pure core only carries and compares epochs.
     #[allow(clippy::too_many_arguments)]
@@ -350,14 +350,14 @@ impl RetryCheckpoint {
     }
 
     /// The wait's end, stamped: the status set and the closing stamp
-    /// — the store rewrite the runner does is this one mutable move.
+    /// the store rewrite the runner does is this one mutable move.
     pub fn close(&mut self, status: RetryStatus, now: &str) {
         self.status = status;
         self.ended_at = Some(now.to_string());
     }
 
     /// The token a quota pause mints: the FNV-1a id of the item,
-    /// run and stamp — stable per record, unique enough per item
+    /// run and stamp - stable per record, unique enough per item
     /// (the span-id's digest, prefixed [`TOKEN_PREFIX`]).
     pub fn mint_token(item: &ItemRef, run: u64, now: &str) -> String {
         format!(
@@ -366,7 +366,7 @@ impl RetryCheckpoint {
         )
     }
 
-    /// The wait's expiry, at `now_epoch` — an open pause past its
+    /// The wait's expiry, at `now_epoch` - an open pause past its
     /// deadline. The closed statuses outrank the clock: their
     /// refusal names the ending.
     pub fn past_deadline(&self, now_epoch: f64) -> bool {
@@ -375,7 +375,7 @@ impl RetryCheckpoint {
 
     /// The same record with one payload set (issue #158): the
     /// test-side convenience the runner's own store writes never
-    /// need — a copy the sweep's requeue reads.
+    /// need - a copy the sweep's requeue reads.
     #[must_use]
     pub fn payload_set(mut self, payload: serde_json::Value) -> Self {
         self.payload = Some(payload);
@@ -384,23 +384,23 @@ impl RetryCheckpoint {
 }
 
 /// Why a quota resume or a quota pause is refused (issue #158): the
-/// pure compare — every refusal is a typed, named value, never a
+/// pure compare - every refusal is a typed, named value, never a
 /// silent loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Refusal {
     /// The token names no record.
     UnknownToken,
-    /// The wait was cancelled — a cancelled pause does not resume.
+    /// The wait was cancelled - a cancelled pause does not resume.
     Cancelled,
-    /// The wait already resumed — a second retry never double-runs.
+    /// The wait already resumed - a second retry never double-runs.
     AlreadyResumed,
-    /// The pause's deadline passed — expired waits do not resume.
+    /// The pause's deadline passed - expired waits do not resume.
     Expired,
-    /// The pause's lineage attempts pass the `[budgets]` maximum —
+    /// The pause's lineage attempts pass the `[budgets]` maximum -
     /// the hard retry cap says no more waits for this lineage.
     Budget,
-    /// The parsed reset hint names an absurd horizon — the pause is
+    /// The parsed reset hint names an absurd horizon - the pause is
     /// refused, the run fails with the clear error the issue names.
     Horizon,
 }
@@ -420,7 +420,7 @@ impl Refusal {
 }
 
 /// The pause this signal asks for, allowed (`Ok(the window)`) or
-/// refused: the window sits in the sane horizon — a hint of zero or
+/// refused: the window sits in the sane horizon - a hint of zero or
 /// of anything beyond [`MAX_WAIT_SECONDS`] is bad metadata, refused
 /// (the issue's contract: fail the job with the clear error, never
 /// loop); no hint takes the default backoff.
@@ -438,7 +438,7 @@ pub fn plan(signal: &QuotaExhausted) -> Result<u64, Refusal> {
 }
 
 /// Whether a pause of this lineage number is refused at
-/// `max_retries` (the `[budgets]` maximum): the attempt is 1-based —
+/// `max_retries` (the `[budgets]` maximum): the attempt is 1-based -
 /// the first pause is 1; anything past the maximum is
 /// [`Refusal::Budget`]. Pure: the budget compare.
 pub fn budget_refusal(attempt: u64, max_retries: u64) -> Option<Refusal> {
@@ -467,7 +467,7 @@ pub fn resume_refusal(record: Option<&RetryCheckpoint>, now_epoch: f64) -> Optio
 }
 
 /// The resume request a requeued retry job's payload carries, or
-/// `None` — the same shape the intake speaks
+/// `None` - the same shape the intake speaks
 /// (`{"quota_resume": {"token": "qr-…"}}` on the payload; a payload
 /// without it starts fresh).
 pub fn resume_request(payload: Option<&Value>) -> Option<&str> {
@@ -480,7 +480,7 @@ pub fn resume_request(payload: Option<&Value>) -> Option<&str> {
 }
 
 /// The cancel request a queue job's webhook-shaped payload carries,
-/// or `None` — `{"cancel_quota": "qr-…"}` names the wait to end
+/// or `None` - `{"cancel_quota": "qr-…"}` names the wait to end
 /// (the operator's move, the mirror of a checkpoint's
 /// `cancel_checkpoint`). A payload without it is no cancel.
 pub fn cancel_request(payload: Option<&Value>) -> Option<&str> {
@@ -492,8 +492,8 @@ pub fn cancel_request(payload: Option<&Value>) -> Option<&str> {
 }
 
 /// The requeue job the sweep builds from a still-due open record
-/// (issue #158, the restart half): the pause's payload rides again —
-/// the issue material intact — stamped with the token the resume
+/// (issue #158, the restart half): the pause's payload rides again -
+/// the issue material intact - stamped with the token the resume
 /// speaks, the same rebuild the retry path's [`crate::retry::job`]
 /// makes. Pure: job data out, no queue touched.
 #[must_use]
@@ -529,7 +529,7 @@ pub fn requeue_job(record: &RetryCheckpoint, epoch: f64) -> Option<crate::intake
 
 // -------------------------------------------------------------- spans
 
-/// The `quota_wait` span (issue #158): the pause's own trail — the
+/// The `quota_wait` span (issue #158): the pause's own trail - the
 /// fold's one-gate move `Building` → `AwaitingInput`, beside the
 /// pause's public `run_finished` (the status is the checkpoint
 /// pause's, so every #160 surface reads it). The attrs carry the
@@ -570,7 +570,7 @@ pub fn wait_span(
     )
 }
 
-/// The `quota_resumed` span (issue #158): the window passed — the
+/// The `quota_resumed` span (issue #158): the window passed - the
 /// requeued retry's dispatch, the record closing `resumed` ahead of
 /// the run's start. A resumed item moves back to `Building` on this
 /// span alone (one-gate, only from `AwaitingInput`).
@@ -597,7 +597,7 @@ pub fn resumed_span(
 }
 
 /// The `quota_cancelled` span (issue #158): the wait ended
-/// cancelled — a cancelled wait does not resume, the item fails in
+/// cancelled - a cancelled wait does not resume, the item fails in
 /// place (the gates' precedent, only from `AwaitingInput`).
 pub fn cancelled_span(
     item: &ItemRef,
@@ -620,7 +620,7 @@ pub fn cancelled_span(
 }
 
 /// The `quota_expired` span (issue #158): the wait's deadline passed
-/// while it stayed open — the sweep (or a too-late retry) records
+/// while it stayed open - the sweep (or a too-late retry) records
 /// it, the anti-zombie contract's failure shape, only from
 /// `AwaitingInput`.
 pub fn expired_span(
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn detects_the_marker_and_the_provider() {
         let probe = probe(
-            "Error: insufficient_quota — your usage limit was reached, \
+            "Error: insufficient_quota - your usage limit was reached, \
              please try again in 32m",
             "ollama-cloud/glm",
         )
@@ -717,7 +717,7 @@ mod tests {
             plan(&signal(Some(MAX_WAIT_SECONDS + 1))),
             Err(Refusal::Horizon)
         );
-        // A zero hint is no wait — the default applies.
+        // A zero hint is no wait - the default applies.
         assert_eq!(plan(&signal(Some(0))), Err(Refusal::Horizon));
     }
 

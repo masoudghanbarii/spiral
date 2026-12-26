@@ -1,4 +1,4 @@
-//! spiral-app::instance_lock — the single-instance lock (issue #362): prevents
+//! spiral-app::instance_lock - the single-instance lock (issue #362): prevents
 //! port collisions on the loopback dashboard when multiple copies launch.
 //!
 //! The lock is a file in the Spiral home with the process ID. A second instance
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn a_second_instance_sees_the_lock_held_and_stops_gracefully() {
         // The issue's regression shape: two instances, one home. The
-        // two acquires stand in for the two processes — the lock file
+        // two acquires stand in for the two processes - the lock file
         // plus the liveness check is the mechanism the app decides on,
         // and the second acquire is told the lock is held by a live PID
         // (`run` turns that into a graceful message instead of fighting

@@ -156,10 +156,10 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
         "run_finished",
         "run_elapsed_warning",
         // The in-run discrete-action record (issue #151): a build-stage
-        // event like the run lifecycle kinds — it is emitted inside a run.
+        // event like the run lifecycle kinds - it is emitted inside a run.
         "action_failed",
         // The credential-resolution records (issue #357): emitted inside
-        // a run, carrying that run's number — build-stage records.
+        // a run, carrying that run's number - build-stage records.
         "credential_resolved",
         "credential_divergence_warning",
     ] {
@@ -189,7 +189,7 @@ fn all_build_kinds_map_to_build_and_everything_else_to_intake() {
 
 /// The credential-resolved record (issue #357): a run whose credential
 /// resolved through the ambient environment default. The span ingests
-/// with the resolution's kind and non-sensitive identifier only — the
+/// with the resolution's kind and non-sensitive identifier only - the
 /// secret value is never a field of the record, and a `secret`-shaped
 /// key in the record is redacted at ingest like every other record.
 #[test]
@@ -245,8 +245,8 @@ fn a_credential_resolved_record_ingests_with_its_source_and_never_a_secret() {
 
 /// The divergence-warning record (issue #357): the factory's
 /// `credential_binding` named one credential and the resolution picked
-/// another. The span ingests with both spellings — the binding's name
-/// and the resolved source kind — and no values.
+/// another. The span ingests with both spellings - the binding's name
+/// and the resolved source kind - and no values.
 #[test]
 fn a_credential_divergence_warning_record_ingests_with_both_spellings() {
     let span = convert(json!({
@@ -283,7 +283,7 @@ fn a_credential_divergence_warning_record_ingests_with_both_spellings() {
 // ---------------------------------------------------------------------------
 
 /// One `action_failed` daemon record: the run log line for a discrete
-/// agent action that failed — a file edit whose patch did not apply. No
+/// agent action that failed - a file edit whose patch did not apply. No
 /// exit code exists for a file edit: the status in the record is the
 /// authoritative outcome, and ingest must keep it verbatim, never
 /// overwrite or infer it.
@@ -336,7 +336,7 @@ fn a_failed_file_edit_line_keeps_its_explicit_status_and_becomes_a_build_span() 
 
 /// The criterion-5 regression (issue #151): a tool call that returns an
 /// error in its `status` field with no exit code. The span records the
-/// failed status, and the item fold's state reflects the failure — the
+/// failed status, and the item fold's state reflects the failure - the
 /// daemon log path carries the failure through to the work item, not
 /// just to the stream.
 #[test]
@@ -359,7 +359,7 @@ fn a_failed_tool_call_without_an_exit_code_records_failure_and_fails_the_item() 
         Some("failed"),
         "the span records the failed status it was given"
     );
-    // The same story folded into the work item — the run started, the
+    // The same story folded into the work item - the run started, the
     // tool call inside it failed with no exit code anywhere: the failure
     // lands on the item's state, not just in the stream.
     let started = convert(json!({
@@ -655,8 +655,8 @@ fn redacted_keys_never_reach_the_ledger_attrs() {
 // The daemon's clock handling is hand-rolled (no chrono, ADR-0001 D13), so
 // these regression tests pin the parse paths' safety contract in place:
 // every malformed, hostile or multibyte timestamp shape arrives through the
-// ingest edges as a typed error / `None` — a row that drops and a line
-// counted and carried on — and never as a panic, an unwrap, a raw byte
+// ingest edges as a typed error / `None` - a row that drops and a line
+// counted and carried on - and never as a panic, an unwrap, a raw byte
 // slice that would truncate a code point, or year arithmetic that
 // overflows.
 // ---------------------------------------------------------------------------
@@ -690,8 +690,8 @@ fn hostile_ts_values() -> Vec<Value> {
 }
 
 /// Finite epochs of absurd magnitude: the pure parser answers `Some`
-/// (finite is its only numeric contract), and the normalisation layer —
-/// the one that must name a timestamp — refuses the out-of-range year with
+/// (finite is its only numeric contract), and the normalisation layer -
+/// the one that must name a timestamp - refuses the out-of-range year with
 /// a typed error. The layered contract, both halves asserted.
 const ABSURD_EPOCHS: &[f64] = &[1e300, -1e300];
 
@@ -715,7 +715,7 @@ fn every_hostile_ts_shape_is_a_typed_error_never_a_panic() {
     }
 }
 
-/// The ledger-row edge answers the same shapes with `None` — a row whose
+/// The ledger-row edge answers the same shapes with `None` - a row whose
 /// clock is unusable is dropped, never a panic and never a fabricated span.
 #[test]
 fn the_ledger_edge_drops_malformed_ts_rows_without_panicking() {
@@ -737,7 +737,7 @@ fn the_ledger_edge_drops_malformed_ts_rows_without_panicking() {
     }
 }
 
-/// The pure parser answers `None` on every hostile shape — its `Option`
+/// The pure parser answers `None` on every hostile shape - its `Option`
 /// surface is what keeps the callers free of panics.
 #[test]
 fn to_epoch_answers_none_on_every_hostile_shape() {
@@ -752,8 +752,8 @@ fn to_epoch_answers_none_on_every_hostile_shape() {
 }
 
 /// Finite epochs of absurd magnitude: the pure parser answers `Some`
-/// (finite is its only numeric contract — it has no calendar), and the
-/// normalisation layer — the one that must name a timestamp — refuses the
+/// (finite is its only numeric contract - it has no calendar), and the
+/// normalisation layer - the one that must name a timestamp - refuses the
 /// out-of-range year with a typed `BadTs`. Both halves of the layered
 /// contract asserted, neither panicking.
 #[test]
@@ -775,7 +775,7 @@ fn absurd_epochs_parse_to_some_pure_and_normalise_to_a_typed_error() {
 
 /// Clock shapes the strict span schema refuses but the parser's looser
 /// contract still keeps usable: a date-only stamp parses as midnight and
-/// an extreme-offset stamp shifts into range — both normalise to a real
+/// an extreme-offset stamp shifts into range - both normalise to a real
 /// instant on the edge instead of erroring or panicking.
 #[test]
 fn date_only_and_extreme_offset_stamps_normalise_instead_of_erroring() {
@@ -789,7 +789,7 @@ fn date_only_and_extreme_offset_stamps_normalise_instead_of_erroring() {
     assert_eq!(span.ts, "2026-12-04T19:10:01Z");
 }
 
-/// `validate_ts` and `ts_key` — the span's own clock checks — answer typed
+/// `validate_ts` and `ts_key` - the span's own clock checks - answer typed
 /// errors and `None` on every hostile string: no panic, no indexing past a
 /// code-point boundary, no year arithmetic that overflows.
 #[test]
@@ -820,7 +820,7 @@ fn the_span_clock_checks_answer_typed_results_on_hostile_shapes() {
 
 /// Extreme but well-formed fractional seconds round-trip: the ISO parser
 /// accepts any fraction length (the Python port's parity contract) and the
-/// epoch conversion stays exact — no float drift, no panic.
+/// epoch conversion stays exact - no float drift, no panic.
 #[test]
 fn any_fraction_length_parses_exactly_across_utc_shifts() {
     let span = convert(json!({

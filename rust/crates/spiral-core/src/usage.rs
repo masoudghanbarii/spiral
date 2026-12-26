@@ -1,15 +1,15 @@
-//! spiral_core::usage — provider-aware token accounting (issue #283).
+//! spiral_core::usage - provider-aware token accounting (issue #283).
 //!
 //! Provider usage reports mean different things, and naively summing
 //! their figures double counts: the OpenAI family reports every input
 //! token inside `prompt_tokens` *and again* inside `prompt_tokens_
 //! details.cached_tokens`, and every output token inside `completion_
 //! tokens` *and again* inside `completion_tokens_details.reasoning_
-//! tokens` — adding the details to the totals inflates token counts
+//! tokens` - adding the details to the totals inflates token counts
 //! ~2x and, at the price mixes a fleet pays for reasoning, cost ~5x
 //! more. The Anthropic family reports caches already disjoint from
 //! `input_tokens`. The fix the issue names: normalize at the adapter
-//! boundary into four disjoint buckets —
+//! boundary into four disjoint buckets -
 //!
 //!   - `input`: uncached, non-reasoning input tokens,
 //!   - `cached_input`: cache hits and cache writes,
@@ -18,20 +18,20 @@
 //!
 //! Buckets stay disjoint by construction (saturating subtraction for
 //! the included-details spellings), so summing buckets across
-//! requests, runs or workspaces is exact — no row is ever counted
+//! requests, runs or workspaces is exact - no row is ever counted
 //! twice, no total silently understates what the provider billed.
 //! A provider whose usage body cannot be interpreted normalizes to
 //! zeros: an unreported figure is a visible zero, never a guess (the
 //! subscription blind spot of issue #283).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The four disjoint token buckets one usage report normalizes into
-/// (issue #283). Field order is the serialisation order — one JSON
+/// (issue #283). Field order is the serialisation order - one JSON
 /// object per usage row's `tokens` field and one per folded total.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenBuckets {
@@ -42,13 +42,13 @@ pub struct TokenBuckets {
     pub cached_input: u64,
     /// Non-reasoning output tokens.
     pub output: u64,
-    /// Reasoning tokens — a subset of some providers' output totals,
+    /// Reasoning tokens - a subset of some providers' output totals,
     /// split out here so output stays what base output costs.
     pub reasoning: u64,
 }
 
 impl TokenBuckets {
-    /// The total across the disjoint buckets — the figure that stays
+    /// The total across the disjoint buckets - the figure that stays
     /// stable no matter which provider spelled the report.
     pub fn total(&self) -> u64 {
         self.input
@@ -57,14 +57,14 @@ impl TokenBuckets {
             .saturating_add(self.reasoning)
     }
 
-    /// True when no bucket carries a figure — the honest shape for a
+    /// True when no bucket carries a figure - the honest shape for a
     /// provider that reported nothing usable.
     pub fn is_zero(&self) -> bool {
         self.input == 0 && self.cached_input == 0 && self.output == 0 && self.reasoning == 0
     }
 
     /// Fold another set of buckets into this one. The buckets are
-    /// disjoint, so the fold is exact — this is the only addition
+    /// disjoint, so the fold is exact - this is the only addition
     /// token accounting allows on.
     pub fn fold(&mut self, other: &TokenBuckets) {
         self.input = self.input.saturating_add(other.input);
@@ -75,7 +75,7 @@ impl TokenBuckets {
 }
 
 /// `u64` out of an optional-path JSON figure: a missing path, a wrong
-/// type, a negative or an overflow all fold to zero — usage bodies are
+/// type, a negative or an overflow all fold to zero - usage bodies are
 /// provider data, never trusted enough to panic on.
 fn figure(value: &Value, path: &[&str]) -> u64 {
     let mut at = value;
@@ -130,7 +130,7 @@ fn is_anthropic_family(provider: &str) -> bool {
 ///   `output_tokens` → output; no usage-level reasoning figure exists,
 ///   so reasoning reads zero.
 /// - **Anything else** (unknown spellings, subscription agents that
-///   report no usage): zeros — an uninterpretable report is recorded
+///   report no usage): zeros - an uninterpretable report is recorded
 ///   as the zero buckets with the provider's name kept beside them,
 ///   not guessed into numbers that would later be billed on.
 pub fn normalize_usage(provider: &str, raw: &Value) -> TokenBuckets {

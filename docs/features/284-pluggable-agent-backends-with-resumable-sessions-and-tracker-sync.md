@@ -17,5 +17,5 @@ delta, and the factory's `[backend]` budgets (parallel-dispatch slots,
 a per-item token ceiling) are enforced before the agent is ever
 invoked: a run over budget parks immediately, never deadlocks. A
 `[tracker]` table maps an external project board's item states onto
-Spiral's internal ones through idempotent `tracker_event` spans — the
+Spiral's internal ones through idempotent `tracker_event` spans - the
 same external fact delivered twice records once.

@@ -14,5 +14,5 @@ a ship action. Dispatch checks the table on every pass: a cancelled run issues
 nothing, off/shadow/on policies are enforced per class, actions outside the
 run's declared repositories are refused before any effect and logged as
 denials, and releasing a version is only possible through the attested
-merge-gate path — the dashboard, ordinary runs and un-attested routines
+merge-gate path - the dashboard, ordinary runs and un-attested routines
 cannot ship.

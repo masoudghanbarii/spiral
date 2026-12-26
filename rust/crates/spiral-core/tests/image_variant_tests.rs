@@ -5,7 +5,7 @@
 //!   and `validate` rejects the malformed shapes
 //! - Build-time checks: `validate_build_environment` / `check_all_variants`
 //!   collect problems per variant through the caller-supplied probe
-//!   (the probe itself — spawning `tool --version` — lives in spiral-cli,
+//!   (the probe itself - spawning `tool --version` - lives in spiral-cli,
 //!   ADR-0001 D2)
 //! - Variant resolution: `resolve_variant` finds variants by name from
 //!   the factory definition (no hardcoded strings)
@@ -319,7 +319,7 @@ fn factory_validation_rejects_empty_tool_name() {
 }
 
 // ---------------------------------------------------------------------------
-// Variant resolution (from the factory definition — no hardcoded names)
+// Variant resolution (from the factory definition - no hardcoded names)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -395,7 +395,7 @@ fn validate_build_environment_collects_every_problem() {
 
     let errors = validate_build_environment(&factory, reject_all).expect_err("must fail");
     assert_eq!(errors.len(), 3, "every required tool reported: {errors:?}");
-    // Deferred tools are never probed — only required ones.
+    // Deferred tools are never probed - only required ones.
     assert!(errors
         .iter()
         .all(|e| e.tool_name.as_deref() != Some("cargo")));
@@ -479,7 +479,7 @@ fn meets_version_constraint_requires_the_minimum() {
 #[test]
 fn version_pinning_pitfall() {
     // Pinning to a minimum that does not exist yet: the constraint
-    // still parses and compares correctly — nothing is silently skipped.
+    // still parses and compares correctly - nothing is silently skipped.
     assert!(!meets_version_constraint("1.2.3", ">=2.0.0"));
     assert!(meets_version_constraint("2.0.0", ">=2.0.0"));
     assert!(meets_version_constraint("2.0.1", ">=2.0.0"));

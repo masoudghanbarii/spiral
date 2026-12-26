@@ -1,4 +1,4 @@
-//! `spiral verify` — the delivery-quality sweep (ADR-0001 D8/H1 lineage,
+//! `spiral verify` - the delivery-quality sweep (ADR-0001 D8/H1 lineage,
 //! spiral #91/#92/#93) and the code-quality budget (spiral #116).
 //! `spiral verify deliveries` scores every closed issue of each factory
 //! target on the Delivery Quality Score and appends one span per issue
@@ -8,7 +8,7 @@
 //! Mode-gated per D10 via `[modes].delivery`: `off` → exit 2; `shadow` →
 //! compute, report, spans, print the gap issues it would open; `on` →
 //! additionally open one idempotent `factory-improvement` gap issue per
-//! (issue, gate) — the H1 loop's wiring (#92).
+//! (issue, gate) - the H1 loop's wiring (#92).
 
 use serde_json::json;
 use spiral_core::delivery::{classify, delivery_gap_span, delivery_verified_span};
@@ -44,7 +44,7 @@ fn parse_u64(flags: &[String], key: &str, default: u64) -> u64 {
     default
 }
 
-/// `spiral verify deliveries|quality …` — the subcommand dispatcher.
+/// `spiral verify deliveries|quality …` - the subcommand dispatcher.
 pub fn run(args: &[String]) -> i32 {
     let usage = |message: &str| -> i32 {
         eprint!(
@@ -89,7 +89,7 @@ fn verify_deliveries_inner(
         Err(e) => return Err(format!("cannot load the factory definition: {e:?}")),
     };
     if verify_mode_gate(factory.modes.delivery) != 0 {
-        eprintln!("delivery verification is off — refusing to start (ADR-0001 D10)");
+        eprintln!("delivery verification is off - refusing to start (ADR-0001 D10)");
         return Ok(2);
     }
     let opening_enabled = matches!(factory.modes.delivery, Mode::On);
@@ -199,7 +199,7 @@ fn append_span(store: &TraceStore, span: &spiral_core::span::Span) {
     }
 }
 
-/// `spiral verify qa` — the daily structured QA verification run
+/// `spiral verify qa` - the daily structured QA verification run
 /// (spiral #343).
 ///
 /// Reads the feature map, works out which rows its code covers has
@@ -308,7 +308,7 @@ fn qa(flags: &[String]) -> i32 {
 
     // The probe the daily pass uses: a row whose assertions cannot
     // execute is blocked, never skipped. Without a stack runner wired
-    // in, every assertion is unexecutable — which the run reports as
+    // in, every assertion is unexecutable - which the run reports as
     // blocked coverage rather than as a silent pass.
     let (next, report) =
         spiral_core::feature_map::verify_map(&map, &changed, &current, &stamp, &probe_unavailable);
@@ -337,7 +337,7 @@ fn qa(flags: &[String]) -> i32 {
 
 /// The probe used when no stack runner is wired in: the assertions
 /// cannot execute, so the row is blocked. This is the pitfall-2 rule at
-/// the CLI edge — an unexecutable row is surfaced, never passed.
+/// the CLI edge - an unexecutable row is surfaced, never passed.
 fn probe_unavailable(
     row: &spiral_core::feature_map::FeatureRow,
 ) -> spiral_core::feature_map::Outcome {

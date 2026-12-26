@@ -466,7 +466,7 @@ fn the_diff_is_truncated_to_the_budget_with_an_omission_note() {
         "the note renders: {prompt}"
     );
     // The kept diff is the text between the template's diff heading and
-    // the note's blank line — exactly the diff's first characters, and
+    // the note's blank line - exactly the diff's first characters, and
     // the note names how many were cut off.
     let kept_diff = prompt
         .split("## Diff\n\n")

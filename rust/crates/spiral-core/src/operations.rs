@@ -4,8 +4,8 @@
 //! A caller that submits a cold scan or a slow view must not hold the
 //! request open past its timeout class: the POST enqueues the work and
 //! returns a handle (`{id, state, timeout_class_s}`), the caller polls
-//! `GET /api/operations/{id}` until the state settles, and the result —
-//! when one exists — rides the same response. This module is the pure
+//! `GET /api/operations/{id}` until the state settles, and the result -
+//! when one exists - rides the same response. This module is the pure
 //! half: the registry state machine, the per-class timeout table and the
 //! typed adapters that turn a class into a payload builder. Every clock
 //! value is injected by the serving layer, so nothing here touches a
@@ -49,7 +49,7 @@ pub enum OperationState {
 }
 
 impl OperationState {
-    /// The wire name, snake_case — the same spelling family the item
+    /// The wire name, snake_case - the same spelling family the item
     /// states use (`state.rs::event_name`).
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -115,7 +115,7 @@ impl OperationClass {
         }
     }
 
-    /// Parse a wire name back; `None` for anything else — an unknown
+    /// Parse a wire name back; `None` for anything else - an unknown
     /// class is a visible error at the edge, never a silent default.
     pub fn parse(value: &str) -> Option<OperationClass> {
         Some(match value {
@@ -142,7 +142,7 @@ impl OperationClass {
 
 /// The per-class timeout table (issue #1599): each operation class
 /// carries its own timeout in seconds. A cold scan is allowed to run
-/// longer than a view read — the class is configuration the serving
+/// longer than a view read - the class is configuration the serving
 /// layer reads, and the record keeps the class's timeout so a poller
 /// knows how long to wait before treating the wait as unbounded.
 pub fn timeout_class_s(class: OperationClass) -> f64 {
@@ -261,7 +261,7 @@ impl OperationRecord {
 /// The operation registry (issue #1599): the in-memory record store
 /// behind `POST /api/operations` and `GET /api/operations/{id}`. The
 /// serving layer owns the worker threads; this registry owns the state
-/// machine — enqueue, mark-running, settle, sweep — and every timestamp
+/// machine - enqueue, mark-running, settle, sweep - and every timestamp
 /// is injected so the pure core never reads a clock. Interior mutability
 /// mirrors the `PendingReplies` store (issue #1605): the registry is
 /// shared across connection threads, so its state lives behind a mutex.
@@ -281,7 +281,7 @@ impl OperationRegistry {
     }
 
     /// Enqueue a new operation of the given class. Returns the handle id.
-    /// An unknown class is refused here — a visible error, never a
+    /// An unknown class is refused here - a visible error, never a
     /// silently accepted default.
     pub fn enqueue(&self, class: OperationClass, now: f64) -> Result<String, OperationError> {
         let mut next_id = self.next_id.lock().unwrap();
@@ -306,7 +306,7 @@ impl OperationRegistry {
 
     /// Mark a queued operation running. `Err(UnknownOperation)` when the
     /// id names no record; `Ok(false)` when the record is not queued
-    /// (already running or terminal — the transition is refused, not
+    /// (already running or terminal - the transition is refused, not
     /// silently swallowed).
     pub fn mark_running(&self, id: &str, now: f64) -> Result<bool, OperationError> {
         let mut records = self.records.lock().unwrap();
@@ -380,7 +380,7 @@ impl OperationRegistry {
         self.records.lock().unwrap().get(id).cloned()
     }
 
-    /// Every record as JSON, in id order — the list surface.
+    /// Every record as JSON, in id order - the list surface.
     pub fn snapshot(&self) -> Vec<Value> {
         let records = self.records.lock().unwrap();
         let mut ids: Vec<&String> = records.keys().collect();
@@ -402,7 +402,7 @@ impl OperationRegistry {
 /// The class→adapter contract (issue #1599): a typed adapter turns an
 /// operation class into the payload the dashboard's shared view builders
 /// produce. The serving layer registers one adapter per class; the
-/// registry refuses an enqueue whose class has no adapter — a visible
+/// registry refuses an enqueue whose class has no adapter - a visible
 /// `MissingAdapter` error, never a silent empty result.
 pub type AdapterFn = Box<dyn Fn(&str) -> Value + Send + Sync>;
 
@@ -441,7 +441,7 @@ impl AdapterTable {
     }
 
     /// Run the adapter for a class. `Err(MissingAdapter)` when the class
-    /// has no adapter — the visible-error contract.
+    /// has no adapter - the visible-error contract.
     pub fn run(&self, class: OperationClass, home: &str) -> Result<Value, OperationError> {
         match self.adapters.get(&class) {
             Some(adapter) => Ok(adapter(home)),

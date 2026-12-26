@@ -3,7 +3,7 @@
 Everything here is generated from the original spiral,
 [`docs/assets/spiral-logo.png`](../../docs/assets/spiral-logo.png) (774x774
 RGBA: a white spiral on black over a thin grey-blue square, which **is part
-of the logo** — it is kept in every full-logo asset and in the app icon, and
+of the logo** - it is kept in every full-logo asset and in the app icon, and
 dropped only where a size or context calls for the mark alone). Regenerate
 with:
 
@@ -25,7 +25,7 @@ covers both.
 | `spiral-mark-dark.png` | Same size and alpha, the mark in the `ground` token (`#09090B`), for light backgrounds. |
 | `spiral-mark.svg` | The vector mark: one polyline path (a point every 0.01 rad), round caps, 15 px stroke. Drawn straight from the spiral's geometry, no vectoriser. |
 | `spiral-logo-full.svg` | The vector full logo: the same polyline plus the square rectangle (`width="522" height="522"`, 6 px `#6B7690` stroke). |
-| `AppIcon.iconset/` | The ten macOS iconset members (16, 32, 128, 256, 512 and `@2x` of each, sips-resized from 1024 masters). Every member above 32 px carries the full logo; the members at 32 px and below — `icon_16x16`, `icon_16x16@2x`, `icon_32x32` — carry the spiral-only mark, which stays legible where a 6 px square would collapse. |
+| `AppIcon.iconset/` | The ten macOS iconset members (16, 32, 128, 256, 512 and `@2x` of each, sips-resized from 1024 masters). Every member above 32 px carries the full logo; the members at 32 px and below - `icon_16x16`, `icon_16x16@2x`, `icon_32x32` - carry the spiral-only mark, which stays legible where a 6 px square would collapse. |
 | `AppIcon.icns` | The app icon, `iconutil -c icns` over the iconset; reopened and size-checked on every generation. |
 
 ## How the mark is extracted
@@ -58,8 +58,8 @@ Two 1024 masters, sharing a plate: a near-black rounded square (a `ground`
 1 px `border` `#2A2A31` ring). The full-logo master scales the full logo
 (spiral + square, white on the plate) to 635 px (about 62% of the width) and
 centres it; the mark master does the same with the spiral alone. sips derives
-the ten iconset sizes — the full master for every member above 32 px, the
-mark master for `icon_16x16`, `icon_16x16@2x` and `icon_32x32` — and
+the ten iconset sizes - the full master for every member above 32 px, the
+mark master for `icon_16x16`, `icon_16x16@2x` and `icon_32x32` - and
 `iconutil` packs them into `AppIcon.icns`. sips/iconutil missing (off macOS)
 skips the icon steps with a warning; the `.icns` step therefore needs macOS,
 the PNGs and SVGs do not.
@@ -67,5 +67,5 @@ the PNGs and SVGs do not.
 Bundling the icon into the app bundle is issue ADR-0001 A7 (#32),
 `scripts/bundle-macos.sh`, which copies this `AppIcon.icns` verbatim into
 `Contents/Resources/Spiral.icns` and hard-fails the bundle step when that
-would not yield a real icon — missing assets, or an icns not larger than
+would not yield a real icon - missing assets, or an icns not larger than
 100 KB (issue #85; never silently ship a placeholder dock icon).

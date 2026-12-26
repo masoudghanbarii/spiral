@@ -1,10 +1,10 @@
-//! Webhook lifecycle contract tests (issue #108) — the edge at work, in
+//! Webhook lifecycle contract tests (issue #108) - the edge at work, in
 //! process: `sync_flow`'s plan/apply discipline against the
 //! [`FakeGitHub`], the blocked/force fallback, the missing-configuration
 //! refusal, the intake's best-effort delivery recording, and the
 //! `/api/hooks` readiness endpoint over live loopback HTTP on an
 //! ephemeral port. No test spawns a process or reaches the network
-//! (ADR-0001 D2); no test observes a secret — the assertions grep
+//! (ADR-0001 D2); no test observes a secret - the assertions grep
 //! *against* the secret material instead.
 
 use spiral_cli::hooks::{sync_flow, Outcome};
@@ -45,7 +45,7 @@ const WEBHOOK_URL: &str = "https://relay.example/spiral-hook";
 const SECRET_KEY: &str = "hooks-tests-at-rest-key-42";
 
 /// The fresh signing secret a create call would derive (the flow's own
-/// recipe) — the material no observation of this suite may contain.
+/// recipe) - the material no observation of this suite may contain.
 fn fresh_signing_secret(repo: &str, now: f64) -> String {
     spiral_core::hooks::new_signing_secret(&format!("{SECRET_KEY}:{repo}"), now)
 }
@@ -60,7 +60,7 @@ fn config() -> HooksConfig {
 }
 
 /// Seed one provisioned hook (state `active`, hook id `hook_id`, no
-/// claim) the manual way — the plan/apply pair under one transaction.
+/// claim) the manual way - the plan/apply pair under one transaction.
 fn seed_active(store: &HookStore, repo: &str, hook_id: u64) {
     let cipher = encrypt_secret(SECRET_KEY, "seeded-at-rest-secret", 1).unwrap();
     store
@@ -96,7 +96,7 @@ fn sync_creates_a_fresh_hook_and_keeps_the_secret_out_of_everywhere() {
             action: "created",
         }
     );
-    // The repository call: exactly one, the create — the record carries
+    // The repository call: exactly one, the create - the record carries
     // the repo, the url and the id, never a secret (the shape has no
     // field one could leak into).
     assert_eq!(
@@ -123,7 +123,7 @@ fn sync_creates_a_fresh_hook_and_keeps_the_secret_out_of_everywhere() {
     assert!(record.claim.is_none());
 
     // At rest: the fresh signing secret this flow derived exists only
-    // inside the create call's arguments — the ledger file carries the
+    // inside the create call's arguments - the ledger file carries the
     // cipher, never the plaintext.
     let text = ledger_text(&home);
     assert!(text.contains("enc.v1."), "no at-rest form, no secret");
@@ -160,7 +160,7 @@ fn sync_shares_an_already_provisioned_hook_without_a_repository_call() {
     );
     // The hook already existed: no effect on the repository at all.
     assert!(gh.hook_calls().is_empty());
-    // The ledger: no duplicate — the same hook, one more reference.
+    // The ledger: no duplicate - the same hook, one more reference.
     let ledger = store.read();
     let record = ledger.hooks.get("octo/sp").unwrap();
     assert_eq!(record.hook_id, Some(7777));
@@ -178,7 +178,7 @@ fn sync_shares_an_already_provisioned_hook_without_a_repository_call() {
 fn sync_adopts_a_same_url_hook_and_updates_its_secret_instead_of_duplicating() {
     let home = temp_dir("adopt");
     let store = HookStore::open(&home).unwrap();
-    // A hook GitHub already carries at the right url — outside the
+    // A hook GitHub already carries at the right url - outside the
     // ledger (the crash-between-repositories case).
     let gh = FakeGitHub::new().with_repo_hooks(
         "octo/sp",
@@ -284,7 +284,7 @@ fn sync_refuses_to_run_without_the_hooks_configuration() {
     let home = temp_dir("no-config");
     std::fs::create_dir_all(&home).unwrap();
 
-    // A plain sync, and a forced one — force never bypasses the
+    // A plain sync, and a forced one - force never bypasses the
     // configuration.
     assert_eq!(spiral_cli::hooks::sync(&home, &["octo/sp".to_string()]), 2);
     assert_eq!(
@@ -292,7 +292,7 @@ fn sync_refuses_to_run_without_the_hooks_configuration() {
         2
     );
     // With the configuration in place the same command gets past the
-    // gate (it then fails on `gh`, unavailable in the sandbox — error
+    // gate (it then fails on `gh`, unavailable in the sandbox - error
     // kind name, exit 1, never a stderr echo).
     std::fs::write(
         home.join("local.toml"),
@@ -344,7 +344,7 @@ fn the_hooks_command_answers_usage_and_rejects_unknown_verbs() {
 // ---------------------------------------------------------------------------
 
 /// The signed envelope of the intake vectors, over the watched repo
-/// (issue #40's offline-computed digests) — see `intake_tests.rs`.
+/// (issue #40's offline-computed digests) - see `intake_tests.rs`.
 fn envelope_line(delivery: &str, issue: u64, signature: &str) -> String {
     let body = format!(
         "{{\"action\":\"opened\",\"sender\":{{\"login\":\"masoudghanbarii\"}},\
@@ -483,7 +483,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
     };
     let _state = stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
     // The wiring: only the *signed* delivery was recorded, and by the
-    // hook that delivered it — last_delivery_s is the event's judge
+    // hook that delivered it - last_delivery_s is the event's judge
     // epoch, the bad-signed delivery's event is not there.
     let ledger = hooks_store.read();
     let record = ledger.hooks.get("masoudghanbarii/spiral").unwrap();

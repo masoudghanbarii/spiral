@@ -1,7 +1,7 @@
 //! Theme acceptance tests (issue #47, ADR-0001 D15): the design-system
 //! theme applied to an `egui_kittest` harness renders a sample panel in
 //! Spiral's look, the shell applies the theme exactly once at startup, and
-//! the bundled fonts carry their OFL licenses. No GPU, no window — the
+//! the bundled fonts carry their OFL licenses. No GPU, no window - the
 //! harness paints through the same egui context the window uses.
 
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use spiral_app::theme;
 
 /// A sample panel in the theme (acceptance criteria, issue #47): the
 /// theme's heading style, one primary gold button and one status chip. The
-/// button and chip are painted here — and only here, in a test — with the
+/// button and chip are painted here - and only here, in a test - with the
 /// theme's own constants until the component-kit issue makes them
 /// reusable; the real screens never set colors by hand.
 #[test]

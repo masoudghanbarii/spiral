@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# ci_queue_hygiene (docs/adr/0003-ci-throughput.md, 2026-12-25) — the Nyx
+# ci_queue_hygiene (docs/adr/0003-ci-throughput.md, 2026-12-25) - the Nyx
 # policy, ported for Spiral + one Spiral-specific addition.
 #
 # WHY: burst nights queue 10+ PRs on one runner (2026-12-24 23:37: a 9-PR burst
 # in 60s => ~96 min of serial queue), and at least one run FAILED with NO job
-# ever started ("failure" with started=- on both jobs — phantom red, run
+# ever started ("failure" with started=- on both jobs - phantom red, run
 # 51676335948), burning an agent cycle for nothing. Cancellation/rerun is a
 # SCRIPTED policy, never an ad-hoc manual sweep:
 #
 #   CANCEL only runs that are
-#     - status QUEUED (never started — zero work to waste), AND
+#     - status QUEUED (never started - zero work to waste), AND
 #     - on a branch whose PR is NOT open (closed/merged or deleted branch).
 #   Queued or in-progress runs of open PRs are NEVER touched; a running check
 #   is someone's release-gate evidence.
@@ -44,7 +44,7 @@ if [[ -n ${queued:-} ]]; then
         echo "DRY-CANCEL run $run_id (branch $branch: $state, queued only)"
       else
         gh run cancel "$run_id" -R "$REPO" --quiet >/dev/null 2>&1 \
-          && echo "cancelled run $run_id (branch $branch: $state — queued, PR not open)" \
+          && echo "cancelled run $run_id (branch $branch: $state - queued, PR not open)" \
           || echo "cancel refused for $run_id (already gone)"
       fi
       cancelled=$((cancelled+1))
@@ -64,7 +64,7 @@ if [[ -n ${candidates:-} ]]; then
     state=$(gh pr view "$branch" -R "$REPO" --json state -q .state 2>/dev/null || echo "GONE")
     [[ "$state" == "OPEN" ]] || continue
     # The branch must STILL be on this run's sha: a same-branch supersede (a
-    # newer push cancelled the older run) must NOT be rerun — the newer sha is
+    # newer push cancelled the older run) must NOT be rerun - the newer sha is
     # the truth. Only an orphaned run whose branch didn't move is rerun-able.
     head_sha=$(gh pr view "$branch" -R "$REPO" --json headRefOid -q .headRefOid 2>/dev/null || echo "")
     [[ "$head_sha" == "$sha" ]] || continue
@@ -97,7 +97,7 @@ PY
       if gh run rerun "$run_id" -R "$REPO" >/dev/null 2>&1; then
         echo "rerun $run_id (open PR $branch, sha ${sha:0:8}, $kind, age ${age_s}s)"; reran=$((reran+1))
       else
-        echo "rerun refused for $run_id (attempt cap / gone) — PR $branch keeps the manual path"
+        echo "rerun refused for $run_id (attempt cap / gone) - PR $branch keeps the manual path"
       fi
     fi
   done <<< "$candidates"

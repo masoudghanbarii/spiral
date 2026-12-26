@@ -12,6 +12,6 @@ its generation counter, event cursor, active claim and durable inbox survive
 restarts, and a webhook burst commits in one write before anything processes.
 Open PR rows the tracker believes unresolved converge against the Git host on
 a bounded, idempotent, rate-limit-aware reconciliation pass that is serialized
-across replicas — deleted repositories and removed PRs surface as named sync
+across replicas - deleted repositories and removed PRs surface as named sync
 errors, never as silent closures, and the run scorecards stay consistent with
 the JSON API's counts because both read the same folds.

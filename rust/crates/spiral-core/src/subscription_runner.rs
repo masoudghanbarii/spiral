@@ -1,36 +1,36 @@
-//! spiral_core::subscription_runner — subscription-based external agent
+//! spiral_core::subscription_runner - subscription-based external agent
 //! runs with per-owner model selection and onboarding (issue #162).
 //!
 //! The capability in one paragraph: a repo target may run its agent
 //! through a member's subscription instead of the factory's hosted
 //! chain; the models the run may dispatch are that owner's own funded
 //! set (resolved from the dispatch plan), the run is gated on the
-//! owner's credential being alive at every layer, and every decision —
+//! owner's credential being alive at every layer, and every decision -
 //! the flag, the resolved catalog, the pinned run config, the recorded
-//! model — is a named, pure function of data the caller read.
+//! model - is a named, pure function of data the caller read.
 //!
 //! The pure half of the capability (ADR-0001 D2: takes data and returns
-//! data — no I/O, no clock, no spawning):
+//! data - no I/O, no clock, no spawning):
 //!
 //!   - the flag ([`flag_enabled_env`] / [`flag_enabled_from`]):
 //!     `SPIRAL_FLAG_SUBSCRIPTION_RUNNER`, the one source every layer
-//!     reads — the JSON API layer, the intake/enqueue path and the
+//!     reads - the JSON API layer, the intake/enqueue path and the
 //!     runner dispatch all check THIS, so a flag-off deployment rejects
 //!     the operation everywhere, not just on one layer (issue #238's
 //!     spelling: `1`/`true`/`on` open, anything else stays off);
 //!   - the owner catalog ([`owner_catalog`]): the owner's funded model
 //!     set, resolved through `model_fallback`'s plan and filtered to
-//!     the [`model_fallback::Route::Subscription`] entries — an owner
+//!     the [`model_fallback::Route::Subscription`] entries - an owner
 //!     resolves only its own catalog, never another owner's or the
 //!     factory default's, and an empty catalog is a named error, never
 //!     a silent fallback;
 //!   - the credential state machine ([`admit_run`]): a run admits only
-//!     with a live credential — expired, reassigned or revoked
+//!     with a live credential - expired, reassigned or revoked
 //!     credentials and inactive/unconnected members are named
 //!     refusals, identical signature on every layer;
 //!   - the enqueue pin ([`PinnedRunConfig`] / [`admit_enqueued`]): the
 //!     resolved catalog and credential snapshot are pinned on the job
-//!     at enqueue and win over any mid-queue re-resolution — a queued
+//!     at enqueue and win over any mid-queue re-resolution - a queued
 //!     run never walks a chain that changed after it queued;
 //!   - the provenance stamp ([`provenance`]): the run's recorded model
 //!     equals the resolved model, always.
@@ -57,7 +57,7 @@ pub const FLAG_NAME: &str = "subscription_runner";
 /// The canonical flag store (issue #162): this environment variable,
 /// read by every layer through [`flag_enabled_env`] /
 /// [`flag_enabled_from`]. `1`/`true`/`on` (any case) open it; anything
-/// else — including unset — keeps it off (issue #238's spelling).
+/// else - including unset - keeps it off (issue #238's spelling).
 pub const FLAG_ENV: &str = "SPIRAL_FLAG_SUBSCRIPTION_RUNNER";
 
 /// The flag's one-line refusal message (the named error every layer
@@ -85,8 +85,8 @@ pub fn flag_enabled_env() -> bool {
 }
 
 /// The subscription path's flag gate, from the process environment
-/// (issue #162): every layer — the JSON API, the intake/enqueue path,
-/// the runner dispatch — calls THIS at its seam, so a flag-off
+/// (issue #162): every layer - the JSON API, the intake/enqueue path,
+/// the runner dispatch - calls THIS at its seam, so a flag-off
 /// deployment refuses the subscription operation at every layer with
 /// the one named [`Denial::FlagOff`], never a silent fallback onto the
 /// hosted chain. `Ok(())` when the flag is on (the layer proceeds down
@@ -112,7 +112,7 @@ pub fn require_flag_from(env: impl Fn(&str) -> Option<String>) -> Result<(), Den
 // --------------------------------------------------------- the runner registry
 
 /// One external agent runner the fleet may dispatch (issue #162). The
-/// registry is pure data — the pluggable interface the runner side
+/// registry is pure data - the pluggable interface the runner side
 /// implements; the module never spawns, it only decides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerEntry {
@@ -139,7 +139,7 @@ impl RunnerRegistry {
     }
 
     /// Register one runner (a later registration replaces an earlier
-    /// one on the same name — the registry is config, not a history).
+    /// one on the same name - the registry is config, not a history).
     pub fn insert(&mut self, entry: RunnerEntry) {
         self.entries.insert(entry.name.clone(), entry);
     }
@@ -171,7 +171,7 @@ pub struct OwnerCatalog {
 
 /// Why an owner's catalog could not be resolved (issue #162). Every
 /// variant names the failing condition; `code` is the span-attribute
-/// spelling — identical on every layer, so one refusal has one
+/// spelling - identical on every layer, so one refusal has one
 /// signature everywhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
@@ -180,7 +180,7 @@ pub enum CatalogError {
     /// The owner's email is not a directory email (issue #126's
     /// validation, carried).
     Owner(OwnerError),
-    /// The owner has no funded subscription entries in its catalog —
+    /// The owner has no funded subscription entries in its catalog -
     /// a named error, never a silent fallback to the factory chain.
     EmptyCatalog,
 }
@@ -233,7 +233,7 @@ impl std::fmt::Display for CatalogError {
 /// A missing owner is [`CatalogError::NoOwner`]; a directory that
 /// refuses the owner's email carries the directory's own error
 /// ([`CatalogError::Owner`]); a plan with no subscription entry is
-/// [`CatalogError::EmptyCatalog`] — every refusal named, never a
+/// [`CatalogError::EmptyCatalog`] - every refusal named, never a
 /// silent walk of the factory chain.
 pub fn owner_catalog(
     owner_email: Option<&str>,
@@ -299,13 +299,13 @@ impl CredentialState {
 pub struct OwnerState {
     /// The owner's email.
     pub email: String,
-    /// The directory account (issue #126) — the member status and
+    /// The directory account (issue #126) - the member status and
     /// connection the run checks.
     pub account: Option<Account>,
 }
 
 /// Why a run was denied at a gate (issue #162). One stable reason per
-/// variant, identical signature on every layer — the denial's span
+/// variant, identical signature on every layer - the denial's span
 /// carries `code()` and the owner beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Denial {
@@ -402,7 +402,7 @@ impl std::fmt::Display for Denial {
 /// Check the owner and credential state a subscription run admits
 /// through (issue #162): the directory account first (issue #126's
 /// validation), then the member/connection gates, then the credential
-/// state. The first failing gate is the named denial — identical
+/// state. The first failing gate is the named denial - identical
 /// signature on every layer.
 pub fn admit_run(
     owner_state: Option<&OwnerState>,
@@ -435,7 +435,7 @@ pub fn admit_run(
 
 /// The pinned run config (issue #162): what the enqueue resolved,
 /// stamped on the job and immutable for the rest of the queue's life.
-/// A queued run never re-resolves — the pinned value wins over any
+/// A queued run never re-resolves - the pinned value wins over any
 /// mid-queue change (the factory chain, the owner's catalog or the
 /// credential state all changed after the job queued).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,7 +451,7 @@ pub struct PinnedRunConfig {
 
 /// The dispatch decision for one queued job (issue #162): the pinned
 /// config wins; the registry decides whether the runner may dispatch;
-/// the flag gates the whole path. Pure data in, decision out — the
+/// the flag gates the whole path. Pure data in, decision out - the
 /// runner side acts on the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -464,8 +464,8 @@ pub enum Decision {
 /// Decide one queued job's dispatch (issue #162), from an injectable
 /// flag source (the test seam; production callers use
 /// [`dispatch_decision_env`]). The flag gates first (flag off →
-/// [`Denial::FlagOff`], every layer), then the pinned config — the
-/// resolved catalog and the admitted credential state — walk as
+/// [`Denial::FlagOff`], every layer), then the pinned config - the
+/// resolved catalog and the admitted credential state - walk as
 /// pinned, never re-resolved; the registry decides whether the named
 /// runner may dispatch (missing entry, or a non-subscription entry on
 /// a subscription job, is a named refusal).
@@ -509,7 +509,7 @@ pub fn dispatch_decision_env(
 // ------------------------------------------------------------- provenance
 
 /// The run's provenance (issue #162): the resolved model the run
-/// records. The recorded model equals the resolved model, always —
+/// records. The recorded model equals the resolved model, always -
 /// the stamp never rewrites, only records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
@@ -523,7 +523,7 @@ pub struct Provenance {
 
 /// Stamp the run's provenance (issue #162): the resolved model of the
 /// owner's catalog, the subscription route, the owner's email. The
-/// recorded model is the resolved model by construction — no
+/// recorded model is the resolved model by construction - no
 /// rewriting, no substitution.
 pub fn provenance(catalog: &OwnerCatalog) -> Provenance {
     Provenance {

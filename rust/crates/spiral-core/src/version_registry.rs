@@ -1,9 +1,9 @@
-//! spiral_core::version_registry — the runner image version registry
+//! spiral_core::version_registry - the runner image version registry
 //! (issue #282), the pure half. The agent CLI version is pinned once
 //! in a canonical [`VersionManifest`] and every runner image
 //! definition (container images, cloud instance templates) carries the
 //! same pinned version, so no deployment target can drift behind the
-//! others — the drift that used to make model discovery silently
+//! others - the drift that used to make model discovery silently
 //! break when the CLI fell below a provider's minimum catalog
 //! threshold. Names the runner image's baked artifact vocabulary the
 //! companion of [`crate::runner_image`] (issue #197): there an image's
@@ -13,27 +13,27 @@
 //!
 //! The pieces and their jobs:
 //!
-//!   - [`RunnerImage`] — one target's image definition with its own
+//!   - [`RunnerImage`] - one target's image definition with its own
 //!     pinned CLI version;
-//!   - [`VersionManifest`] — the canonical document: the pinned CLI
+//!   - [`VersionManifest`] - the canonical document: the pinned CLI
 //!     version plus every image definition, parsed and validated from
 //!     the manifest JSON the registry stores;
-//!   - [`plan_coordinated_update`] / [`UpdateReport`] — the
+//!   - [`plan_coordinated_update`] / [`UpdateReport`] - the
 //!     coordinated update walk: every target gets the new version, the
 //!     report names exactly which targets updated and which failed
 //!     (issue #282: never silently "succeed" past a missed target);
-//!   - [`apply_update`] — the state fold that installs the report's
+//!   - [`apply_update`] - the state fold that installs the report's
 //!     outcome into the manifest;
-//!   - [`catalog_check`] / [`CatalogCheck`] — the model catalog
+//!   - [`catalog_check`] / [`CatalogCheck`] - the model catalog
 //!     discovery check: the pinned CLI version below a provider's
 //!     minimum for catalog availability is a warning at startup,
 //!     before anything silently stops discovering models
 //!     (`catalog_below_minimum`).
 //!
 //! Versions are `MAJOR.MINOR.PATCH` strings ordered numerically
-//! component by component — never alphabetically (`0.10.0` > `0.9.0`).
+//! component by component - never alphabetically (`0.10.0` > `0.9.0`).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The manifest file lives at
 //! `<spiral home>/runner_images.json`, read by the CLI edge.
 
@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 
 // ------------------------------------------------------------- versions
 
-/// Parse `MAJOR.MINOR.PATCH` into its components. Anything else — a
-/// missing component, a non-numeric one, an empty string — is none.
+/// Parse `MAJOR.MINOR.PATCH` into its components. Anything else - a
+/// missing component, a non-numeric one, an empty string - is none.
 pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let text = text.trim();
     if text.is_empty() {
@@ -74,8 +74,8 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
 
 // ------------------------------------------------------------ manifest
 
-/// One runner image definition (issue #282): a deployment target — a
-/// container image, a cloud instance template — with the CLI version
+/// One runner image definition (issue #282): a deployment target - a
+/// container image, a cloud instance template - with the CLI version
 /// it pins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerImage {
@@ -101,7 +101,7 @@ pub struct VersionManifest {
     #[serde(default)]
     pub images: Vec<RunnerImage>,
     /// The per-provider minimum CLI version for model catalog
-    /// availability (`{"openai": "0.12.0"}`) — the discovery warning's
+    /// availability (`{"openai": "0.12.0"}`) - the discovery warning's
     /// thresholds.
     #[serde(default)]
     pub provider_minimums: std::collections::BTreeMap<String, String>,
@@ -120,7 +120,7 @@ pub fn manifest(cli_version: &str, images: Vec<RunnerImage>) -> VersionManifest 
 /// Parse and validate a manifest document from JSON text. The whole
 /// document must parse, every image must carry its id/target/image and
 /// both the manifest's and each image's CLI version must be
-/// `MAJOR.MINOR.PATCH` — a malformed pin is refused at the boundary,
+/// `MAJOR.MINOR.PATCH` - a malformed pin is refused at the boundary,
 /// never stored.
 pub fn parse_manifest(text: &str) -> Result<VersionManifest, String> {
     let manifest: VersionManifest = serde_json::from_str(text)
@@ -178,7 +178,7 @@ pub fn write_manifest(manifest: &VersionManifest) -> String {
 // ------------------------------------------------- coordinated update
 
 /// One coordinated update's per-target outcome (issue #282): a target
-/// either updated or failed with its reason — a missed target is
+/// either updated or failed with its reason - a missed target is
 /// reported, never silently skipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateReport {
@@ -278,7 +278,7 @@ pub struct CatalogCheck {
 /// The startup check (issue #282): compare the registry's pinned CLI
 /// version against the provider's minimum for model catalog
 /// availability. `None` = fine (at or above the minimum, or either
-/// version is unparsable — the check never invents an order it cannot
+/// version is unparsable - the check never invents an order it cannot
 /// measure); `Some(check)` with `ok == false` is the warning the
 /// startup wiring prints.
 pub fn catalog_check(pinned: &str, provider: &str, minimum: &str) -> Option<CatalogCheck> {
@@ -299,14 +299,14 @@ pub fn catalog_check(pinned: &str, provider: &str, minimum: &str) -> Option<Cata
 pub fn catalog_warning(check: &CatalogCheck) -> String {
     format!(
         "warning: the pinned runner CLI version {} is below provider {}'s minimum {} for model \
-         catalog discovery — discovery may silently miss models; update the runner images",
+         catalog discovery - discovery may silently miss models; update the runner images",
         check.pinned, check.provider, check.minimum
     )
 }
 
 /// The startup walk (issue #282): every provider whose minimum the
 /// pinned CLI version falls below, as the warning strings the edge
-/// prints — the model-catalog discovery break surfaces at startup,
+/// prints - the model-catalog discovery break surfaces at startup,
 /// before anything silently stops discovering models.
 pub fn catalog_warnings(manifest: &VersionManifest) -> Vec<String> {
     manifest
@@ -396,7 +396,7 @@ mod tests {
         for image in &advanced.images {
             assert_eq!(image.cli_version, "0.13.0", "{} drifted", image.id);
         }
-        // One target: partial — the other is reported as not updated
+        // One target: partial - the other is reported as not updated
         // (issue #282: no silent "success" past a missed target).
         let report = plan_coordinated_update(&manifest, &["linux-agent"], "0.13.0");
         assert!(!report.complete());

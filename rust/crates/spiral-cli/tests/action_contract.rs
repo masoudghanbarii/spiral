@@ -1,5 +1,5 @@
 //! Action-class contract tests (issue #255): the policy over the live
-//! JSON API — a propose/execute dispatch refuses until a confirmation
+//! JSON API - a propose/execute dispatch refuses until a confirmation
 //! stands, the confirmation gates exactly its tool at its class and is
 //! single-use and expiring, the idempotent replay answers the same
 //! receipt while a reused id with a different payload conflicts, the
@@ -146,7 +146,7 @@ fn post(port: u16, path: &str, body: &str) -> (u16, serde_json::Value) {
 const ITEM: &str = "masoudghanbarii/spiral#255";
 
 /// A home with a finished run, a live server, and the open session's
-/// id — the fixture every gate-flow test reads.
+/// id - the fixture every gate-flow test reads.
 fn booted(tag: &str) -> (PathBuf, u16, String) {
     let home = temp_home(tag);
     let item_ref = item(ITEM);
@@ -327,7 +327,7 @@ fn the_replay_replays_and_the_conflict_conflicts() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-/// The gate expires: ttl 1s, one nap, the action refuses again — the
+/// The gate expires: ttl 1s, one nap, the action refuses again - the
 /// held answer released instead of deadlocking the session.
 #[test]
 fn the_gate_expires_over_the_api() {
@@ -487,7 +487,7 @@ fn the_policy_spans_stay_behind_the_write_barrier() {
 
 /// The request-phase socket deadline (issue #255) does not wedge the
 /// server: a client that connects, says nothing and vanishes cannot
-/// pin the thread — the very next request answers normally.
+/// pin the thread - the very next request answers normally.
 #[test]
 fn a_silent_connection_does_not_wedge_the_server() {
     let (home, port, _session) = booted("wedge");

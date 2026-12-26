@@ -1,10 +1,10 @@
 // Alias API contract tests (issue #1673): the per-repo display-alias
-// routes of `spiral serve` — list, get, set, clear — plus the alias
+// routes of `spiral serve` - list, get, set, clear - plus the alias
 // enrichment on the lifecycle payload and the `alias_set`/`alias_cleared`
 // spans the writes stamp.
 //
 // The routes ride the anonymous loopback dashboard credential
-// (DASHBOARD_SCOPES), so no headers are needed — the same edge the app's
+// (DASHBOARD_SCOPES), so no headers are needed - the same edge the app's
 // worker uses.
 
 use serde_json::{json, Value};

@@ -1,13 +1,13 @@
-//! spiral_core::app — the pure state of the Spiral desktop app (ADR-0001
+//! spiral_core::app - the pure state of the Spiral desktop app (ADR-0001
 //! A1 and A2, issues #24 and #27). The app window is only a view over
 //! [`AppState`]: it paints what this module holds and forwards every
 //! interaction as a [`Msg`], and [`update`] folds messages into state
 //! and returns the [`Effect`]s the app should run on its background
-//! thread — refreshing the work-item list, the reactor health and, with
+//! thread - refreshing the work-item list, the reactor health and, with
 //! [A3] (issue #28), the selected item's detail. Everything the windows
 //! show is decided here: the fleet rows ([`fleet`]), the filtered and
 //! sorted item list ([`visible`]), the relative ages ([`relative_time`])
-//! and the inspector's content — the trace timeline ([`timeline`]), one
+//! and the inspector's content - the trace timeline ([`timeline`]), one
 //! row's words ([`summary`], [`row_line`]) and the verdict and scorecard
 //! lines ([`verdict_line`], [`criterion_line`], [`scorecard_line`],
 //! [`group_header`]). With [A4] (issue #30) the inspector also carries
@@ -16,14 +16,14 @@
 //! messages ([`Msg::RunTailLoaded`]) the worker answers from the run
 //! log. With [A5] (issue #31) the app is no longer read-only towards
 //! GitHub: the command palette ([`PaletteState`], [`palette_matches`])
-//! turns a keystroke into a human action — a steer comment, a hold, a
+//! turns a keystroke into a human action - a steer comment, a hold, a
 //! retrigger ([`Command`], [`Effect::Comment`], [`Effect::AddLabel`],
-//! [`Effect::RemoveLabel`], [`Effect::OpenUrl`]) — whose outcome the
+//! [`Effect::RemoveLabel`], [`Effect::OpenUrl`]) - whose outcome the
 //! worker reports back as [`Msg::ActionFinished`] and the fold shows as
 //! a [`Toast`]. With [A6] (issue #39) the app also shows the factory
 //! itself: the factory screen ([`Screen::Factory`]) paints the
 //! [`FactoryView`] [`factory_view`] folds from the loaded factory
-//! definition and the whole trace store — capability modes with their
+//! definition and the whole trace store - capability modes with their
 //! shadow streaks, budgets, the fleet and per-factory-version metrics,
 //! the improvement experiments and the top failure signatures. With
 //! design-system D6 (issue #50) the window's first paint on a first
@@ -31,13 +31,13 @@
 //! walks its six screens ([`Step`]) while the operator picks a shell, a
 //! cursor style, a project and a shell-integration preference, and holds
 //! it all in [`Settings`]; [`needs_onboarding`] decides whether the flow
-//! shows at all, and persistence stays out of the pure core — the app
+//! shows at all, and persistence stays out of the pure core - the app
 //! reads the settings file once, folds it back through
 //! `Msg::SettingsLoaded`, and writes it through [`Effect::SaveSettings`]
 //! on the flow's confirm alone.
 //! The `spiral-app` crate only paints and forwards input; it never decides.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no process
+//! Pure: takes data and returns data - no I/O, no clock, no process
 //! spawning (ADR-0001 D2). Time enters through `Msg::Tick` (unix
 //! seconds), never from a clock read here.
 
@@ -74,7 +74,7 @@ use serde_json::Value;
 pub const LOAD_INTERVAL_SECONDS: u64 = 2;
 
 /// The live-view cadence (issue #1709): the running-agent snapshot and
-/// the reactor health re-read on a faster gate than the item list — the
+/// the reactor health re-read on a faster gate than the item list - the
 /// count indicator is the thing the operator watches while a fleet works,
 /// and the fold is cheap (one pass over the store's folded states) so a
 /// second's poll is well within the frame budget. The item list stays on
@@ -90,8 +90,8 @@ pub struct ReactorHealth {
     /// been ingested (or the store has no traces yet).
     pub last_ingest_ts: Option<String>,
     /// The smee stream health, shown as a word by
-    /// [`StreamHealth::word`]. The trace store holds no stream spans yet —
-    /// the daemon's stream kinds arrive with [F3] — so this stays
+    /// [`StreamHealth::word`]. The trace store holds no stream spans yet -
+    /// the daemon's stream kinds arrive with [F3] - so this stays
     /// [`StreamHealth::NoData`] until then.
     pub stream: StreamHealth,
 }
@@ -104,7 +104,7 @@ pub enum StreamHealth {
     Up,
     /// The newest error outlives the newest open.
     Down,
-    /// No stream spans to judge by — the only value until [F3].
+    /// No stream spans to judge by - the only value until [F3].
     #[default]
     NoData,
 }
@@ -124,7 +124,7 @@ impl StreamHealth {
 /// sidebar's per-repo counts and the central panel's toggles both speak
 /// these, never the twelve raw [`ItemState`]s. The groups match the
 /// glyphs [`glyph`] paints: `●` running, `○` waiting, `✓` done, `⚡`
-/// needs attention — with one exception (issue #1579): a parked item
+/// needs attention - with one exception (issue #1579): a parked item
 /// paints the moon `🌙` while still sitting in the attention group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,7 +158,7 @@ impl StateGroup {
     }
 }
 
-/// Which [`StateGroup`] an [`ItemState`] sits in — the exhaustive link
+/// Which [`StateGroup`] an [`ItemState`] sits in - the exhaustive link
 /// between the fold's states and ADR-0001 A2's four groups. A new
 /// `ItemState` variant is a compile error here until it is placed.
 pub fn group_of(state: ItemState) -> StateGroup {
@@ -166,8 +166,8 @@ pub fn group_of(state: ItemState) -> StateGroup {
         ItemState::Planning | ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
         // A split (issue #217) waits for the rest of the work the same
-        // way — a partial run is not done and not failed. A checkpoint
-        // pause (issue #160) waits the same wait — on the human's
+        // way - a partial run is not done and not failed. A checkpoint
+        // pause (issue #160) waits the same wait - on the human's
         // answer, not moving.
         ItemState::Seen
         | ItemState::Queued
@@ -179,13 +179,13 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
-        // An archived item (issue #189) is deliberately shelved — the
+        // An archived item (issue #189) is deliberately shelved - the
         // dashboard gives it its own board; in the four-group collapse
         // it counts as settled, needing neither the operator (⚡) nor a
         // waiting slot (○).
         ItemState::Archived => StateGroup::Done,
         // An interrupted run (issue #217) is a non-failure stop, but it
-        // did stop mid-flight with nothing queued after it — the
+        // did stop mid-flight with nothing queued after it - the
         // operator decides whether to rerun. Attention, distinct from
         // `Failed` everywhere the state spells itself out.
         ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
@@ -254,7 +254,7 @@ impl Filter {
             }
         }
         // The owner filter (issue #360): an item with no owner only
-        // passes when no owner is chosen — same rule the repo filter
+        // passes when no owner is chosen - same rule the repo filter
         // gives items whose identity the fold lost.
         if let Some(owner) = &self.owner {
             let in_owner = view.owner.as_deref() == Some(owner.as_str());
@@ -285,7 +285,7 @@ pub struct FleetRow {
     /// Every item of the repo, all groups and stateless ones included.
     pub total: usize,
     /// The row sits on live items (issue #214): `false` for a repo the
-    /// user picked this session whose runner disconnected — the fold
+    /// user picked this session whose runner disconnected - the fold
     /// currently has nothing under it. A zeroed `false` row is the
     /// chosen repo still on the list, not a live row.
     pub live: bool,
@@ -319,13 +319,13 @@ impl FleetRow {
 ///
 /// The known-repo choices (issue #214) are the selection-integrity half:
 /// a repo the user explicitly picked in this session stays in the list
-/// even when a runner disconnect emptied it — the fold's live items
+/// even when a runner disconnect emptied it - the fold's live items
 /// decide nothing about the row's existence. A known repo the store
 /// currently has nothing under shows as a zeroed [`FleetRow`] with
 /// `live: false`; the sidebar keeps its way back to the chosen repo and
 /// the `SetRepo` marks still match, so a disconnect never pushes the
 /// operator towards "All repos" (the wrong-target step) or another
-/// repo's rows. An unknown repo reappears the moment its items do —
+/// repo's rows. An unknown repo reappears the moment its items do -
 /// pure live data, as before.
 pub fn fleet(items: &[ItemView], known_repos: &BTreeSet<String>) -> Vec<FleetRow> {
     fn record(row: &mut FleetRow, view: &ItemView) {
@@ -375,7 +375,7 @@ pub fn fleet(items: &[ItemView], known_repos: &BTreeSet<String>) -> Vec<FleetRow
 
 /// One sidebar row of the owner-grouped fleet view (issue #360): an
 /// owner email and how many of its items sit in each group. The unnamed
-/// bucket (items with no owner at all) rides as the empty string, last —
+/// bucket (items with no owner at all) rides as the empty string, last -
 /// the same order the server's owner sections use.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OwnerFleetRow {
@@ -455,7 +455,7 @@ pub fn visible<'a>(items: &'a [ItemView], filter: &Filter) -> Vec<&'a ItemView> 
 
 /// The alias `aliases` holds for one item (issue #1673), if the operator
 /// gave it one: `None` when the item carries no identity or the table
-/// holds no name for it — the item reference is then the name. Pure.
+/// holds no name for it - the item reference is then the name. Pure.
 pub fn alias_for<'a>(
     aliases: &'a BTreeMap<String, String>,
     item: Option<&'a ItemRef>,
@@ -466,7 +466,7 @@ pub fn alias_for<'a>(
 
 /// What the UI paints where an item is named (issue #1673): the
 /// operator's alias when the table holds one, the item reference itself
-/// otherwise. The raw reference always travels alongside — the alias
+/// otherwise. The raw reference always travels alongside - the alias
 /// never replaces it in payloads or trace data. Pure.
 pub fn display_label(aliases: &BTreeMap<String, String>, item: Option<&ItemRef>) -> String {
     alias_for(aliases, item)
@@ -482,7 +482,7 @@ pub fn display_label(aliases: &BTreeMap<String, String>, item: Option<&ItemRef>)
 /// enters through `now`, never from here.
 pub fn relative_time(ts: Option<&str>, now: u64) -> String {
     let Some(ts) = ts else {
-        return "—".to_string();
+        return "-".to_string();
     };
     let Some(key) = ts_key(ts) else {
         return ts.to_string();
@@ -524,7 +524,7 @@ fn epoch_seconds(year: u64, month: u64, day: u64, hour: u64, minute: u64, second
 // ----------------------------------------------------------------------------
 // The work-item detail (ADR-0001 A3, issue #28)
 
-/// Chronological sort key of a span timestamp — the tuple [`ts_key`]
+/// Chronological sort key of a span timestamp - the tuple [`ts_key`]
 /// returns (an alias for the timeline's bookkeeping).
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
@@ -533,11 +533,11 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// shape (`ts`, `stage`, `kind`, `source`, `summary`, `failure`) plus the
 /// two fields the inspector's paint needs and gets from here: the span
 /// `id`, the stable identity the row's expansion state is kept by, and
-/// the `attrs` already formatted as JSON — the expanded row's text, so
+/// the `attrs` already formatted as JSON - the expanded row's text, so
 /// the app crate never touches JSON or looks things up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineRow {
-    /// The span's id — the identity `Msg::ToggleRowExpanded` names.
+    /// The span's id - the identity `Msg::ToggleRowExpanded` names.
     pub id: String,
     /// The span's `ts`.
     pub ts: String,
@@ -549,7 +549,7 @@ pub struct TimelineRow {
     pub source: String,
     /// [`summary`]'s words for the span.
     pub summary: String,
-    /// [`failure`]'s verdict for the span — a red CI result, a failing
+    /// [`failure`]'s verdict for the span - a red CI result, a failing
     /// verdict or a failed action.
     pub failure: bool,
     /// The span's `attrs`, pretty-printed: the row's expansion text.
@@ -579,20 +579,20 @@ pub struct TimelineGroup {
 /// per-criterion results. [`detail`] builds one from the store's spans.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemDetail {
-    /// The item's fold ([`fold`]) — the header line's source.
+    /// The item's fold ([`fold`]) - the header line's source.
     pub view: ItemView,
-    /// The trace timeline ([`timeline`]) — the timeline section's
+    /// The trace timeline ([`timeline`]) - the timeline section's
     /// source.
     pub groups: Vec<TimelineGroup>,
-    /// The run scorecards ([`scorecards`], issue #17) — the scorecard
+    /// The run scorecards ([`scorecards`], issue #17) - the scorecard
     /// rows' source.
     pub scorecards: Vec<Scorecard>,
-    /// The latest `verdict` span's per-criterion results — the verdict
+    /// The latest `verdict` span's per-criterion results - the verdict
     /// section's source. Empty when the trace holds no verdict; the
     /// inspector paints "No verdict yet." for it.
     pub criteria_results: Vec<CriterionResult>,
     /// The trace's raw spans ([A3]'s read): the manual-run button's
-    /// source (issue #141) — the desktop asks the very
+    /// source (issue #141) - the desktop asks the very
     /// `force_start::status` read the JSON API answers over the very
     /// spans the store holds, so button and backend cannot disagree.
     pub spans: Vec<Span>,
@@ -717,7 +717,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
     groups.into_iter().map(|(_, group)| group).collect()
 }
 
-/// Does the span belong to one of the run windows — by its run number,
+/// Does the span belong to one of the run windows - by its run number,
 /// or, when it has none, by its `ts` inside `[start, next_start)` (see
 /// [`timeline`])? The window half of the scorecard's attribution.
 fn claimed(span: &Span, windows: &[(u64, Option<TsKey>)]) -> bool {
@@ -755,7 +755,7 @@ fn row_of(span: &Span) -> TimelineRow {
 
 /// One timeline row's human words (ADR-0001 A3): exactly one string per
 /// span, no matter the kind. The four kinds this issue names get their
-/// words —
+/// words -
 ///
 ///   - `run_started` → `run 11 started with <model>` (the short start of
 ///     a run),
@@ -764,7 +764,7 @@ fn row_of(span: &Span) -> TimelineRow {
 ///     verifier's judgement),
 ///   - `action_done` → `<capability> done` (the executor's action),
 ///
-/// — and every other kind (the open future dialects, ADR-0001 D4) the
+/// and every other kind (the open future dialects, ADR-0001 D4) the
 /// kind itself followed by its `attrs` as compact JSON, cut at 80
 /// characters (an ellipsis marks the cut); empty attrs are just the
 /// kind. Missing attrs read as nothing, never as an error. Pure.
@@ -778,7 +778,7 @@ pub fn summary(span: &Span) -> String {
         },
         "run_finished" => {
             // The finished run's own stored words (issue #117): the
-            // status and duration its metadata carried — the summary a
+            // status and duration its metadata carried - the summary a
             // pending-snapshot tab names instead of a partial replay.
             let status = attr_str(&span.attrs, "status")
                 .map(|s| s.to_string())
@@ -817,7 +817,7 @@ pub fn summary(span: &Span) -> String {
             .unwrap_or_else(|| "action done".to_string()),
         "contention" => {
             // The guard's verdict (issue #224): one line names the
-            // resolution, the contender and the state it was seen in —
+            // resolution, the contender and the state it was seen in -
             // the facts the item view folds too.
             let resolution = attr_str(&span.attrs, "resolution").unwrap_or_else(|| "?".into());
             let state = attr_str(&span.attrs, "existing_state");
@@ -848,7 +848,7 @@ pub fn summary(span: &Span) -> String {
             }
         }
         // The permission gate's two verdicts (issue #157): the
-        // structured diagnostic reads as words — the capability, the
+        // structured diagnostic reads as words - the capability, the
         // scope it would have carried, the setting that enables it.
         "permission_denied" => {
             let capability = attr_str(&span.attrs, "capability");
@@ -857,7 +857,7 @@ pub fn summary(span: &Span) -> String {
             match (capability, scope, config_path) {
                 (Some(capability), Some(scope), Some(config_path)) => format!(
                     "permission denied: `{capability}` needs scope `{scope}` \
-                     — enable it at `{config_path}`"
+                     - enable it at `{config_path}`"
                 ),
                 (Some(capability), None, _) => format!("permission denied: {capability}"),
                 _ => "permission denied".to_string(),
@@ -877,7 +877,7 @@ pub fn summary(span: &Span) -> String {
         "eligibility_evaluated" => {
             // The daemon's environment evaluation (issue #1699): the
             // environment and its verdict, with the reason code when the
-            // verdict is ineligible — the assignment map's decision, in
+            // verdict is ineligible - the assignment map's decision, in
             // words. The reason is the machine-checkable code; the
             // message stays display data.
             let environment = attr_str(&span.attrs, "environment").unwrap_or_else(|| "?".into());
@@ -892,7 +892,7 @@ pub fn summary(span: &Span) -> String {
         }
         "fallback_chosen" => {
             // The reassignment (issue #1699): the rejected environment
-            // with its reason code, and the chosen replacement — the
+            // with its reason code, and the chosen replacement - the
             // silent fallback's counter-record, named in words.
             let rejected = attr_str(&span.attrs, "rejected").unwrap_or_else(|| "?".into());
             let reason = attr_str(&span.attrs, "reason").unwrap_or_else(|| "?".into());
@@ -936,7 +936,7 @@ pub fn failure(span: &Span) -> bool {
         "ci_completed" => attr_str(&span.attrs, "conclusion").as_deref() == Some("failure"),
         "verdict" => attr_str(&span.attrs, "overall").as_deref() == Some("fail"),
         // The in-run action record (issue #151): `attrs.status` is
-        // authoritative — an explicitly `succeeded` action is not a
+        // authoritative - an explicitly `succeeded` action is not a
         // failure signature, a failed or ambiguous one is (a record
         // without a status, the pre-#151 executor dialect, stays one).
         "action_failed" => attr_str(&span.attrs, "status").as_deref() != Some("succeeded"),
@@ -996,7 +996,7 @@ fn latest_criteria(spans: &[Span]) -> Vec<CriterionResult> {
 /// The automation name one run's `run_started` metadata carries
 /// (issue #117): the display label a custom automation named the run
 /// by. The span attrs copy the daemon line's keys losslessly, so any
-/// `automation` the run's metadata had lands here whole — earliest
+/// `automation` the run's metadata had lands here whole - earliest
 /// start wins when a run id was reused. Empty or blank is no name, and
 /// the name renders as plain text (issue #117's plain-text trap):
 /// markdown link syntax a name carries is stripped to its text, so the
@@ -1016,7 +1016,7 @@ pub fn group_header(group: &TimelineGroup, scorecards: &[Scorecard]) -> String {
     let Some(run) = group.run else {
         return "Before first run".to_string();
     };
-    // A custom automation's own name (issue #117) leads the header —
+    // A custom automation's own name (issue #117) leads the header -
     // the run's identity is the label its metadata carries; the run
     // number and the outcome follow it.
     let label = match group.label.as_deref() {
@@ -1048,8 +1048,8 @@ fn outcome_word(outcome: Outcome) -> &'static str {
 
 /// One timeline row's whole line (ADR-0001 A3): the failure mark (✗
 /// only for [`failure`] spans), the day's time, the stage, the source
-/// and the [`summary`]. The `ts` shows as `hh:mm:ss` — the timeline of
-/// one work item's recent hours — falling back to the whole timestamp
+/// and the [`summary`]. The `ts` shows as `hh:mm:ss` - the timeline of
+/// one work item's recent hours - falling back to the whole timestamp
 /// when it cannot be shorn.
 pub fn row_line(row: &TimelineRow) -> String {
     let stage = format!("{:?}", row.stage).to_lowercase();
@@ -1081,8 +1081,8 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         .map(|seconds| format!(" · {seconds:.0}s"))
         .unwrap_or_default();
     // The context-usage meter's readings (issue #295): the run's
-    // recorded fill — the final the selection rules name, the peak the
-    // run reached — and its compactions, shown whenever the meter
+    // recorded fill - the final the selection rules name, the peak the
+    // run reached - and its compactions, shown whenever the meter
     // recorded anything for the run. A run the meter never recorded
     // for reads the pre-#295 shape: the sentence says nothing, never
     // "ctx null / 0".
@@ -1094,14 +1094,14 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         let fill = |tokens: Option<u64>| {
             tokens
                 .map(|t| t.to_string())
-                .unwrap_or_else(|| "—".to_string())
+                .unwrap_or_else(|| "-".to_string())
         };
         context = format!(
             " · ctx {} final / {} peak",
             fill(card.final_context_fill),
             fill(card.peak_context_fill),
         );
-        // The count is named even at 0 once the meter speaks — the
+        // The count is named even at 0 once the meter speaks - the
         // honest "no compaction" beside the readings it belongs to.
         context.push_str(&match card.compaction_count {
             0 => " · no compaction".to_string(),
@@ -1153,7 +1153,7 @@ pub fn github_url(item: &ItemRef) -> String {
 pub const TAIL_INTERVAL_SECONDS: u64 = 1;
 
 /// How far apart the Diff tab's re-reads are (issue #1567): once a
-/// second while the run is live — the serve side's 250ms debounce
+/// second while the run is live - the serve side's 250ms debounce
 /// window decides what actually moved; this is the pull cadence, and
 /// one read per second matches the run log's tail.
 pub const DIFF_INTERVAL_SECONDS: u64 = 1;
@@ -1166,7 +1166,7 @@ pub const TAIL_MAX_BYTES: u64 = 65_536;
 
 /// The failure panel's read cap (issue #193): one anchored window of
 /// the failed run's log is at most 512 KiB of complete lines ending at
-/// the file's end — the run's own outcome region, never the file's
+/// the file's end - the run's own outcome region, never the file's
 /// whole content inline. Older lines page back one window at a time
 /// (`Msg::FailureLogBack`), the full-log fallback.
 pub const FAILURE_SLICE_BYTES: u64 = 512 * 1024;
@@ -1207,7 +1207,7 @@ pub struct RunView {
     /// payload (`Arc::ptr_eq` + content fallback). `None` until the
     /// first tail encodes.
     pub tail_cache: Option<crate::payload::PayloadRef<()>>,
-    /// Which run's transcript this view holds — the latest run of the
+    /// Which run's transcript this view holds - the latest run of the
     /// selected item ([A4]: the tab is "for the latest run"), or `None`
     /// while nothing selected (or a trace without runs). Tails of other
     /// runs are dropped as stale.
@@ -1224,14 +1224,14 @@ pub struct RunView {
     /// default `false` is exactly the "no transcript" answer the tab
     /// paints while no log has been seen.
     pub found: bool,
-    /// The byte offset the next tail resumes from —
+    /// The byte offset the next tail resumes from -
     /// `spiral-store`'s `tail_lines` contract. Reset with the run view.
     pub tail_offset: u64,
     /// The `now` of the last tail request (`Msg::Tick` time), so
     /// tailing stays at one read per [`TAIL_INTERVAL_SECONDS`].
     pub last_tail: u64,
     /// The finished-run snapshot gate (issue #117): this run's derived
-    /// snapshot status — `None` while the run is live (nothing archived
+    /// snapshot status - `None` while the run is live (nothing archived
     /// to gate on), [`SnapshotStatus::Pending`] or
     /// [`SnapshotStatus::Unavailable`] withhold the transcript behind
     /// the skeleton / stored summary, [`SnapshotStatus::Complete`]
@@ -1247,7 +1247,7 @@ pub struct RunView {
     /// [`run_block_id`] (ADR-0001 A4's "Show more").
     pub expanded: std::collections::HashSet<u64>,
     /// The failure-log window (issue #193): the anchored read of the
-    /// run log the item's fold `failure_log` names — `None` until the
+    /// run log the item's fold `failure_log` names - `None` until the
     /// worker answers, then the panel paints from it (auto-opened when
     /// the run failed, per [`RunView::failure_open`]).
     pub failure: Option<FailureSlice>,
@@ -1259,7 +1259,7 @@ pub struct RunView {
     /// activity of the run's **latest turn**, folded from that turn's
     /// spans by [`crate::turn_activity::resolve`].
     ///
-    /// This — never the run's own status — decides whether the Run tab
+    /// This - never the run's own status - decides whether the Run tab
     /// paints a spinner. A step that failed or was rejected settles the
     /// indicator even while the execution status still reads `running`
     /// (the status only leaves that state on an explicit continue), so
@@ -1273,7 +1273,7 @@ pub struct RunView {
     /// while nothing selected.
     pub liveness: Option<Liveness>,
     /// The revision-keyed read cache (issue #1568): what this run
-    /// view's reads answered for — the item, the run number and the
+    /// view's reads answered for - the item, the run number and the
     /// item view revision the read was current against. A tail answer
     /// whose key matches is a cache hit (nothing changed since it read,
     /// so no re-read goes out); a newer revision or a different run is
@@ -1297,7 +1297,7 @@ pub struct RunView {
 ///   knows how current the diff is.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DiffView {
-    /// The item the shown diff belongs to — a different selection
+    /// The item the shown diff belongs to - a different selection
     /// resets the view (the paint asks for a read).
     pub item: Option<ItemRef>,
     /// The answer the fold last landed, `None` until the worker
@@ -1308,7 +1308,7 @@ pub struct DiffView {
     pub last_load: u64,
     /// The scroll anchor the paint recorded last frame: the file the
     /// viewer was on. The refresh keeps it (pitfall 2) unless the
-    /// operator scrolled away — then the anchor is released and the
+    /// operator scrolled away - then the anchor is released and the
     /// next refresh re-anchors at the top.
     pub anchor: Option<crate::worktree_watch::ScrollAnchor>,
     /// Whether the operator is scrolled away from the anchor (pitfall
@@ -1318,7 +1318,7 @@ pub struct DiffView {
 }
 
 /// The revision key a run view's reads answer for (issue #1568): the
-/// identity of a read — which item's trace, which run's log, and which
+/// identity of a read - which item's trace, which run's log, and which
 /// revision of the item's view the read was current against. Keyed on
 /// all three (the issue's identity-keying pitfall): an item's run, and
 /// the same run at a newer revision, are different reads.
@@ -1371,7 +1371,7 @@ impl RunView {
 /// lines; the worker only reads bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunTail {
-    /// The item the tail was for — the fold drops the answers of any
+    /// The item the tail was for - the fold drops the answers of any
     /// other subject.
     pub item: ItemRef,
     /// The run the tail was for.
@@ -1388,13 +1388,13 @@ pub struct RunTail {
     /// (issue #117): the store mirror's presence and whether the
     /// ingest stamp says it landed whole. The fold combines this with
     /// the trace truth (the run's `run_finished`) via
-    /// `run_summary::snapshot_status` — `None` for a live run.
+    /// `run_summary::snapshot_status` - `None` for a live run.
     pub snapshot: run_summary::Snapshot,
 }
 
 /// One file's slice of a worktree diff (issue #1567): the unified-diff
 /// text of the file and how it moved. `added` means the file exists in
-/// the worktree but not in the base — a new file, untracked or staged;
+/// the worktree but not in the base - a new file, untracked or staged;
 /// `removed` the other way round.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiffFile {
@@ -1408,11 +1408,11 @@ pub struct DiffFile {
 
 /// One answer from the worker to a [`Effect::LoadDiff`]: the item's
 /// worktree as the factory left it, re-read per write burst while the
-/// run is live (issue #1567). The worker reads the worktree directly —
-/// the raw-write truth — the fold only paints and anchors.
+/// run is live (issue #1567). The worker reads the worktree directly -
+/// the raw-write truth - the fold only paints and anchors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorktreeDiff {
-    /// The item the read was for — the fold drops the answers of any
+    /// The item the read was for - the fold drops the answers of any
     /// other subject.
     pub item: ItemRef,
     /// The worktree the read resolved, relative to the repo checkout
@@ -1421,7 +1421,7 @@ pub struct WorktreeDiff {
     /// The per-file slices, in the worker's read order.
     pub files: Vec<DiffFile>,
     /// Whether the file list is the complete set (`false` means the
-    /// worker hit its file-count cap — the tab says so).
+    /// worker hit its file-count cap - the tab says so).
     pub complete: bool,
     /// When the worktree last changed, epoch seconds; `None` before
     /// the first observed change (a fresh checkout).
@@ -1439,17 +1439,17 @@ pub fn run_heading(run: Option<u64>) -> String {
 
 /// One answer from the worker to a failure-log effect (issue #193):
 /// an anchored window of the failed run's log, read with
-/// `spiral-store`'s `anchored_tail` — the complete lines of the last
+/// `spiral-store`'s `anchored_tail` - the complete lines of the last
 /// [`FAILURE_SLICE_BYTES`] of the file (the outcome region, never the
 /// whole log inline), or, after a page-back, the window ending at a
 /// requested offset. The worker only resolves bytes; the fold decides
 /// what shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailureSlice {
-    /// The item the read was for — the fold drops answers of any
+    /// The item the read was for - the fold drops answers of any
     /// other subject.
     pub item: ItemRef,
-    /// The log's bare file name — the name the terminal spans record,
+    /// The log's bare file name - the name the terminal spans record,
     /// never a path.
     pub name: String,
     /// Whether the log file exists. `false` means the name could not
@@ -1466,14 +1466,14 @@ pub struct FailureSlice {
     /// The whole file's byte size, so the panel can say where the
     /// shown window sits.
     pub size: u64,
-    /// Complete lines exist before this window — the "older lines"
+    /// Complete lines exist before this window - the "older lines"
     /// page-back is available. This is the full-log fallback: one
     /// window at a time, never the whole file at once.
     pub before: bool,
 }
 
 /// How one block's body paints under its header (ADR-0001 A4,
-/// issue #30): `(the words to paint, the fold button or `None`)` — the
+/// issue #30): `(the words to paint, the fold button or `None`)` - the
 /// button named by its label and by how many lines folding hides.
 /// A body within [`PREVIEW_LINES`] lines paints whole with no button; a
 /// longer folded body paints its first [`PREVIEW_LINES`] lines and
@@ -1483,7 +1483,7 @@ pub struct FailureSlice {
 /// The content boundary (issue #296): every body is agent-generated
 /// text, so it passes through
 /// [`crate::credential_session::sanitize_untrusted_text`] on its way to
-/// the renderer — terminal escape sequences (an injected `ESC [ 31 …`)
+/// the renderer - terminal escape sequences (an injected `ESC [ 31 …`)
 /// come out inert, control bytes drop, and the fold's line counts run
 /// over exactly the words that will paint.
 pub fn block_body_view(body: &str, unfolded: bool) -> (String, Option<(&'static str, usize)>) {
@@ -1507,7 +1507,7 @@ pub fn omitted_lines_note(hidden: usize) -> String {
 }
 
 /// A block's header line (ADR-0001 A4): kind and title, when it has one.
-/// A `text` block has nothing to name — its body speaks for itself.
+/// A `text` block has nothing to name - its body speaks for itself.
 pub fn block_header(block: &crate::transcript::Block) -> Option<String> {
     match (block.kind.as_str(), block.title.as_str()) {
         ("text", _) => None,
@@ -1525,7 +1525,7 @@ pub fn block_header(block: &crate::transcript::Block) -> Option<String> {
 ///
 /// The revision-keyed cache (issue #1568) gates the request: when the
 /// selected item's fold revision still matches what the shown run's
-/// reads answered for, nothing changed since the last read — a cache
+/// reads answered for, nothing changed since the last read - a cache
 /// hit, and no read goes out. A newer revision (or a different run) is
 /// a miss: the read goes out under a fresh supersession token, and the
 /// in-flight answer of the older revision is discarded on arrival.
@@ -1549,7 +1549,7 @@ fn run_effect(state: &mut AppState) -> Vec<Effect> {
                 });
             if hit {
                 // The last read answered for this exact revision: a
-                // cache hit — no read goes out, and the in-flight
+                // cache hit - no read goes out, and the in-flight
                 // supersession keeps whatever it is.
                 return Vec::new();
             }
@@ -1585,7 +1585,7 @@ fn diff_effect(state: &mut AppState) -> Vec<Effect> {
 /// The failure panel's one read (issue #193): the detail's
 /// `failure_log` name, read once the run view has not shown it yet.
 /// A same-name slice already shown (a page-back's window) survives a
-/// detail refresh — re-reading would jump the panel back to the tail.
+/// detail refresh - re-reading would jump the panel back to the tail.
 fn failure_effect(state: &AppState) -> Vec<Effect> {
     let Some(item) = state.selected.clone() else {
         return Vec::new();
@@ -1613,7 +1613,7 @@ fn failure_effect(state: &AppState) -> Vec<Effect> {
 }
 
 /// Is the selected item live (ADR-0001 A4: it builds or verifies)? The
-/// fold's own view of the item is what decides — the same one the
+/// fold's own view of the item is what decides - the same one the
 /// sidebar and the list paint, refreshed every [`LOAD_INTERVAL_SECONDS`].
 /// An item missing from the fold is not live.
 fn selected_live(state: &AppState) -> bool {
@@ -1630,7 +1630,7 @@ fn selected_live(state: &AppState) -> bool {
 }
 
 /// Is the selected item's run live (issue #1570)? The public read the
-/// desktop's Run tab paints the Stop control from — the same gate the
+/// desktop's Run tab paints the Stop control from - the same gate the
 /// fold's [`Msg::StopRun`] handler lets a press through, so the button
 /// and its gate can never disagree.
 pub fn selected_run_live(state: &AppState) -> bool {
@@ -1646,7 +1646,7 @@ pub fn selected_run_live(state: &AppState) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PaletteState {
     /// The palette shows on screen. `Msg::OpenPalette` lifts it fresh;
-    /// `Msg::ClosePalette` — or a run command — takes it away.
+    /// `Msg::ClosePalette` - or a run command - takes it away.
     pub open: bool,
     /// What the operator typed so far; every keystroke folds through
     /// `Msg::PaletteQuery`, and any change drops the cursor back to the
@@ -1801,7 +1801,7 @@ pub fn commands() -> Vec<Command> {
             needs_text: false,
         },
         // The desktop-control channel (issue #1695): the palette's
-        // query is the folder path — typed, not guessed — and the
+        // query is the folder path - typed, not guessed - and the
         // verdict rides the API edge as a toast. One entry, no
         // integrations screen: the channel is the point.
         Command {
@@ -1815,7 +1815,7 @@ pub fn commands() -> Vec<Command> {
 
 /// Which [`Command`]s a palette on `query` offers (ADR-0001 A5, issue #31).
 /// A command matches when the title carries the query's characters in
-/// order, case-insensitive — a subsequence, not a substring. Commands
+/// order, case-insensitive - a subsequence, not a substring. Commands
 /// needing an item hide while nothing is selected. The best match leads:
 /// a tighter match (fewest characters between the first and last hit) then
 /// an earlier match, then the fixed command order. Pure.
@@ -1840,7 +1840,7 @@ pub fn palette_matches<'a>(
 }
 
 /// The rank of the tightest subsequence of `needle` inside `haystack`:
-/// `(span, start)` — how many characters the match stretches over, and
+/// `(span, start)` - how many characters the match stretches over, and
 /// where it starts. An empty needle matches everything at `(0, 0)`, so an
 /// empty query lists all commands in their given order.
 fn best_subsequence(haystack: &[char], needle: &[char]) -> Option<(usize, usize)> {
@@ -1907,7 +1907,7 @@ pub fn desktop_host_name(hostname: Option<&str>) -> String {
 }
 
 /// How long the manual-run button's press pulse stands (issue #141):
-/// four seconds, then the next `Msg::Tick` ages it out — long enough to
+/// four seconds, then the next `Msg::Tick` ages it out - long enough to
 /// read "`Force-started` ✓", short enough to never stand in for the
 /// trace's own record (the reloaded detail shows the queued manual run
 /// sooner).
@@ -2277,7 +2277,7 @@ pub fn comment_editor_hints() -> HintSet {
 /// Which central panel the window shows (ADR-0001 A6, issue #39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Screen {
-    /// The work items — the default view: the fleet sidebar, the list
+    /// The work items - the default view: the fleet sidebar, the list
     /// and the inspector.
     #[default]
     WorkItems,
@@ -2293,12 +2293,12 @@ pub enum Screen {
     Memory,
     /// The merge-gate tripwire view (issue #235): the committed rule
     /// set and mode, the glob-gap warnings, and every recorded hold
-    /// and observation — the observe mode's read the operator promotes
+    /// and observation - the observe mode's read the operator promotes
     /// the gate from.
     MergeGate,
-    /// The DORA metrics view (issue #239): the four delivery metrics —
+    /// The DORA metrics view (issue #239): the four delivery metrics -
     /// lead time, deployment frequency, change failure rate, time to
-    /// restore — folded per repository per ISO week, with the
+    /// restore - folded per repository per ISO week, with the
     /// incompleteness and unlinked-revert buckets beside them.
     Dora,
     /// The integrations console (issue #209): the observability
@@ -2310,14 +2310,14 @@ pub enum Screen {
     /// holds, and the JSON form the operator stores a definition with.
     Pipelines,
     /// The automations panel (issue #1650): the factory's declared
-    /// automations — verifier runs, release-policy checks, retry and
-    /// park rules — with their live state and the YAML form the
+    /// automations - verifier runs, release-policy checks, retry and
+    /// park rules - with their live state and the YAML form the
     /// operator creates or edits one with.
     Automations,
 }
 
 /// The merge-gate screen's rule row (issue #235): core's copy of the
-/// definition's rule — the paint never names the factory types.
+/// definition's rule - the paint never names the factory types.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergeGateRuleView {
     /// The rule's id.
@@ -2336,7 +2336,7 @@ pub struct MergeGateRuleView {
     pub exclude_paths: Vec<String>,
 }
 
-/// One recorded gate outcome (issue #235): a hold or an observation —
+/// One recorded gate outcome (issue #235): a hold or an observation -
 /// the item (when the span carried one), the evaluated head, the fired
 /// rule ids, the run and the stamp.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2349,13 +2349,13 @@ pub struct MergeGateOutcome {
 }
 
 /// The merge-gate screen's data (issue #235): what a
-/// `Msg::MergeGateLoaded` delivered — the committed mode and rules,
+/// `Msg::MergeGateLoaded` delivered - the committed mode and rules,
 /// the glob-gap warnings of that rule set, and the gate's recorded
 /// outcomes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergeGateView {
     /// The committed mode, lowercase: `off`, `observe` or `enforce`.
-    /// `off` with no rules is an absent tripwire — the screen says so.
+    /// `off` with no rules is an absent tripwire - the screen says so.
     pub mode: String,
     /// The committed rules, in definition order.
     pub rules: Vec<MergeGateRuleView>,
@@ -2371,7 +2371,7 @@ pub struct MergeGateView {
 }
 
 /// The triggers screen's data (issue #131): what a `Msg::TriggersLoaded`
-/// delivered — the rules table, the current handoff pointers, the
+/// delivered - the rules table, the current handoff pointers, the
 /// artifact's counts and whether the artifact is present at all. Core's
 /// own shape, so the paint never sees the store's file types.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2401,7 +2401,7 @@ pub struct TriggersCounts {
 
 /// The triggers screen's rule-creation draft (issue #131): what the
 /// operator has typed so far. Validation happens exactly once, in the
-/// fold's submit — through [`TriggerRule::validated`], the one path —
+/// fold's submit - through [`TriggerRule::validated`], the one path -
 /// and the failure comes back as a toast.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TriggerDraft {
@@ -2428,7 +2428,7 @@ pub struct TriggerDraft {
 /// operator creates or edits an automation with, plus the name of the
 /// automation being edited (`None` = creating). The fold validates the
 /// body through the store's own parse and
-/// [`crate::automation::validate`] — the one path — and carries a valid
+/// [`crate::automation::validate`] - the one path - and carries a valid
 /// body out as [`Effect::StoreAutomation`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutomationDraft {
@@ -2440,7 +2440,7 @@ pub struct AutomationDraft {
 }
 
 /// The pipelines screen's data (issue #206): what a
-/// `Msg::PipelinesLoaded` delivered — whether the store home holds the
+/// `Msg::PipelinesLoaded` delivered - whether the store home holds the
 /// `pipelines/` artifact, every stored definition in store order and
 /// the live loop folds the trace holds right now. Core's own shape,
 /// built from [`crate::pipeline`]'s own types.
@@ -2452,13 +2452,13 @@ pub struct PipelinesView {
     /// Every stored definition, ordered by name.
     pub definitions: Vec<PipelineDefinition>,
     /// The live loop folds: in-flight loops with their elapsed time,
-    /// stopped loops with their final iteration — newest span per
+    /// stopped loops with their final iteration - newest span per
     /// (pipeline, item, run, loop) decides ([`live_loops`]).
     pub loops: Vec<LiveLoop>,
 }
 
 /// The automations panel's data (issue #1650): what a
-/// [`Msg::AutomationsLoaded`] delivered — whether the store home holds
+/// [`Msg::AutomationsLoaded`] delivered - whether the store home holds
 /// the `automation/` store, every declared automation with its live
 /// state, and the read error the panel must surface when the read
 /// failed. Core's own shape, built from [`crate::automation`]'s own
@@ -2471,19 +2471,19 @@ pub struct AutomationsView {
     /// The declared automations, in store order, each with its live
     /// state (enabled, settings, bindings, owner, model source).
     pub automations: Vec<crate::automation::LiveAutomation>,
-    /// The store's revision — the optimistic-concurrency counter a
+    /// The store's revision - the optimistic-concurrency counter a
     /// create/edit plan is cut against.
     pub revision: u64,
     /// The last read's error, when the read failed. The panel shows
     /// this verbatim with a Retry affordance; a failed read never
     /// blanks the last good view (the same posture every other screen's
-    /// read holds), but it is *not* masked by another panel's success —
+    /// read holds), but it is *not* masked by another panel's success -
     /// this field is the automations read's own (pitfall 3).
     pub error: Option<String>,
 }
 
 /// The agent sheet's lifecycle (issue #1709): a two-phase open. Opening
-/// never blocks on building the list — the first frame is the loading
+/// never blocks on building the list - the first frame is the loading
 /// placeholder, and [`Msg::RunningLoaded`] populates it asynchronously
 /// (pitfall 2). Closing is a plain teardown; the sheet's open/close/
 /// populate lifecycle is single-owner (the app's `update`), so rapid
@@ -2556,8 +2556,8 @@ pub struct AppState {
     pub aliases: BTreeMap<String, String>,
     /// The sidebar's scope (issue #1853): the repo, lifecycle-state and
     /// pinned-first choices the sidebar holds, held apart from
-    /// [`Filter`]. The scope is *unset* while no key is set — the empty
-    /// null, never "match everything" — and
+    /// [`Filter`]. The scope is *unset* while no key is set - the empty
+    /// null, never "match everything" - and
     /// [`crate::sidebar_scope::resolve_sidebar_scope`] turns it into
     /// the work-items view: archived items excluded and pinned items
     /// first once any key is set. Scope keys are stored here and
@@ -2568,11 +2568,11 @@ pub struct AppState {
     /// apart from the fold's live items. A load that arrives without a
     /// chosen repo's items (a runner disconnect) never rewrites
     /// [`Filter::repo`] and never removes its sidebar row ([`fleet`]
-    /// keeps a `live: false` row) — the user's choice survives the
+    /// keeps a `live: false` row) - the user's choice survives the
     /// disconnect and the reconnect, and no status poll ever retargets
     /// the list to whatever happens to be live right now.
     pub known_repos: BTreeSet<String>,
-    /// The selected work item, if any — the inspector's subject.
+    /// The selected work item, if any - the inspector's subject.
     pub selected: Option<ItemRef>,
     /// The reactor health shown in the top bar.
     pub health: ReactorHealth,
@@ -2603,8 +2603,8 @@ pub struct AppState {
     /// of a session loads the count immediately.
     pub last_live: u64,
     /// The selected item's detail ([A3], issue #28), once
-    /// `Msg::DetailLoaded` delivered it; `None` until then — the
-    /// inspector says so — and again after `Msg::ClearSelection`.
+    /// `Msg::DetailLoaded` delivered it; `None` until then - the
+    /// inspector says so - and again after `Msg::ClearSelection`.
     pub detail: Option<ItemDetail>,
     /// The timeline rows currently unfolded to their `attrs` JSON, by
     /// span id (ADR-0001 A3's row click). A new detail or a cleared
@@ -2628,9 +2628,9 @@ pub struct AppState {
     /// The live panes of this viewing session (issue #1516): the window
     /// whose Run transcript pane shows each work item's run view, keyed
     /// by the item. The open action's fallback chain
-    /// ([`crate::live_runs::landing`]) reads it — this window's pane
+    /// ([`crate::live_runs::landing`]) reads it - this window's pane
     /// resumes, another live window's routes there, a stale reference
-    /// (its window gone) falls back to the run record — and the
+    /// (its window gone) falls back to the run record - and the
     /// close folds remove it, so a closed pane reads closed.
     pub live_panes: BTreeMap<ItemRef, String>,
     /// The Run tab's view ([A4]): latest run, transcript blocks,
@@ -2649,7 +2649,7 @@ pub struct AppState {
     /// default is the work items.
     pub screen: Screen,
     /// The factory view ([A6], issue #39), once `Msg::FactoryLoaded`
-    /// delivered it; `None` until the first load — the factory screen
+    /// delivered it; `None` until the first load - the factory screen
     /// says so.
     pub factory: Option<FactoryView>,
     /// The validation errors the factory screen shows ([A6], issue #39)
@@ -2657,20 +2657,20 @@ pub struct AppState {
     /// the last load succeeded.
     pub factory_errors: Option<String>,
     /// The trigger rules view (issue #131), once `Msg::TriggersLoaded`
-    /// delivered it; `None` until the first load — the screen says so.
+    /// delivered it; `None` until the first load - the screen says so.
     pub triggers: Option<TriggersView>,
     /// The automations panel's view (issue #1650), once
     /// `Msg::AutomationsLoaded` delivered it; `None` until the first
-    /// load — the panel says so.
+    /// load - the panel says so.
     pub automations: Option<AutomationsView>,
     /// The pipeline definitions view (issue #206), once
     /// `Msg::PipelinesLoaded` delivered it; `None` until the first
-    /// load — the screen says so.
+    /// load - the screen says so.
     pub pipelines: Option<PipelinesView>,
     /// The pipelines screen's definition form (issue #206): the JSON
     /// document the operator has typed so far. Validated on submit in
-    /// the fold — the store's own parse and [`crate::pipeline`]'s
-    /// [`crate::pipeline::pipeline_errors`], the one path — and carried
+    /// the fold - the store's own parse and [`crate::pipeline`]'s
+    /// [`crate::pipeline::pipeline_errors`], the one path - and carried
     /// out as [`Effect::StorePipeline`].
     pub pipeline_body: String,
     /// The automations panel's editor draft (issue #1650): the YAML
@@ -2678,22 +2678,22 @@ pub struct AppState {
     /// closed editor; the panel shows the list alone.
     pub automation_draft: Option<AutomationDraft>,
     /// The merge-gate view (issue #235), once `Msg::MergeGateLoaded`
-    /// delivered it; `None` until the first load — the screen says so.
+    /// delivered it; `None` until the first load - the screen says so.
     pub merge_gate: Option<MergeGateView>,
     /// The DORA metrics report (issue #239), once `Msg::DoraLoaded`
-    /// delivered it; `None` until the first load — the screen says so.
+    /// delivered it; `None` until the first load - the screen says so.
     pub dora: Option<DoraReport>,
     /// The integrations view (issue #209), once `Msg::IntegrationsLoaded`
-    /// delivered it; `None` until the first load — the screen says so.
+    /// delivered it; `None` until the first load - the screen says so.
     pub integrations: Option<IntegrationsView>,
     /// The selected item's manual-run press (issue #141), still in its
     /// brief confirmation window: the item pressed and the tick it was
     /// pressed at. The button pulses for [`FORCE_START_ACK_SECONDS`]
-    /// and the next ticks age it out — instant press feedback until the
+    /// and the next ticks age it out - instant press feedback until the
     /// reloaded trace shows the queued manual run; an errored press
     /// clears it at once.
     pub force_start_sent: Option<(ItemRef, u64)>,
-    /// The item the operator is renaming right now (issue #1595) — the
+    /// The item the operator is renaming right now (issue #1595) - the
     /// inline title editor's open state: the fleet view swaps the item's
     /// title label for a `TextEdit` seeded with the current title, and
     /// this is the item whose editor is open. `None` when no editor is
@@ -2707,13 +2707,13 @@ pub struct AppState {
     /// operator has typed so far in the create form.
     pub trigger_draft: TriggerDraft,
     /// The first-run onboarding flow (design system D6, issue #50) while
-    /// it shows. `None` once it is finished or skipped — the main window
+    /// it shows. `None` once it is finished or skipped - the main window
     /// is all that paints then.
     pub onboarding: Option<OnboardingState>,
     /// The app's own settings (design system D6, issue #50): what the
     /// onboarding flow fills in and what decides whether it shows
     /// ([`needs_onboarding`]). The core only holds and folds them;
-    /// reading the file and writing it back are the app's work —
+    /// reading the file and writing it back are the app's work -
     /// `Msg::SettingsLoaded` brings the values in, [`Effect::SaveSettings`]
     /// sends them out.
     pub settings: Settings,
@@ -2754,7 +2754,7 @@ pub enum Msg {
     /// One message for the Fleet desk, folded by [`crate::desk::fold`].
     Desk(crate::desk::DeskMsg),
     /// `Effect::LoadItems` finished: the folded work items, in store
-    /// order — tagged with the token the request went out with, so a
+    /// order - tagged with the token the request went out with, so a
     /// stale answer (issue #353) never overwrites a newer one.
     ItemsLoaded(crate::supersession::Request<Vec<ItemView>>),
     /// `Effect::LoadHealth` finished: the reactor health, tagged with
@@ -2762,13 +2762,13 @@ pub enum Msg {
     HealthLoaded(crate::supersession::Request<ReactorHealth>),
     /// `Effect::LoadItems` or `Effect::LoadHealth` could not read the
     /// trace store (issue #192): the failure's one-line words. The fold
-    /// keeps the cached items and health exactly as they were — a
-    /// failed refresh never clears or overwrites them — and raises the
+    /// keeps the cached items and health exactly as they were - a
+    /// failed refresh never clears or overwrites them - and raises the
     /// error toast, so the shown fleet is known-stale until the next
     /// successful refresh merges the update.
     RefreshFailed(String),
     /// `Effect::LoadRunning` finished (issue #1709): the live
-    /// active-agent snapshot — the one source of truth the fleet's count
+    /// active-agent snapshot - the one source of truth the fleet's count
     /// indicator and the agent sheet both read.
     RunningLoaded(RunningSnapshot),
     /// The operator opened the agent sheet (issue #1709): the first frame
@@ -2776,7 +2776,7 @@ pub enum Msg {
     /// asynchronously (pitfall 2).
     OpenAgentSheet,
     /// The operator closed the agent sheet (issue #1709): plain
-    /// teardown — a late [`Msg::RunningLoaded`] lands on a closed sheet
+    /// teardown - a late [`Msg::RunningLoaded`] lands on a closed sheet
     /// and is ignored, never mounted (pitfall 4).
     CloseAgentSheet,
     /// The operator selected (clicked) a work item.
@@ -2799,14 +2799,14 @@ pub enum Msg {
     /// on.
     SetScopePinnedFirst(bool),
     /// The operator cleared one sidebar scope key (issue #1853): the
-    /// key is *removed* from [`AppState::scope`] — never rewritten to
-    /// an empty-string sentinel — so clearing a never-set key leaves
+    /// key is *removed* from [`AppState::scope`] - never rewritten to
+    /// an empty-string sentinel - so clearing a never-set key leaves
     /// the view unrestricted.
     ClearScopeKey(crate::sidebar_scope::ScopeKey),
     /// The operator toggled a group on (or off with `None`).
     SetGroup(Option<StateGroup>),
     /// The operator toggled the owner filter on (or off with `None`,
-    /// the "All owners" row) — issue #360.
+    /// the "All owners" row) - issue #360.
     SetOwner(Option<String>),
     /// The operator switched the fleet view's grouping (issue #360):
     /// status sections per repo, or owner sections. The choice is the
@@ -2823,7 +2823,7 @@ pub enum Msg {
     SetFocused(bool),
     /// The operator toggled a sidebar group node's expanded/collapsed
     /// state (issue #302): the payload is the [`crate::grouping::GroupKey`]
-    /// semantic key — container and workspace names, never a row index —
+    /// semantic key - container and workspace names, never a row index -
     /// so the persisted state survives item churn.
     ToggleTreeGroup(String),
     /// The operator pressed the down arrow (ADR-0001 A2): move the
@@ -2835,15 +2835,15 @@ pub enum Msg {
     SelectPrevious,
     /// The operator asked for the next tab in most-recently-used order
     /// (issue #1707): switch the central panel to the next screen the
-    /// operator visited — ⌘⇧T / ⌃⇧Tab. A stale entry (a screen that is
+    /// operator visited - ⌘⇧T / ⌃⇧Tab. A stale entry (a screen that is
     /// no longer live) is skipped.
     SelectNextTab,
     /// The operator asked for the previous tab in most-recently-used
     /// order (issue #1707): switch back through the visited screens.
     SelectPrevTab,
     /// `Effect::LoadDetail` finished ([A3], issue #28): the selected
-    /// item's `ItemDetail` — its fold, timeline, scorecards and latest
-    /// verdict's criteria — tagged with its request's token (issue
+    /// item's `ItemDetail` - its fold, timeline, scorecards and latest
+    /// verdict's criteria - tagged with its request's token (issue
     /// #353), so a stale answer never overwrites a newer one. Boxed to
     /// keep the message enum's size at the small variants' (the detail
     /// is a few hundred bytes; clippy's `large_enum_variant`).
@@ -2860,7 +2860,7 @@ pub enum Msg {
     ToggleFollow,
     /// The operator clicked the top bar's notifications toggle (issue
     /// #298): the desktop notifications opt-in flips, the settings file
-    /// is asked to write it, and — only when the value moved — the
+    /// is asked to write it, and - only when the value moved - the
     /// write-through ships the issue #297 sync's upsert.
     ToggleNotifications,
     /// The operator clicked a block's "Show more"/"Show less" toggle
@@ -2874,7 +2874,7 @@ pub enum Msg {
     RunTailLoaded(crate::supersession::Request<RunTail>),
     /// `Effect::LoadDiff` finished (issue #1567): the item's worktree
     /// diff as the worker read it, tagged with the request's token
-    /// (issue #353). The fold replaces the shown files — the scroll
+    /// (issue #353). The fold replaces the shown files - the scroll
     /// anchor and the annotations survive (pitfalls 2 and 3).
     DiffLoaded(crate::supersession::Request<WorktreeDiff>),
     /// `Effect::FailureLog` finished (issue #193): the anchored window
@@ -2889,7 +2889,7 @@ pub enum Msg {
     /// collapse.
     FailureLogToggle,
     /// The operator clicked the failure panel's "older lines" toggle
-    /// (issue #193): page back one window from the slice's `start` —
+    /// (issue #193): page back one window from the slice's `start` -
     /// the full-log fallback, one window at a time.
     FailureLogBack,
     /// The operator opened the command palette ([A5], issue #31): a
@@ -2911,8 +2911,8 @@ pub enum Msg {
     /// nothing here.
     PaletteRun,
     /// The operator submitted the staged comment ([A5], issue #31,
-    /// Cmd+Enter): post it as is on the selected issue — human input with
-    /// no marker (ADR-0001 D3) — or, empty, say nothing.
+    /// Cmd+Enter): post it as is on the selected issue - human input with
+    /// no marker (ADR-0001 D3) - or, empty, say nothing.
     SubmitText(String),
     /// The background thread answered a human action ([A5], issue #31):
     /// its outcome becomes the toast.
@@ -2923,12 +2923,12 @@ pub enum Msg {
     ShowScreen(Screen),
     /// `Effect::LoadFactory` finished ([A6], issue #39): the factory
     /// view, or the validation errors when the factory files could not
-    /// be read or parsed — tagged with the request's token (issue
+    /// be read or parsed - tagged with the request's token (issue
     /// #353).
     FactoryLoaded(Box<crate::supersession::Request<Result<FactoryView, String>>>),
     // -- Trigger rules (issue #131) ----------------------------------------
     /// `Effect::LoadTriggers` finished: the rules view, or the read
-    /// error the screen shows — tagged with the request's token (issue
+    /// error the screen shows - tagged with the request's token (issue
     /// #353).
     TriggersLoaded(crate::supersession::Request<Result<TriggersView, String>>),
     /// `Effect::LoadMergeGate` finished (issue #235): the tripwire's
@@ -2938,8 +2938,8 @@ pub enum Msg {
     /// weekly DORA report, or the read error the screen shows.
     DoraLoaded(Result<DoraReport, String>),
     /// `Effect::LoadIntegrations` finished (issue #209): the
-    /// integrations view — the resolved catalog and the fan-out's
-    /// delivery health — or the read error the screen shows.
+    /// integrations view - the resolved catalog and the fan-out's
+    /// delivery health - or the read error the screen shows.
     IntegrationsLoaded(Result<IntegrationsView, String>),
     /// The operator typed into the triggers screen's create form: the
     /// whole draft, replaced.
@@ -2982,23 +2982,23 @@ pub enum Msg {
     SetAutomationBody(String),
     /// The operator submitted the automations editor (issue #1650): the
     /// fold validates the body through the store's own parse and
-    /// [`crate::automation::validate`] — an invalid body stays on the
+    /// [`crate::automation::validate`] - an invalid body stays on the
     /// form with the parse's words, a valid one goes out as
     /// [`Effect::StoreAutomation`].
     SubmitAutomation,
     /// The operator cancelled the automations editor (issue #1650): the
     /// draft closes and the list shows alone. The Escape keybinding
-    /// reaches this message only when the editor is the active view —
+    /// reaches this message only when the editor is the active view -
     /// the gate lives in [`crate::keybindings`] (pitfall 3's sibling:
     /// a closed editor keeps this message inert).
     CancelAutomationEdit,
     /// `Effect::LoadAutomations` finished (issue #1650): the automations
-    /// view — the declared automations with their live state — or the
+    /// view - the declared automations with their live state - or the
     /// read error the panel shows with its retry affordance.
     AutomationsLoaded(crate::supersession::Request<Result<AutomationsView, String>>),
     /// The operator pressed the automations panel's Retry (issue #1650,
     /// pitfall 3): the fold re-issues `Effect::LoadAutomations` with a
-    /// fresh token, so a retry after a failed read is a plain re-read —
+    /// fresh token, so a retry after a failed read is a plain re-read -
     /// never a patch of the error state alone.
     RetryAutomations,
     /// `Effect::StoreAutomation` finished (issue #1650): the plan's
@@ -3017,7 +3017,7 @@ pub enum Msg {
     /// [`Effect::ForceStart`].
     ForceStart(ItemRef),
     /// [`Effect::ForceStart`] finished: the JSON API's answer as the
-    /// toast's words both ways — a success also asks for the item's
+    /// toast's words both ways - a success also asks for the item's
     /// detail re-read, so the button's queued state shows at once; a
     /// failure clears the press pulse, so the button is pressable
     /// again.
@@ -3032,7 +3032,7 @@ pub enum Msg {
     /// gate mirrors the button's own render condition.
     StopRun(ItemRef),
     /// [`Effect::StopRun`] finished: the JSON API's answer as the
-    /// toast's words both ways — a success names the item and asks
+    /// toast's words both ways - a success names the item and asks
     /// for the item's detail re-read (so the trace shows the
     /// `run_cancelled` span at once); a failure raises the API's
     /// words (the refusal's message among them).
@@ -3042,9 +3042,9 @@ pub enum Msg {
     },
     /// The operator clicked a live-run row in the Fleet sidebar (issue
     /// #1516): resolve where the open lands through
-    /// [`crate::live_runs::landing`] — this window's pane resumes,
+    /// [`crate::live_runs::landing`] - this window's pane resumes,
     /// another live window's routes there ([`Effect::RouteLivePane`]),
-    /// a stale reference falls back to the run record — and record the
+    /// a stale reference falls back to the run record - and record the
     /// pane's owner. `window` is the window the click landed in and
     /// `live` the windows painting right now; the paint forwards both,
     /// the fold decides (never the painter).
@@ -3056,10 +3056,10 @@ pub enum Msg {
     /// [`Effect::LoadAliases`] finished (issue #1673): the alias
     /// table as the JSON API read it, wrapped with the request's
     /// supersession token (issue #353). A failure keeps the cached
-    /// aliases — the UI falls back to raw identities either way.
+    /// aliases - the UI falls back to raw identities either way.
     AliasesLoaded(Request<Result<BTreeMap<String, String>, String>>),
     /// [`Effect::SetAlias`] finished (issue #1673): the JSON API's
-    /// answer to the rename — a success also re-reads the alias table
+    /// answer to the rename - a success also re-reads the alias table
     /// so the fleet shows the new name at once; a failure raises the
     /// toast's words.
     AliasFinished(Result<String, String>),
@@ -3076,11 +3076,11 @@ pub enum Msg {
     CancelRename,
     /// The operator submitted the inline editor (issue #1595, Enter):
     /// the draft goes out as `Effect::Rename` with the item's current
-    /// revision as the expected one — the endpoint's optimistic lock —
+    /// revision as the expected one - the endpoint's optimistic lock -
     /// and the editor closes while the request is in flight.
     SubmitRename,
     /// [`Effect::Rename`] finished: the JSON API's answer as the
-    /// toast's words both ways — a success also asks for the items and
+    /// toast's words both ways - a success also asks for the items and
     /// the item's detail re-read, so the new title shows at once; a
     /// failure toasts the endpoint's words (a revision conflict names
     /// the current revision) and the editor reopens on the item with
@@ -3091,13 +3091,13 @@ pub enum Msg {
     },
     // -- First-run onboarding (design system D6, issue #50) ---------------
     // -- First-run onboarding (design system D6, issue #50) ---------------
-    /// The operator pressed Continue: one screen forward, never two —
+    /// The operator pressed Continue: one screen forward, never two -
     /// Continue never skips a step.
     OnboardingNext,
     /// The operator pressed Back (or Esc): one screen back. From
     /// [`Step::Welcome`] it is a no-op.
     OnboardingBack,
-    /// The operator pressed Skip: the flow leaves with the defaults —
+    /// The operator pressed Skip: the flow leaves with the defaults -
     /// only `onboarding_done` lands in the settings.
     OnboardingSkip,
     /// The operator pressed Open Spiral on [`Step::Ready`]: the flow
@@ -3112,7 +3112,7 @@ pub enum Msg {
     OnboardingToggleImportProfiles,
     /// The operator flipped "Add shell integration" on Keys.
     OnboardingToggleShellIntegration,
-    /// The operator picked a project — a repo row or a dropped folder —
+    /// The operator picked a project - a repo row or a dropped folder -
     /// or clicked the chosen row again to let it go (`None`).
     OnboardingChooseProject(Option<PathBuf>),
     /// `Effect::LoadShells` finished: every row Shell offers, plus the
@@ -3135,28 +3135,28 @@ pub enum Msg {
     /// settings, the offline queue replayed on top.
     UserStateLoaded(Vec<crate::user_state::RemoteEntry>),
     /// `Effect::SaveUserState` finished (issue #297): the store's answer
-    /// per upsert, reconciled — moments acknowledged, conflicts resolved
+    /// per upsert, reconciled - moments acknowledged, conflicts resolved
     /// last-write-wins, unanswered writes parked for the replay.
     UserStateSaved(Vec<crate::user_state::WriteOutcome>),
     /// `Effect::UnloadRunArtifact` finished (issue #1796): the disposal
     /// job is done with one settled run's UI artifact. The fold re-reads
-    /// the item's current state before dropping it — a run that came back
+    /// the item's current state before dropping it - a run that came back
     /// in flight while its teardown waited keeps its view and tooling.
     ArtifactUnloaded(ItemRef, u64),
     // -- The desktop-control channel (issue #1695) ------------------------
     /// The operator ran `open_folder` in the palette (issue #1695):
     /// the query was a folder path. The fold turns it into
-    /// [`Effect::RequestDesktopOpen`] — the endpoint validates the
+    /// [`Effect::RequestDesktopOpen`] - the endpoint validates the
     /// path and queues the command for a live desktop host.
     OpenFolderRequested(String),
     /// `Effect::RequestDesktopOpen` finished (issue #1695): the API's
-    /// verdict as the toast's words — delivered, no host, or the
+    /// verdict as the toast's words - delivered, no host, or the
     /// refusal. A refusal keeps the path in the palette draft for a
     /// correction.
     DesktopOpenFinished(Result<String, String>),
     /// A desktop-control command arrived from the serve process
     /// (issue #1695): the worker polled `GET /api/desktop/commands`
-    /// and got one to carry out in the foreground — here, as
+    /// and got one to carry out in the foreground - here, as
     /// [`Effect::OpenFolder`] for the window thread. The registry
     /// has already claimed it; the shell reports the verdict back
     /// with `Msg::DesktopResult`.
@@ -3168,7 +3168,7 @@ pub enum Msg {
     },
     /// The window thread reported a desktop command's outcome
     /// (issue #1695): the worker posts it to `POST /api/desktop/result`
-    /// — the trace's record either way. The toast rides on the same
+    /// the trace's record either way. The toast rides on the same
     /// answer. `host` is the machine's own name, read once on the shell
     /// (the fold stays pure, ADR-0001 D2); `None` falls back to
     /// `desktop`.
@@ -3226,7 +3226,7 @@ pub enum Effect {
     /// Read the factory definition files and the whole trace store
     /// ([A6], issue #39): `load_factory` in spiral-store for the
     /// factory, then [`factory_view`] over every item's spans and
-    /// scorecards, answered with `Msg::FactoryLoaded` — the view, or the
+    /// scorecards, answered with `Msg::FactoryLoaded` - the view, or the
     /// validation errors when the files do not read or parse. The `u64`
     /// is the request's supersession token (issue #353).
     LoadFactory(u64),
@@ -3249,7 +3249,7 @@ pub enum Effect {
     /// `Msg::IntegrationsLoaded`.
     LoadIntegrations,
     /// Create one trigger rule through the worker (issue #131): the
-    /// rules are configuration, not spans — the app's read-only
+    /// rules are configuration, not spans - the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
     /// only. Answered with `Msg::TriggersWritten`.
     CreateTrigger(TriggerRule),
@@ -3261,7 +3261,7 @@ pub enum Effect {
     /// answered with `Msg::PipelinesLoaded`.
     LoadPipelines,
     /// Store one pipeline definition through the worker (issue #206):
-    /// definitions are configuration, not spans — the app's read-only
+    /// definitions are configuration, not spans - the app's read-only
     /// contract on the trace store (ADR-0001 D15) constrains the spans
     /// only. Answered with `Msg::PipelinesWritten`.
     StorePipeline(PipelineDefinition),
@@ -3271,21 +3271,21 @@ pub enum Effect {
     /// Read the automations panel's view (issue #1650): the
     /// `automation/` store's declared automations with their live
     /// state, answered with `Msg::AutomationsLoaded`. The `u64` is the
-    /// request's supersession token — the panel is one of the screens
+    /// request's supersession token - the panel is one of the screens
     /// that can be left and re-entered (pitfall 1's home), and a stale
     /// reply must not overwrite a newer one.
     LoadAutomations(u64),
     /// Store one automation through the worker (issue #1650): the YAML
     /// document the editor submitted, with the name it edits
     /// (`None` = create). The worker parses, validates and plans it
-    /// through the store's own path and writes the declaration —
+    /// through the store's own path and writes the declaration -
     /// automations are configuration, not spans, like the pipeline
     /// definitions above. Answered with `Msg::AutomationsWritten`.
     StoreAutomation(Option<String>, String),
     /// Force-start one work item through the serve process's JSON API
     /// (issue #141): the app performs the manual run the way it
-    /// performs every other human action — through a subprocess edge,
-    /// here `curl` against `spiral serve` — and never writes the trace
+    /// performs every other human action - through a subprocess edge,
+    /// here `curl` against `spiral serve` - and never writes the trace
     /// store itself (ADR-0001 D15). The span the endpoint appends is
     /// the trace's record; the intake reconcile (issue #141) turns it
     /// into the elevated queue entry. Answered with
@@ -3293,8 +3293,8 @@ pub enum Effect {
     ForceStart { item: ItemRef },
     /// Stop one in-flight run through the serve process's JSON API
     /// (issue #1570): the app cancels the run the way it performs
-    /// every other human action — through a subprocess edge, here
-    /// `curl` against `spiral serve` — and never writes the trace
+    /// every other human action - through a subprocess edge, here
+    /// `curl` against `spiral serve` - and never writes the trace
     /// store itself (ADR-0001 D15). The endpoint appends the
     /// `run_cancelled` span; the fold's re-read shows the settled
     /// state at once. Answered with `Msg::StopRunFinished`.
@@ -3307,8 +3307,8 @@ pub enum Effect {
     RouteLivePane { item: ItemRef, to: String },
     /// Rename one work item through the serve process's JSON API
     /// (issue #1595): the app performs the write the way it performs
-    /// every other human action — through a subprocess edge, here
-    /// `curl` against `spiral serve` — and never writes the trace store
+    /// every other human action - through a subprocess edge, here
+    /// `curl` against `spiral serve` - and never writes the trace store
     /// itself (ADR-0001 D15). The span the endpoint appends is the
     /// trace's record; `expected_revision` is the optimistic lock the
     /// endpoint checks against the item's current revision. Answered
@@ -3318,22 +3318,22 @@ pub enum Effect {
         item: ItemRef,
         /// The new title, exactly as the operator typed it.
         title: String,
-        /// The revision the operator saw when the editor opened —
+        /// The revision the operator saw when the editor opened -
         /// the endpoint refuses a rename that would land on a newer
         /// revision.
         expected_revision: usize,
     },
     /// Read the alias table (issue #1673): the worker reads it
-    /// straight from the store's `aliases/` table — a read, not a
+    /// straight from the store's `aliases/` table - a read, not a
     /// write, so the subprocess edge does not apply, exactly like
-    /// [`Effect::LoadItems`] and [`Effect::LoadHealth`] — answered
+    /// [`Effect::LoadItems`] and [`Effect::LoadHealth`] - answered
     /// with `Msg::AliasesLoaded`. The `u64` is the request's
     /// supersession token (issue #353).
     LoadAliases(u64),
     /// Rename one work item through the serve process's JSON API
     /// (issue #1673): the app writes the alias the same way it writes
-    /// every other human action — through a subprocess edge, here
-    /// `curl` against `spiral serve` — and never writes the trace store
+    /// every other human action - through a subprocess edge, here
+    /// `curl` against `spiral serve` - and never writes the trace store
     /// or the alias table itself (ADR-0001 D15). The endpoint stamps
     /// the `alias_set` span, the trace's record of the rename.
     /// Answered with `Msg::AliasFinished`.
@@ -3354,7 +3354,7 @@ pub enum Effect {
         offset: u64,
     },
     /// Read the item's worktree diff (issue #1567): the raw-write
-    /// truth — the worktree under the repo checkout's `wt/` directory,
+    /// truth - the worktree under the repo checkout's `wt/` directory,
     /// diffed against the checkout itself. Answered with
     /// `Msg::DiffLoaded`. The `token` is the request's supersession
     /// token (issue #353): the fold discards the answer when a newer
@@ -3367,7 +3367,7 @@ pub enum Effect {
     },
     /// Read one anchored window of a failed run's log (issue #193):
     /// the bare name the item's fold `failure_log` recorded, resolved
-    /// with `find_log_by_name` and read with `anchored_tail` — the
+    /// with `find_log_by_name` and read with `anchored_tail` - the
     /// last [`FAILURE_SLICE_BYTES`] of the file ending at the file's
     /// end, or, with an `end` offset, ending there (the "older lines"
     /// page-back, the full-log fallback one window at a time).
@@ -3375,7 +3375,7 @@ pub enum Effect {
     FailureLog {
         /// The item the panel shows.
         item: ItemRef,
-        /// The log's bare name — the fold's `failure_log` field, never
+        /// The log's bare name - the fold's `failure_log` field, never
         /// a path (the worker refuses to walk one).
         name: String,
         /// The window's end offset, when paging back; `None` anchors
@@ -3416,12 +3416,12 @@ pub enum Effect {
     /// One of the two asks the flow's first screen waits on; until told,
     /// the screen paints its honest empty.
     LoadShells,
-    /// Scan the home folder for the operator's repos — a directory with
-    /// `Cargo.toml` or `.git` inside, at most three levels deep —
+    /// Scan the home folder for the operator's repos - a directory with
+    /// `Cargo.toml` or `.git` inside, at most three levels deep -
     /// answered with `Msg::ProjectsFound`. The scan runs on the reader
     /// thread, off the window's paint pass.
     ScanProjects,
-    /// Write the app's own settings file — the one write onboarding ever
+    /// Write the app's own settings file - the one write onboarding ever
     /// asks for. The shell carries this itself (a single small write on
     /// the window thread), not the reader thread: the trace store stays
     /// read-only (ADR-0001 D15).
@@ -3476,7 +3476,7 @@ pub enum Effect {
     /// an in-flight state, and the reader thread carries the disposal so
     /// it never lands on the state-fold or refresh path. Answered with
     /// `Msg::ArtifactUnloaded`, which re-checks the item's state before
-    /// the artifact is dropped — a run re-engaged while this was queued
+    /// the artifact is dropped - a run re-engaged while this was queued
     /// keeps its view.
     UnloadRunArtifact(ItemRef, u64),
 }
@@ -3492,7 +3492,7 @@ pub enum Step {
     /// "Get started".
     #[default]
     Welcome,
-    /// The shells from `/etc/shells` and `$SHELL` — a radio row each and
+    /// The shells from `/etc/shells` and `$SHELL` - a radio row each and
     /// a "Custom path…" row.
     Shell,
     /// The live preview card and the cursor's segmented control.
@@ -3506,7 +3506,7 @@ pub enum Step {
 }
 
 impl Step {
-    /// The six steps in walk order — the progress strip's six dots.
+    /// The six steps in walk order - the progress strip's six dots.
     pub const ALL: [Step; 6] = [
         Step::Welcome,
         Step::Shell,
@@ -3531,7 +3531,7 @@ impl Step {
     }
 
     /// The screen `Msg::OnboardingBack` walks back to; `None` on
-    /// [`Step::Welcome`] — back from Welcome is a no-op.
+    /// [`Step::Welcome`] - back from Welcome is a no-op.
     #[must_use]
     pub fn previous(self) -> Option<Step> {
         match self {
@@ -3552,7 +3552,7 @@ impl Step {
 }
 
 /// The shell the Shell screen holds (design system D6, issue #50): the
-/// absolute path of a row offered — one of `/etc/shells`' or `$SHELL`'s —
+/// absolute path of a row offered - one of `/etc/shells`' or `$SHELL`'s -
 /// or a path the operator typed after "Custom path…". The default, an
 /// empty non-custom choice, means "nothing chosen yet": the fold fills
 /// the path with the detected shell when the scan answers, and only the
@@ -3568,7 +3568,7 @@ pub struct ShellChoice {
 }
 
 /// The cursor style the Look screen chooses (design system D6, issue
-/// #50) — the segmented control's three options, shown live on the
+/// #50) - the segmented control's three options, shown live on the
 /// preview card and kept in [`Settings::cursor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CursorStyle {
@@ -3622,8 +3622,8 @@ impl GroupBy {
         }
     }
 
-    /// The wire value back to the enum; anything unrecognised — including
-    /// a stored file this build has never heard of — reads as status,
+    /// The wire value back to the enum; anything unrecognised - including
+    /// a stored file this build has never heard of - reads as status,
     /// the safe grouping (issue #360's load-fallback rule).
     #[must_use]
     pub fn from_param(text: &str) -> GroupBy {
@@ -3645,8 +3645,8 @@ impl GroupBy {
 
 /// The whole first-run onboarding flow's live state (design system D6,
 /// issue #50): the screen on show, the choices made so far and the two
-/// background answers the screens wait for. The issue's shape — `step`,
-/// `shell`, `import_profiles`, `project`, `shell_integration` — with the
+/// background answers the screens wait for. The issue's shape - `step`,
+/// `shell`, `import_profiles`, `project`, `shell_integration` - with the
 /// discovered lists (`shells`, `projects`), the Look screen's choice
 /// (`cursor`) and the two bookkeeping flags the flow needs. Pure: the
 /// flow decides; the app paints it, asks `/etc/shells` and `$SHELL`
@@ -3660,22 +3660,22 @@ pub struct OnboardingState {
     pub shell: ShellChoice,
     /// Shell's "Import profiles from Terminal.app" toggle.
     pub import_profiles: bool,
-    /// The folder Project holds — a picked repo row or a dropped folder;
+    /// The folder Project holds - a picked repo row or a dropped folder;
     /// `None` is "not chosen yet".
     pub project: Option<PathBuf>,
     /// Keys' "Add shell integration" toggle. The flow only ever records
     /// the preference: nothing but the shell profile a later issue's
-    /// installer would touch here — no shell file is edited.
+    /// installer would touch here - no shell file is edited.
     pub shell_integration: bool,
     /// The shell rows the scan named, in offer order.
     pub shells: Vec<String>,
-    /// The path `$SHELL` named — [`Step::Shell`]'s preselected row.
+    /// The path `$SHELL` named - [`Step::Shell`]'s preselected row.
     pub detected: Option<String>,
     /// The repos the home scan named, sorted and capped by the scan.
     pub projects: Vec<String>,
     /// The cursor style Look holds.
     pub cursor: CursorStyle,
-    /// The project scan was asked for and its answer has not arrived —
+    /// The project scan was asked for and its answer has not arrived -
     /// the Project screen says so instead of an empty list. Asked when
     /// the screen is entered, not at launch (issue #82: the scan reads
     /// home folders macOS guards with privacy prompts, so no fresh
@@ -3684,8 +3684,8 @@ pub struct OnboardingState {
 }
 
 /// Does the app need the onboarding flow before the main window? True on
-/// a first launch — the [`Settings`] defaults, and so any missing or
-/// unreadable settings file, say the flow has not run yet — false once it
+/// a first launch - the [`Settings`] defaults, and so any missing or
+/// unreadable settings file, say the flow has not run yet - false once it
 /// finished or skipped (issue #50).
 #[must_use]
 pub fn needs_onboarding(settings: &Settings) -> bool {
@@ -3695,8 +3695,8 @@ pub fn needs_onboarding(settings: &Settings) -> bool {
 /// The app's own settings (design system D6, issue #50): the choices the
 /// onboarding flow records, plus [`Settings::onboarding_done`], which
 /// decides whether it shows again. The core derives their file shape
-/// (serde, pure); the app reads and writes the one file —
-/// `spiral-app::settings` — and folds what it read back through
+/// (serde, pure); the app reads and writes the one file -
+/// `spiral-app::settings` - and folds what it read back through
 /// `Msg::SettingsLoaded`. Nothing outside onboarding ever touches them,
 /// and nothing but this file is written (ADR-0001 D2, D15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3728,7 +3728,7 @@ pub struct Settings {
     #[serde(default)]
     pub shell_integration: bool,
     /// The composer's inline suggestions (issue #1954): `false` turns
-    /// the suggestion layer off entirely — no ghost text ever renders —
+    /// the suggestion layer off entirely - no ghost text ever renders -
     /// without touching the accept gesture, which stays registered. The
     /// opt-out is deliberately its own flag, separate from the
     /// accept-on-key behaviour: one switch for the hints, one rule for
@@ -3738,24 +3738,24 @@ pub struct Settings {
     /// The operator's saved effort level per model (issue #105), keyed
     /// by the chain-entry text (`provider/model`) with the level's name
     /// as the value. The desktop's UI persistence: the entry survives a
-    /// model's disappearance from the provider's catalog listing — the
+    /// model's disappearance from the provider's catalog listing - the
     /// saved rows stay visible (and editable) through
-    /// `spiral_core::capabilities::saved_effort_rows` — and the runner
+    /// `spiral_core::capabilities::saved_effort_rows` - and the runner
     /// reads the same file as its pre-run validation's request.
     #[serde(default)]
     pub model_efforts: BTreeMap<String, String>,
     /// The lifecycle view's grouping (issue #360). A stored value this
-    /// build does not know reads as [`GroupBy::Status`] on load — the
+    /// build does not know reads as [`GroupBy::Status`] on load - the
     /// grouping preference can never break the fleet screen.
     #[serde(default)]
     pub group_by: GroupBy,
     /// The runner's git commit identity (issue #291): the four fields
     /// (author and committer pairs) the daemon resolves into every
-    /// worktree's local git config — the resolution's second source,
+    /// worktree's local git config - the resolution's second source,
     /// read when the factory definition names no `[identity]` table.
     /// The same [`crate::git_identity::GitIdentity`] struct the
     /// daemon's runner configuration deserializes: one wire contract,
-    /// never a drifted copy. `None` is no entry — the ambient global
+    /// never a drifted copy. `None` is no entry - the ambient global
     /// config (and then the factory table, when it appears later) is
     /// the only spelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3769,21 +3769,21 @@ pub struct Settings {
     pub offline_queue: Vec<crate::user_state::QueuedWrite>,
     /// The desktop-notification opt-in (issue #298): when true, the
     /// serve watcher sends the attention events as real desktop
-    /// notifications (the native backend's popups); false — the
-    /// default, and the value any unreadable store reads as — leaves
+    /// notifications (the native backend's popups); false - the
+    /// default, and the value any unreadable store reads as - leaves
     /// the events in the log channel only. The toggle lives in the top
     /// bar and rides the issue #297 sync, so the preference follows the
     /// operator across sessions and machines.
     #[serde(default)]
     pub notifications_enabled: bool,
     /// The sidebar's collapsed group nodes (issue #302), as the
-    /// [`crate::grouping::GroupKey`] semantic strings — `container:<repo>`
+    /// [`crate::grouping::GroupKey`] semantic strings - `container:<repo>`
     /// and `container:<repo>|workspace:<name>`. The *collapsed* set is
     /// what's stored: the default is every node expanded, so a fresh
     /// install (and any unreadable settings file) reads as an expanded
     /// tree and the persisted file holds only the operator's
-    /// exceptions. Keys outlive item churn — a group's identity is its
-    /// semantic key, never a row index — so items joining or leaving
+    /// exceptions. Keys outlive item churn - a group's identity is its
+    /// semantic key, never a row index - so items joining or leaving
     /// leave every sibling group's state untouched. Machine-local UI
     /// state, like the cursor style: written to the local settings
     /// file only, riding no backend sync.
@@ -3799,7 +3799,7 @@ pub struct Settings {
 }
 
 /// The settings' defaults (issue #1954): written by hand rather than
-/// derived, because `inline_suggestions` defaults to on — a derived
+/// derived, because `inline_suggestions` defaults to on - a derived
 /// `Default` would give the bool's own `false` and silently turn the
 /// composer's suggestion layer off on a first launch.
 impl Default for Settings {
@@ -3855,7 +3855,7 @@ pub fn checklist(onboarding: &OnboardingState) -> Vec<String> {
     ]
 }
 
-/// `on` or `off` — a checklist toggle's word.
+/// `on` or `off` - a checklist toggle's word.
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -3865,7 +3865,7 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// The composer's inline suggestions default to on (issue #1954): the
-/// layer shows unless the operator turns it off — the opt-out is the
+/// layer shows unless the operator turns it off - the opt-out is the
 /// flag, not the gesture.
 fn default_inline_suggestions() -> bool {
     true
@@ -3874,7 +3874,7 @@ fn default_inline_suggestions() -> bool {
 /// Fold `Msg::OnboardingNext`: one screen forward, never two
 /// (`Continue` never skips a step, issue #50), and nothing past
 /// [`Step::Ready`]. Landing on [`Step::Project`] asks for the home scan
-/// ([`Effect::ScanProjects`], issue #82) — the screen needs it and it
+/// ([`Effect::ScanProjects`], issue #82) - the screen needs it and it
 /// is the one pass that trips a privacy prompt, so it stays behind the
 /// operator's own step.
 fn onboarding_next(state: &mut AppState) -> Vec<Effect> {
@@ -3889,7 +3889,7 @@ fn onboarding_next(state: &mut AppState) -> Vec<Effect> {
 
 /// Fold `Msg::OnboardingBack`: one screen back; from [`Step::Welcome`]
 /// a no-op. Landing on [`Step::Project`] asks for the home scan again
-/// (issue #82 — a re-entry is a fresh look at a fresh home).
+/// (issue #82 - a re-entry is a fresh look at a fresh home).
 fn onboarding_back(state: &mut AppState) -> Vec<Effect> {
     if let Some(previous) = state.onboarding.as_ref().and_then(|o| o.step.previous()) {
         if let Some(onboarding) = &mut state.onboarding {
@@ -3934,9 +3934,9 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
     state.onboarding = None;
     state.settings = settings;
     // The write-through (issue #297): the flow's choices ship to the
-    // backend's user-state store as upserts — only the keys the fold
+    // backend's user-state store as upserts - only the keys the fold
     // just changed, each stamped now and carrying the compare-and-swap
-    // token it knows — so the consent flag and the made choices
+    // token it knows - so the consent flag and the made choices
     // survive the next session and machine.
     let upserts = crate::user_state::write_through(
         &before,
@@ -3957,13 +3957,13 @@ fn onboarding_leave(state: &mut AppState, choices: bool) -> Vec<Effect> {
 /// open asks for one catch-up tail); the filter messages set what
 /// [`visible`] will show; the selection messages move the inspector's
 /// subject and ask for the subject's detail (`Effect::LoadDetail`)
-/// whenever — and only whenever — the selection moved, restarting the
+/// whenever - and only whenever - the selection moved, restarting the
 /// run view with it; `Msg::DetailLoaded` installs the detail, collapses
 /// the expanded rows and names the run the Run tab shows;
 /// `Msg::RunTailLoaded` grows the transcript ([A4]); the palette
-/// messages ([A5], issue #31) open, query and run the command palette —
+/// messages ([A5], issue #31) open, query and run the command palette -
 /// item commands emit the matching GitHub action effect, steer stages
-/// its comment and `Msg::SubmitText` posts it — and their answers
+/// its comment and `Msg::SubmitText` posts it - and their answers
 /// (`Msg::ActionFinished`) become toasts; `ShowScreen` switches the
 /// central panel and asks for the factory view when it enters it
 /// ([A6], issue #39), with `Msg::FactoryLoaded` installing the view or
@@ -3981,7 +3981,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::Desk(msg) => crate::desk::fold(state, msg),
         Msg::ItemsLoaded(request) => {
             // The token check (issue #353): an answer whose request has
-            // been superseded by a newer one writes nothing — not the
+            // been superseded by a newer one writes nothing - not the
             // list, not the re-read decision below.
             if !state.loads.items.is_latest(request.token) {
                 return Vec::new();
@@ -4005,18 +4005,18 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             // Selection integrity (issue #214): a load is live-availability
             // data arriving from a status poll. It never rewrites the
-            // user's repo choice or the known-choices memory — a load that
+            // user's repo choice or the known-choices memory - a load that
             // lost the chosen repo's items (its runner disconnected) leaves
             // `filter.repo` and `known_repos` exactly as they were, and the
             // sidebar keeps the repo's row (a `live: false` [`FleetRow`]).
-            // The retargeting the pits describe — a poll replacing a
-            // picked choice with what is live right now — cannot happen
+            // The retargeting the pits describe - a poll replacing a
+            // picked choice with what is live right now - cannot happen
             // from here; only `Msg::SetRepo` rewrites the choice.
             let previous = std::mem::take(&mut state.items);
             // The settlement scan (issue #1796): the fold's new item list
             // is where a run stops being in flight, so it is where the
             // per-run UI artifact's teardown is owed. Only the unload is
-            // queued here — never disposed inline — so the state fold and
+            // queued here - never disposed inline - so the state fold and
             // the refresh path stay as fast as they were.
             let queued = state
                 .artifacts
@@ -4038,11 +4038,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RefreshFailed(reason) => {
             // Issue #192: a failed refresh shows the cached fleet and
-            // health unchanged — the next successful refresh merges the
-            // update — and warns in the words the reader thread capped.
+            // health unchanged - the next successful refresh merges the
+            // update - and warns in the words the reader thread capped.
             state.toast = Some(Toast {
                 ok: false,
-                text: format!("refresh failed — showing cached data: {reason}"),
+                text: format!("refresh failed - showing cached data: {reason}"),
                 since: state.now,
             });
             Vec::new()
@@ -4050,16 +4050,16 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::RunningLoaded(snapshot) => {
             // The count indicator's number and the sheet's list are this
             // one snapshot (issue #1709, pitfall 1): storing it here is
-            // what makes them agree — both read `state.running` / the
+            // what makes them agree - both read `state.running` / the
             // sheet's boxed copy of the same fold.
             let mut effects = Vec::new();
             // A sheet stuck in Loading (its open effect is still in
             // flight, or this answer is its answer) populates now; a
-            // closed sheet ignores the answer — a late populate must
+            // closed sheet ignores the answer - a late populate must
             // never mount a view the operator already tore down
             // (pitfall 4). An open sheet refreshes: its list and the
             // count indicator's number are the same snapshot, so a
-            // newer answer moves both together (pitfall 1) — the sheet
+            // newer answer moves both together (pitfall 1) - the sheet
             // never holds a stale copy while the count advances.
             if matches!(state.agent_sheet, AgentSheetState::Loading) {
                 state.agent_sheet = AgentSheetState::Loaded(Box::new(snapshot.clone()));
@@ -4076,8 +4076,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::OpenAgentSheet => {
             // Two-phase open (issue #1709, pitfall 2): the state flips to
-            // Loading *now* — the next frame paints the loading
-            // placeholder immediately, without building the list — and
+            // Loading *now* - the next frame paints the loading
+            // placeholder immediately, without building the list - and
             // the population is an async effect answered by
             // `Msg::RunningLoaded`. Opening an already-open sheet is a
             // no-op (no second effect, no duplicate mount).
@@ -4097,8 +4097,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::Select(item) => {
             // The selection changed: the inspector's subject moves and its
-            // detail is asked for. Re-selecting the shown item — a click
-            // on the already-selected row — asks for nothing.
+            // detail is asked for. Re-selecting the shown item - a click
+            // on the already-selected row - asks for nothing.
             if state.selected.as_ref() != Some(&item) {
                 // The outgoing item's live pane closes with the
                 // selection (issue #1516): its reference leaves the
@@ -4117,7 +4117,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ClearSelection => {
             // The inspector closes; the live pane closes with it (issue
-            // #1516) — its reference leaves the registry.
+            // #1516) - its reference leaves the registry.
             if let Some(item) = &state.selected {
                 state.live_panes.remove(item);
             }
@@ -4131,7 +4131,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The selection-integrity rule (issue #214): only the user's
             // own message rewrites the repo choice. Recording the pick
             // grows the known-choices memory ([`AppState::known_repos`])
-            // — the sidebar then keeps the repo on the list even when a
+            // - the sidebar then keeps the repo on the list even when a
             // later load arrives without it.
             if let Some(repo) = &repo {
                 state.known_repos.insert(repo.clone());
@@ -4143,7 +4143,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetScopeRepo(repo) => {
             // Issue #1853: the sidebar's scope repo key. The key is set
-            // or removed on [`AppState::scope`] — an empty string is
+            // or removed on [`AppState::scope`] - an empty string is
             // never stored, so clearing reads through to an unset
             // scope. The scope's resolution is
             // [`crate::sidebar_scope::resolve_sidebar_scope`], the one
@@ -4153,7 +4153,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetScopeState(item_state) => {
             // Issue #1853: the sidebar's scope state key, set or removed
-            // the same way — no sentinel value.
+            // the same way - no sentinel value.
             state.scope.state = item_state;
             Vec::new()
         }
@@ -4164,7 +4164,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ClearScopeKey(key) => {
             // Issue #1853: clearing a scope key removes the key. Clearing
-            // a key that was never set is a no-op — the scope stays
+            // a key that was never set is a no-op - the scope stays
             // exactly as unrestricted as it was, and the view stays
             // unrestricted (regression C).
             state.scope = state.scope.without(key);
@@ -4204,8 +4204,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ToggleTreeGroup(key) => {
             // Independent per-node toggling (issue #302): the fold
-            // touches exactly the key's own membership — a parent's
-            // collapse never rewrites its children's keys — so every
+            // touches exactly the key's own membership - a parent's
+            // collapse never rewrites its children's keys - so every
             // child's state survives the parent's collapse and comes
             // back on the re-expand. `state.settings` is the persisted
             // side: the next `SaveSettings` keeps it across restarts,
@@ -4242,7 +4242,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::DetailLoaded(request) => {
             // The token check (issue #353): a detail answer that a newer
-            // selection or re-read has superseded writes nothing — not
+            // selection or re-read has superseded writes nothing - not
             // the detail, not the run view, not the expanded rows.
             if !state.loads.detail.is_latest(request.token) {
                 return Vec::new();
@@ -4344,7 +4344,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RunTailLoaded(request) => {
             // The token check (issue #353): a tail answer that a newer
-            // tail has superseded writes nothing — not the transcript,
+            // tail has superseded writes nothing - not the transcript,
             // not the offset, not the snapshot.
             if !state.loads.tail.is_latest(request.token) {
                 return Vec::new();
@@ -4354,7 +4354,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::DiffLoaded(request) => {
             // The token check (issue #353): a diff answer that a newer
-            // read has superseded writes nothing — not the files, not
+            // read has superseded writes nothing - not the files, not
             // the anchor (pitfall 2: the scroll belongs to the newest
             // answer's frame).
             if !state.loads.diff.is_latest(request.token) {
@@ -4455,7 +4455,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
         }
         Msg::SubmitText(text) => {
-            // The staged comment posts as written — no marker, so the
+            // The staged comment posts as written - no marker, so the
             // daemon reads it as human input (ADR-0001 D3). An empty
             // comment is no comment: nothing to post, the editor stays.
             // The kind decides where the draft posts (issue #1673):
@@ -4495,7 +4495,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::FactoryLoaded(request) => match request.value {
             Ok(view) => {
                 // The token check (issue #353): a factory answer that a
-                // newer re-read has superseded writes nothing — not the
+                // newer re-read has superseded writes nothing - not the
                 // view, not the error slot.
                 if !state.loads.factory.is_latest(request.token) {
                     return Vec::new();
@@ -4509,7 +4509,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             Err(errors) => {
                 // The token check (issue #353): the error is a write
-                // like any other — a stale one is discarded whole.
+                // like any other - a stale one is discarded whole.
                 if !state.loads.factory.is_latest(request.token) {
                     return Vec::new();
                 }
@@ -4542,7 +4542,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 }
                 state.loads.triggers.settle();
                 // The artifact does not read: the screen shows the hint
-                // (run `spiral triggers up`) instead of a view — keep the
+                // (run `spiral triggers up`) instead of a view - keep the
                 // last good view so a transient read failure does not blank
                 // the screen.
                 Vec::new()
@@ -4555,7 +4555,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::MergeGateLoaded(Err(_)) => {
             // The view does not read: the screen shows the hint instead
-            // — keep the last good view so a transient read failure
+            // - keep the last good view so a transient read failure
             // does not blank the screen.
             Vec::new()
         }
@@ -4566,7 +4566,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::DoraLoaded(Err(_)) => {
             // The report does not read: the screen shows the hint
-            // instead — keep the last good report so a transient read
+            // instead - keep the last good report so a transient read
             // failure does not blank the screen.
             Vec::new()
         }
@@ -4577,7 +4577,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::IntegrationsLoaded(Err(_)) => {
             // The view does not read: the screen shows the hint
-            // instead — keep the last good view so a transient read
+            // instead - keep the last good view so a transient read
             // failure does not blank the screen.
             Vec::new()
         }
@@ -4772,12 +4772,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         // draft held on the state: opening it for an automation seeds
         // the body with the automation's current YAML, a create opens
         // it empty. The submit validates exactly once, through the
-        // store's own parse and [`crate::automation::validate`] — the
-        // same path the CLI's apply walks — so a panel submit and a
+        // store's own parse and [`crate::automation::validate`] - the
+        // same path the CLI's apply walks - so a panel submit and a
         // `spiral automation apply` accept the same documents.
         Msg::EditAutomation(name) => {
             // The editor seeds its body from the loaded view when the
-            // panel has one — the automation's own YAML — so the
+            // panel has one - the automation's own YAML - so the
             // operator edits what is stored, not a guess of it.
             let body = state
                 .automations
@@ -4810,7 +4810,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             };
             // The body validates exactly once, here, through the
             // store's own path: the YAML parses into a document, the
-            // document's own validation reports its errors — the same
+            // document's own validation reports its errors - the same
             // path `spiral automation apply` walks. An invalid body
             // stays on the form (the toast says why); a valid one goes
             // out to the worker with the name it edits.
@@ -4833,7 +4833,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 });
                 return Vec::new();
             }
-            // The editor closes only on a valid submit — the worker
+            // The editor closes only on a valid submit - the worker
             // owns the write from here.
             state.automation_draft = None;
             state.toast = Some(Toast {
@@ -4861,7 +4861,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     return Vec::new();
                 }
                 state.loads.automations.settle();
-                // A fresh view replaces everything the panel holds —
+                // A fresh view replaces everything the panel holds -
                 // including a previous read's error (pitfall 3: the
                 // error belongs to the read that failed, and a good
                 // answer clears it with the whole view).
@@ -4913,8 +4913,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         },
         // The manual-run button (issue #141): the press folds through
         // the very `force_start::status` read the JSON API answers
-        // with, over the very spans the detail holds — trigger rules
-        // from the loaded triggers view — so the fold refuses exactly
+        // with, over the very spans the detail holds - trigger rules
+        // from the loaded triggers view - so the fold refuses exactly
         // what the endpoint would refuse and the button's press is
         // only ever a request the backend accepts. A refused press is
         // a no-op (the disabled button never sends it anyway).
@@ -4932,7 +4932,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .unwrap_or(false);
             if allowed {
                 // The instant press feedback: the button pulses until
-                // the reloaded trace shows the queued manual run — or
+                // the reloaded trace shows the queued manual run - or
                 // an error clears it (the msg below).
                 state.force_start_sent = Some((item.clone(), state.now));
                 vec![Effect::ForceStart { item }]
@@ -4954,8 +4954,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 vec![Effect::LoadDetail(token, item)]
             }
             Err(text) => {
-                // The errored press: the pulse clears — the button is
-                // pressable again — and the toast carries the API's
+                // The errored press: the pulse clears - the button is
+                // pressable again - and the toast carries the API's
                 // words.
                 state.force_start_sent = None;
                 state.toast = Some(Toast {
@@ -4967,8 +4967,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
         },
         // The Stop control (issue #1570): the fold gates on the run
-        // being in-flight — the same `selected_live` read the button
-        // renders from — so a press on a settled run is a no-op (the
+        // being in-flight - the same `selected_live` read the button
+        // renders from - so a press on a settled run is a no-op (the
         // disabled button never sends it anyway). The effect posts to
         // the cancel endpoint; `Msg::StopRunFinished` toasts the
         // answer.
@@ -4994,8 +4994,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 vec![Effect::LoadDetail(token, item)]
             }
             Err(text) => {
-                // The refusal carries the API's words — the
-                // not-in-flight refusal among them — and the toast
+                // The refusal carries the API's words - the
+                // not-in-flight refusal among them - and the toast
                 // says so.
                 state.toast = Some(Toast {
                     ok: false,
@@ -5019,7 +5019,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             match landing {
                 crate::live_runs::OpenLanding::Resume => {
                     // This window's open pane: re-affirm the pane it
-                    // names and ask nothing — a resume is not a second
+                    // names and ask nothing - a resume is not a second
                     // route, and the pane's own follows keep running.
                     state.selected = Some(item);
                     state.tab = InspectorTab::Run;
@@ -5062,7 +5062,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // One toast for the verdict: delivered names the folder,
             // no-host says the request could not ride, a refusal
             // carries the endpoint's words. The path stays typed in the
-            // palette draft either way — a refusal is a correction away.
+            // palette draft either way - a refusal is a correction away.
             let (ok, text) = match result {
                 Ok(text) => (true, text),
                 Err(text) => (false, text),
@@ -5076,8 +5076,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::DesktopCommand { command_id, path } => {
             // The worker claimed a command from the serve process: the
-            // folder opens on the window thread — the same foreground
-            // path a local user's double-click takes — and the shell
+            // folder opens on the window thread - the same foreground
+            // path a local user's double-click takes - and the shell
             // reports the verdict back.
             vec![Effect::OpenFolder { command_id, path }]
         }
@@ -5088,7 +5088,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         } => {
             // The window thread carried the command out: the verdict
             // toasts here, and the worker's POST of the result (the
-            // trace's record) goes back over the JSON API edge —
+            // trace's record) goes back over the JSON API edge -
             // delivered on success, host_error on failure. The host
             // name rides along: `None` falls back to `desktop`
             // (issue #1695).
@@ -5115,7 +5115,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             state.loads.aliases.settle();
             // The alias table arrived (issue #1673): a failure keeps
-            // the cached table — the UI falls back to raw identities
+            // the cached table - the UI falls back to raw identities
             // either way, and a broken read must not erase what the
             // operator named.
             if let Ok(aliases) = request.value {
@@ -5280,7 +5280,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             };
             onboarding.shells = shells;
             onboarding.detected = detected;
-            // The detected one preselected — the fold fills it in only
+            // The detected one preselected - the fold fills it in only
             // while nothing is chosen: a picked row or a typed path wins.
             if onboarding.shell == ShellChoice::default() {
                 if let Some(path) = onboarding.detected.clone() {
@@ -5312,18 +5312,18 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // right here, so the fleet is up from the first paint. The
             // project scan is *not* asked here (issue #82): it reads the
             // home folder's ordinary subfolders, which macOS guards with
-            // privacy prompts — and a fresh install must open without
+            // privacy prompts - and a fresh install must open without
             // one. It is asked when the Project screen shows, which is
             // the only pass that needs it.
             let first_launch = needs_onboarding(&settings);
             state.settings = settings;
             // The user-state ask (issue #297): every launch fetches the
-            // backend's map for this identity — the merge folds behind
+            // backend's map for this identity - the merge folds behind
             // `Msg::UserStateLoaded`, remote values winning and the
             // offline queue replaying on top. The ask rides the boot's
             // released effects the way `LoadShells` does.
             // The desktop-control channel (issue #1695): every launch
-            // announces the host, live or not — the registry's entry
+            // announces the host, live or not - the registry's entry
             // rides the worker's poll cadence, and an announce that
             // fails (serve not up) retries on the next launch. It
             // precedes the Shell read: the announce is one POST, the
@@ -5403,8 +5403,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ArtifactUnloaded(item, generation) => {
             // The disposal job is done (issue #1796). The registry
-            // re-reads the item's state at this moment — the fold's own
-            // current view of it — so a run that re-entered flight while
+            // re-reads the item's state at this moment - the fold's own
+            // current view of it - so a run that re-entered flight while
             // its teardown was queued keeps its artifact, and a still
             // settled one is dropped.
             let current = state
@@ -5464,8 +5464,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 }
             }
             // The live views (issue #1709): the running-agent snapshot
-            // rides its own, faster gate — the count indicator is what
-            // the operator watches while the fleet works — and the sheet
+            // rides its own, faster gate - the count indicator is what
+            // the operator watches while the fleet works - and the sheet
             // re-reads while it is open, so its list stays as fresh as
             // the count.
             if now >= state.last_live + LIVE_INTERVAL_SECONDS {
@@ -5503,7 +5503,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             // The user-state sync's re-ask (issue #297): a backend that
             // has not answered yet is fetched again, and an offline
-            // queue replays — both on the bounded
+            // queue replays - both on the bounded
             // `REPLAY_INTERVAL_SECONDS` cadence, never a busy loop.
             if now >= state.user_state.last_attempt + crate::user_state::REPLAY_INTERVAL_SECONDS {
                 let mut sync = Vec::new();
@@ -5525,7 +5525,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // Run tab is open and the item builds or verifies. The
             // revision-keyed cache (issue #1568) gates the read: a
             // revision that still matches what the shown run's reads
-            // answered for changes nothing — no re-read goes out; a
+            // answered for changes nothing - no re-read goes out; a
             // newer revision misses, and the read supersedes the tail
             // in flight.
             if now >= state.run.last_tail + TAIL_INTERVAL_SECONDS
@@ -5621,7 +5621,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
 
 /// What a selection that moved owes to the run view ([A4]): the old
 /// subject's transcript must not survive a subject change. The diff
-/// view (issue #1567) owes the same — the old subject's files, anchor
+/// view (issue #1567) owes the same - the old subject's files, anchor
 /// and scroll state all reset; the annotations survive, they live in
 /// the separate app-state store keyed by (file, line) (pitfall 3).
 fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
@@ -5632,7 +5632,7 @@ fn moved_selection(state: &mut AppState, before: &Option<ItemRef>) {
 }
 
 /// Run one palette command (ADR-0001 A5, issue #31): item commands act on
-/// the selected item and emit their GitHub action — steer first stages
+/// the selected item and emit their GitHub action - steer first stages
 /// its comment, and every other command takes the palette away. View
 /// commands fold straight into the filter or ask for the store's fresh
 /// read; a command needing an item without one (the palette hides it, so
@@ -5735,7 +5735,7 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             }
             // The screens ([A6], issue #39): switching to the factory
             // asks for its view; going back to the work items needs
-            // nothing — their load keeps ticking.
+            // nothing - their load keeps ticking.
             "show_factory" => show_screen(state, Screen::Factory),
             "show_triggers" => show_screen(state, Screen::Triggers),
             "show_pipelines" => show_screen(state, Screen::Pipelines),
@@ -5743,8 +5743,8 @@ fn run_command(state: &mut AppState, command: Command) -> Vec<Effect> {
             "show_memory" => show_screen(state, Screen::Memory), // issue #342
             "show_integrations" => show_screen(state, Screen::Integrations),
             // The desktop-control channel (issue #1695): the palette's
-            // query is the folder path. An empty query is a no-op —
-            // nothing to open — and the verdict (delivered, no host,
+            // query is the folder path. An empty query is a no-op -
+            // nothing to open - and the verdict (delivered, no host,
             // or the endpoint's refusal) rides the toast; the typed
             // path stays in the draft either way.
             "open_folder" => {
@@ -5771,13 +5771,13 @@ fn close_palette(state: &mut AppState) {
 
 /// Switch the central panel ([A6], issue #39): what [`Msg::ShowScreen`]
 /// and the two `show_*` commands both fold. Entering the factory asks
-/// for a fresh [`FactoryView`] — the screen paints only what a load
+/// for a fresh [`FactoryView`] - the screen paints only what a load
 /// told it; leaving needs nothing, the work items keep loading on their
 /// own cadence. Each request carries its stream's next token (issue
 /// #353), so an answer that a newer re-read has superseded is dropped.
 ///
-/// Every switch records the screen in the MRU history (issue #1707) —
-/// a repeat visit moves it to the front, never duplicates it — so
+/// Every switch records the screen in the MRU history (issue #1707) -
+/// a repeat visit moves it to the front, never duplicates it - so
 /// ⌘⇧T / ⌃⇧Tab can walk the tabs the operator actually visited.
 fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
     state.screen = screen;
@@ -5807,7 +5807,7 @@ fn show_screen(state: &mut AppState, screen: Screen) -> Vec<Effect> {
 /// Which way the MRU tab walk goes (issue #1707).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MruDirection {
-    /// Forward through the visited tabs — ⌘⇧T / ⌃⇧Tab.
+    /// Forward through the visited tabs - ⌘⇧T / ⌃⇧Tab.
     Next,
     /// Back through the visited tabs.
     Prev,
@@ -5816,7 +5816,7 @@ enum MruDirection {
 /// Walk the MRU tab history one step and switch to the tab landed on
 /// (issue #1707). The walk is the history's own: [`next`](crate::keybindings::MruHistory::next)
 /// / [`previous`](crate::keybindings::MruHistory::previous) answer the
-/// target, or `None` when the history holds nothing else to walk to —
+/// target, or `None` when the history holds nothing else to walk to -
 /// then the fold is a no-op. Before the walk, entries that no longer
 /// name a live tab are pruned: today every screen is live, but the
 /// hook is where a retiring screen's stale entries would drop.
@@ -5851,15 +5851,15 @@ fn switch_mru_tab(state: &mut AppState, direction: MruDirection) -> Vec<Effect> 
 
 /// Fold one tail answer into the run view ([A4], issue #30): answers of
 /// other subjects or other runs are stale and dropped; a found log
-/// marks the view, appends its parsed blocks — capped to the last
-/// [`MAX_TRANSCRIPT_BLOCKS`] — and records where the next tail resumes.
+/// marks the view, appends its parsed blocks - capped to the last
+/// [`MAX_TRANSCRIPT_BLOCKS`] - and records where the next tail resumes.
 /// A "no log" answer changes nothing that was already found: what the
 /// viewer holds stays.
 fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     if state.selected.as_ref() != Some(&tail.item) || Some(tail.run) != state.run.run {
         return Vec::new();
     }
-    // Issue #1568: record what this read answered for — the identity
+    // Issue #1568: record what this read answered for - the identity
     // the next gate compares. The item's current revision is the key's
     // revision: the read went out against the revision the fold held
     // when it was issued, and the answer lands against the same one
@@ -5877,7 +5877,7 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         revision,
     });
     // The snapshot gate (issue #117), decided per tail: whether the run
-    // has finished — its trace carries the `run_finished` — and what
+    // has finished - its trace carries the `run_finished` - and what
     // the store observed about its archived snapshot. A live run
     // derives no status and streams as before.
     let status = run_summary::snapshot_status(
@@ -5889,15 +5889,15 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         // Issue #1568's failed re-read: a read that failed after the
         // revision advanced must not blank the view. Keep the newest
         // revision metadata (the reads key above) and the last good
-        // content — the transcript stays, clipped to the new byte
-        // count when the answer names one — so a transient failure
+        // content - the transcript stays, clipped to the new byte
+        // count when the answer names one - so a transient failure
         // reads as "stale", never as "gone".
         return Vec::new();
     }
     state.run.found = true;
     if run_summary::transcript_withheld(status) {
         // Pending (or unavailable): replay nothing. Whatever was shown
-        // earlier can only be a partial transcript — drop it; the tab
+        // earlier can only be a partial transcript - drop it; the tab
         // paints the skeleton or the stored summary instead (issue #117).
         state.run.blocks.clear();
         state.run.expanded.clear();
@@ -5907,7 +5907,7 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
     }
     // A withheld gate that just released: the reads that advanced the
     // offset never installed blocks, so the tail sits past content the
-    // view never got — refetch the whole log once from the start. The
+    // view never got - refetch the whole log once from the start. The
     // refetch's read is the answer's own revision, not the reads key
     // just recorded: it must go out even though the answer is the one
     // the key names.
@@ -5922,8 +5922,8 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
         }];
     }
     // The issue #1809 fast path: a tick whose tail re-delivers the same
-    // lines as the previous one — the same handle (cloned from the
-    // cache) or equal content at the same offset — replays nothing: the
+    // lines as the previous one - the same handle (cloned from the
+    // cache) or equal content at the same offset - replays nothing: the
     // blocks were installed by the tick that first encoded this payload,
     // so re-running `fold_lines` would rebuild the identical blocks.
     // Build the joined payload once, keep its handle on the RunView, and
@@ -5952,14 +5952,14 @@ fn fold_run_tail(state: &mut AppState, tail: RunTail) -> Vec<Effect> {
 /// (issue #1565): the worker's bounded read can answer one partial
 /// chunk of a multi-megabyte line (no line break inside it), and a
 /// chunk the worker hands over is a plain-text fragment, not a typed
-/// JSON object — so an over-long plain-text line splits into
+/// JSON object - so an over-long plain-text line splits into
 /// [`crate::transcript::chunk_span_text`] chunks at [`BODY_LIMIT`]
 /// boundaries and folds to one text block per chunk, each chunk's body
 /// capped to [`BODY_LIMIT`] like any other body. Each chunk is its own
 /// block with its own Show-more, so a paint is bounded by the preview
 /// lines, not by the line's length. Lines that parse as typed JSON
 /// objects keep [`crate::transcript::blocks`]' parse path untouched (a
-/// partial chunk of a JSON line is not parseable JSON — the chunking is
+/// partial chunk of a JSON line is not parseable JSON - the chunking is
 /// for plain text only). The chunks are *not* collapsed with the
 /// batch's other plain text: collapsing would re-merge them into one
 /// unbounded block, undoing the chunking. The batch's non-chunked
@@ -6000,7 +6000,7 @@ fn fold_lines(lines: &[String]) -> Vec<crate::transcript::Block> {
 /// The Diff tab's fold (issue #1567): install the answered diff behind
 /// the selected item, dropping any other subject's answer. The three
 /// survival rules:
-/// - the scroll anchor (pitfall 2) is kept — the paint re-anchors to
+/// - the scroll anchor (pitfall 2) is kept - the paint re-anchors to
 ///   the same file region after the swap, unless the operator scrolled
 ///   away (`scrolled_away`), in which case the anchor is released and
 ///   the scroll is left alone;
@@ -6026,7 +6026,7 @@ fn fold_diff(state: &mut AppState, diff: WorktreeDiff) -> Vec<Effect> {
 /// The failure panel's fold (issue #193): install the answered window
 /// behind the selected item, dropping any other subject's answer, and
 /// auto-open it the first time the panel of a failed item gets its
-/// slice — the panel is one-click for the other attention states. A
+/// slice - the panel is one-click for the other attention states. A
 /// `found: false` answer (rotated, deleted, or the name unresolved)
 /// installs as the shown slice too: the panel says the log is gone
 /// instead of re-reading it forever.
@@ -6079,7 +6079,7 @@ fn selection_effect(state: &mut AppState, before: &Option<ItemRef>) -> Vec<Effec
 /// Move the selection one step through the visible list (ADR-0001 A2):
 /// `direction` is `1` for [`Msg::SelectNext`] and `-1` for
 /// [`Msg::SelectPrevious`]. Nothing selected (or a selection that fell
-/// out of the visible list) enters the list at its near end — first for
+/// out of the visible list) enters the list at its near end - first for
 /// next, last for previous; the far end stops the step. An empty visible
 /// list changes nothing.
 fn step_selection(state: &mut AppState, direction: isize) {
@@ -6105,16 +6105,16 @@ fn step_selection(state: &mut AppState, direction: isize) {
 
 /// The house glyph for a work-item state (ADR-0001 A1): `●` running,
 /// `○` waiting, `✓` done, `⚡` needs attention, `🌙` parked (issue
-/// #1579: a parked item sleeps — the moon, never `⚡`; failed and
+/// #1579: a parked item sleeps - the moon, never `⚡`; failed and
 /// rolled-back keep the bright attention glyph). The match is
-/// exhaustive and deliberately has no wildcard — a new `ItemState`
+/// exhaustive and deliberately has no wildcard - a new `ItemState`
 /// variant is a compile error here, and `tests`' `ALL_STATES` array
 /// forces the test list to grow in the same commit.
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Planning | ItemState::Building | ItemState::Verifying => "●",
         // A split (issue #217) waits for the rest of its work; a
-        // checkpoint pause (issue #160) waits the review gate's wait —
+        // checkpoint pause (issue #160) waits the review gate's wait -
         // on the human's answer.
         ItemState::Seen
         | ItemState::Queued
@@ -6131,8 +6131,8 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Answered => "✓",
         // A parked item (issue #1579) sleeps: the moon says "asleep
         // until told otherwise", and the parked row dims with it. It
-        // stays in the attention *group* — a parked item still owes
-        // the operator an answer — but it is not a failure.
+        // stays in the attention *group* - a parked item still owes
+        // the operator an answer - but it is not a failure.
         ItemState::Parked => "🌙",
         // An interrupted run (issue #217) needs the operator.
         ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted => "⚡",
@@ -6153,7 +6153,7 @@ pub const FACTORY_SIGNATURES: usize = 10;
 /// One capability's row of the factory view's mode table ([A6], issue
 /// #39): the `factory.toml` mode the owner configured, the mode the
 /// evidence promotes it to ([`effective_mode`]), and the shadow streak
-/// those promotions count — the [`decide::ACTION_SHADOW`] decisions
+/// those promotions count - the [`decide::ACTION_SHADOW`] decisions
 /// after the last [`decide::CONTRADICTION`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeRow {
@@ -6169,7 +6169,7 @@ pub struct ModeRow {
 }
 
 /// The factory view ([ADR-0001 A6], issue #39): how the factory itself
-/// is doing — which capabilities act under which mode, what the budgets
+/// is doing - which capabilities act under which mode, what the budgets
 /// are, the fleet metrics of the last [`FACTORY_METRICS_ITEMS`] items,
 /// the metrics per factory version, the improvement experiments and the
 /// top failure signatures. Pure; [`factory_view`] folds it.
@@ -6205,14 +6205,14 @@ pub struct FactoryView {
 /// experiments (`experiments_from_spans` needs the spans grouped by
 /// item, which this does in passing) and the top [`FACTORY_SIGNATURES`]
 /// failure signatures. The metrics fold the last
-/// [`FACTORY_METRICS_ITEMS`] items' runs — which is why the caller
+/// [`FACTORY_METRICS_ITEMS`] items' runs - which is why the caller
 /// hands in the whole fleet's scorecards, one per run over every item.
 /// The version is the newest span's factory version (ADR-0001 D9:
 /// every span carries it), empty when there are no spans. Pure.
 pub fn factory_view(factory: &Factory, spans: &[Span], scorecards: &[Scorecard]) -> FactoryView {
     // The mode rows, in `factory.toml` order: the four acting
     // capabilities reconcile their evidence (ADR-0001 D10); intake does
-    // not act, so nothing promotes it — its effective mode is the
+    // not act, so nothing promotes it - its effective mode is the
     // configured one.
     let mut modes: Vec<ModeRow> = [
         Capability::Verify,
@@ -6270,7 +6270,7 @@ pub fn factory_view(factory: &Factory, spans: &[Span], scorecards: &[Scorecard])
 
 /// The shadow streak of one capability (ADR-0001 D10): the
 /// [`ACTION_SHADOW`] spans whose `attrs.capability` names it, counted
-/// after the last [`CONTRADICTION`] — every one of them when none
+/// after the last [`CONTRADICTION`] - every one of them when none
 /// contradicted. `ts` order, ties on span id; exactly
 /// [`effective_mode`]'s count, computed here because `intake`
 /// reconciles no [`Capability`]. Pure.
@@ -6296,7 +6296,7 @@ fn shadow_streak(spans: &[Span], capability: &str) -> u64 {
 }
 
 /// One rate as the factory view paints it ([A6], issue #39): a
-/// percentage with one decimal — `50.0%` — or `n/a` when there is no
+/// percentage with one decimal - `50.0%` - or `n/a` when there is no
 /// rate (an empty window, a zero denominator). Pure.
 pub fn format_rate(rate: Option<f64>) -> String {
     match rate {
@@ -6392,7 +6392,7 @@ mod tests {
     fn load_messages_replace_their_slice_of_state() {
         let mut state = AppState::default();
 
-        // `ItemsLoaded` replaces the whole list — the answer carries the
+        // `ItemsLoaded` replaces the whole list - the answer carries the
         // items stream's next token, as the worker would have echoed
         // (issue #353).
         let token = state.loads.items.begin();
@@ -6434,7 +6434,7 @@ mod tests {
         let mut state = AppState::default();
         let item = item("masoudghanbarii/spiral#11");
 
-        // Selecting an item asks for its detail — with the detail
+        // Selecting an item asks for its detail - with the detail
         // stream's next token (issue #353).
         assert_eq!(
             update(&mut state, Msg::Select(item.clone())),
@@ -6462,7 +6462,7 @@ mod tests {
         };
         assert_eq!(state.now, 0);
         // A fresh state has `last_load = 0`, so any real-world tick (years
-        // after the epoch, at least 2 seconds in) loads on first contact —
+        // after the epoch, at least 2 seconds in) loads on first contact -
         // and records `now`. The user-state fetch (issue #297) rides the
         // first tick too: the backend has not answered yet.
         assert_eq!(
@@ -6520,7 +6520,7 @@ mod tests {
         // …and the next tick inside the window is quiet again.
         assert_eq!(update(&mut state, Msg::Tick(3)), Vec::<Effect>::new());
 
-        // Two more seconds: loads again, then quiet — each load's token is
+        // Two more seconds: loads again, then quiet - each load's token is
         // the stream's next one (issue #353).
         assert_eq!(
             update(&mut state, Msg::Tick(4)),
@@ -6560,7 +6560,7 @@ mod tests {
                             | ItemState::ReviewPending
                             // A split (issue #217) waits for the rest of
                             // its work; a checkpoint pause (issue #160)
-                            // waits the same wait — on the human's answer.
+                            // waits the same wait - on the human's answer.
                             | ItemState::Partial
                             | ItemState::AwaitingInput
                     ),
@@ -6590,7 +6590,7 @@ mod tests {
                     "⚡ is only for attention states, saw {state:?}"
                 ),
                 // A parked item sleeps (issue #1579): the moon is its
-                // own glyph — failed and rolled-back keep the bright ⚡.
+                // own glyph - failed and rolled-back keep the bright ⚡.
                 "🌙" => assert!(
                     matches!(state, ItemState::Parked),
                     "🌙 is only for the parked state, saw {state:?}"
@@ -6606,7 +6606,7 @@ mod tests {
         assert_eq!(glyph(ItemState::Queued), "○");
         assert_eq!(glyph(ItemState::Merged), "✓");
         assert_eq!(glyph(ItemState::Failed), "⚡");
-        // Issue #1579: the parked state sleeps — the moon, not ⚡.
+        // Issue #1579: the parked state sleeps - the moon, not ⚡.
         assert_eq!(glyph(ItemState::Parked), "🌙");
     }
 
@@ -6626,7 +6626,7 @@ mod tests {
             // exhaustive match in `group_of` proves coverage, this proves
             // the four group glyphs agree with the state glyphs. The
             // one exception (issue #1579): Parked stays in the
-            // Attention group — it still owes the operator an answer —
+            // Attention group - it still owes the operator an answer -
             // but its glyph is the moon 🌙, not the group's ⚡.
             if state == ItemState::Parked {
                 assert_eq!(group_of(state), StateGroup::Attention);
@@ -6786,7 +6786,7 @@ mod tests {
     #[test]
     fn an_offline_known_row_is_marked_not_mistaken_for_done() {
         // The disconnect's zeroed row carries the offline glyph, not
-        // the done glyph — a runner's absence is not a success (issue
+        // the done glyph - a runner's absence is not a success (issue
         // #214).
         let known = BTreeSet::from(["acme".to_string()]);
         let rows = fleet(&[], &known);
@@ -6825,7 +6825,7 @@ mod tests {
     #[test]
     fn a_disconnected_choice_gathers_no_live_items() {
         // The chosen repo is empty; the central panel answers with its
-        // own rows only — the never-retarget rule. The user sees an
+        // own rows only - the never-retarget rule. The user sees an
         // empty list, never another repo's items.
         let known = BTreeSet::from(["acme".to_string()]);
         assert!(known.contains("acme"));
@@ -6936,7 +6936,7 @@ mod tests {
     fn visible_sorts_newest_first_and_unknowns_last() {
         let items = vec![
             view("r/a#1", Some(ItemState::Building), "2026-12-01T10:00:00Z"),
-            // Newest — lands first despite being last in the input.
+            // Newest - lands first despite being last in the input.
             view("r/b#2", Some(ItemState::Queued), "2026-12-02T09:00:00Z"),
             // Same ts as #1: a tie keeps the store's order (stable sort).
             view("r/c#3", Some(ItemState::Failed), "2026-12-01T10:00:00Z"),
@@ -6958,7 +6958,7 @@ mod tests {
     #[test]
     fn selection_steps_through_the_visible_list_and_stops_at_its_ends() {
         // In store order the oldest first, so the visible order (newest
-        // first) is #3, #2, #1 — the selection moves in that order.
+        // first) is #3, #2, #1 - the selection moves in that order.
         let items = vec![
             view("r/x#1", Some(ItemState::Building), "2026-12-01T08:00:00Z"),
             view("r/x#2", Some(ItemState::Queued), "2026-12-01T09:00:00Z"),
@@ -7068,8 +7068,8 @@ mod tests {
     }
 
     /// The sidebar scope messages (issue #1853): the keys live on
-    /// [`AppState::scope`], set or removed — never rewritten to an
-    /// empty-string sentinel — and an empty repo string is stored as
+    /// [`AppState::scope`], set or removed - never rewritten to an
+    /// empty-string sentinel - and an empty repo string is stored as
     /// unset. The resolution these feed is
     /// [`crate::sidebar_scope::resolve_sidebar_scope`], consumed by the
     /// work-items panel in `spiral_app::ui`.
@@ -7084,7 +7084,7 @@ mod tests {
         assert!(state.scope.pinned_first);
         assert!(state.scope.any_set());
 
-        // The keys remove one by one — an empty repo string is not a
+        // The keys remove one by one - an empty repo string is not a
         // sentinel: storing one leaves the key unset.
         update(
             &mut state,
@@ -7105,7 +7105,7 @@ mod tests {
     }
 
     /// Regression C at the fold: clearing a never-set key leaves the
-    /// scope — and therefore the view — unrestricted.
+    /// scope - and therefore the view - unrestricted.
     #[test]
     fn clearing_a_never_set_scope_key_leaves_the_scope_unset() {
         let mut state = AppState::default();
@@ -7128,7 +7128,7 @@ mod tests {
         // The fixed `last_ts` the test views carry: 2026-12-01T10:00:00Z.
         const EPOCH: u64 = 1_796_119_200;
 
-        assert_eq!(relative_time(None, 0), "—");
+        assert_eq!(relative_time(None, 0), "-");
         // A timestamp the parser cannot read is painted as-is.
         assert_eq!(relative_time(Some("not-a-timestamp"), 0), "not-a-timestamp");
         // A future timestamp (clock skew) reads as *now*, never negative.
@@ -7518,7 +7518,7 @@ mod tests {
     #[test]
     fn detail_names_the_item_when_the_spans_say_nothing() {
         // The store's answer for a vanished item: empty spans. The
-        // detail still answers — with the item named and nothing else.
+        // detail still answers - with the item named and nothing else.
         let detail = detail(&item("r/x#9"), &[]);
         assert_eq!(detail.view.item, Some(item("r/x#9")));
         assert!(detail.groups.is_empty());
@@ -7549,7 +7549,7 @@ mod tests {
             )]
         );
         // … every step through the list asks for the new subject's
-        // detail — each with the stream's next token (issue #353) …
+        // detail - each with the stream's next token (issue #353) …
         assert_eq!(
             update(&mut state, Msg::SelectNext),
             vec![Effect::LoadDetail(
@@ -7564,7 +7564,7 @@ mod tests {
                 item("r/x#1")
             )]
         );
-        // … and a step that cannot move — the list's far end here — asks
+        // … and a step that cannot move - the list's far end here - asks
         // for nothing.
         assert!(update(&mut state, Msg::SelectNext).is_empty());
 
@@ -7741,7 +7741,7 @@ mod tests {
 
     // The context-usage meter's run-detail line (issue #295): the
     // readings and the compactions ride it, the meter-less run says
-    // nothing — never a "ctx null" sentence.
+    // nothing - never a "ctx null" sentence.
     #[test]
     fn scorecard_line_carries_the_context_meter() {
         let mut metered = scorecards(&[
@@ -7832,7 +7832,7 @@ mod tests {
     }
 
     /// A state selected on `item`, its detail naming run 11's fold and
-    /// nothing else, with the Run tab open — the shape a live tail test
+    /// nothing else, with the Run tab open - the shape a live tail test
     /// needs.
     fn run_state() -> (AppState, ItemRef) {
         let subject = item("masoudghanbarii/spiral#11");
@@ -8138,7 +8138,7 @@ mod tests {
             })
         );
 
-        // The item's revision moves — a `checkpoint` span lands, so the
+        // The item's revision moves - a `checkpoint` span lands, so the
         // fold counts one more change. Entering the Run tab again is now
         // a cache miss: the read goes out under a fresh supersession
         // token, at the offset the last read left.
@@ -8191,7 +8191,7 @@ mod tests {
         update(&mut state, msg);
 
         // A tick with no revision change: the item's fold revision is
-        // still what the reads key names — a cache hit. No tail read
+        // still what the reads key names - a cache hit. No tail read
         // goes out, and the tail cadence is not reset: the next tick
         // (still a hit, still no read) must not be pushed a second
         // later by a skipped read. The tick also carries the store's
@@ -8219,8 +8219,8 @@ mod tests {
         );
 
         // The revision moves: the next tick misses and reads. The
-        // supersession counter is at 2 — the SetTab read took token 0,
-        // the Tick at 3 took token 1 — so the miss carries token 2.
+        // supersession counter is at 2 - the SetTab read took token 0,
+        // the Tick at 3 took token 1 - so the miss carries token 2.
         let mut fresh = state.items[0].clone();
         fresh.revision = 1;
         state.items[0] = fresh;
@@ -8255,7 +8255,7 @@ mod tests {
 
         // ... but before it lands, the item's revision moves and the
         // tick's gate issues a newer read (token 1) that supersedes the
-        // first: the answer to token 0 is stale and writes nothing —
+        // first: the answer to token 0 is stale and writes nothing -
         // not the transcript, not the reads key. The tick also carries
         // the store's two-second loads.
         let mut fresh = state.items[0].clone();
@@ -8322,8 +8322,8 @@ mod tests {
         assert_eq!(state.run.tail_offset, 42);
 
         // The revision advances and the re-read fails: the worker
-        // answers "no log". The view keeps the last good content —
-        // blocks, offset, found flag — and the reads key moves to the
+        // answers "no log". The view keeps the last good content -
+        // blocks, offset, found flag - and the reads key moves to the
         // new revision, so the next tick's gate retries rather than
         // treating the failure as fresh content.
         let mut fresh = state.items[0].clone();
@@ -8410,7 +8410,7 @@ mod tests {
     }
 
     /// Issue #1565: a typed JSON line that is also over-long stays on
-    /// the parse path — a partial chunk of a JSON line is not parseable
+    /// the parse path - a partial chunk of a JSON line is not parseable
     /// JSON, so the chunking is for plain text only.
     #[test]
     fn an_oversized_typed_json_line_stays_unchunked() {
@@ -8435,8 +8435,8 @@ mod tests {
         );
     }
 
-    /// Issue #1565: a mixed batch — an over-long plain-text line
-    /// followed by a normal line — folds the over-long line to chunk
+    /// Issue #1565: a mixed batch - an over-long plain-text line
+    /// followed by a normal line - folds the over-long line to chunk
     /// blocks and the normal line to its own block. The chunks are not
     /// collapsed with the normal line, so each chunk stays its own
     /// bounded block.
@@ -8580,7 +8580,7 @@ mod tests {
         );
         assert!(
             toast.text.len()
-                <= "refresh failed — showing cached data: ".len()
+                <= "refresh failed - showing cached data: ".len()
                     + crate::refresh::MAX_DESCRIPTION_BYTES
         );
 
@@ -8689,7 +8689,7 @@ mod tests {
         assert_eq!(block_body_view("short", false), ("short".to_string(), None));
 
         // The content boundary (issue #296): a body that carries a
-        // terminal escape paints inert — the escape sequence is
+        // terminal escape paints inert - the escape sequence is
         // neutralized before the fold runs, and the line counts are
         // the sanitized words', not the raw input's.
         let injected = "safe\x1b[31mred\x1b[0m line one\nline two";
@@ -8710,7 +8710,7 @@ mod tests {
         update(&mut state, Msg::Tick(100));
         assert_eq!(state.run.liveness, None);
 
-        // Select an item whose newest span landed 5s before the tick —
+        // Select an item whose newest span landed 5s before the tick -
         // inside the freshness window: working.
         let subject = item("masoudghanbarii/spiral#11");
         state.items = vec![ItemView {
@@ -8724,7 +8724,7 @@ mod tests {
         // The ts is a fixed string; the tick is an arbitrary now. What
         // matters is the derivation: whatever the window says, the
         // liveness is Some (the item has a stamp) and the fold recomputed
-        // it — never stale from a previous selection.
+        // it - never stale from a previous selection.
         let first = state.run.liveness;
         assert!(first.is_some(), "a stamped item reads a liveness");
 
@@ -8735,7 +8735,7 @@ mod tests {
     }
 
     /// The same item reads working then stalled as time passes without
-    /// ingest — the transition the operator sees, from one fold.
+    /// ingest - the transition the operator sees, from one fold.
     #[test]
     fn the_runs_liveness_reads_working_then_stalled() {
         let mut state = AppState::default();
@@ -8767,7 +8767,7 @@ mod tests {
     }
 
     /// The Stop gate: a press on a live run (building) forwards the
-    /// effect; a press on a settled run is a no-op — the button is
+    /// effect; a press on a settled run is a no-op - the button is
     /// absent for it anyway, but the fold must never disagree.
     #[test]
     fn stop_run_forwards_only_while_the_run_is_live() {
@@ -8804,7 +8804,7 @@ mod tests {
     }
 
     /// The Stop answer toasts both ways and re-reads the detail on
-    /// success — the trace shows the `run_cancelled` span at once.
+    /// success - the trace shows the `run_cancelled` span at once.
     #[test]
     fn stop_run_finished_toasts_and_rereads_the_detail() {
         let mut state = AppState::default();
@@ -8822,7 +8822,7 @@ mod tests {
             &mut state,
             Msg::StopRunFinished {
                 item: subject.clone(),
-                result: Ok("Stopped masoudghanbarii/spiral#11 — the run was cancelled.".into()),
+                result: Ok("Stopped masoudghanbarii/spiral#11 - the run was cancelled.".into()),
             },
         );
         assert!(state.toast.is_some(), "the ok toast appears");
@@ -8842,7 +8842,7 @@ mod tests {
             &mut state,
             Msg::StopRunFinished {
                 item: subject.clone(),
-                result: Err("refresh failed: HTTP 409 — says: not in flight".into()),
+                result: Err("refresh failed: HTTP 409 - says: not in flight".into()),
             },
         );
         assert!(
@@ -8870,7 +8870,7 @@ mod tests {
         (state, subject)
     }
 
-    /// The ids of the commands a query matched, in palette order — the
+    /// The ids of the commands a query matched, in palette order - the
     /// readable shape of a `palette_matches` answer.
     fn matched_ids(query: &str, has_selection: bool) -> Vec<&'static str> {
         palette_matches(&commands(), query, has_selection)
@@ -8932,7 +8932,7 @@ mod tests {
     #[test]
     fn the_query_narrows_and_ranks_the_rows() {
         // The query `hold` matches both holds; the one whose name *is*
-        // the query leads — an equal-span, earlier hit. (The pipelines
+        // the query leads - an equal-span, earlier hit. (The pipelines
         // screen's title picks up a `h…o…l…d` subsequence through
         // "Show" + "…l…" + "definitions" and trails the true hits.)
         assert_eq!(
@@ -8949,7 +8949,7 @@ mod tests {
 
         // A command needing an item hides while nothing is selected, even
         // when its title matches. With `re`: the three titles that match
-        // tightly first (span 1, command order), then the wider ones —
+        // tightly first (span 1, command order), then the wider ones -
         // the three `show` screens between the tight and the wide few.
         assert_eq!(
             matched_ids("re", true),
@@ -8967,7 +8967,7 @@ mod tests {
                 "open_folder",
             ]
         );
-        // Without a selection the item commands drop out, ranks kept —
+        // Without a selection the item commands drop out, ranks kept -
         // the three `show` screens' wider matches trail the tight `refresh`.
         assert_eq!(
             matched_ids("re", false),
@@ -9179,8 +9179,8 @@ mod tests {
         assert_eq!(state.palette.pending_text.as_deref(), Some(name));
         assert_eq!(state.palette.query, "alias");
 
-        // Submitting posts the alias through the subprocess edge — one
-        // SetAlias effect, the name verbatim — and takes the palette
+        // Submitting posts the alias through the subprocess edge - one
+        // SetAlias effect, the name verbatim - and takes the palette
         // away (issue #1673).
         let effects = update(&mut state, Msg::SubmitText(name.into()));
         assert_eq!(
@@ -9277,7 +9277,7 @@ mod tests {
         assert_eq!(toast.since, state.now);
 
         // The failure: the toast carries the error text and nothing
-        // re-reads — the table still holds the old name.
+        // re-reads - the table still holds the old name.
         state.toast = None;
         let effects = update(
             &mut state,
@@ -9306,8 +9306,8 @@ mod tests {
         assert_eq!(state.palette.pending_text.as_deref(), Some(draft));
         assert_eq!(state.palette.query, "steer");
 
-        // Submitting posts the comment exactly as written — no marker
-        // prefix (ADR-0001 D3: human input the daemon reads as human) —
+        // Submitting posts the comment exactly as written - no marker
+        // prefix (ADR-0001 D3: human input the daemon reads as human) -
         // and takes the palette away.
         let effects = update(&mut state, Msg::SubmitText(draft.into()));
         assert_eq!(
@@ -9650,7 +9650,7 @@ mod tests {
         assert_eq!(view.metrics.items, 2);
         assert_eq!(view.metrics.items_shipped, 2);
         // The wiring, said exactly: the view folds the same window the
-        // helpers name — the last 30 items' scorecards.
+        // helpers name - the last 30 items' scorecards.
         assert_eq!(
             view.metrics,
             fleet_metrics(&last_n_items(&cards, FACTORY_METRICS_ITEMS))
@@ -9893,7 +9893,7 @@ mod tests {
         assert_eq!(state.onboarding, None);
 
         // A first launch: the flow shows, the desktop host announces
-        // itself, and only the shells read is asked for at once — the
+        // itself, and only the shells read is asked for at once - the
         // project scan stays behind the Project screen, for a fresh
         // install must open without a prompt. The user-state fetch
         // rides both launches (issue #297).
@@ -9918,7 +9918,7 @@ mod tests {
         );
 
         // A later launch: no flow, but the host announcement and the
-        // user-state fetch still ride (issues #1695, #297) — the
+        // user-state fetch still ride (issues #1695, #297) - the
         // backend's map folds behind the answer.
         let mut state = AppState::default();
         let settings = Settings {
@@ -10149,7 +10149,7 @@ mod tests {
         update(&mut state, Msg::OnboardingToggleImportProfiles);
 
         // "Open Spiral": the window lands on the fleet, the settings
-        // carry the choices, and the app is asked to write them — the
+        // carry the choices, and the app is asked to write them - the
         // one write onboarding ever does. The write-through (issue
         // #297) rides beside it: the diff of exactly the keys the flow
         // shipped to the user-state store, each an upsert with no
@@ -10450,7 +10450,7 @@ mod tests {
         assert!(state.toast.as_ref().is_some_and(|toast| !toast.ok));
     }
 
-    /// The record_only draft: no target_stage — the fold validates
+    /// The record_only draft: no target_stage - the fold validates
     /// through the one path and the rule carries `RecordOnly`.
     #[test]
     fn a_record_only_draft_validates_without_a_stage() {
@@ -10781,7 +10781,7 @@ mod tests {
 
     /// Pitfall one (issue #353): a slow answer that lands after a newer
     /// request must not overwrite the newer data. The items stream
-    /// answers twice — the second request's answer arrives first, then
+    /// answers twice - the second request's answer arrives first, then
     /// the stale one; the stale answer is discarded whole.
     #[test]
     fn a_stale_answer_never_overwrites_the_newer_one() {
@@ -10810,7 +10810,7 @@ mod tests {
         assert!(update(&mut state, fresh).is_empty());
         assert_eq!(state.items.len(), 1, "the fresh fleet landed");
 
-        // The stale answer arrives late: the fold discards it — no
+        // The stale answer arrives late: the fold discards it - no
         // overwrite, no settle (a stale answer never clears a spinner).
         let stale = Msg::ItemsLoaded(Request::new(
             stale_token,
@@ -10826,7 +10826,7 @@ mod tests {
 
     /// Pitfall two (issue #353): the loading indicator stays on while a
     /// newer request is in flight and clears only when the *latest*
-    /// request completes — and the error path settles too, so a failed
+    /// request completes - and the error path settles too, so a failed
     /// load never strands the spinner.
     #[test]
     fn the_spinner_clears_only_on_the_latest_settle() {
@@ -10848,7 +10848,7 @@ mod tests {
             "the in-flight request keeps the spinner up"
         );
 
-        // The stale answer lands: the spinner must NOT clear — a newer
+        // The stale answer lands: the spinner must NOT clear - a newer
         // request is still in flight.
         let stale_msg = Msg::HealthLoaded(Request::new(stale, ReactorHealth::default()));
         assert!(update(&mut state, stale_msg).is_empty());
@@ -10864,7 +10864,7 @@ mod tests {
     }
 
     /// Pitfall three (issue #353): every secondary write behind a load
-    /// answer is guarded too — the factory error flags and the triggers
+    /// answer is guarded too - the factory error flags and the triggers
     /// view must not be written by a stale answer.
     #[test]
     fn a_stale_answer_writes_no_secondary_state() {
@@ -10943,7 +10943,7 @@ mod tests {
     /// Pitfall 1 regression (issue #1709): the count indicator and the
     /// sheet read the same snapshot. The fold stores one
     /// [`RunningSnapshot`]; the count it shows and the list it renders are
-    /// the same object — one revision, one fold — so they can never
+    /// the same object - one revision, one fold - so they can never
     /// disagree.
     #[test]
     fn the_count_and_the_sheet_share_one_snapshot() {
@@ -10965,7 +10965,7 @@ mod tests {
         assert_eq!(effects, vec![Effect::LoadRunning]);
         update(&mut state, Msg::RunningLoaded(snapshot));
 
-        // The count and the sheet's list are the same revision — one
+        // The count and the sheet's list are the same revision - one
         // object, not two reads that could drift.
         let count = state.running.as_ref().expect("the snapshot landed").count();
         let sheet = match &state.agent_sheet {
@@ -10975,7 +10975,7 @@ mod tests {
         assert_eq!(count, sheet.count());
         assert_eq!(sheet.revision, 7, "both read revision 7");
         // A newer fold replaces both together: the count moves and the
-        // sheet moves with it — the pair is atomic.
+        // sheet moves with it - the pair is atomic.
         let next = crate::running::RunningSnapshot {
             revision: 8,
             agents: vec![
@@ -11012,7 +11012,7 @@ mod tests {
 
     /// Pitfall 2 regression (issue #1709): the open never blocks on the
     /// fold. `Msg::OpenAgentSheet` flips the sheet to `Loading` in the
-    /// same message — the next frame paints the loading placeholder — and
+    /// same message - the next frame paints the loading placeholder - and
     /// the population is an async effect answered later, so the first
     /// frame is bounded regardless of how long the fold takes.
     #[test]
@@ -11038,18 +11038,18 @@ mod tests {
     }
 
     /// Pitfall 3 regression (issue #1709): the count indicator is always
-    /// visible. `state.running` is `None` until the first snapshot lands —
+    /// visible. `state.running` is `None` until the first snapshot lands -
     /// the indicator still paints (the UI shows `…`), and a quiet fleet is
     /// a count of zero, not a missing indicator: the fold never hides the
     /// slot.
     #[test]
     fn the_count_indicator_never_disappears() {
         let mut state = AppState::default();
-        // No snapshot yet: the indicator's source is `None` — the UI
+        // No snapshot yet: the indicator's source is `None` - the UI
         // paints `…` in the same slot (see spiral-app ui.rs top_bar), so
         // the slot is never absent.
         assert!(state.running.is_none());
-        // A quiet fleet: the snapshot lands with zero agents — the count
+        // A quiet fleet: the snapshot lands with zero agents - the count
         // shows `0`, the indicator stays.
         update(
             &mut state,
@@ -11068,7 +11068,7 @@ mod tests {
     /// landing on a closed sheet is dropped, never mounted. The sheet's
     /// open/close/populate lifecycle is single-owner (this fold): closing
     /// tears the sheet down, and an answer that arrives after the teardown
-    /// finds it Closed and is ignored — no ghost view appears.
+    /// finds it Closed and is ignored - no ghost view appears.
     #[test]
     fn a_late_answer_never_reopens_the_sheet() {
         let mut state = AppState::default();
@@ -11137,7 +11137,7 @@ mod tests {
         );
 
         // The walk messages follow the MRU, not the fixed screen order:
-        // next tab is the most recently visited other — the triggers.
+        // next tab is the most recently visited other - the triggers.
         update(&mut state, Msg::SelectNextTab);
         assert_eq!(state.screen, Screen::Triggers);
         assert_eq!(state.mru.current(), Some(Screen::Triggers));
@@ -11152,7 +11152,7 @@ mod tests {
     }
 
     /// A tab walk on an empty history is a no-op (issue #1707): nothing
-    /// to walk to, the screen does not move — the walk messages carry no
+    /// to walk to, the screen does not move - the walk messages carry no
     /// effects either.
     #[test]
     fn the_tab_walk_is_a_noop_without_history() {

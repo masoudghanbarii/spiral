@@ -1,4 +1,4 @@
-//! Structured QA verification regressions (issue #343) — one test per
+//! Structured QA verification regressions (issue #343) - one test per
 //! pitfall the issue names, plus the daily-cycle test that runs all four
 //! scenarios against one map.
 //!
@@ -151,7 +151,7 @@ fn an_already_failing_row_is_not_refiled() {
 }
 
 /// Pitfall 2: a row whose assertions cannot execute (missing binary,
-/// missing environment) is recorded blocked and surfaced — never
+/// missing environment) is recorded blocked and surfaced - never
 /// silently skipped. A skipped test is a coverage hole wearing a green
 /// light.
 #[test]
@@ -238,7 +238,7 @@ fn not_defect_suppresses_regression_filing() {
     );
 
     // A later run sees the annotation already on the row and files
-    // nothing either — the operator classifies a row once.
+    // nothing either - the operator classifies a row once.
     let (_, again) = verify_map(
         &next,
         &changed(&["ui/chips.rs"]),
@@ -399,7 +399,7 @@ fn an_unsupported_map_version_is_refused() {
 
 /// Acceptance criterion 12: one daily maintenance cycle against a map
 /// holding a known regression, a known blocked scenario and a known
-/// not-defect behavior — and every outcome lands in the right bucket.
+/// not-defect behavior - and every outcome lands in the right bucket.
 #[test]
 fn full_daily_cycle_classifies_every_scenario() {
     let mut regressed = passing_row("ui.chips.link-host", "aaa1111");

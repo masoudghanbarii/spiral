@@ -11,12 +11,12 @@
 //! The two rules the pitfalls taught:
 //!
 //! 1. Empty, whitespace-only, and non-numeric input on a numeric field is
-//!    rejected with an error naming the field — never coerced to zero.
+//!    rejected with an error naming the field - never coerced to zero.
 //! 2. A *cleared* field preserves its original value. The edit is not
 //!    applied (errors are returned so the form shows them inline), and the
 //!    stored value is never replaced by a zeroed-out parse.
 //!
-//! Pure domain data — takes data, returns data (ADR-0001 D2).
+//! Pure domain data - takes data, returns data (ADR-0001 D2).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,7 +27,7 @@ pub enum FieldKind {
     /// Free text: must be present and non-blank when required; stored
     /// trimmed.
     Text,
-    /// A non-negative whole number. Parsed strictly: ASCII digits only —
+    /// A non-negative whole number. Parsed strictly: ASCII digits only -
     /// no signs, no decimal points, no separators, no whitespace inside.
     UnsignedInt,
 }
@@ -93,7 +93,7 @@ impl fmt::Display for FieldError {
 pub struct ScheduleEditResult {
     /// The values to keep after this submission: every field either holds
     /// the accepted (trimmed) submission or, when the submission was
-    /// cleared, the *original* value — never a zero-coerced parse.
+    /// cleared, the *original* value - never a zero-coerced parse.
     pub values: BTreeMap<String, String>,
     /// Field-level errors, in field order. Non-empty means the edit must
     /// not be applied.
@@ -118,7 +118,7 @@ impl ScheduleEditResult {
 /// - `submitted` maps each form field's wire name to the string the form
 ///   sent; a field absent from the map (or sent as `None`) counts as
 ///   cleared.
-/// - `original` holds the currently stored value per field — the value a
+/// - `original` holds the currently stored value per field - the value a
 ///   cleared field must preserve.
 ///
 /// Rules:
@@ -128,7 +128,7 @@ impl ScheduleEditResult {
 /// - A numeric field that is non-numeric (signs, decimals, letters,
 ///   separators) is rejected; the original value is preserved.
 /// - A numeric field that was *cleared* is rejected with "preserved the
-///   original value" — the original is kept verbatim, never re-parsed to
+///   original value" - the original is kept verbatim, never re-parsed to
 ///   zero. A cleared required numeric field gets the same treatment plus
 ///   the emptiness note.
 /// - Unknown fields in `submitted` are ignored (the form and the spec list
@@ -151,7 +151,7 @@ pub fn validate_schedule_edit(
 
         if cleared {
             // Pitfall #1 (issue #289): a cleared field preserves the
-            // original — it is never silently parsed as zero.
+            // original - it is never silently parsed as zero.
             if spec.required {
                 errors.push(FieldError {
                     field,
@@ -161,7 +161,7 @@ pub fn validate_schedule_edit(
                 errors.push(FieldError {
                     field,
                     message: format!(
-                        "left empty — the original value {original_value:?} was \
+                        "left empty - the original value {original_value:?} was \
                                 preserved, nothing was reset to zero"
                     ),
                 });
@@ -188,7 +188,7 @@ pub fn validate_schedule_edit(
                     errors.push(FieldError {
                         field,
                         message: format!(
-                            "{trimmed:?} is not a whole number — the original value \
+                            "{trimmed:?} is not a whole number - the original value \
                              {original_value:?} was preserved"
                         ),
                     });
@@ -233,7 +233,7 @@ mod tests {
     }
 
     /// Regression test for pitfall #1: a cleared numeric field must
-    /// preserve the original value and surface an error — never coerce to
+    /// preserve the original value and surface an error - never coerce to
     /// zero. Fails against any implementation that parses "" as 0.
     #[test]
     fn cleared_numeric_field_preserves_original_never_zero() {
@@ -343,7 +343,7 @@ mod tests {
         );
     }
 
-    /// A missing field in the submission counts as cleared — the original
+    /// A missing field in the submission counts as cleared - the original
     /// is preserved and the field is flagged, so a form that drops a field
     /// entirely cannot reset it.
     #[test]

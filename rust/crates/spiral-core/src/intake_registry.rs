@@ -1,23 +1,23 @@
-//! spiral_core::intake_registry — the single source of truth for intake
+//! spiral_core::intake_registry - the single source of truth for intake
 //! routing across pipeline definitions (issue #127). Three pieces:
 //!
-//! * the *event identity* — the delivery-independent key an incoming
+//! * the *event identity* - the delivery-independent key an incoming
 //!   event claims under (`intake_event_key`): two pipeline definitions
 //!   receive one GitHub webhook event with two different delivery GUIDs
 //!   (one per relay), so the per-process dedupe gate never sees them as
 //!   one, and a cross-definition claim needs an identifier the webhook
 //!   body itself fixes;
-//! * the *registry* — the `event key → claiming definition` map,
+//! * the *registry* - the `event key → claiming definition` map,
 //!   append-only in spirit: the first record recorded for a key is the
-//!   authority, and nothing a definition does later — re-declaring the
-//!   claim, losing its routing, being removed — rewrites it or hands
+//!   authority, and nothing a definition does later - re-declaring the
+//!   claim, losing its routing, being removed - rewrites it or hands
 //!   the event to another definition. The file side lives in
 //!   `spiral_store::intake_claims` (ADR-0001 D2: the I/O there);
-//! * the *overlap validation* — the pairwise check every pipeline
+//! * the *overlap validation* - the pairwise check every pipeline
 //!   definition load runs across all loaded definitions, warning when
 //!   two of them route the same event source (`overlap_warnings`).
 //!
-//! Pure: takes data and returns data. No file, no clock, no process —
+//! Pure: takes data and returns data. No file, no clock, no process -
 //! the caller brings the parsed event, the loaded routings and the
 //! already-read claim records (ADR-0001 D2).
 
@@ -36,12 +36,12 @@ const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
 /// The delivery-independent identity of an incoming event, the key the
 /// registry claims under (issue #127). The webhook body fixes it: the
-/// work item (`owner/repo#issue`), the event type and the action — and,
+/// work item (`owner/repo#issue`), the event type and the action - and,
 /// for comments, the comment itself (its GitHub id, falling back to a
 /// FNV-1a hash of the body when the payload carries no id), so one
 /// comment claimed once stays claimed across every relay while a new
 /// comment claims fresh. Every definition sees the same body, so every
-/// definition derives the same key — the property the per-process
+/// definition derives the same key - the property the per-process
 /// delivery GUID dedupe cannot give (each relay's GUID differs).
 ///
 /// `None` when the payload names no work item: nothing is claimable
@@ -105,7 +105,7 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// One claim record of the registry (issue #127): the event key and the
 /// pipeline definition that claimed it first, with the claim's RFC 3339
-/// UTC stamp. A claim is never rewritten nor reassigned — the append
+/// UTC stamp. A claim is never rewritten nor reassigned - the append
 /// the record comes from is the registry's only write.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IntakeClaim {
@@ -124,7 +124,7 @@ pub struct IntakeClaim {
 pub enum ClaimOutcome {
     /// No record held the key yet: the claim is new.
     Won,
-    /// The key is already claimed — by any definition, ours or not:
+    /// The key is already claimed - by any definition, ours or not:
     /// the first record for a key is the authority, and an event
     /// claimed once is never re-run by another definition.
     Held {
@@ -234,7 +234,7 @@ impl IntakeDefinition {
 
 /// The load-time overlap validation (issue #127): pairwise across every
 /// loaded pipeline definition, one warning per overlapping
-/// (pair, repository) — sorted, deterministic, never silent. A repo two
+/// (pair, repository) - sorted, deterministic, never silent. A repo two
 /// definitions share only warns when the event sources actually
 /// intersect: two label narrowings of disjoint labels are two disjoint
 /// responsibilities, not a conflict.
@@ -243,7 +243,7 @@ impl IntakeDefinition {
 /// sets overlap when one is empty (no narrowing, every issue event of
 /// the repo is claimable) or they share a label. Comment patterns are
 /// literal substrings, so their sets overlap when one is empty or a
-/// pattern of one set is a substring of one of the other's — some body
+/// pattern of one set is a substring of one of the other's - some body
 /// then matches both.
 pub fn overlap_warnings(definitions: &[IntakeDefinition]) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -267,7 +267,7 @@ pub fn overlap_warnings(definitions: &[IntakeDefinition]) -> Vec<String> {
                 }
                 if !reasons.is_empty() {
                     warnings.push(format!(
-                        "intake overlap: {} and {} both route {repo} — {}",
+                        "intake overlap: {} and {} both route {repo} - {}",
                         first.id,
                         second.id,
                         reasons.join("; ")
@@ -318,7 +318,7 @@ fn issue_overlap(first: &IntakeDefinition, second: &IntakeDefinition) -> Option<
 }
 
 /// The comment-event side of one pair's overlap over their shared repo:
-/// `Some(reason)` when some comment reaches both — the label gates meet
+/// `Some(reason)` when some comment reaches both - the label gates meet
 /// (the parent issue carries labels) and the pattern gates meet.
 fn comment_overlap(first: &IntakeDefinition, second: &IntakeDefinition) -> Option<String> {
     if !label_pair_admits(first, second) || !pattern_pair_admits(first, second) {
@@ -342,7 +342,7 @@ fn contains(left: &str, right: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The routing-only validation [`crate::factory::validate`] folds in
-/// (issue #127): the routing narrows what the factory watches — a
+/// (issue #127): the routing narrows what the factory watches - a
 /// `repos` entry must be a `[[target]]`, a list never repeats an entry,
 /// and no entry is empty. One message per problem, in field order.
 pub fn routing_errors(routing: &IntakeRouting, targets: &[Target]) -> Vec<String> {
@@ -396,7 +396,7 @@ pub fn routing_errors(routing: &IntakeRouting, targets: &[Target]) -> Vec<String
     errors
 }
 
-/// Whether an event is inside a routing's declaration — the conjunctive
+/// Whether an event is inside a routing's declaration - the conjunctive
 /// narrowing of [`IntakeRouting`]: every declared list must match, an
 /// empty list never narrows. A declared list a comment-event-only
 /// payload cannot satisfy (a `comment_patterns` routing against an

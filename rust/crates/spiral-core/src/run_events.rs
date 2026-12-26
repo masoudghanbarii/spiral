@@ -1,4 +1,4 @@
-//! spiral_core::run_events — the run event stream pipeline (issue #2029).
+//! spiral_core::run_events - the run event stream pipeline (issue #2029).
 //!
 //! The live run view needs a continuous per-run event feed: span appends,
 //! state-fold transitions, and health ticks pushed to connected clients.
@@ -12,16 +12,16 @@
 //!   the desktop app share one registry.
 //! - [`RunEventPipeline::publish`] is non-blocking: the event source (the
 //!   span-ingest watcher / state fold) never writes the transport directly
-//!   and never blocks the trace store. The pipeline is a bounded ring —
+//!   and never blocks the trace store. The pipeline is a bounded ring -
 //!   an event leaves the ring once the ring grows past `capacity`, and a
 //!   consumer the ring outpaced reads an explicit gap marker, never a
 //!   silent skip, while the producer's memory stays inside the bound.
 //! - [`RunStreamWriter::drain`] pops everything the consumer has not seen
 //!   into ONE transport write, flushing the transport only at boundary
-//!   events (state-fold transitions, gap markers, stream close) — per-chunk
+//!   events (state-fold transitions, gap markers, stream close) - per-chunk
 //!   awaited writes never bound the hot path.
 //! - Fencing: reconnecting with the same `session` fences the stale writer
-//!   for that session — its next drain returns [`DrainOutcome::Fenced`] and
+//!   for that session - its next drain returns [`DrainOutcome::Fenced`] and
 //!   it never publishes again. Replay then hands the new writer everything
 //!   from the acknowledged sequence, in order, or a sync request when the
 //!   requested floor fell out of the bounded ring.
@@ -32,12 +32,12 @@
 //!   and while a producer is mid-emit; the optional reason is opaque
 //!   diagnostic text only, never a handle or a controller. A
 //!   resource-free or fallback writer (the orphaned shape) carries no
-//!   cancel handler at all — cancelling it is a quiet success that
+//!   cancel handler at all - cancelling it is a quiet success that
 //!   installs nothing. Cancelling is a stream-contract fact only: the
 //!   span store, the state fold and the scorecards never see it, and the
 //!   cancelled session's subscription is released at once.
 //!
-//! Pure plumbing: no I/O of its own — the transport arrives as two
+//! Pure plumbing: no I/O of its own - the transport arrives as two
 //! callbacks (`write`, `flush`), sequences are assigned by the pipeline, and
 //! ordering is first-in. The JSONL span store stays append-only and
 //! unblocked: nothing here reads or writes it.
@@ -49,19 +49,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// An appended span (non-boundary — batched, never flushed alone).
+/// An appended span (non-boundary - batched, never flushed alone).
 pub const KIND_SPAN: &str = "span";
 /// A state-fold transition (boundary: the batch is flushed).
 pub const KIND_STATE: &str = "state";
 /// A stream health tick (non-boundary).
 pub const KIND_HEALTH: &str = "health";
 /// A worktree write batch (issue #1567): the debounced writes a diff
-/// tab's watcher folded into one window (non-boundary — the tab's next
+/// tab's watcher folded into one window (non-boundary - the tab's next
 /// read picks the batch up, and a boundary flush per write burst would
 /// defeat the debounce).
 pub const KIND_WORKTREE: &str = "worktree";
 /// The gap marker: the consumer's floor is gone from the bounded ring or
-/// the consumer was outpaced — the client takes a snapshot instead of
+/// the consumer was outpaced - the client takes a snapshot instead of
 /// trusting a silent skip.
 pub const KIND_RESYNC: &str = "resync";
 
@@ -86,7 +86,7 @@ pub struct RunEvent {
     /// dropped range rides [`RunEvent::gap`].
     pub seq: Option<u64>,
     /// The event class: [`KIND_SPAN`], [`KIND_STATE`], [`KIND_HEALTH`],
-    /// [`KIND_RESYNC`], or a future kind — `kind` is open like the span
+    /// [`KIND_RESYNC`], or a future kind - `kind` is open like the span
     /// dialect (ADR-0001 D4).
     pub kind: String,
     /// The event body (a state pair, a span summary, health fields).
@@ -119,7 +119,7 @@ impl RunEvent {
 /// The outcome of one publish (issue #2029's backpressure semantics).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PublishOutcome {
-    /// Buffered — the stream carries every ordering/backpressure truth
+    /// Buffered - the stream carries every ordering/backpressure truth
     /// (an outpaced consumer reads the gap marker, never a silent skip).
     Buffered,
     /// The pipeline closed; the event went nowhere.
@@ -173,7 +173,7 @@ pub trait Transport {
 /// The ring is both the publish queue and the replay history: producers
 /// append (never block), the ring evicts the oldest entry once more than
 /// `capacity` events are buffered, and every consumer drain reconciles its
-/// cursor against the ring — a consumer the ring outpaced reads an
+/// cursor against the ring - a consumer the ring outpaced reads an
 /// explicit gap marker, so a stalled client sees a resync signal instead
 /// of a silent skip while the producer's memory stays inside the bound.
 ///
@@ -277,7 +277,7 @@ impl RunEventPipeline {
     /// missed range when that floor fell out of the ring. Re-acquiring a
     /// live session fences its previous writer: its next drain returns
     /// [`DrainOutcome::Fenced`] and it never publishes again. A different
-    /// session's writer is never fenced — concurrent subscribers each
+    /// session's writer is never fenced - concurrent subscribers each
     /// carry their own cursor.
     pub fn acquire(self: &Arc<Self>, session: &str, from_seq: Option<u64>) -> Acquired {
         let mut inner = match self.inner.lock() {
@@ -303,11 +303,11 @@ impl RunEventPipeline {
         let (replay, missed) = Self::replay_from(&inner, from_seq.unwrap_or(0));
         drop(inner);
 
-        // The writer's opening cursor: `None` is a fresh subscription —
+        // The writer's opening cursor: `None` is a fresh subscription -
         // it streams from NOW (the serve layer's initial snapshot covers
         // the past); `Some(floor)` replays after the floor, and the
         // writer sits past the replay batch (the acquisition answer
-        // carries it — a drain must never send it twice); a sync answer
+        // carries it - a drain must never send it twice); a sync answer
         // sits at the head.
         let cursor = match (from_seq, &replay) {
             (None, _) => self.head(),
@@ -370,23 +370,23 @@ impl RunEventPipeline {
 
     /// Cancel one consumer's subscription on this run's stream (issue
     /// #3915): the named session's writer ends quietly at its next drain
-    /// ([`DrainOutcome::Ended`] — detached, never Fenced; the session
+    /// ([`DrainOutcome::Ended`] - detached, never Fenced; the session
     /// was released, not taken over) and its subscription is released at
     /// once. The pipeline itself stays open: its other writers keep
     /// streaming, and a fresh acquire of the session re-arms it.
     ///
     /// The contract, per issue #3915:
     ///
-    ///   * idempotent — a second cancel, a concurrent one from another
+    ///   * idempotent - a second cancel, a concurrent one from another
     ///     caller, or a cancel after the stream ended are all quiet
     ///     successes; nothing is double-closed;
-    ///   * safe at any point of the stream's life — before the first
+    ///   * safe at any point of the stream's life - before the first
     ///     event, between events, and while a producer is mid-emit (the
     ///     one lock is taken briefly and never held across a transport
     ///     write, so cancelling never blocks or corrupts the producer;
     ///     the ring's state after a cancel is whatever the producer had
     ///     put in it);
-    ///   * the optional `reason` is opaque diagnostic text only — callers
+    ///   * the optional `reason` is opaque diagnostic text only - callers
     ///     may cancel with no reason at all, and a reason is never
     ///     interpreted as a handle or a controller; it rides no state;
     ///   * cancelling is a stream-contract fact only: the span store,
@@ -450,7 +450,7 @@ impl RunStreamWriter {
         }
     }
 
-    /// The fallback writer (issue #3915): carries no pipeline — the
+    /// The fallback writer (issue #3915): carries no pipeline - the
     /// answered shape when the pipeline state is unreadable. A stream
     /// like this is constructed without any cancel handler: nothing to
     /// detach, nothing to release, and its cancel
@@ -475,14 +475,14 @@ impl RunStreamWriter {
     }
 
     /// Cancel this writer's subscription (issue #3915): release it
-    /// through its pipeline — the writer's next drain (a caller's, a
+    /// through its pipeline - the writer's next drain (a caller's, a
     /// thread's, or nobody's) is [`DrainOutcome::Ended`], and the
     /// session holds no subscription after the call.
     ///
     /// A resource-free or fallback writer carries **no cancel handler at
     /// all**: the orphaned shape ([`RunStreamWriter::orphaned`]) has no
     /// pipeline to release, and its cancel is a quiet success that
-    /// installs nothing — never a type error, never a controller misread
+    /// installs nothing - never a type error, never a controller misread
     /// of the optional reason. Cancelling twice is the same quiet
     /// success (this writer detaches only once; its session's later
     /// cancels are idempotent at the pipeline). The reason stays opaque
@@ -726,7 +726,7 @@ mod tests {
     }
 
     /// (a) Throughput: 1000 events with no boundaries go out in one
-    /// transport write, not one per event — publish time must not scale
+    /// transport write, not one per event - publish time must not scale
     /// with per-chunk round trips.
     #[test]
     fn batches_into_one_write_until_a_boundary() {
@@ -885,7 +885,7 @@ mod tests {
             }
         );
         // The fresh writer drains 19 already-replayed events as new? No:
-        // its cursor starts at the acknowledged 10 — replays land once.
+        // its cursor starts at the acknowledged 10 - replays land once.
         let mut harness = Harness::new();
         assert_eq!(
             fresh.drain(&mut harness).expect("drain"),
@@ -1032,7 +1032,7 @@ mod tests {
 
     /// A fallback (orphaned) writer carries no cancel handler: cancelling
     /// it, with or without a reason, is a quiet success that installs
-    /// nothing — no type error, no controller misread of the reason.
+    /// nothing - no type error, no controller misread of the reason.
     #[test]
     fn cancelling_a_fallback_stream_installs_nothing_and_succeeds_quietly() {
         let mut fallback = RunStreamWriter::orphaned("o/r#21");
@@ -1080,7 +1080,7 @@ mod tests {
         let pipeline = RunEventPipeline::create("o/r#23", 64);
         let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
         pipeline.publish(KIND_STATE, serde_json::json!({ "state": "building" }), true);
-        // Cancel with no reason at all — a caller may pass nothing.
+        // Cancel with no reason at all - a caller may pass nothing.
         pipeline.cancel("s", None);
         let mut harness = Harness::new();
         match writer.drain(&mut harness) {
@@ -1088,7 +1088,7 @@ mod tests {
             other => panic!("expected ended, got {other:?}"),
         }
         // The pipeline stays open and keeps its producer: publishes are
-        // accepted — a cancel is a consumer contract, never a run-state
+        // accepted - a cancel is a consumer contract, never a run-state
         // close.
         assert_eq!(
             pipeline.publish(KIND_SPAN, serde_json::json!({ "n": 1 }), false),
@@ -1162,7 +1162,7 @@ mod tests {
             other => panic!("expected ended, got {other:?}"),
         }
         // A re-acquired session is live (not cancelled): its own
-        // subscription, its own cursor — a fresh subscription streams
+        // subscription, its own cursor - a fresh subscription streams
         // from now, so the ring event predating the acquire is the
         // snapshot's past, and only what is published live rides.
         let mut armed = pipeline.acquire("s", None).expect_writer().remove(0);
@@ -1217,8 +1217,8 @@ mod tests {
 
     /// Cancellation is a stream-contract fact only: the pipeline's
     /// producer side (ring, head, publish acceptance) is exactly what it
-    /// was, and the state fold's and the scorecards' source — the span
-    /// store — is never written here (nothing this module carries can
+    /// was, and the state fold's and the scorecards' source - the span
+    /// store - is never written here (nothing this module carries can
     /// record a cancel as a run fact).
     #[test]
     fn cancel_never_becomes_a_run_state_fact() {

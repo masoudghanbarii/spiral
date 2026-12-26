@@ -1,4 +1,4 @@
-//! spiral_core::ci — the CI pipeline optimizer's regression tests
+//! spiral_core::ci - the CI pipeline optimizer's regression tests
 //! (issue #118): the glob matcher, the classifier, the security
 //! allowlist fold (pitfall 1), the job selector, the independence of
 //! the optimizer's rules from the promotion gate (pitfall 2), the
@@ -18,7 +18,7 @@ use spiral_core::span::Stage;
 use std::fs;
 use std::path::PathBuf;
 
-/// The committed factory definition of this checkout — the `[ci]` rules
+/// The committed factory definition of this checkout - the `[ci]` rules
 /// the optimizer actually ships with, asserted in sync with the code.
 fn committed_factory() -> Factory {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -93,7 +93,7 @@ fn committed_ci_rules_classify_the_paths_they_name() {
         spiral_core::ci::category_of(&ci, ".github/workflows/ci.yml"),
         Some(PathCategory::SecuritySensitive)
     );
-    // A path no rule names is unclassified — full CI by the fold.
+    // A path no rule names is unclassified - full CI by the fold.
     assert_eq!(spiral_core::ci::category_of(&ci, "assets/logo.svg"), None);
 }
 
@@ -205,7 +205,7 @@ fn security_config_only_change_classifies_mixed_and_runs_full_ci() {
         vec![".github/workflows/release.yml".to_string()]
     );
     // A diff touching an allowlisted path beside config folds to mixed
-    // too — the allowlist wins over the config-only narrowing.
+    // too - the allowlist wins over the config-only narrowing.
     let paths = [
         ".github/workflows/ci.yml".to_string(),
         "docs/adr/0002.md".to_string(),
@@ -243,7 +243,7 @@ const INVARIANTS_OK: &str = "schema = 1\n[ceilings]\nretries_per_item = 5\nrun_m
 #[test]
 fn changing_the_ci_rules_promotes_nothing_and_validates() {
     // A definition with an empty `[ci]` table and one with rules: both
-    // validate, and the promotion gate — `after = 5` on both — is the
+    // validate, and the promotion gate - `after = 5` on both - is the
     // same, as are every other table (issue #118 pitfall 2: the
     // optimizer's rules are independent of the promotion gate).
     let empty: Factory = Factory::parse(&definition_with("")).expect("parses");
@@ -303,7 +303,7 @@ fn a_broken_ci_table_is_a_validation_error_not_a_crash() {
         errors
             .iter()
             .any(|e| e.contains("ci.security_paths (the security allowlist)")),
-        "{errors:?} — a `[ci]` table without its allowlist is a problem too"
+        "{errors:?} - a `[ci]` table without its allowlist is a problem too"
     );
 }
 
@@ -312,7 +312,7 @@ fn a_broken_ci_table_is_a_validation_error_not_a_crash() {
 #[test]
 fn a_broken_declared_identifier_is_caught_post_merge() {
     // The merged tree names check identifiers; one refers to a member
-    // that no longer exists — the validation catches it (issue #118
+    // that no longer exists - the validation catches it (issue #118
     // pitfall 3).
     let declared = [
         "crates/spiral-core".to_string(),
@@ -534,7 +534,7 @@ fn the_postmerge_span_carries_the_verdict() {
     );
     assert_eq!(failed.kind, "ci_postmerge_failed");
     // The two kinds do not share an id, but the same verdict at the same
-    // timestamp does — re-running the check appends nothing (ADR-0001 D4).
+    // timestamp does - re-running the check appends nothing (ADR-0001 D4).
     assert_ne!(failed.id, ok.id);
     assert_eq!(
         failed.id,

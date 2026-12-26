@@ -1,8 +1,8 @@
-//! spiral_core::pipeline — iterative pipeline definitions and the loop
+//! spiral_core::pipeline - iterative pipeline definitions and the loop
 //! engine (issue #206).
 //!
 //! A [`PipelineDefinition`] is an ordered step list whose steps are
-//! `run` steps, `gate` steps and — the reason this module exists —
+//! `run` steps, `gate` steps and - the reason this module exists -
 //! loop steps: a named body of child steps that repeats until its
 //! `break_when` condition holds, bounded by `max_iterations`. Several
 //! of the factory's planned capabilities are iterative (verify
@@ -15,13 +15,13 @@
 //!     [`BreakWhen`]) with round-trip serde; unknown keys are an
 //!     error;
 //!   - [`pipeline_errors`], the parse-time validators, in the
-//!     definition's own message vocabulary — every known pitfall is
+//!     definition's own message vocabulary - every known pitfall is
 //!     rejected at definition time, never discovered mid-run
 //!     (issue #206's pitfalls);
 //!   - [`apply_override`], the harness/model override application
 //!     that always returns a fresh definition (the deep-clone pitfall:
 //!     an override applied for one preset must never mutate another's
-//!     loop body) and propagates to `run` children inside loops only —
+//!     loop body) and propagates to `run` children inside loops only -
 //!     gate children carry no model, so the gate's own configuration
 //!     is never overridden;
 //!   - the loop engine ([`run_pipeline`], [`run_loop`], the
@@ -54,7 +54,7 @@ pub const PIPELINE_LOOP_KIND: &str = "pipeline_loop_iteration";
 /// The script dialect version this reader stamps and speaks (issue
 /// #201). Every saved definition that carries script steps carries the
 /// stamp next to them: a reader that meets a *newer* stamp refuses the
-/// document loudly (migrate or refuse — never a misread), and one that
+/// document loudly (migrate or refuse - never a misread), and one that
 /// meets a definition holding script steps without the stamp calls it
 /// invalid at validation.
 pub const SCRIPT_STEP_VERSION: u64 = 1;
@@ -89,7 +89,7 @@ pub struct PipelineDefinition {
     /// definition that carries script steps, absent otherwise. A
     /// reader meeting a stamp above [`SCRIPT_STEP_VERSION`] refuses
     /// the document (`migrate or refuse`), one meeting script steps
-    /// without the stamp or with a lower stamp calls it invalid —
+    /// without the stamp or with a lower stamp calls it invalid -
     /// a script step is never silently misread as an empty prompt
     /// step (the issue's revert pitfall).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,15 +99,15 @@ pub struct PipelineDefinition {
 /// One pipeline step (issue #206): `kind: run` names a `run` action,
 /// `kind: gate` a `check`, and `kind: loop` carries `body`,
 /// `break_when` and `max_iterations`. The kind's own fields are
-/// rejected on the other kinds — a `run` field on a gate step is a
+/// rejected on the other kinds - a `run` field on a gate step is a
 /// configuration mistake, never a silent default ([`pipeline_errors`]).
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineStep {
     /// The kind: `run`, `gate` or `loop`.
     pub kind: String,
-    /// The name. Unique among a sibling group — the loop body's
-    /// children and the pipeline's own steps alike — so logs, spans
+    /// The name. Unique among a sibling group - the loop body's
+    /// children and the pipeline's own steps alike - so logs, spans
     /// and overrides can name one step.
     pub name: String,
     /// The runner action a `run` step executes. Required on run steps,
@@ -127,7 +127,7 @@ pub struct PipelineStep {
     /// `model` is. A `run`-step field only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
-    /// The action run before the step. A `run`-step field — and, the
+    /// The action run before the step. A `run`-step field - and, the
     /// pitfall (issue #206), never legal on a loop body's children:
     /// inside an iteration the ordering is the body's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +154,7 @@ pub struct PipelineStep {
     pub per_iteration_hooks: Option<Vec<String>>,
     /// A `script` step's JavaScript source (the SDK dialect, issue
     /// #201), `{{name}}` placeholders inside string literals and
-    /// nowhere else — required on script steps, rejected elsewhere.
+    /// nowhere else - required on script steps, rejected elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     /// A `script` step's input literals, substituted into the source
@@ -222,7 +222,7 @@ pub struct BreakWhen {
     /// the path traversal the validators reject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// The `expression` condition's name: `passed` or `failed` — the
+    /// The `expression` condition's name: `passed` or `failed` - the
     /// iteration's run children's outcomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
@@ -344,7 +344,7 @@ pub fn pipeline_errors(def: &PipelineDefinition) -> Vec<String> {
     }
     // The script stamp (issue #201): a definition that carries script
     // steps must carry the stamp this reader writes, and only that one
-    // — a future stamp is refused with the migrate-or-refuse message,
+    // - a future stamp is refused with the migrate-or-refuse message,
     // a missing or stale stamp is an invalid document. A definition
     // without script steps carries no stamp (a stray stamp is an
     // error, not a round-trip surprise).
@@ -361,7 +361,7 @@ pub fn pipeline_errors(def: &PipelineDefinition) -> Vec<String> {
             )),
             Some(n) if n > SCRIPT_STEP_VERSION => errors.push(format!(
                 "pipeline: script_version {n} is ahead of this reader ({SCRIPT_STEP_VERSION}); \
-                 refuse and migrate — never misread"
+                 refuse and migrate - never misread"
             )),
             Some(_) => {}
         }
@@ -415,7 +415,7 @@ pub struct Placeholder {
 /// honoured; a backslash-escaped brace never opens a placeholder) and
 /// comments, and return every `{{name}}` placeholder with its
 /// string-literal state. Backtick code positions are the error: the
-/// SDK dialect has no template literals — its values move through
+/// SDK dialect has no template literals - its values move through
 /// string literals only, so a template literal in the source is a
 /// validation failure before it can ever become an interpolation
 /// vector (the issue's third pitfall, at the source boundary).
@@ -481,7 +481,7 @@ pub fn scan_script(source: &str) -> Result<Vec<Placeholder>, String> {
             }
             b'{' if i + 1 < len && bytes[i + 1] == b'{' && string_open.is_none() => {
                 // A code-position placeholder: reported with
-                // `in_string: false` — the validator rejects it (the
+                // `in_string: false` - the validator rejects it (the
                 // bare-identifier pitfall), the resolver refuses it.
                 let rest = &source[i + 2..];
                 let close = rest.find("}}");
@@ -507,7 +507,7 @@ pub fn scan_script(source: &str) -> Result<Vec<Placeholder>, String> {
                 // Inside a string literal: watch for the placeholder
                 // opener; else step one char (UTF-8 safe: we only
                 // compare ASCII bytes and step by bytes until the next
-                // ASCII-relevant position — non-ASCII bytes fall here).
+                // ASCII-relevant position - non-ASCII bytes fall here).
                 if string_open.is_some() && c == b'{' && i + 1 < len && bytes[i + 1] == b'{' {
                     let after = i + 2;
                     let rest = &source[after.min(len)..];
@@ -539,7 +539,7 @@ pub fn scan_script(source: &str) -> Result<Vec<Placeholder>, String> {
     }
     // A `{{` inside a string literal that scanned as a *closed*
     // placeholder already pushed itself; malformed `{{` inside strings
-    // (no terminator before the literal's quote) fall out as text —
+    // (no terminator before the literal's quote) fall out as text -
     // the resolver treats them as literal text, never as names.
     Ok(placeholders)
 }
@@ -642,7 +642,7 @@ fn is_numeric_spelling(text: &str) -> bool {
 
 /// The literal resolver (issue #201): substitute the declared inputs
 /// into the script source's `{{name}}` placeholders so the resolved
-/// text is inert — data, never code, never re-scanned. Every
+/// text is inert - data, never code, never re-scanned. Every
 /// placeholder must sit inside a string literal (the bare-identifier
 /// rule) and name a declared input; numbers are re-checked against
 /// their spelling; text is escaped so the resolved output is literal:
@@ -653,7 +653,7 @@ fn is_numeric_spelling(text: &str) -> bool {
 /// - U+2028 and U+2029 (line separators the JavaScript spec treats
 ///   as line terminators inside literals),
 /// - the real control characters (`\n`, `\r`, `\t`, and the rest as
-///   `\u00XX`) — a newline inside a single-quoted literal is a
+///   `\u00XX`) - a newline inside a single-quoted literal is a
 ///   syntax error if it moves through raw.
 pub fn resolve_script_source(source: &str, inputs: &[ScriptInput]) -> Result<String, String> {
     let placeholders = scan_script(source)?;
@@ -731,7 +731,7 @@ pub fn escape_js_literal(value: &str, quote: char) -> String {
 }
 
 /// One step's own errors, `loop_name` naming the enclosing loop when
-/// the step is a child of one — the pitfall rules differ there.
+/// the step is a child of one - the pitfall rules differ there.
 fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
     let mut errors = Vec::new();
     let name = &step.name;
@@ -750,7 +750,7 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
                     "pipeline: step {name:?}: run actions must not be empty"
                 ));
             }
-            // The hooks: legal on run steps — and, the pitfall, never
+            // The hooks: legal on run steps - and, the pitfall, never
             // on a loop body's children.
             if child && step.before.is_some() {
                 errors.push(format!(
@@ -947,7 +947,7 @@ fn step_errors(step: &PipelineStep, loop_name: Option<&str>) -> Vec<String> {
 
 // ------------------------------------------------------------- overrides
 
-/// The harness/model overrides ([`apply_override`]) — the shape the
+/// The harness/model overrides ([`apply_override`]) - the shape the
 /// control plane's definition edits carry.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StepOverrides {
@@ -959,12 +959,12 @@ pub struct StepOverrides {
 
 /// Apply harness/model overrides to a whole pipeline definition and
 /// return the result (the deep-clone pitfall): the input is never
-/// touched — the caller's other presets (whatever holds the next
+/// touched - the caller's other presets (whatever holds the next
 /// definition) keep their loop bodies exactly as they were. The
 /// propagation reaches `run` steps at every level, including loop
 /// children; `gate` steps carry no model at all, so the gate's own
 /// configuration can never be overridden past it. A step that names
-/// its own model or harness keeps it — the step-level value wins over
+/// its own model or harness keeps it - the step-level value wins over
 /// the pipeline-level default, the same precedence
 /// [`crate::factory::Models::resolved_effort`] gives a chain entry.
 pub fn apply_override(def: &PipelineDefinition, overrides: &StepOverrides) -> PipelineDefinition {
@@ -986,7 +986,7 @@ fn apply_to_step(step: &mut PipelineStep, overrides: &StepOverrides) {
     }
     if let Some(body) = &mut step.body {
         // The loop's children: run children receive the overrides,
-        // gate children keep theirs (they carry none — propagating to
+        // gate children keep theirs (they carry none - propagating to
         // them would step on the gate's own deliberately different
         // configuration).
         for child in body {
@@ -1002,18 +1002,18 @@ fn apply_to_step(step: &mut PipelineStep, overrides: &StepOverrides) {
 /// abilities; tests implement it with fakes (no processes, no I/O).
 pub trait PipelineExecutor {
     /// Run one action; `ran` is `false` only for an unsupported or
-    /// broken action — the engine treats that as a failure, never an
+    /// broken action - the engine treats that as a failure, never an
     /// empty success.
     fn run(&mut self, action: &str, iteration: Option<u32>) -> ChildOutcome;
     /// Judge one gate check; the iteration's run outcomes so far reach
     /// the gate in body order, so the trailing gate can end the loop.
     fn check(&mut self, check: &str, passed_runs: &[bool]) -> ChildOutcome;
     /// Run one script step (issue #201): the executor owns the
-    /// embedded interpreter, the SDK operations, and the budgets —
+    /// embedded interpreter, the SDK operations, and the budgets -
     /// it grants its budget from the factory's `[budgets]` and
     /// stamps it on the returned [`ScriptRun`] for the spans. The
     /// engine only folds the result into spans. The default seam
-    /// supplies no script execution — an explicit unsupported
+    /// supplies no script execution - an explicit unsupported
     /// outcome, never an empty success.
     fn script(&mut self, step: &PipelineStep) -> ScriptRun {
         let _ = step;
@@ -1031,7 +1031,7 @@ pub struct ChildOutcome {
     pub ran: bool,
     /// Whether it passed.
     pub pass: bool,
-    /// The executor's note, when any — the message the result's
+    /// The executor's note, when any - the message the result's
     /// failure states carry.
     pub message: Option<String>,
 }
@@ -1069,7 +1069,7 @@ pub enum ScriptEnd {
     /// The script failed: a malformed source at run time, a denied
     /// operation, an interpreter error.
     Error,
-    /// The wall clock or the operation budget ran out — the run stops
+    /// The wall clock or the operation budget ran out - the run stops
     /// there, never a hang, never a silent half-effect.
     Budget,
 }
@@ -1134,7 +1134,7 @@ pub struct LoopRunResult {
     pub status: LoopStatus,
     /// The iterations that ran.
     pub iterations: u32,
-    /// The iteration spans, in iteration order — one
+    /// The iteration spans, in iteration order - one
     /// [`PIPELINE_LOOP_KIND`] span per iteration, `attrs.iteration`
     /// stamped (the trace's first-class loop context).
     pub spans: Vec<Span>,
@@ -1162,7 +1162,7 @@ pub enum LoopStatus {
         /// The gate child's name.
         name: String,
     },
-    /// A child or hook the executor could not run — explicit, never an
+    /// A child or hook the executor could not run - explicit, never an
     /// empty success.
     Failed {
         /// The message the failure carries.
@@ -1196,7 +1196,7 @@ pub struct PipelineRunResult {
 }
 
 /// Run one pipeline definition end to end (issue #206): the steps run
-/// in order — run steps execute their action, gate steps judge their
+/// in order - run steps execute their action, gate steps judge their
 /// check, loop steps iterate their body with the break semantics. The
 /// executor, the timestamps and the item stamp are the caller's; the
 /// engine owns none of them (ADR-0001 D2). A failed run step, a
@@ -1375,7 +1375,7 @@ pub fn run_pipeline(
 /// iteration cap ends the loop even when no break ever holds. Every
 /// iteration appends one span with `attrs.iteration`; the cap's end
 /// appends the `exhausted` one. Any child or hook the executor cannot
-/// run is an explicit failure — the loop never reports an empty
+/// run is an explicit failure - the loop never reports an empty
 /// success.
 #[allow(clippy::too_many_arguments)]
 fn run_loop(
@@ -1544,7 +1544,7 @@ fn run_loop(
             }
         }
     }
-    // The cap without a break is an ending too — the `exhausted` span
+    // The cap without a break is an ending too - the `exhausted` span
     // the live fold reads as done.
     spans.append(&mut child_spans);
     spans.push(loop_span(
@@ -1571,7 +1571,7 @@ fn run_loop(
 
 /// The break evaluation after one iteration: `Some(status)` breaks the
 /// loop with the span status word, `None` carries it on. `started` is
-/// the loop's first clock tick and `now` the caller's current tick —
+/// the loop's first clock tick and `now` the caller's current tick -
 /// the engine owns no clock.
 fn evaluate_break(
     condition: Option<&BreakCondition>,
@@ -1607,8 +1607,8 @@ fn status_leak(status: &str) -> &'static str {
 }
 
 /// One script step's spans (issue #201): a [`SCRIPT_STARTED_KIND`]
-/// record before the run's outcome is known — the trace shows the run
-/// even one that later errors or hits its budget — and then exactly
+/// record before the run's outcome is known - the trace shows the run
+/// even one that later errors or hits its budget - and then exactly
 /// one end record, [`SCRIPT_FINISHED_KIND`], [`SCRIPT_ERROR_KIND`] or
 /// [`SCRIPT_BUDGET_KIND`], with the operation count, the elapsed wall
 /// time and the budget the run was granted. The engine owns no clock
@@ -1703,7 +1703,7 @@ pub fn script_spans(
 }
 
 /// The status word one script end stamps (`finished`/`error`/
-/// `budget_exhausted`) — the span's `attrs.status`, and the raw span
+/// `budget_exhausted`) - the span's `attrs.status`, and the raw span
 /// id's seed.
 fn status_leak_script(ended: ScriptEnd) -> &'static str {
     match ended {
@@ -1752,7 +1752,7 @@ fn step_span(
 
 /// One loop iteration's span: kind [`PIPELINE_LOOP_KIND`], stage
 /// [`Stage::Run`], the loop's identity and the iteration index as
-/// `attrs.iteration` — the metadata every live reader names.
+/// `attrs.iteration` - the metadata every live reader names.
 #[allow(clippy::too_many_arguments)]
 fn loop_span(
     def: &PipelineDefinition,
@@ -1785,7 +1785,7 @@ fn loop_span(
         json!(outcomes.iter().filter(|o| o.ran && !o.pass).count()),
     );
     // A stopping iteration carries its reason: the executor's note
-    // behind an unsupported action or a refused check — the trace's
+    // behind an unsupported action or a refused check - the trace's
     // answer to "why did this stop".
     if let Some(message) = outcomes.iter().find_map(|outcome| {
         outcome

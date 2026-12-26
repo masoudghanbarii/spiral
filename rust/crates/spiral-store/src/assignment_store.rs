@@ -1,4 +1,4 @@
-//! spiral_store::assignment — the durable half of the agent-assignment
+//! spiral_store::assignment - the durable half of the agent-assignment
 //! rotation (issue #107), under the store home:
 //!
 //! ```text
@@ -13,22 +13,22 @@
 //! Every rotation turn and every mutation persists: the state is
 //! rewritten atomically under the row lock before the answer leaves, so
 //! the pointer, the seen-delivery ring and the pending taskless
-//! reservation all survive a daemon restart — the intake's in-memory
+//! reservation all survive a daemon restart - the intake's in-memory
 //! duplicate guard forgets on restart, and the rotation's persistent
 //! ring is the layer that keeps a redelivered event from spending a
 //! second turn.
 //!
 //! The lock is one advisory `flock` on `lock`: one `try_lock`, never a
-//! blocking wait — an acquirer that meets a held lock gets
+//! blocking wait - an acquirer that meets a held lock gets
 //! [`AssignmentStoreError::Busy`] at once (skip-locked semantics; the
 //! runner's dispatcher degrades to an unpinned run rather than ever
-//! blocks the queue). The kernel owns the lock's lifetime — a writer
+//! blocks the queue). The kernel owns the lock's lifetime - a writer
 //! that crashes has its fd closed and its flock released, so there is
 //! no lease, no reclaim, and no remove-while-held race for a path-based
 //! lock to lose (a mkdir row lock loses exactly that race when a
 //! release interleaves with a waiter's re-creation; the concurrency
 //! test in the store's test harness pins this store to flock).
-//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` —
+//! Permissions follow ADR-0001 D12: directories `0700`, files `0600` -
 //! the state names credentials and stays owner-only.
 
 use crate::trace::spiral_home;
@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const DIR: &str = "assignment";
 /// The durable rotation document.
 const STATE_FILE: &str = "rotation.json";
-/// The advisory-lock file; created once, never unlinked — the flock on
+/// The advisory-lock file; created once, never unlinked - the flock on
 /// the fd is the lock, not the file's existence.
 const LOCK_FILE: &str = "lock";
 /// Uniquifier for the atomic-write staging name: a crashed writer's
@@ -56,7 +56,7 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 /// one: a fresh holder means the caller retries, never blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignmentStoreError {
-    /// The row lock is held by an in-flight (fresh) writer — retryable:
+    /// The row lock is held by an in-flight (fresh) writer - retryable:
     /// a bounded wait-or-skip later, the operation runs again.
     Busy(String),
     /// The mutation named a revision other than the fresh state's: the
@@ -73,7 +73,7 @@ pub enum AssignmentStoreError {
     /// disconnected member, empty rotation, empty delivery id).
     Assignment(AssignmentError),
     /// The rotation document carries a schema this build does not read:
-    /// fail-closed — the file is never reinterpreted, never reset.
+    /// fail-closed - the file is never reinterpreted, never reset.
     Schema(u64),
     /// The filesystem failed under the operation.
     Io(String),
@@ -81,7 +81,7 @@ pub enum AssignmentStoreError {
 
 impl AssignmentStoreError {
     /// Whether the caller can usefully retry the operation as-is
-    /// (issue #107: dispatch never blocks — a busy rotation read is
+    /// (issue #107: dispatch never blocks - a busy rotation read is
     /// answered with a retryable refusal, and the runner treats it as
     /// "unpinned this once").
     pub fn is_retryable(&self) -> bool {
@@ -103,7 +103,7 @@ impl std::fmt::Display for AssignmentStoreError {
             AssignmentStoreError::Schema(found) => {
                 write!(
                     f,
-                    "unknown rotation schema {found} — the document is not read"
+                    "unknown rotation schema {found} - the document is not read"
                 )
             }
             AssignmentStoreError::Io(message) => write!(f, "{message}"),
@@ -122,7 +122,7 @@ impl From<AssignmentError> for AssignmentStoreError {
 // -------------------------------------------------------------- locks
 
 /// The held row lock: the open fd carries the kernel's flock. Released
-/// on drop — an explicit unlock, then the fd closes; either releases
+/// on drop - an explicit unlock, then the fd closes; either releases
 /// it, and a crashed writer's release is the kernel's, not ours to
 /// fake.
 struct RowLock {
@@ -149,7 +149,7 @@ impl AssignmentStore {
         Self::open(&spiral_home())
     }
 
-    /// The store under `home` — `home/assignment/`, directories made
+    /// The store under `home` - `home/assignment/`, directories made
     /// owner-only (ADR-0001 D12).
     pub fn open(home: &Path) -> io::Result<Self> {
         Self::open_dir(&home.join(DIR))
@@ -173,22 +173,22 @@ impl AssignmentStore {
 
     /// Whether the rotation document exists (issue #210): the
     /// dispatch-time signal that the rotation is *configured*. An
-    /// absent document is the unconfigured legacy rotation — the
+    /// absent document is the unconfigured legacy rotation - the
     /// runner dispatches unpinned, exactly as #107 shipped. A present
     /// document turns every dispatch refusal (an empty or
     /// fully-ineligible pool above all) into a loud parked failure:
     /// the job waits with its reason instead of silently falling back
     /// to the default credential path. The check is the file's
-    /// existence alone — no read, no parse (the reads happen under the
+    /// existence alone - no read, no parse (the reads happen under the
     /// dispatch queries, already fail-closed).
     pub fn has_document(&self) -> bool {
         self.state_path.exists()
     }
 
     /// The fresh state (issue #107), lock-free by design: a reader's
-    /// view of the rotation for the CLI and operators — never a
+    /// view of the rotation for the CLI and operators - never a
     /// mutation's base (those are cut fresh under the lock). A missing
-    /// document is an empty, unconfigured rotation — the runner
+    /// document is an empty, unconfigured rotation - the runner
     /// dispatches unpinned, the CLI shows an empty roster. A document
     /// of another schema is fail-closed ([`AssignmentStoreError::Schema`]).
     pub fn state(&self) -> Result<RotationState, AssignmentStoreError> {
@@ -198,7 +198,7 @@ impl AssignmentStore {
     /// The fresh state under the row lock (the same reading rules as
     /// [`AssignmentStore::state`], for callers already holding the
     /// lock): a missing document is the empty rotation, a foreign
-    /// schema propagates fail-closed — never silently treated as
+    /// schema propagates fail-closed - never silently treated as
     /// empty, which would let a dispatch rewrite the operator's
     /// document.
     fn read_fresh(&self) -> Result<RotationState, AssignmentStoreError> {
@@ -255,7 +255,7 @@ impl AssignmentStore {
     /// stale snapshot is refused with [`AssignmentStoreError::Conflict`]
     /// before any rewrite), the pure mutation runs, and the result
     /// persists atomically before the lock drops. A fresh lock is
-    /// `Busy` — retryable, never blocking.
+    /// `Busy` - retryable, never blocking.
     pub fn mutate<T>(
         &self,
         expected_revision: u64,
@@ -275,7 +275,7 @@ impl AssignmentStore {
     }
 
     /// The next real task's agent (issue #107): the runner's dispatch
-    /// query. Non-blocking end to end — the turn is taken under the row
+    /// query. Non-blocking end to end - the turn is taken under the row
     /// lock and persisted before the answer leaves. A fresh lock, an
     /// unconfigured rotation, or any refusal returns without ever
     /// blocking the caller.
@@ -320,7 +320,7 @@ impl AssignmentStore {
     }
 
     /// Take the row lock: one non-blocking `try_lock` on the lock
-    /// file's fd. A held lock is [`AssignmentStoreError::Busy`] — never
+    /// file's fd. A held lock is [`AssignmentStoreError::Busy`] - never
     /// a blocking wait; a crashed writer's lock is simply GONE (the
     /// kernel releases the flock when its fd dies), so there is no
     /// lease to expire and nothing to reclaim. The file itself is
@@ -385,7 +385,7 @@ fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// A directory to `0700` (ADR-0001 D12) — chmod is best effort, the
+/// A directory to `0700` (ADR-0001 D12) - chmod is best effort, the
 /// store's content is names, not secrets.
 fn set_dir_mode_0700(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;

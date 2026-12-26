@@ -1,13 +1,13 @@
-//! spiral_core::refresh — the shared response normalizer of the refresh
+//! spiral_core::refresh - the shared response normalizer of the refresh
 //! path (issue #192). Every refresh call site that reads an HTTP
-//! response body — the desktop app's manual-run POST, the gh-CLI reads
-//! whose stderr carries the API's error bodies — used to pass error
+//! response body - the desktop app's manual-run POST, the gh-CLI reads
+//! whose stderr carries the API's error bodies - used to pass error
 //! bodies through as they arrived, so a gateway's HTML interstitial (a
 //! 502 apology, a firewall's 403 page) flowed into warnings and trace
 //! spans verbatim.
 //!
 //! This module sits at the boundary: one failed response in, one
-//! [`RefreshError`] out — the [`RefreshErrorKind`] (an HTML-page gateway
+//! [`RefreshError`] out - the [`RefreshErrorKind`] (an HTML-page gateway
 //! error, a JSON-shaped permission refusal and an HTML deny page are
 //! three distinct kinds, so park/ retry/ surface decisions can differ),
 //! the original status, the endpoint, the probe headers a gateway
@@ -18,7 +18,7 @@
 //! ([`MAX_DESCRIPTION_BYTES`]), so error telemetry never ingests more
 //! than the cap.
 //!
-//! Pure: data in, data out — no I/O, no clock, no spawning (ADR-0001
+//! Pure: data in, data out - no I/O, no clock, no spawning (ADR-0001
 //! D2). The message embeds the status and the endpoint, never the raw
 //! body.
 
@@ -27,11 +27,11 @@ use std::fmt;
 use crate::error_classification::{is_html_body, is_html_response, HTML_SNIFF_PREFIX};
 
 /// How much of the body the plain-text extraction may read (issue
-/// #192): a bounded opening — a huge page is never read whole.
+/// #192): a bounded opening - a huge page is never read whole.
 pub const EXCERPT_WINDOW: usize = 2048;
 
 /// How much plain text the record keeps from an error body (issue
-/// #192): a title or a first line — enough to name the page, never the
+/// #192): a title or a first line - enough to name the page, never the
 /// page.
 pub const EXCERPT_BYTES: usize = 120;
 
@@ -45,18 +45,18 @@ pub const MAX_DESCRIPTION_BYTES: usize = 320;
 pub const CONTENT_LENGTH_CAP: u64 = 1 << 30;
 
 /// The class of a failed refresh response (issue #192). The kinds are
-/// the record's `kind` field — snake_case, aggregable.
+/// the record's `kind` field - snake_case, aggregable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshErrorKind {
     /// A gateway, proxy or edge hop answered (its own error page or a
-    /// 5xx) — the application may never have seen the request.
+    /// 5xx) - the application may never have seen the request.
     GatewayError,
     /// The application refused the credentials or permissions, with a
-    /// JSON body — an API-level denial. Distinct from the HTML deny
+    /// JSON body - an API-level denial. Distinct from the HTML deny
     /// page below, so policy (park vs. retry vs. surface) can differ.
     PermissionDenied,
     /// A firewall / WAF / edge deny page (HTML 401/403) answered before
-    /// the application — its own class, never confused with a JSON
+    /// the application - its own class, never confused with a JSON
     /// permission error.
     PermissionDeniedHtml,
     /// The body was not a usable refresh payload (unparseable text
@@ -87,7 +87,7 @@ pub struct RefreshError {
     pub kind: RefreshErrorKind,
     /// The response's HTTP status code, as the response said it.
     pub status: u16,
-    /// The endpoint (the path or the hop's name — never credentials,
+    /// The endpoint (the path or the hop's name - never credentials,
     /// never a full signed URL the caller's contract keeps out).
     pub endpoint: String,
     /// The one-line description, at most [`MAX_DESCRIPTION_BYTES`]
@@ -113,7 +113,7 @@ impl fmt::Display for RefreshError {
 
 /// Normalize one failed HTTP response (issue #192): the status, the
 /// `Content-Type` (`None` when the header never arrived), the body and
-/// the endpoint in — one [`RefreshError`] out. Callers hand this every
+/// the endpoint in - one [`RefreshError`] out. Callers hand this every
 /// non-2xx body of the refresh path; the classification rides the
 /// content type and the JSON parse, not the raw body's look.
 pub fn normalize_response(
@@ -162,12 +162,12 @@ impl RefreshError {
     }
 }
 
-/// The structured words of an error *text* that carries an HTML page —
+/// The structured words of an error *text* that carries an HTML page -
 /// the gh-CLI edge (issue #192): gh's stderr can ride a gateway's page,
 /// and the raw text flowed into spans and console lines verbatim. The
 /// first `<` starts the page; the status gh named rides the line; the
 /// description is the capped one-liner. `None` when the text carries no
-/// page — the caller keeps its own words.
+/// page - the caller keeps its own words.
 pub fn normalize_error_text(text: &str, endpoint: &str) -> Option<String> {
     if !is_html_body(text.as_bytes()) {
         return None;
@@ -215,7 +215,7 @@ fn status_in_text(text: &str) -> u16 {
 }
 
 /// The kind of one failed response: the content type plus the JSON
-/// parse decide (issue #192) — an HTML page is never an application
+/// parse decide (issue #192) - an HTML page is never an application
 /// permission error, and a JSON 403 is never an edge deny page.
 pub fn kind_for(status: u16, html: bool, json: bool) -> RefreshErrorKind {
     if html {
@@ -236,7 +236,7 @@ pub fn kind_for(status: u16, html: bool, json: bool) -> RefreshErrorKind {
 }
 
 /// The one-line description (issue #192): kind words, the status, the
-/// endpoint, and — when there was readable text — the bounded excerpt.
+/// endpoint, and - when there was readable text - the bounded excerpt.
 /// Capped at [`MAX_DESCRIPTION_BYTES`], no tags, one line.
 fn describe(kind: RefreshErrorKind, status: u16, endpoint: &str, excerpt: &str) -> String {
     let words = match kind {
@@ -247,9 +247,9 @@ fn describe(kind: RefreshErrorKind, status: u16, endpoint: &str, excerpt: &str) 
         RefreshErrorKind::ParseFailure => "refresh failed",
     };
     let detail = if excerpt.is_empty() {
-        format!("HTTP {status} from {endpoint} — the body carried no readable text")
+        format!("HTTP {status} from {endpoint} - the body carried no readable text")
     } else {
-        format!("HTTP {status} from {endpoint} — says: {excerpt}")
+        format!("HTTP {status} from {endpoint} - says: {excerpt}")
     };
     cap(format!("{words}: {detail}"))
 }
@@ -257,7 +257,7 @@ fn describe(kind: RefreshErrorKind, status: u16, endpoint: &str, excerpt: &str) 
 /// The bounded plain-text excerpt of an HTML page body (issue #192):
 /// the `<title>`'s text when the bounded opening carries one, else the
 /// first readable words with the tags stripped. Tags, attribute text,
-/// control characters and newlines never survive — the excerpt is plain
+/// control characters and newlines never survive - the excerpt is plain
 /// text only.
 pub fn page_excerpt(body: &[u8]) -> String {
     let prefix_len = body.len().min(EXCERPT_WINDOW.max(HTML_SNIFF_PREFIX));
@@ -294,7 +294,7 @@ fn strip_tags(text: &str) -> String {
 }
 
 /// The bounded `message`/`error` words of a JSON error body (issue
-/// #192) — the API's own one-liner, control-stripped and capped.
+/// #192) - the API's own one-liner, control-stripped and capped.
 fn json_message(value: &serde_json::Value) -> String {
     let words = value
         .get("message")
@@ -381,7 +381,7 @@ mod tests {
     }
 
     // Pitfall (a): a gateway 502 with a full HTML body is one structured
-    // line carrying the status — no markup survives.
+    // line carrying the status - no markup survives.
     #[test]
     fn a_gateway_502_html_page_is_one_structured_line_with_no_markup() {
         let page = concat!(
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(e.to_string(), e.description);
     }
 
-    // Pitfall (b): the log sink receives the capped record only — a
+    // Pitfall (b): the log sink receives the capped record only - a
     // megabyte page in, a one-liner out.
     #[test]
     fn a_huge_page_never_inflates_the_record_or_the_log() {
@@ -449,7 +449,7 @@ mod tests {
         );
         assert_eq!(
             json_403.description,
-            "permission denied: HTTP 403 from /api/runs/octo/widget#7/force-start — says: blocked"
+            "permission denied: HTTP 403 from /api/runs/octo/widget#7/force-start - says: blocked"
         );
     }
 
@@ -524,7 +524,7 @@ mod tests {
             None,
             "<html><body>\n<h1>Bad Gateway</h1>\n<p>hop down</p></body></html>",
         );
-        // No title: the first readable words name the page — tags and
+        // No title: the first readable words name the page - tags and
         // attribute text never survive.
         assert!(e.description.contains("Bad Gateway"), "{e:?}");
         assert!(!e.description.contains('<'), "{e:?}");

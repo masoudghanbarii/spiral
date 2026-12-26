@@ -1,7 +1,7 @@
 # The runner image (issue #197): the runtime base carries the agent
 # SDK and its dependency tree, copied in at build time and pinned by
 # scripts/images/sdk-pin.toml. The image serves the hosted fleet's
-# work; nothing on it is downloaded at run start — a run's first fetch
+# work; nothing on it is downloaded at run start - a run's first fetch
 # attempt is the offline smoke check's failure (issue #197).
 #
 # The build path (scripts/images/build_runner_image.sh) renders this
@@ -13,7 +13,7 @@
 #
 # Build args (always provided by build_runner_image.sh):
 #   BASE_REF       the base image reference with the floating minor
-#                  tag (`repo:1.9`) — never an exact patch
+#                  tag (`repo:1.9`) - never an exact patch
 #   SDK_VERSION    the exact baked-in SDK version (`1.0.0`)
 #   SDK_ROOT       the staged directory inside the build context: the
 #                  SDK plus its dependency tree, the bake's `deps/`
@@ -35,7 +35,7 @@ ENV SPIRAL_SDK_NAME=${SDK_NAME} \
 # staged BEFORE any runner binary bit: provisioning sets the logging
 # agent up from this file first, so early boot output is captured by
 # the time the runner itself lands (issue #194, pitfall 2 at the
-# artifact level — a regression test pins the order).
+# artifact level - a regression test pins the order).
 COPY log-export.toml /opt/spiral/log-export.toml
 
 # The staged SDK and its dependency tree, baked in (issue #197).

@@ -148,7 +148,7 @@ fn plan_records_the_decision_spans_into_the_store() {
     // The store holds the two kinds, stamped with the item, the run and
     // the factory version of this checkout. The spans live under the
     // item they carry; `spiral ci plan` with no item would stamp them
-    // into the fleet files instead — this CLI pins the item shape.
+    // into the fleet files instead - this CLI pins the item shape.
     let item =
         spiral_core::span::ItemRef::parse("masoudghanbarii/spiral#118").expect("the item parses");
     let store = TraceStore::open(&store_dir).expect("the store opens");
@@ -172,7 +172,7 @@ fn plan_records_the_decision_spans_into_the_store() {
     assert_ne!(classified.factory, "");
 
     // A second run in the same second appends nothing (the ids are
-    // stable); a later run may append again — the shape is what this
+    // stable); a later run may append again - the shape is what this
     // test pins, the single-second dedupe is the store's ADR-0001 D4
     // property, covered by the core tests.
     let (code, report) = report_of(run_ci_rooted(
@@ -299,11 +299,11 @@ fn manifest_of_a_broken_fixture_catches_the_missing_member() {
         .get("unresolved")
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default();
-    // The member is named with its `rust/` anchor — the exact
+    // The member is named with its `rust/` anchor - the exact
     // resolvable-side name it failed to resolve against.
     assert_eq!(unresolved, vec!["rust/crates/spiral-gone".to_string()]);
 
-    // And with --item --record, the failed verdict is recorded — the
+    // And with --item --record, the failed verdict is recorded - the
     // fixture's optimize mode is "on" (the fixture above).
     let store_dir = temp_dir("postmerge-store");
     let (code, _) = report_of(run_ci_rooted(
@@ -546,7 +546,7 @@ fn the_feedback_loop_retries_locks_and_exhausts() {
         1,
     );
 
-    // Immediately again: a queued-and-unanswered round is the lock —
+    // Immediately again: a queued-and-unanswered round is the lock -
     // `in_flight` and nothing appended.
     let (code, report) = report_of(run_ci(&[
         "ci",
@@ -577,7 +577,7 @@ fn the_feedback_loop_retries_locks_and_exhausts() {
     );
 
     // The limit at 1: the SHA already spent it → exhausted, the line
-    // once — a repeated --record does not stack exhausted lines.
+    // once - a repeated --record does not stack exhausted lines.
     for expected_recorded in [true, false] {
         let (code, report) = report_of(run_ci(&[
             "ci",

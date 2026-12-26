@@ -1,4 +1,4 @@
-//! spiral_store::run_logs — the agent runs' per-run log files (ADR-0001
+//! spiral_store::run_logs - the agent runs' per-run log files (ADR-0001
 //! A4, issue #30). The issue-agent daemon writes each agent run's JSON
 //! output to `<daemon_dir>/logs/runs/<timestamp>-run<run>-<slug>-i<issue>.log`;
 //! `spiral ingest` mirrors those files into the trace store's own
@@ -10,7 +10,7 @@
 //! trip macOS's privacy prompts).
 //!
 //! File I/O only (ADR-0001 D2): bytes and names in, bytes and names
-//! out — the parsing into transcript blocks is `spiral-core`'s
+//! out - the parsing into transcript blocks is `spiral-core`'s
 //! `transcript` module.
 
 use spiral_core::run_summary;
@@ -28,8 +28,8 @@ pub const RUNS: &str = "logs/runs";
 /// the matching file under `<root>/logs/runs/` whose modification time
 /// is the newest, ties cut by the greater name (the daemon's names start
 /// with a timestamp, so an even tie still prefers the newer run log).
-/// `None` — also when the runs directory does not exist, or when
-/// nothing matches — reads as "no transcript for this run".
+/// `None` - also when the runs directory does not exist, or when
+/// nothing matches - reads as "no transcript for this run".
 pub fn find_run_log(root: &Path, run: u64, issue: u64) -> Option<PathBuf> {
     let entries = fs::read_dir(root.join(RUNS)).ok()?;
     let mut best: Option<(fs::Metadata, PathBuf)> = None;
@@ -65,7 +65,7 @@ pub fn find_run_log(root: &Path, run: u64, issue: u64) -> Option<PathBuf> {
 
 /// Tail a run log (ADR-0001 A4, issue #30): complete lines only, at
 /// most `max_bytes` bytes read per call, from the byte offset up. The
-/// last line is partial — the writer is mid-line — until it is closed
+/// last line is partial - the writer is mid-line - until it is closed
 /// by a `\n`, so it is *not* returned and the returned offset is the
 /// start of that partial line: the next call with the returned offset
 /// resumes exactly there and returns the line once it is complete. The
@@ -90,7 +90,7 @@ pub fn tail_lines(path: &Path, from_offset: u64, max_bytes: u64) -> io::Result<(
     }
 
     // Whole lines only: everything up to (and past) the last `\n`. What
-    // is left over — at most `max_bytes` of a line, or the file's tail —
+    // is left over - at most `max_bytes` of a line, or the file's tail -
     // stays unread, and the offset says where it waits.
     let mut lines: Vec<String> = Vec::new();
     let mut complete = 0u64;
@@ -111,10 +111,10 @@ pub fn tail_lines(path: &Path, from_offset: u64, max_bytes: u64) -> io::Result<(
 
 /// The mirror of one run log is stamped under the store's cursors
 /// (`spiral_store::ingest::sync_run_logs` writes it every pass, issue
-/// #117): `{bytes, source_bytes}` per mirrored name — how far the
+/// #117): `{bytes, source_bytes}` per mirrored name - how far the
 /// archived snapshot has landed. Absent from the map (an un-migrated
 /// store, or the mirror predates the stamp): unknown, which reads as
-/// *not yet consumed* — a finished run gates on a guess only if the
+/// *not yet consumed* - a finished run gates on a guess only if the
 /// guess can show it a partial replay, and an unknown never does.
 fn stamp_consumed(home: &Path, name: &str) -> Option<bool> {
     let text = fs::read_to_string(home.join("cursors").join("run_logs.json")).ok()?;
@@ -168,33 +168,33 @@ pub fn snapshot_for_run(home: &Path, run: u64, issue: u64) -> run_summary::Snaps
 
 /// One anchored read window of a run log (issue #193): the complete
 /// lines of the last `max_bytes` of the file (or of the window ending
-/// at `end`), with the byte offsets the window sits between — the
+/// at `end`), with the byte offsets the window sits between - the
 /// server and the app share this read so both show the failure region
 /// of a large log, never a prefix-only slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogWindow {
-    /// The log's bare file name — the name the item's terminal spans
+    /// The log's bare file name - the name the item's terminal spans
     /// record (`attrs.log` of the `run_started`), never a path.
     pub name: String,
-    /// The whole file's byte size — the window's context, so a surface
+    /// The whole file's byte size - the window's context, so a surface
     /// can say where the shown slice sits instead of hinting.
     pub size: u64,
     /// The byte offset of the window's first complete line. `0` when
     /// the window starts at the file's start.
     pub start: u64,
-    /// The byte offset just past the window's last complete line —
+    /// The byte offset just past the window's last complete line -
     /// `tail_lines`' resume contract, the next forward read's offset.
     pub end: u64,
     /// The window's complete lines, oldest first. A window may be
     /// empty (an over-long single line) without being the file's end.
     pub lines: Vec<String>,
-    /// Complete lines exist before [`LogWindow::start`] — the page-back
+    /// Complete lines exist before [`LogWindow::start`] - the page-back
     /// button's evidence, and the truncation the caller can see.
     pub before: bool,
 }
 
 /// The anchored tail of a run log (issue #193): the complete lines of
-/// the last `max_bytes` of the file, or — with an `end` offset — of
+/// the last `max_bytes` of the file, or - with an `end` offset - of
 /// the window ending there (the page-back read: the panel's "older
 /// lines", the full-log fallback one window at a time). A window never
 /// splits a line: bytes before the first `\n` are dropped (the anchor
@@ -257,7 +257,7 @@ pub fn anchored_tail(path: &Path, end: Option<u64>, max_bytes: u64) -> io::Resul
 /// recorded (issue #193), under a root's [`RUNS`] area. A name is a
 /// lookup key, never a path: one that carries a separator, a `..`
 /// segment or a dot-prefix is not a run-log name and reads as no log
-/// at all — a caller cannot be walked into the store's other files.
+/// at all - a caller cannot be walked into the store's other files.
 pub fn find_log_by_name(root: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || name.len() > 255

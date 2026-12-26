@@ -1,16 +1,16 @@
-//! spiral_exec::sandbox_manager — the fleet sandbox's lifecycle manager
+//! spiral_exec::sandbox_manager - the fleet sandbox's lifecycle manager
 //! (issue #122): it creates a sandbox before an agent run begins,
 //! monitors its health while the run works, gives it more life when the
-//! TTL closes in on a still-active run, and tears it down — success,
-//! failure or timeout — when the run is over. Every step lands in a
+//! TTL closes in on a still-active run, and tears it down - success,
+//! failure or timeout - when the run is over. Every step lands in a
 //! trace span (`sandbox_created`, `sandbox_extended`, `sandbox_capped`,
 //! `sandbox_destroyed`, `sandbox_error`, source `sandbox`), and every
-//! failure degrades to running without a sandbox — the pool is a
+//! failure degrades to running without a sandbox - the pool is a
 //! benefit, never a prerequisite.
 //!
 //! The audit tie-in (issue #145): when the manager carries an
 //! [`AuditConfig`](crate::audit::AuditConfig), every lease it hands
-//! back carries an audit shipper — the heartbeat pumps the spool of
+//! back carries an audit shipper - the heartbeat pumps the spool of
 //! forwarded signal events, and the teardown flushes the shipper into
 //! the trace store *before* the sandbox is destroyed, so no evidence
 //! dies with the VM.
@@ -25,7 +25,7 @@
 //!
 //! The runner (and its tests) see only the [`SandboxRuntime`] trait;
 //! [`LifecycleManager`] is the shipped implementation over any
-//! [`Provider`](crate::sandbox::Provider) — the tests use the
+//! [`Provider`](crate::sandbox::Provider) - the tests use the
 //! in-memory [`crate::sandbox::FakeProvider`] and [`FakeSandboxRuntime`].
 
 use crate::audit::{AuditConfig, AuditShipper};
@@ -95,7 +95,7 @@ impl TtlPolicy {
 }
 
 impl Default for TtlPolicy {
-    /// The fleet defaults mirrored — a policy to hand-test with.
+    /// The fleet defaults mirrored - a policy to hand-test with.
     fn default() -> Self {
         TtlPolicy {
             default_seconds: 3600,
@@ -109,9 +109,9 @@ impl Default for TtlPolicy {
 // --------------------------------------------------------------- lease
 
 /// One run's sandbox hold, from provision to teardown (issue #122).
-/// The lease carries everything a teardown and a heartbeat need — the
+/// The lease carries everything a teardown and a heartbeat need - the
 /// sandbox id, the run's identity, the accounting, the run's audit
-/// shipper (issue #145) — and nothing secret.
+/// shipper (issue #145) - and nothing secret.
 #[derive(Debug, Clone)]
 pub struct SandboxLease {
     /// The provider's sandbox identifier.
@@ -128,21 +128,21 @@ pub struct SandboxLease {
     pub expires_epoch: f64,
     /// The seconds extensions have added so far.
     pub extended_seconds: u64,
-    /// Whether the sandbox was found gone mid-run — heartbeats stop,
+    /// Whether the sandbox was found gone mid-run - heartbeats stop,
     /// the run continues (graceful expiration, issue #122).
     pub expired: bool,
     /// The run's audit shipper (issue #145), `None` when audit is off:
     /// the heartbeat pumps it, the teardown flushes it before the
-    /// destroy. Two leases' equality reads the lifecycle state only —
+    /// destroy. Two leases' equality reads the lifecycle state only -
     /// the shipper is not lease identity.
     pub audit: Option<Arc<AuditShipper>>,
     /// The runner image the sandbox rides (issue #197), `None` when no
-    /// image pin is configured — the provenance the run metadata
+    /// image pin is configured - the provenance the run metadata
     /// stamps, exactly as [`ImageProvenance::run_attrs`] spells it.
     pub image: Option<ImageProvenance>,
     /// The Spiral-owned log scope the run's host exports its system
     /// logs to (issue #194), `None` when log export is unconfigured or
-    /// refused — the run metadata's pointer from a run to the host
+    /// refused - the run metadata's pointer from a run to the host
     /// logs a post-mortem reconstructs the stop from.
     pub log_scope: Option<String>,
 }
@@ -161,7 +161,7 @@ impl PartialEq for SandboxLease {
 }
 
 impl SandboxLease {
-    /// The sandbox's own resource ask, as the provider saw it — the
+    /// The sandbox's own resource ask, as the provider saw it - the
     /// rebuild a recreate would need (future use; the accounting's
     /// source of truth).
     pub fn spec_shape(&self, resources: ResourceDefaults) -> SandboxSpec {
@@ -173,12 +173,12 @@ impl SandboxLease {
 
 /// The stable reason a rate-limited pull names (issue #205): the 429
 /// (or its `rate_limited` classification) the fleet answers a create
-/// with — and, for the trace, the exact reason the throttled park
+/// with - and, for the trace, the exact reason the throttled park
 /// carries, never a disk or generic error.
 pub const SANDBOX_RATE_LIMITED_REASON: &str = "sandbox_rate_limited";
 
 /// Why, and for how long, a pull waits (issue #205): the gate's
-/// throttle answer — `reason` is the stable code the parked span
+/// throttle answer - `reason` is the stable code the parked span
 /// carries, `retry_after_seconds` the window the caller waits out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullWait {
@@ -193,11 +193,11 @@ pub struct PullWait {
 }
 
 /// The outcome of a gate-aware begin (issue #205): a lease (or the
-/// shipped graceful `None` — the run proceeds on the local worktree),
+/// shipped graceful `None` - the run proceeds on the local worktree),
 /// or a throttle the runner parks the job behind.
 #[derive(Debug, Clone)]
 pub enum SandboxAcquire {
-    /// The begin answered — a lease, or `None` (the record's degrade:
+    /// The begin answered - a lease, or `None` (the record's degrade:
     /// every non-throttled failure stays exactly as shipped). The
     /// lease rides the heap (boxed) so the enum's size spread stays
     /// small next to the throttle answer, whatever fields the lease
@@ -224,7 +224,7 @@ pub struct PullPolicy {
 
 impl PullPolicy {
     /// The policy out of the fleet configuration, the values floored
-    /// at their minimums — a zero budget or window never deadlocks a
+    /// at their minimums - a zero budget or window never deadlocks a
     /// configuration mistake into silence.
     pub fn from_fleet(fleet: &FleetConfig) -> Self {
         PullPolicy {
@@ -251,7 +251,7 @@ impl Default for PullPolicy {
 
 /// What the runner needs from the sandbox layer (issue #122's
 /// integration step): request a sandbox before dispatch, heartbeat it
-/// during the run, tear it down after — success or failure. A runtime
+/// during the run, tear it down after - success or failure. A runtime
 /// never panics and never blocks on a run's behalf beyond its own
 /// bounds: a failing sandbox degrades to running without one.
 pub trait SandboxRuntime: Send {
@@ -271,11 +271,11 @@ pub trait SandboxRuntime: Send {
     fn heartbeat(&self, lease: &mut SandboxLease, now_epoch: f64);
 
     /// Tear the sandbox down after the run (success, failure or
-    /// timeout — issue #122: reclaim in every outcome).
+    /// timeout - issue #122: reclaim in every outcome).
     fn teardown(&self, lease: SandboxLease, status: &str, now_epoch: f64);
 
     /// The gate-aware begin (issue #205): the throttled-pull answer
-    /// the runner reads — a [`SandboxAcquire::Throttled`] parks the job
+    /// the runner reads - a [`SandboxAcquire::Throttled`] parks the job
     /// with its reason instead of degrading the run. The shipped
     /// default never throttles: every runtime that has not opted in
     /// answers [`SandboxAcquire::Ready`] from its [`SandboxRuntime::
@@ -294,7 +294,7 @@ pub trait SandboxRuntime: Send {
     }
 
     /// The dequeue-time gate (issue #205): the runner asks before it
-    /// starts a run at all — `Ok(())` begins the run exactly as
+    /// starts a run at all - `Ok(())` begins the run exactly as
     /// shipped, an `Err` parks the job behind the window before any
     /// credential lease, label or span of the run itself. The shipped
     /// default never throttles.
@@ -308,7 +308,7 @@ pub trait SandboxRuntime: Send {
 /// The shipped [`SandboxRuntime`]: a provider (the remote fleet one, or
 /// the tests' fake), the TTL policy, the resource defaults, the trace
 /// store the lifecycle spans land in and the factory version they
-/// stamp. All of the run's interaction with the pool rides the trait —
+/// stamp. All of the run's interaction with the pool rides the trait -
 /// the runner never sees this struct.
 pub struct LifecycleManager {
     provider: Box<dyn Provider>,
@@ -322,7 +322,7 @@ pub struct LifecycleManager {
     /// coordinator uses; defaults when the manager is built by hand.
     pull: PullPolicy,
     /// The runner image the fleet serves work from (issue #197), the
-    /// configuration's validated pin — `None` when no pin is
+    /// configuration's validated pin - `None` when no pin is
     /// configured, and also `None` (loudly, on stderr) when a pin is
     /// configured but fails the validation: an image Spiral cannot
     /// name is an image whose provenance cannot be stamped.
@@ -355,7 +355,7 @@ impl LifecycleManager {
     }
 
     /// Attach the runner image provenance (issue #197): the validated
-    /// pin every lease records — the `sandbox_created` span and the
+    /// pin every lease records - the `sandbox_created` span and the
     /// run's metadata carry the SDK's exact version, the floating base
     /// tag and the base digest.
     pub fn with_image(mut self, image: Option<ImageProvenance>) -> Self {
@@ -364,7 +364,7 @@ impl LifecycleManager {
     }
 
     /// Attach the validated log export (issue #194): the Spiral-owned
-    /// log scope every lease records — the `sandbox_created` span and
+    /// log scope every lease records - the `sandbox_created` span and
     /// the run's metadata name it, `None` when the export is off or
     /// its offer was refused.
     pub fn with_log_scope(mut self, log_scope: Option<String>) -> Self {
@@ -374,14 +374,14 @@ impl LifecycleManager {
 
     /// Attach the pull policy (issue #205): the first window a
     /// rate-limited create names when this manager answers the gate
-    /// directly — the [`crate::sandbox_pull::PullCoordinator`] keeps
+    /// directly - the [`crate::sandbox_pull::PullCoordinator`] keeps
     /// its own ladder above it.
     pub fn with_pull(mut self, pull: PullPolicy) -> Self {
         self.pull = pull;
         self
     }
 
-    /// Attach the audit configuration (issue #145): a builder step —
+    /// Attach the audit configuration (issue #145): a builder step -
     /// `Some(config)` arms every run's lease with an audit shipper
     /// (pumped by the heartbeat, flushed by the teardown before the
     /// destroy); `None` leaves the runner exactly as before.
@@ -393,7 +393,7 @@ impl LifecycleManager {
     /// The shipped manager out of the fleet configuration (issue #122's
     /// configuration step). The image pin (issue #197) rides here too:
     /// a validated pin is carried for every lease; a configured-but-
-    /// broken pin is a loud stderr note and no provenance — the
+    /// broken pin is a loud stderr note and no provenance - the
     /// configuration error must be seen, the fleet otherwise runs on.
     pub fn from_fleet(
         provider: Box<dyn Provider>,
@@ -424,7 +424,7 @@ impl LifecycleManager {
     }
 
     /// The sandbox labels a run carries: the managed flag and the run's
-    /// identity — the listing's server-side filter vocabulary (issue
+    /// identity - the listing's server-side filter vocabulary (issue
     /// #122), the fleet janitor's search key and (issue #197) the
     /// image's provenance labels, so a fleet can see which images its
     /// live sandboxes ride.
@@ -447,7 +447,7 @@ impl LifecycleManager {
 
     /// The idempotency key: tied to the run (issue #122) and stamped
     /// with the provision moment, so a restart's fresh run cannot
-    /// collide. All configuration-controlled characters — no encoding
+    /// collide. All configuration-controlled characters - no encoding
     /// traps.
     fn idempotency_key(item: &ItemRef, run: u64, now_epoch: f64) -> String {
         let ts = iso(Some(now_epoch)).unwrap_or_default();
@@ -485,7 +485,7 @@ impl LifecycleManager {
         ));
     }
 
-    /// An error span: `sandbox_error` with the classified Display —
+    /// An error span: `sandbox_error` with the classified Display -
     /// `SandboxError` is safe by construction (issues #122, #123: the
     /// token never rides and a provider body is replaced by its
     /// classification), plus the structured `class` and `status`
@@ -520,9 +520,9 @@ impl LifecycleManager {
         );
     }
 
-    /// The provision's answer (issue #205): the lease — or the graceful
+    /// The provision's answer (issue #205): the lease - or the graceful
     /// `None` with the error that failed it, the classification the
-    /// gate-aware begin reads — while [`SandboxRuntime::begin`] keeps
+    /// gate-aware begin reads - while [`SandboxRuntime::begin`] keeps
     /// its shipped shape. One `sandbox_error` span rides every failure
     /// exactly as before; the throttle decision sits on top, never in
     /// the span's place.
@@ -536,7 +536,7 @@ impl LifecycleManager {
         let ttl = self.policy.ttl_for(expected_run_seconds);
         let ts = iso(Some(now_epoch)).unwrap_or_default();
         // The pool read first (issue #328): a sandbox the pool already
-        // holds for this item is handed out warm — no provision, no
+        // holds for this item is handed out warm - no provision, no
         // create call. The list is the pool's own inventory; a failure
         // to read it is not a provisioning failure, it just means no
         // warm sandbox was found this round (the create below proceeds
@@ -653,9 +653,9 @@ impl LifecycleManager {
     }
 
     /// The image provenance attrs (issue #197, factored for the warm
-    /// and cold create paths — issue #328): the exact SDK version, the
+    /// and cold create paths - issue #328): the exact SDK version, the
     /// floating base tag and the base digest ride the sandbox's own
-    /// record — the run metadata the scorecards and failure signatures
+    /// record - the run metadata the scorecards and failure signatures
     /// attribute to.
     fn image_attrs(&self, attrs: &mut Vec<(&str, serde_json::Value)>) {
         if let Some(image) = &self.image {
@@ -666,7 +666,7 @@ impl LifecycleManager {
     }
 
     /// The host's log scope attr (issue #194, factored for the warm and
-    /// cold create paths — issue #328): the pointer a post-mortem
+    /// cold create paths - issue #328): the pointer a post-mortem
     /// navigates from a run to the host logs the stop is reconstructed
     /// from.
     fn log_scope_attr(&self, attrs: &mut Vec<(&str, serde_json::Value)>) {
@@ -679,7 +679,7 @@ impl LifecycleManager {
     }
 
     /// The pool read (issue #328): the first sandbox the provider's
-    /// inventory holds for this item's labels, or `None` — a list
+    /// inventory holds for this item's labels, or `None` - a list
     /// failure is not a provisioning failure, it just means no warm
     /// sandbox was found this round and the create path proceeds. The
     /// labels match the run's own (`self.labels`), so a warm hit is a
@@ -697,7 +697,7 @@ impl LifecycleManager {
 
     /// Whether the provider's failure is the rate-limit class (issue
     /// #205): the classifier's `rate_limited` variant or the HTTP 429
-    /// it is derived from — the one failure the pull gate parks the
+    /// it is derived from - the one failure the pull gate parks the
     /// queue behind, never a disk or generic error.
     fn is_rate_limited(error: &SandboxError) -> bool {
         error.class_name() == Some("rate_limited") || error.http_code() == Some(429)
@@ -706,7 +706,7 @@ impl LifecycleManager {
 
 impl SandboxRuntime for LifecycleManager {
     /// Provision the run's sandbox: TTL sized to the expected run, the
-    /// idempotency key tied to the run, labels for the fleet janitor —
+    /// idempotency key tied to the run, labels for the fleet janitor -
     /// then one `sandbox_created` span. A failure is one
     /// `sandbox_error` span and a `None`: the run proceeds on the local
     /// worktree (the pool is a benefit, never a prerequisite).
@@ -721,8 +721,8 @@ impl SandboxRuntime for LifecycleManager {
             .0
     }
 
-    /// The gate-aware begin (issue #205): a rate-limited create — the
-    /// [`SandboxError`]'s `rate_limited` class or its HTTP 429 —
+    /// The gate-aware begin (issue #205): a rate-limited create - the
+    /// [`SandboxError`]'s `rate_limited` class or its HTTP 429 -
     /// becomes a throttle the runner parks the job behind, naming the
     /// policy's first window; every other failed provision stays the
     /// shipped [`SandboxAcquire::Ready`]`(`None`)` degrade (the run
@@ -751,7 +751,7 @@ impl SandboxRuntime for LifecycleManager {
 
     /// Monitor (issue #122): a gone sandbox is recorded and tolerated;
     /// a still-alive one inside the margin band gets
-    /// `extend_ttl` — until the maximum lifetime caps further
+    /// `extend_ttl` - until the maximum lifetime caps further
     /// extensions (`sandbox_capped`).
     fn heartbeat(&self, lease: &mut SandboxLease, now_epoch: f64) {
         if lease.expired {
@@ -759,7 +759,7 @@ impl SandboxRuntime for LifecycleManager {
         }
         // The audit shipper's drain step (issue #145): a cheap
         // lock-and-buffer poll between the attempts, flushing at the
-        // batch trigger — the near-real-time shipping without ever
+        // batch trigger - the near-real-time shipping without ever
         // blocking the run.
         if let Some(shipper) = &lease.audit {
             shipper.pump(now_epoch);
@@ -850,8 +850,8 @@ impl SandboxRuntime for LifecycleManager {
         }
     }
 
-    /// Teardown — success, failure or timeout (issue #122: reclaim in
-    /// every outcome): the audit flush lands first (issue #145 — the
+    /// Teardown - success, failure or timeout (issue #122: reclaim in
+    /// every outcome): the audit flush lands first (issue #145 - the
     /// VM's forwarded signal events ship into the store *before* the
     /// destroy, so no evidence dies with the VM), then one destroy,
     /// one `sandbox_destroyed` span, the destroy failure recorded and
@@ -891,12 +891,12 @@ impl SandboxRuntime for LifecycleManager {
 
 /// The shipped runtime out of the fleet configuration: a remote
 /// provider over curl with the config's credential from the environment
-/// (issue #122: credentials stored securely — the token never lands in
+/// (issue #122: credentials stored securely - the token never lands in
 /// the configuration file, the ledger or a log), and the audit
-/// configuration the caller resolved by their own gate (issue #145 —
+/// configuration the caller resolved by their own gate (issue #145 -
 /// `Some(config)` arms every run's lease with an audit shipper).
 /// `None` when the fleet is not configured or the credential
-/// environment variable is unset or empty — the runs then proceed
+/// environment variable is unset or empty - the runs then proceed
 /// exactly as before.
 pub fn runtime_from_fleet(
     fleet: &FleetConfig,
@@ -915,7 +915,7 @@ pub fn runtime_from_fleet(
         Box::new(crate::sandbox_http::CurlTransport::new()),
     ));
     // The log export's validated scope (issue #194): the offer rides
-    // the runner host's local.toml — the validated scope stamps every
+    // the runner host's local.toml - the validated scope stamps every
     // lease; a refused offer would be a stderr note at the wiring and
     // none here, and the export's best-effort posture is the wiring's
     // `with_log_scope` never gating a lease.
@@ -945,7 +945,7 @@ impl FakeSandboxRuntime {
         Self::default()
     }
 
-    /// A fake whose pool cannot provision — the runs go on without one.
+    /// A fake whose pool cannot provision - the runs go on without one.
     pub fn failing() -> Self {
         FakeSandboxRuntime {
             events: std::sync::Mutex::new(Vec::new()),
@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!(policy.ttl_for(1_000_000), 7200);
     }
 
-    /// The idempotency key ties to the run and stamps the moment — two
+    /// The idempotency key ties to the run and stamps the moment - two
     /// provisions of one run at one instant share nothing, run id and
     /// issue both appear.
     #[test]
@@ -1226,7 +1226,7 @@ mod tests {
     #[test]
     fn the_maximum_lifetime_caps_the_extensions() {
         let item = item();
-        // 60s lifetime, 0 margin — a heartbeat hits the band at once.
+        // 60s lifetime, 0 margin - a heartbeat hits the band at once.
         let policy = TtlPolicy {
             default_seconds: 60,
             margin_seconds: 30,
@@ -1266,7 +1266,7 @@ mod tests {
         );
     }
 
-    /// A failed provision is one `sandbox_error` span and a `None` —
+    /// A failed provision is one `sandbox_error` span and a `None` -
     /// the run goes on without a sandbox.
     #[test]
     fn a_failed_provision_degrades_to_none() {
@@ -1285,7 +1285,7 @@ mod tests {
         );
     }
 
-    /// No provider body — sanitized or not — can carry the token: the
+    /// No provider body - sanitized or not - can carry the token: the
     /// whole run's trail is credential-free.
     #[test]
     fn no_span_carries_a_credential() {
@@ -1319,7 +1319,7 @@ mod tests {
     /// audit configuration, a heartbeat pump that buffers the spool's
     /// forwarded signal event, and a teardown whose flush lands the
     /// `signal_audit` and `signal_audit_flushed` spans in the store
-    /// with the sandbox's own identity — the destroy's ordering step,
+    /// with the sandbox's own identity - the destroy's ordering step,
     /// no evidence dying with the VM.
     #[test]
     fn the_lease_carries_the_audit_shipper_and_the_teardown_flushes_before_destroy() {
@@ -1397,8 +1397,8 @@ type=OBJ_PID msg=audit(1657001685.727:558): opid=15200 oauid=-1 ouid=0 oses=-1 o
         assert_eq!(signals[0].run, Some(21));
     }
 
-    /// No provider body — an edge proxy's WAF page in particular
-    /// (issue #123) — can reach a span's error fields: the sandbox
+    /// No provider body - an edge proxy's WAF page in particular
+    /// (issue #123) - can reach a span's error fields: the sandbox
     /// error surfaces classified (`class`, `status`, the concise
     /// message), the page's HTML is discarded at the classification
     /// boundary.

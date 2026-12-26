@@ -1,7 +1,7 @@
-# Issue #182 — durable Git sync source storage with reconciliation of open PR rows
+# Issue #182 - durable Git sync source storage with reconciliation of open PR rows
 
 Issue: https://github.com/masoudghanbarii/spiral/issues/182 · handoff 2026-12-14 ·
-Status: SHIPPED as PR #527 — the merge is `fced6ae`, released as `v2026.12.59`
+Status: SHIPPED as PR #527 - the merge is `fced6ae`, released as `v2026.12.59`
 (the `deployed` marker rides it); the same slice carries the implementation
 (`spiral-store/src/sync.rs`, `spiral-core/src/sync.rs`,
 `spiral-exec/src/sync_reconcile.rs`, the `spiral sync` command, the intake and
@@ -11,7 +11,7 @@ scorecard and the JSON API reconciling).
 
 One build-shape amendment (recorded so the doc reads like what shipped): the
 durable inbox's rows live **inside** the binding's versioned source record
-(one document per binding — every mutation one atomic commit, the transaction
+(one document per binding - every mutation one atomic commit, the transaction
 discipline the issue asks for with no cross-file dance), not as a separate
 `inbox/` JSONL; the locks are `sync/locks/{binding, source/<owner>__<repo>.lock,
 reconcile}`.
@@ -23,7 +23,7 @@ reconcile}`.
   `cursors/daemon.json`) for the daemon log; nothing holds a versioned record
   per Git binding (credential ref by key id, generation counter, event-log
   position). A `hooks/` ledger exists for push-hook provisioning (issue #108)
-  and carries only `last_delivery_s` — no cursor, no generation, no claims.
+  and carries only `last_delivery_s` - no cursor, no generation, no claims.
 - **Webhook events are not durable before processing.** The intake
   (`spiral-cli/src/intake.rs`, `judge_frame`) judges every SSE frame straight
   from the wire; judged runs go to an in-memory queue
@@ -44,7 +44,7 @@ reconcile}`.
   (temp + rename), `migrate_up`/`migrate_down` that leave nothing behind, and
   an event pass called from `spiral ingest`. `spiral-store/src/automation_store.rs`
   (issue #101) contributes the mkdir row-lock pattern (atomic `mkdir`, mtime
-  lease, `Busy` on refusal — no marker file, never a stale-marker race).
+  lease, `Busy` on refusal - no marker file, never a stale-marker race).
   `spiral-core/src/hooks.rs` (issue #108) contributes the claim model with a
   two-minute timeout and lazily reset stale claims.
 - **Scorecards and the JSON API fold from spans** (`spiral-core/src/scorecard.rs`,
@@ -56,26 +56,26 @@ reconcile}`.
 
 1. **The `sync/` store artifact** (`spiral-store/src/sync.rs`), home-relative
    like every artifact (ADR-0001 D4/D12, directories `0700`, files `0600`):
-   - `sync/schema.json` — the artifact's schema declaration, incl. the
+   - `sync/schema.json` - the artifact's schema declaration, incl. the
      machine-readable `"lock_order": "binding-then-source"` annotation.
-   - `sync/bindings.jsonl` — one `SyncBinding` per line: the Git binding
+   - `sync/bindings.jsonl` - one `SyncBinding` per line: the Git binding
      definition (`owner/name`), its credential reference **by key id, never
      materialized**, and the service-actor registry (the managed apps /
      automation identities / bots this binding knows).
-   - `sync/sources/<owner>__<repo>.json` — the **versioned sync source
+   - `sync/sources/<owner>__<repo>.json` - the **versioned sync source
      record** per binding: `schema`, `generation` counter, `cursor` (the
      event-log position: the last inbox sequence consumed), the active
      `claim`. Every mutation is one atomic rewrite (temp + rename), so an
-     aborted write leaves attempt state exactly as before — no half-written
+     aborted write leaves attempt state exactly as before - no half-written
      attempt rows or advanced cursors.
-   - `sync/inbox/<owner>__<repo>.jsonl` — the **durable inbox**: one row per
+   - `sync/inbox/<owner>__<repo>.jsonl` - the **durable inbox**: one row per
      received push/PR event (`seq` = queue position, delivery id, kind, head
      sha, `attempt` anchor when claimed). A burst enqueues as **one write
      transaction per flush** (a single atomic whole-file commit); a
      consumption flush removes the delivered rows in one atomic rewrite.
-   - `sync/reconcile/<owner>__<repo>.json` — the reconciliation state:
+   - `sync/reconcile/<owner>__<repo>.json` - the reconciliation state:
      position, backoff seconds, last-pass stamp, caps.
-   - `sync/locks/{binding,source/<repo>,reconcile}` — the mkdir locks.
+   - `sync/locks/{binding,source/<repo>,reconcile}` - the mkdir locks.
    - `migrate_up` / `migrate_down` as the triggers precedent: down removes
      `sync/` whole, nothing references into it, `spiral ingest`/`run` keep
      their behaviour after a rollback.
@@ -92,12 +92,12 @@ reconcile}`.
    boundary, keyed by binding.
 4. **Claim/generation fencing**: the sync attempt's claim carries its
    generation; `complete_attempt` revalidates (holder, not expired,
-   generation unchanged) and refuses otherwise (`StaleClaim`) — a claim whose
+   generation unchanged) and refuses otherwise (`StaleClaim`) - a claim whose
    expiry passed or whose generation was taken over by a newer one can never
    write its results (the house `updated_at` guard of hook cleanup, issue
    #108 step 5, generalized and made generation-aware).
 5. **Lock ordering, enforced**: every store path that takes both locks takes
-   the **binding-level lock first, then the source lock** — through one
+   the **binding-level lock first, then the source lock** - through one
    shared `acquire` helper, with the pure `check_lock_order` assertion and
    the `binding-then-source` annotation persisted in `schema.json` and the
    binding table. The ordering is asserted by a regression test so a future
@@ -111,7 +111,7 @@ reconcile}`.
    `spiral sync reconcile`), the bounded schedule being the reactor loop: due
    when the state's gap passed (default 900 s; `--force` for a manual pass):
    - **Idempotent**: skips rows already terminal in the fold (`Merged`,
-     `Released`, `Live`, `Closed`, failed sides) — nothing closed twice.
+     `Released`, `Live`, `Closed`, failed sides) - nothing closed twice.
    - **Bounded**: at most `page` rows per binding (default 10) and `cap`
      rows per pass (default 25); the position cursor pages the remainder
      across passes.
@@ -125,9 +125,9 @@ reconcile}`.
      retries after the lease, double-processing impossible.
    - The host's truth lands as the ordinary GitHub facts (`pr_merged` with
      `attrs.pr`/`attrs.sha`, `issue_closed`), so **the fold, run scorecards
-     and the JSON API converge from spans** — no new read surfaces.
+     and the JSON API converge from spans** - no new read surfaces.
 8. **Spans**: `sync_enqueued` (one per batched flush, fleet-level: rows, seq
-   range — never per event), `sync_attempt_started`/`_completed`/`_aborted`
+   range - never per event), `sync_attempt_started`/`_completed`/`_aborted`
    (the attempt ledger, `aborted` = the stale-claim refusal named), and
    `sync_reconciled` (the pass counters). All fleet-level except the
    convergence facts, which carry the item.
@@ -155,6 +155,6 @@ reconcile}`.
 
 Scratch `SPIRAL_HOME` + scratch factory dir; drive the real CLI: enqueue a
 burst, kill the process mid-attempt, restart, reconcile against the real Git
-host (`gh`), then assert convergence — the wedged row's fold state flips to
+host (`gh`), then assert convergence - the wedged row's fold state flips to
 the PR's true state and `spiral score`'s totals equal `/api/scorecards`
 (the JSON API) for the same store.

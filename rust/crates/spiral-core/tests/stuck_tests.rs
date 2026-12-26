@@ -1,5 +1,5 @@
 //! Stuck-work-item detector tests (issue #241): one regression per
-//! pitfall — the mergeable-but-unmerged flag, the blocked-state
+//! pitfall - the mergeable-but-unmerged flag, the blocked-state
 //! first-class threshold, stale-item detection, the aggregate reporting
 //! and the alert cooldown. Pure fakes only: timestamps are hand-stamped
 //! and the eval is deterministic.
@@ -45,7 +45,7 @@ fn cfg() -> StuckConfig {
 // ── pitfall 1: mergeable-but-unmerged ────────────────────────────────────
 
 /// Verifying is a transient state: CI passed (pr_opened → verifier span),
-/// but the merge never lands — the threshold fires when it elapses, and
+/// but the merge never lands - the threshold fires when it elapses, and
 /// NOT before.
 #[test]
 fn verifying_item_pasts_threshold_is_flagged_after_but_not_before() {
@@ -88,7 +88,7 @@ fn verifying_item_pasts_threshold_is_flagged_after_but_not_before() {
 
 /// ReviewPending (the human review gate) is its own transient state with
 /// its own threshold: the detector flags it after the review threshold
-/// elapses — even though CI passed long before.
+/// elapses - even though CI passed long before.
 #[test]
 fn review_pending_block_is_first_class_and_flags() {
     let spans = vec![
@@ -135,7 +135,7 @@ fn review_pending_block_is_first_class_and_flags() {
 
 /// A building item whose newest activity is older than the staleness
 /// window but whose state threshold has NOT elapsed (a short building
-/// threshold + long staleness? No — staleness is the LONGER window by
+/// threshold + long staleness? No - staleness is the LONGER window by
 /// contract; the stale pitfall is the inverse layout: an explicit LONG
 /// building threshold with a SHORT staleness window).
 #[test]
@@ -161,7 +161,7 @@ fn stale_item_flags_with_explicit_long_threshold_and_short_window() {
     assert_eq!(hit.state, "building");
     // The staleness window is what the item crossed: elapsed past it, but
     // still below the state threshold (the pitfall's shape). The flagged
-    // `threshold_seconds` is the window itself — what the item actually
+    // `threshold_seconds` is the window itself - what the item actually
     // crossed.
     assert!(hit.elapsed_seconds >= hit.threshold_seconds);
     assert!(hit.threshold_seconds == cfg.staleness_seconds());

@@ -2,7 +2,7 @@
 //! and update preflights, the destructive-change vocabulary, the
 //! confirmation token's determinism and drift refusal, the member
 //! protection's conditional guard, and the id/stream shapes. Types of
-//! the store or the API need none of this file — the rules parse and
+//! the store or the API need none of this file - the rules parse and
 //! judge text, which is what the lifecycle's every caller shares.
 //!
 //! The panicking-call budget counts unwrap calls, so every fallible
@@ -134,7 +134,7 @@ fn outcome_stream_names_are_version_scoped() {
 
 #[test]
 fn parse_pair_collects_every_problem_of_both_files() {
-    // A broken factory and a broken invariants report together — the
+    // A broken factory and a broken invariants report together - the
     // one-parse-path rule (the `factory check` verb and the install
     // preflight both run this), so the operator fixes everything in
     // one round.
@@ -170,7 +170,7 @@ fn preflight_install_is_the_validations_empty_answer() {
 #[test]
 fn the_install_preflight_names_the_spec_and_its_first_stream() {
     // A proposed document with no current spec: the report is the
-    // install shape — valid, not a no-op, no destructive entries, the
+    // install shape - valid, not a no-op, no destructive entries, the
     // affected resources the record and version 1's stream.
     let proposed = document("qa-spec", 30, "qa/repo");
     let report = preflight_document(&proposed, None, (1, 1));
@@ -188,8 +188,8 @@ fn the_install_preflight_names_the_spec_and_its_first_stream() {
 #[test]
 fn the_update_preflight_calls_a_unchanged_document_a_no_op() {
     // Pitfall 2: the same document against its installed self is the
-    // no-op answer — valid, no destructive entries, nothing destructive
-    // to confirm — the shape an apply answers `changed: false` with.
+    // no-op answer - valid, no destructive entries, nothing destructive
+    // to confirm - the shape an apply answers `changed: false` with.
     let proposed = document("qa-spec", 30, "qa/repo");
     let report = preflight_document(&proposed, Some(&proposed), (1, 1));
     assert!(report.ok);
@@ -200,7 +200,7 @@ fn the_update_preflight_calls_a_unchanged_document_a_no_op() {
 #[test]
 fn a_proposed_document_that_validates_not_carries_its_errors() {
     // A document whose TOML does not validate is `ok: false` with the
-    // errors — the very answer its install would give — and every
+    // errors - the very answer its install would give - and every
     // other field stays empty.
     let mut proposed = document("qa-spec", 30, "qa/repo");
     proposed.factory_toml = "not toml at all".to_string();
@@ -217,7 +217,7 @@ fn a_proposed_document_that_validates_not_carries_its_errors() {
 fn reduced_budgets_removed_targets_and_frozen_paths_are_destructive() {
     // The destructive vocabulary (issue #299 step 2): a shrink is
     // named with the before and after, a removed target with its repo,
-    // and a frozen-path change with the path — each one entry, so the
+    // and a frozen-path change with the path - each one entry, so the
     // operator sees everything at once.
     let current_pair = pair(&factory_toml(30, "qa/repo"), &invariants_toml());
     // A destructive shrunk pair needs both files consistent (the
@@ -243,7 +243,7 @@ fn reduced_budgets_removed_targets_and_frozen_paths_are_destructive() {
     );
     assert_eq!(changes.len(), 2, "{changes:?}");
 
-    // A removed target joins the same list — the budgets and the
+    // A removed target joins the same list - the budgets and the
     // frozen list untouched, the invariants file as installed.
     let without_target = drop_target(&factory_toml(30, "qa/repo"));
     let proposed_pair = pair(&without_target, &invariants_toml());
@@ -259,7 +259,7 @@ fn reduced_budgets_removed_targets_and_frozen_paths_are_destructive() {
 
 /// The invariants text of a pair whose factory dropped its only frozen
 /// path: the list is empty, so the factory's (also empty) list covers
-/// it — the pair still validates, the drop is the update's destructive
+/// it - the pair still validates, the drop is the update's destructive
 /// change to confirm.
 fn invariants_toml_free() -> String {
     r#"schema = 1
@@ -350,7 +350,7 @@ fn frozen_paths_answer_to_the_rule_in_both_directions() {
 fn the_confirmation_token_is_deterministic_and_content_bound() {
     // The token is a pure function of the (id, from, to, both texts)
     // transition: the same inputs derive the same token twice, and any
-    // drift in any input derives a different one — the re-derivation at
+    // drift in any input derives a different one - the re-derivation at
     // apply time is the whole gate.
     let first = confirm_token("qa-spec", 1, 2, "factory-one", "invariants");
     let second = confirm_token("qa-spec", 1, 2, "factory-one", "invariants");
@@ -412,7 +412,7 @@ fn the_member_guard_refuses_only_the_conditional_cases() {
         })
     );
     // The error names the spec, the op and the lifecycle's one legal
-    // path — the message is the migration away from the generic op.
+    // path - the message is the migration away from the generic op.
     let message = match refusal {
         Err(protected) => protected.to_string(),
         Ok(()) => panic!("the protected rename is refused"),

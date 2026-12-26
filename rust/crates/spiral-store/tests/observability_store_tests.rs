@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary store home, unique per construction (process id +
-/// counter), removed on drop — even when the test body panics.
+/// counter), removed on drop - even when the test body panics.
 struct TempHome {
     path: PathBuf,
 }
@@ -46,7 +46,7 @@ impl Drop for TempHome {
 }
 
 /// A two-destination catalog, built from the file text (the parse is
-/// the same path a serve boot takes — no hand-rolled struct).
+/// the same path a serve boot takes - no hand-rolled struct).
 fn sample_catalog() -> Catalog {
     Catalog::parse(
         "schema = 1\n\
@@ -162,7 +162,7 @@ fn the_catalog_snapshot_never_carries_a_credential_value() {
 fn an_absent_or_unknown_schema_snapshot_reads_as_the_empty_catalog() {
     let temp = TempHome::new("catalog-tolerant");
     let store = temp.store();
-    // Absent: the first boot's shape — readers get the empty catalog,
+    // Absent: the first boot's shape - readers get the empty catalog,
     // never an error.
     assert_eq!(
         store.load_catalog().expect("absent reads ok"),
@@ -176,7 +176,7 @@ fn an_absent_or_unknown_schema_snapshot_reads_as_the_empty_catalog() {
         Catalog::empty()
     );
     // Corrupt JSON is an InvalidData error (an operator edited the
-    // cache by hand — loud, not silent).
+    // cache by hand - loud, not silent).
     fs::write(&path, "not json at all").expect("write");
     let error = store.load_catalog().expect_err("corrupt json is an error");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -231,7 +231,7 @@ fn an_unknown_schema_health_file_reads_as_none() {
 #[test]
 fn a_health_file_without_transition_counters_reads_same_shape_as_empty() {
     // A file the previous build wrote (no transitions key) reads back
-    // with the counts empty — the newer reader never fails on it.
+    // with the counts empty - the newer reader never fails on it.
     let temp = TempHome::new("health-legacy");
     let store = temp.store();
     let mut health = sample_health("gen");

@@ -1,4 +1,4 @@
-//! spiral-core::plural — plural-aware count formatting (issue #1462).
+//! spiral-core::plural - plural-aware count formatting (issue #1462).
 //!
 //! A shared helper for rendering counts inside status lines, labels and
 //! toasts. Implements English plural rules with three forms:
@@ -7,7 +7,7 @@
 //! - **one**: used when count == 1 (e.g. "1 session")
 //! - **other**: used for all other counts (e.g. "2 sessions")
 //!
-//! This module is pure domain logic — no I/O, no dependencies beyond
+//! This module is pure domain logic - no I/O, no dependencies beyond
 //! the standard library. It enforces the plural rules at the framework
 //! level so that new features (session search, run views, command
 //! palette feedback) cannot regress to "1 sessions" bugs.

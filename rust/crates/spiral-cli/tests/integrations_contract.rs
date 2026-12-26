@@ -1,5 +1,5 @@
 //! `GET /api/integrations` and `GET /metrics` end-to-end (issue #209):
-//! the real server on an ephemeral port against a seeded temp store —
+//! the real server on an ephemeral port against a seeded temp store -
 //! the house contract-test shape of `dora_contract.rs`. Pins the
 //! unconfigured posture, the configured catalog's zeroed rows, the
 //! broken catalog's surfaced parse error, the persisted health's ride
@@ -249,7 +249,7 @@ fn the_payload_module_matches_what_the_routes_serve() {
     let (_, from_route) = get(port, "/api/integrations");
     let from_module = integrations_payload(&home, None).unwrap();
     // The route's body carries the sealed response envelope (issue
-    // #292) on top of the shared payload — the parity is of the
+    // #292) on top of the shared payload - the parity is of the
     // payload, so the transport's stamp comes off.
     let mut exposed = from_route;
     if let serde_json::Value::Object(fields) = &mut exposed {

@@ -1,9 +1,9 @@
-//! spiral_core::action_catalog — the shared action catalog (issue #207).
+//! spiral_core::action_catalog - the shared action catalog (issue #207).
 //! Every action the runner can dispatch is declared in one static table:
 //! a stable name, the capability whose mode governs it, the permission
 //! class (read-only, mutation, merge/ship class) and the payload schema
 //! that names its typed request. The catalog drives validation, the
-//! capability checks and the merge-gate enforcement uniformly — an
+//! capability checks and the merge-gate enforcement uniformly - an
 //! action not in the catalog is rejected, a mutation is only granted to
 //! an On-mode run that is neither cancelled nor budget-exhausted, a
 //! tracker target outside the run's declared scope is a hard failure
@@ -26,7 +26,7 @@
 //! [`ATTR_DENIAL`]; the denial span's kind is [`ACTION_DENIED`] and is
 //! unknown to the fold's state, as every record-only kind is.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning,
+//! Pure: takes data and returns data - no I/O, no clock, no spawning,
 //! no logger I/O of its own (ADR-0001 D2). The dispatch edges
 //! (`spiral-exec::executor`, the loopback API's write routes) own the
 //! effects and the optional logger (an absent logger dispatches with a
@@ -52,7 +52,7 @@ pub const ATTR_ACTION_CLASS: &str = "action_class";
 pub const ATTR_DENIAL: &str = "denial";
 
 /// The span kind the catalog's denials land as: the record that says
-/// what was refused and why (issue #207). Unknown to the fold's state —
+/// what was refused and why (issue #207). Unknown to the fold's state -
 /// a denial settles nothing; a later pass may execute the action.
 pub const ACTION_DENIED: &str = "action_denied";
 
@@ -71,7 +71,7 @@ pub enum ActionClass {
     ReadOnly,
     /// Mutates the tracker or the deployment state outside the run.
     Mutation,
-    /// Changes the shipped state — publishing a release, rolling one
+    /// Changes the shipped state - publishing a release, rolling one
     /// back. Gate-protected: only the guarded routine, holding a
     /// [`MergeGateToken`], may perform it.
     Merge,
@@ -107,7 +107,7 @@ impl std::fmt::Display for ActionClass {
 /// One catalog entry (issue #207): the declared shape of one action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionEntry {
-    /// The stable catalog name (`set_status`, `publish_release`, …) —
+    /// The stable catalog name (`set_status`, `publish_release`, …) -
     /// the same name the spans stamp and the snapshot reports.
     pub name: &'static str,
     /// The capability whose mode (`off`/`shadow`/`on`) governs the
@@ -131,10 +131,10 @@ pub struct RunContext {
     /// The capability's effective mode this dispatch runs under.
     pub mode: Mode,
     /// The run's cancellation state: a cancelled run issues no further
-    /// mutations — the dispatch denies everything after it.
+    /// mutations - the dispatch denies everything after it.
     pub cancelled: bool,
     /// The run's closing state (issue #202): cancelling (the cancel was
-    /// requested, the run is in teardown) or finished — mutations deny
+    /// requested, the run is in teardown) or finished - mutations deny
     /// from there on, read-only keeps observing.
     pub closing: bool,
     /// The run's budget state: an exhausted budget denies mutations,
@@ -169,7 +169,7 @@ impl RunContext {
     }
 
     /// The context of a guarded run whose tracker scope is exactly
-    /// `targets` (the factory's targets) — the merged gate stays
+    /// `targets` (the factory's targets) - the merged gate stays
     /// closed until the routine attests the sequence.
     pub fn guarded(mode: Mode, targets: impl IntoIterator<Item = String>) -> RunContext {
         RunContext {
@@ -188,7 +188,7 @@ impl RunContext {
 
     /// A closing context (issue #202's move-tool gate): the same run,
     /// cancelling (requested, mid-teardown) or finished. Mutations
-    /// deny — the item moves and every other effect stop — while
+    /// deny - the item moves and every other effect stop - while
     /// read-only keeps observing.
     pub fn closing(mut self) -> RunContext {
         self.closing = true;
@@ -214,7 +214,7 @@ impl RunContext {
 // ------------------------------------------------------------- denial
 
 /// The invocation path a dispatch rides from (issue #207): the guarded
-/// routine's, or an ordinary run code path's — the merge-class actions
+/// routine's, or an ordinary run code path's - the merge-class actions
 /// refuse the latter at the dispatch layer, not by convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvocationPath {
@@ -230,7 +230,7 @@ pub enum InvocationPath {
 /// carries a stable reason and the callers can match on it.
 /// Why a dispatch was refused (issue #207). Typed so the denial span
 /// carries a stable reason and the callers can match on it. An action
-/// the catalog does not declare cannot be denied with a reason —
+/// the catalog does not declare cannot be denied with a reason -
 /// `entry_of` looks the table up by the action itself and a missing
 /// entry is a construction bug (the exhaustive `dispatch_name` match
 /// keeps the table and the `decide::Action` enum in lockstep).
@@ -262,7 +262,7 @@ pub enum Denial {
     },
     /// The run is cancelling or finished: mutations (including
     /// merge-class) deny until the dispatch, read-only keeps
-    /// observing (issue #202's move-tool gate — a finished or
+    /// observing (issue #202's move-tool gate - a finished or
     /// cancelling run moves nothing).
     RunClosing {
         /// The refused action's catalog name.
@@ -313,7 +313,7 @@ impl std::fmt::Display for Denial {
 /// What the catalog granted one dispatch after the checks (issue #207):
 /// whether an effect may be performed and whether the decision may be
 /// recorded. `Off` grants neither; `Shadow` records without effect;
-/// `On` — once scope, budget and gate allow — performs and records.
+/// `On` - once scope, budget and gate allow - performs and records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Authorization {
     /// The effect may run.
@@ -326,12 +326,12 @@ pub struct Authorization {
 // ------------------------------------------------------------- gate
 
 /// The token the guarded routine holds while it performs a
-/// merge-class action (issue #207). Constructed by the catalog only —
+/// merge-class action (issue #207). Constructed by the catalog only -
 /// [`ActionCatalog::open_merge_gate`] issues one after the full
 /// authorization (mode on, scope, gate attested, guarded path); any
 /// other construction is [`MergeGateToken::observation`], the inert
 /// token every read-only and mutation dispatch carries, whose
-/// [`MergeGateToken::opens`] is `false` — so a raw merge-class effect
+/// [`MergeGateToken::opens`] is `false` - so a raw merge-class effect
 /// call without the real token is refused at the effect itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergeGateToken {
@@ -376,7 +376,7 @@ impl Default for ActionCatalog {
 impl ActionCatalog {
     /// Build the full table (issue #207's handoff step 2). Every
     /// `decide::Action` variant is entered exactly once, under its
-    /// stable name: the catalog's completeness — an unregistered action
+    /// stable name: the catalog's completeness - an unregistered action
     /// variant fails the entry-name lookup loudly at dispatch.
     pub fn new() -> ActionCatalog {
         let entries: BTreeMap<&'static str, ActionEntry> = [
@@ -460,7 +460,7 @@ impl ActionCatalog {
 
     /// The shared snapshot (issue #207's handoff step 2): the table is
     /// constructed once at runner startup and reused for every
-    /// dispatch — never rebuilt per request. The snapshot's
+    /// dispatch - never rebuilt per request. The snapshot's
     /// [`ActionCatalog::constructions`] stays at one for the process.
     pub fn shared() -> &'static ActionCatalog {
         static CATALOG: OnceLock<ActionCatalog> = OnceLock::new();
@@ -472,7 +472,7 @@ impl ActionCatalog {
     }
 
     /// How many times this snapshot was built: one, for the shared
-    /// catalog, for as long as the process runs — the benchmark-shaped
+    /// catalog, for as long as the process runs - the benchmark-shaped
     /// proof that dispatch never rebuilds the table.
     pub fn constructions(&self) -> u32 {
         self.constructions.load(Ordering::SeqCst)
@@ -501,7 +501,7 @@ impl ActionCatalog {
 
     /// Authorize one action's dispatch (issue #207): the mode check,
     /// the budget check, the tracker-scope check and the merge-gate
-    /// check, in one lookup — the checks every effect consults, so the
+    /// check, in one lookup - the checks every effect consults, so the
     /// few call sites cannot simply forget them. `path` tells the
     /// catalog whether the dispatch rides the guarded routine or an
     /// ordinary path.
@@ -516,8 +516,8 @@ impl ActionCatalog {
         self.authorize_entry(entry, target.as_deref(), run, path)
     }
     /// Authorize one dispatch by catalog entry (issue #201): the same
-    /// gates the `decide::Action` path runs — cancellation, closing,
-    /// mode, scope, budget, merge gate — keyed by the entry the op maps
+    /// gates the `decide::Action` path runs - cancellation, closing,
+    /// mode, scope, budget, merge gate - keyed by the entry the op maps
     /// to and the tracker target the op names (the item key, when it
     /// has one). The script SDK's permission check rides this: the
     /// seam maps each `spiral.*` call to an entry and the op's target
@@ -531,12 +531,12 @@ impl ActionCatalog {
         path: InvocationPath,
     ) -> Result<Authorization, Denial> {
         // Cancellation first (issue #207's context pitfall): a cancelled
-        // run issues nothing further — no effect, no record.
+        // run issues nothing further - no effect, no record.
         if run.cancelled {
             return Err(Denial::Cancelled);
         }
         // The closing gate next (issue #202): a cancelling or finished
-        // run performs no further mutations — the item moves and every
+        // run performs no further mutations - the item moves and every
         // other effect stop; read-only keeps observing, like the
         // budget's semantics.
         if run.closing && entry.class != ActionClass::ReadOnly {
@@ -580,7 +580,7 @@ impl ActionCatalog {
                 }
                 // The tracker-scope check (issue #207's cross-tracker
                 // pitfall): a target the run does not declare is a hard
-                // failure before any mutation — read-only included, so
+                // failure before any mutation - read-only included, so
                 // an unscoped tracker never sees the run's name.
                 if let (Some(scope), Some(target)) = (&run.in_scope, &target) {
                     if !scope.contains(*target) {
@@ -606,9 +606,9 @@ impl ActionCatalog {
 
     /// Issue the merge-gate token for one merge-class action (issue
     /// #207): the guarded routine's passport to the ship-changing
-    /// effect. The token requires the full dispatch grant — an `On`
+    /// effect. The token requires the full dispatch grant - an `On`
     /// mode, an in-scope target, an attested gate sequence on the
-    /// guarded path — so a mode that performs nothing (`off`, `shadow`)
+    /// guarded path - so a mode that performs nothing (`off`, `shadow`)
     /// issues no token either. A non-merge action gets the observation
     /// token: it needs no gate, and the gate-protected arms refuse it.
     pub fn open_merge_gate(
@@ -635,7 +635,7 @@ impl ActionCatalog {
 
 /// The catalog name of one `decide::Action` (issue #207): the stable
 /// string the spans stamp and the registry keys by. The match is
-/// complete — a new variant fails to compile here until the catalog
+/// complete - a new variant fails to compile here until the catalog
 /// entry exists (the reject-what-is-not-in-the-catalog rule, at
 /// compile time for the runner; by name for the API routes).
 pub fn dispatch_name(action: &Action) -> &'static str {
@@ -669,7 +669,7 @@ pub fn target_of(action: &Action) -> Option<String> {
         | Action::OpenIssue { repo, .. }
         | Action::OpenImprovementIssue { repo, .. }
         | Action::ConfirmHealthy { repo, .. } => repo,
-        // The park belongs to the item at hand — no tracker target.
+        // The park belongs to the item at hand - no tracker target.
         Action::Park { .. } => return None,
     };
     if repo.trim().is_empty() {
@@ -683,7 +683,7 @@ pub fn target_of(action: &Action) -> Option<String> {
 
 /// The optional dispatch logger's port (issue #207's nil-logger
 /// pitfall): the runner hands the dispatch a logger when it has one and
-/// `None` when it does not — the dispatch degrades to a no-op recorder,
+/// `None` when it does not - the dispatch degrades to a no-op recorder,
 /// never a panic. The catalog itself never logs; the dispatch edges do
 /// through this port.
 pub trait ActionLog {

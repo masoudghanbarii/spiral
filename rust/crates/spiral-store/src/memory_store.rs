@@ -1,4 +1,4 @@
-//! spiral_store::memory_store — the persistent memory store for agent
+//! spiral_store::memory_store - the persistent memory store for agent
 //! long-term memory (issue #342). Stores memory entries in a local
 //! append-only JSONL file, one entry per line, keyed by repository.
 //!

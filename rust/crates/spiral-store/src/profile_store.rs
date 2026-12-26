@@ -1,4 +1,4 @@
-//! spiral-store::profile_store — the LLM profiles (issue #308), under
+//! spiral-store::profile_store - the LLM profiles (issue #308), under
 //! the store home:
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //! A profile carries a name, a model identifier, a base URL and an API
 //! key reference (never the key itself). The name index is the
 //! collision guard: [`ProfileStore::create`] claims the resolved name in
-//! the index — a second profile of the same name is refused, so an
+//! the index - a second profile of the same name is refused, so an
 //! onboarding whose derived name collides never silently overwrites the
 //! profile that holds it (its base URL and API key stay exactly as they
 //! were). Names resolve through [`spiral_core::profiles::resolve_name`]
@@ -22,8 +22,8 @@
 //!
 //!   - [`migrate_up`] creates the artifact, stamps the schema and
 //!     rebuilds the name index; idempotent.
-//!   - [`migrate_down`] removes the artifact whole — records, index and
-//!     schema stamp — so a rollback leaves no residue. Idempotent:
+//!   - [`migrate_down`] removes the artifact whole - records, index and
+//!     schema stamp - so a rollback leaves no residue. Idempotent:
 //!     `Ok(false)` when absent.
 
 use spiral_core::profiles::{self, Profile};
@@ -43,13 +43,13 @@ pub const SCHEMA: u64 = 1;
 pub struct ProfileRecord {
     /// The record's id (`sp-…`).
     pub id: String,
-    /// The profile's resolved name — unique in the store.
+    /// The profile's resolved name - unique in the store.
     pub name: String,
     /// The model identifier (`provider/model`).
     pub model: String,
     /// The provider's base URL.
     pub base_url: String,
-    /// Where the API key lives — a reference, never the key itself.
+    /// Where the API key lives - a reference, never the key itself.
     pub api_key_ref: String,
     /// When the profile was created (RFC 3339, set by the edge).
     pub created_at: String,
@@ -58,7 +58,7 @@ pub struct ProfileRecord {
 }
 
 impl ProfileRecord {
-    /// The record's pure shape — what the profile *is*, without its
+    /// The record's pure shape - what the profile *is*, without its
     /// record identity or timestamps.
     #[must_use]
     pub fn profile(&self) -> Profile {
@@ -169,7 +169,7 @@ impl ProfileStore {
     }
 
     /// The profile id a record derives from: name, model and the
-    /// creation time — the same inputs twice produce one id.
+    /// creation time - the same inputs twice produce one id.
     #[must_use]
     pub fn id_for(name: &str, model: &str, created_at: &str) -> String {
         let digest = spiral_core::automation::sha256_hex(
@@ -191,15 +191,15 @@ impl ProfileStore {
     /// Resolve a desired name against the store and create the profile
     /// under it.
     ///
-    /// The desired name resolves through [`profiles::resolve_name`] —
+    /// The desired name resolves through [`profiles::resolve_name`] -
     /// excluding `editing`, the name of the profile being edited, when
-    /// given — so a collision yields a unique suffixed name and a
+    /// given - so a collision yields a unique suffixed name and a
     /// re-edit keeps the profile's own name. The resolved name is then
     /// *claimed* in the name index: a slot another profile holds is
     /// refused with [`io::ErrorKind::AlreadyExists`], so an existing
     /// profile is never silently overwritten. The one exception is the
     /// profile being edited: when `editing` is given and the resolved
-    /// name is the name the slot holds, the record is moved in place —
+    /// name is the name the slot holds, the record is moved in place -
     /// the edit is the profile's own, so it re-claims its slot under a
     /// new id rather than being refused against itself.
     pub fn create(
@@ -222,7 +222,7 @@ impl ProfileStore {
             updated_at: now_at.to_string(),
         };
         let slot = self.name_index_path(&record.name);
-        // A slot another profile holds refuses the claim — except the
+        // A slot another profile holds refuses the claim - except the
         // one the profile being edited holds: that is the edit moving
         // the profile in place, not an overwrite of someone else.
         if !self.slot_is_editing(&slot, editing) {
@@ -328,7 +328,7 @@ impl ProfileStore {
     }
 
     /// The profile a name resolves to, through the name index (one
-    /// direct hit — no scan over the records).
+    /// direct hit - no scan over the records).
     pub fn by_name(&self, name: &str) -> Option<ProfileRecord> {
         self.through_index(&self.name_index_path(name))
             .unwrap_or(None)
@@ -404,7 +404,7 @@ pub struct UpReport {
     pub index_rows: usize,
 }
 
-/// The up migration: create (or refresh) the profiles artifact — the
+/// The up migration: create (or refresh) the profiles artifact - the
 /// directories, the owner-only modes, the schema stamp and a rebuild of
 /// the name index from the records. Idempotent.
 pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
@@ -419,8 +419,8 @@ pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
     })
 }
 
-/// The down migration: remove the artifact whole — every record, the
-/// index rows and the schema stamp — so a rollback leaves no orphan and
+/// The down migration: remove the artifact whole - every record, the
+/// index rows and the schema stamp - so a rollback leaves no orphan and
 /// no schema artifact behind. Idempotent: `Ok(false)` when absent.
 pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
     let dir = store_home.join(DIR);
@@ -435,7 +435,7 @@ pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
 }
 
 /// Keep a file owner-only: written `0600` through a temporary file and
-/// a rename — a reader sees the old file or the new one, never a
+/// a rename - a reader sees the old file or the new one, never a
 /// half-written artifact.
 fn write_private_atomic(path: &Path, body: &str) -> io::Result<()> {
     let temp = path.with_extension("tmp");
@@ -473,7 +473,7 @@ mod tests {
     use super::*;
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -544,7 +544,7 @@ mod tests {
     fn the_regression_two_profiles_one_derived_name_never_touch_the_first() {
         // The issue's pitfall, at the store: onboarding a second model
         // whose derived name collides resolves the second to a suffixed
-        // name; the first's record — base URL and API key included — is
+        // name; the first's record - base URL and API key included - is
         // exactly what it was.
         let home = TempHome::new();
         let store = home.store();
@@ -629,7 +629,7 @@ mod tests {
     fn the_regression_re_editing_keeps_the_profiles_own_name() {
         // The issue's pitfall: the profile being edited is excluded from
         // the collision set, so re-editing it never suffixes against
-        // itself — it keeps its original name.
+        // itself - it keeps its original name.
         let home = TempHome::new();
         let store = home.store();
         let record = store
@@ -644,7 +644,7 @@ mod tests {
             .expect("create");
 
         // Re-edit: the desired name is the profile's own name, and it is
-        // the one being edited — excluded from the collision set, and
+        // the one being edited - excluded from the collision set, and
         // its own slot is its own to re-claim.
         let re_edited = store
             .create(
@@ -668,7 +668,7 @@ mod tests {
             "2026-12-19T09:03:00Z",
         );
         // The third profile resolves against the names held now: "glm"
-        // is held (by the re-edit under its own name), so it suffices —
+        // is held (by the re-edit under its own name), so it suffices -
         // "glm-2" is free, and that is the next name.
         assert_eq!(others.expect("third").name, "glm-2");
     }
@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn the_regression_a_64_char_name_stays_within_the_limit_when_suffixed() {
         // The issue's pitfall: a derived name at the 64-character
-        // ceiling, suffixed, would exceed it — the store's resolved
+        // ceiling, suffixed, would exceed it - the store's resolved
         // names never do.
         let home = TempHome::new();
         let store = home.store();

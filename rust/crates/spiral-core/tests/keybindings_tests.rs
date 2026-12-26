@@ -1,6 +1,6 @@
 //! Scope-aware keybinding tests (issue #1707): the registry's resolution
-//! rules — scope fall-through, the focus gate, platform-conditional
-//! (mac-reserved) bindings, declined actions — plus the MRU tab history
+//! rules - scope fall-through, the focus gate, platform-conditional
+//! (mac-reserved) bindings, declined actions - plus the MRU tab history
 //! and its fold: `Msg::ShowScreen` records the visit, `Msg::SelectNextTab`
 //! / `Msg::SelectPrevTab` walk the recent tabs, stale entries drop, and a
 //! reset clears the walk.
@@ -127,7 +127,7 @@ fn declined_action_falls_through_to_the_outer_scope() {
     assert_eq!(fired.action(), Some(Action::NextTab));
 }
 
-/// A press nothing claims is `Unbound` — the caller types it on.
+/// A press nothing claims is `Unbound` - the caller types it on.
 #[test]
 fn unclaimed_press_is_unbound() {
     let registry = Registry::<Action>::new();
@@ -166,7 +166,7 @@ fn focus_gate_silences_plain_keys_but_not_shortcuts() {
         false
     ));
     // The palette is open: its query field is focused, but the palette
-    // scope owns the navigation keys — the gate lifts.
+    // scope owns the navigation keys - the gate lifts.
     assert!(focus_gate_passes(Press::plain(Key::ArrowDown), true, true));
     // No text edit focused: everything passes.
     assert!(focus_gate_passes(
@@ -178,8 +178,8 @@ fn focus_gate_silences_plain_keys_but_not_shortcuts() {
 
 // ------------------------------------------------- platform conditionality
 
-/// A mac-reserved binding (⌘-digit, ⌘-comma …) is skipped on macOS —
-/// the OS and the window manager own those combos there — and fires
+/// A mac-reserved binding (⌘-digit, ⌘-comma …) is skipped on macOS -
+/// the OS and the window manager own those combos there - and fires
 /// everywhere else.
 #[test]
 fn mac_reserved_bindings_are_skipped_only_on_macos() {
@@ -200,7 +200,7 @@ fn mac_reserved_bindings_are_skipped_only_on_macos() {
     );
     assert!(fired.consumed());
 
-    // On macOS: the binding is skipped entirely — nothing claims it.
+    // On macOS: the binding is skipped entirely - nothing claims it.
     let resolved = registry.resolve(
         Press::with(Key::Digit(1), Modifiers::COMMAND),
         &[Scope::Window],
@@ -221,7 +221,7 @@ fn show_screen_records_the_mru_visit() {
     update(&mut state, Msg::ShowScreen(Screen::Triggers));
     assert_eq!(state.screen, Screen::Triggers);
     assert_eq!(state.mru.current(), Some(Screen::Triggers));
-    // The visit order, most recent first — the current tab leads.
+    // The visit order, most recent first - the current tab leads.
     assert_eq!(
         state.mru.history(),
         &[Screen::Triggers, Screen::Factory][..]
@@ -252,7 +252,7 @@ fn tab_messages_walk_the_mru() {
         &[Screen::Triggers, Screen::Factory][..]
     );
 
-    // Next tab: the most recently visited other — the factory.
+    // Next tab: the most recently visited other - the factory.
     update(&mut state, Msg::SelectNextTab);
     assert_eq!(state.screen, Screen::Factory);
     assert_eq!(state.mru.current(), Some(Screen::Factory));

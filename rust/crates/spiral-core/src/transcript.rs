@@ -1,4 +1,4 @@
-//! spiral-core — transcript parsing and chunked rendering (ADR-0001 A4,
+//! spiral-core - transcript parsing and chunked rendering (ADR-0001 A4,
 //! issue #1565). The words the run view says about each step of a run
 //! live behind `spiral-store`, the bytes live in the store's files; this
 //! module is the pure middle: one log line in, one [`Block`] out;
@@ -33,7 +33,7 @@ pub struct SpanChunk {
 /// step, in the words [`parse_transcript_line`] chose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
-    /// The step's dialect, from the JSON line's `type` field — or `text`
+    /// The step's dialect, from the JSON line's `type` field - or `text`
     /// for a line that did not parse as a typed JSON object.
     pub kind: String,
     /// The step's short name: the first string value under `tool`,
@@ -45,7 +45,7 @@ pub struct Block {
     /// for a `text` block, else empty. Never longer than
     /// [`BODY_LIMIT`] plus the omitted note.
     pub body: String,
-    /// The exact source line, uncapped — the block's identity, kept for
+    /// The exact source line, uncapped - the block's identity, kept for
     /// tools that want the JSON the viewer summarised.
     pub raw: String,
 }
@@ -58,8 +58,8 @@ pub struct Block {
 ///   the fallback) and [`Block::body`] the first string value under
 ///   `text`, `content`, `output`, `message`, `error` (in that order,
 ///   empty as the fallback);
-/// - any other line — not JSON, JSON that is not an object (an array, a
-///   number, a bare string), or an object without a string `type` —
+/// - any other line - not JSON, JSON that is not an object (an array, a
+///   number, a bare string), or an object without a string `type` -
 ///   becomes one `text` block whose body is the whole line.
 ///
 /// The body is capped ([`cap_body`]) whatever the block is. Pure.
@@ -104,7 +104,7 @@ impl Block {
 /// #1565): the pure chunking half of the incremental transcript render.
 ///
 /// The whole text is one chunk when it fits the byte target (the common
-/// case — the chunker is not worth running); above it the text splits
+/// case - the chunker is not worth running); above it the text splits
 /// at the last line break at or before each target boundary, so a
 /// code-fence marker is never split mid-line and a chunk never ends
 /// inside a line when a break exists. The chunk boundary always snaps
@@ -137,7 +137,7 @@ pub fn chunk_span_text(text: &str, target: usize) -> Vec<SpanChunk> {
             match bytes[start..horizon].iter().rposition(|&b| b == b'\n') {
                 Some(break_at) if break_at + 1 < horizon => start + break_at + 1,
                 // No break in reach (a huge single line): the horizon
-                // snapped to a code point start — never mid-character.
+                // snapped to a code point start - never mid-character.
                 _ => code_point_start(bytes, horizon),
             }
         };
@@ -162,13 +162,13 @@ fn code_point_start(bytes: &[u8], index: usize) -> usize {
 /// The visible chunk window of a chunked span (issue #1565): the pure
 /// render-budget half. Given the chunk list (from [`chunk_span_text`]),
 /// a scroll offset in bytes and a viewport height in bytes, returns the
-/// inclusive range of chunk indices to lay out — the chunks the window
+/// inclusive range of chunk indices to lay out - the chunks the window
 /// shows plus one chunk of overdraw on each side, so scrolling one
 /// byte does not expose a blank frame.
 ///
 /// `offset` and `height` are measured in the chunk's own byte space;
 /// the mapping is linear, so the window is a bounded arithmetic
-/// computation — no layout, no rich parse. Pure.
+/// computation - no layout, no rich parse. Pure.
 pub fn visible_chunk_window(
     chunks: &[SpanChunk],
     offset: usize,
@@ -205,7 +205,7 @@ fn window_first(chunks: &[SpanChunk], byte: usize) -> usize {
     index.min(chunks.len() - 1)
 }
 
-/// The string value of one key of a JSON object — `None` when the key is
+/// The string value of one key of a JSON object - `None` when the key is
 /// absent or its value is not a string.
 fn string_of(object: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
     object.get(key).and_then(Value::as_str).map(str::to_string)
@@ -266,7 +266,7 @@ pub fn cap_body(body: impl Into<String>) -> String {
 
 /// Does a run-log file name belong to one run of one work item (issues
 /// #30)? True exactly when the name contains `-run<run>-` bounded by the
-/// dashes and ends with `-i<issue>.log` — the daemon names its run logs
+/// dashes and ends with `-i<issue>.log` - the daemon names its run logs
 /// `<timestamp>-run<run>-<slug>-i<issue>.log`, so
 /// `20261210T205655Z-run11-spiral-i7.log` matches run 11, issue 7 and
 /// not run 1 (the dash after `run1` is part of `run11`). Pure.
@@ -470,7 +470,7 @@ mod tests {
     }
 
     /// The chunks cover the whole text, in order, with no gap or
-    /// overlap — the property the rich-parse cache depends on.
+    /// overlap - the property the rich-parse cache depends on.
     #[test]
     fn chunks_cover_the_text_exactly() {
         let text: String = (0..300_000)
@@ -530,7 +530,7 @@ mod tests {
     }
 
     /// The visible window is arithmetic: bounded, no layout. The
-    /// timing check lives in the app's tests (the core is pure — no
+    /// timing check lives in the app's tests (the core is pure - no
     /// clock); here the window is computed for a large span and the
     /// iteration itself must not blow up.
     #[test]

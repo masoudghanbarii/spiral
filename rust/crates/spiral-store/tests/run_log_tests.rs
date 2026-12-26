@@ -72,7 +72,7 @@ fn find_run_log_finds_the_acceptance_run_and_rejects_others() {
 #[test]
 fn find_run_log_picks_the_newest_matching_file() {
     let daemon = TempDaemon::open();
-    // Two logs of the same run: the newer one wins — written later, so
+    // Two logs of the same run: the newer one wins - written later, so
     // its modification time is the newer (and its name, built on a
     // later day, breaks even an exact tie in its favour).
     let _older = daemon.write("20261210T000000Z-run3-widget-i4.log", "older\n");
@@ -83,7 +83,7 @@ fn find_run_log_picks_the_newest_matching_file() {
 
     assert_eq!(find_run_log(daemon.home(), 3, 4), Some(newer));
     // Sibling runs and other issues are found only under their own
-    // (run, issue) keys — the name matcher decides, not a loose prefix.
+    // (run, issue) keys - the name matcher decides, not a loose prefix.
     assert!(find_run_log(daemon.home(), 4, 4).is_some());
     assert!(find_run_log(daemon.home(), 3, 9).is_some());
 }
@@ -185,12 +185,12 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     // The finished-run gate (issue #117): what the store says about one
     // run's archived snapshot, from the mirror's presence and the
     // ingest pass' stamp (`cursors/run_logs.json`). Hand-written stamps
-    // here — the pass that writes them is covered in ingest_tests.
+    // here - the pass that writes them is covered in ingest_tests.
     let daemon = TempDaemon::open();
     let log = daemon.write(ACCEPTANCE, "one\ntwo\n");
 
     // No stamp at all (the mirror predates the stamp, or the store is
-    // un-migrated): present, but unknown — never complete on a guess.
+    // un-migrated): present, but unknown - never complete on a guess.
     let unknown = snapshot_for_run(daemon.home(), 11, 7);
     assert!(unknown.present);
     assert_eq!(unknown.consumed, None);
@@ -249,7 +249,7 @@ fn cursors(home: &Path, name: &str, bytes: u64, source: u64) {
 use spiral_store::run_logs::{anchored_tail, find_log_by_name, LogWindow};
 
 /// The failure-log window the server and the app both read (issue
-/// #193): a ~95 KiB log whose failure reason sits ~90% into the file —
+/// #193): a ~95 KiB log whose failure reason sits ~90% into the file -
 /// a prefix read (the old 2-line `head -c` habit) would serve only the
 /// filler; the anchored tail serves the outcome region. The window is
 /// complete lines only; the offsets are `tail_lines`-resumable; `before`
@@ -294,7 +294,7 @@ fn anchored_tail_surfaces_the_reason_from_ninety_percent_into_a_large_log() {
 }
 
 /// The page-back (the full-log fallback, issue #193): one window at a
-/// time, ending at the previous window's `start`, complete lines only —
+/// time, ending at the previous window's `start`, complete lines only -
 /// and the returned `before` says when older lines exist and the
 /// returned `start` `0` says none do.
 #[test]
@@ -337,7 +337,7 @@ fn anchored_tail_pages_back_one_window_per_read_and_stops_at_the_file_start() {
 }
 
 /// The whole-log fallback boundary (issue #193): a file that fits in
-/// the cap reads whole — `before: false`, start `0` — so a small log's
+/// the cap reads whole - `before: false`, start `0` - so a small log's
 /// failure window is never claimed truncated.
 #[test]
 fn anchored_tail_reads_a_whole_small_log_without_claiming_truncation() {
@@ -370,7 +370,7 @@ fn anchored_tail_reads_a_whole_small_log_without_claiming_truncation() {
 }
 
 /// The resolution of a terminal span's `attrs.log` (issue #193): the
-/// name is a lookup key under `logs/runs/`, never a path — separator,
+/// name is a lookup key under `logs/runs/`, never a path - separator,
 /// dot-dot, hidden or empty names resolve to nothing, so a caller
 /// cannot walk the reader into the store's other files.
 #[test]

@@ -1,19 +1,19 @@
-//! spiral_core::run_lifecycle — the retention policy of the daemon's
+//! spiral_core::run_lifecycle - the retention policy of the daemon's
 //! in-memory run slots (issue #176), pure: data in, data out.
 //!
 //! A long-lived process tracks work it has served in keyed in-memory
-//! maps — the dashboard server's double-submit slots (retry,
+//! maps - the dashboard server's double-submit slots (retry,
 //! force-start, archive, restore), the runner's pending-run tables.
 //! Those maps only shrink on purpose if every entry's lifecycle ends
 //! twice over: once when the run finishes, once when the entry leaves
-//! memory. Nothing guarantees the finish was observed locally — a run
-//! is merged by another replica or closed by an operator — so the
+//! memory. Nothing guarantees the finish was observed locally - a run
+//! is merged by another replica or closed by an operator - so the
 //! policy pairs terminal-state eviction with a time-based fallback: an
 //! entry leaves when its run is terminal, or when no update has
 //! touched it inside the staleness threshold, whichever comes first.
 //!
-//! The prune itself must never be conditional on one narrow signal —
-//! an expired-lease count, a map size, the presence of a single entry —
+//! The prune itself must never be conditional on one narrow signal -
+//! an expired-lease count, a map size, the presence of a single entry -
 //! or it stops firing exactly when the fleet's completions happen
 //! outside the watching process. The caller drives it on a fixed
 //! schedule ([`crate::run_lifecycle::prune`]'s caller owns the clock
@@ -27,13 +27,13 @@ use std::collections::HashMap;
 
 /// One in-memory run entry's lifecycle facts, as the retention policy
 /// reads them: when its state was last updated, and whether its run
-/// ended — in any way, locally observed or externally arrived.
+/// ended - in any way, locally observed or externally arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Slot {
     /// Wall-clock seconds of the entry's last update, in the caller's
     /// clock (epoch seconds).
     pub updated_s: f64,
-    /// The entry's run reached a terminal state — `merged`, `closed`,
+    /// The entry's run reached a terminal state - `merged`, `closed`,
     /// `failed`, `parked`, released, rolled back: a final state nothing
     /// is watched for further. A terminal entry is prunable on the
     /// next pass, however the completion arrived.
@@ -49,7 +49,7 @@ impl Slot {
         }
     }
 
-    /// One terminal entry stamped at `now_s` — the completion (local
+    /// One terminal entry stamped at `now_s` - the completion (local
     /// or external) rides the next prune pass, no staleness wait.
     pub fn terminal(now_s: f64) -> Slot {
         Slot {
@@ -61,13 +61,13 @@ impl Slot {
 
 /// Drop every prunable entry in `slots` in place; return how many
 /// entries left (issue #176). An entry is prunable when its run is
-/// terminal, or when `now_s - updated_s >= stale_after_s` — the
+/// terminal, or when `now_s - updated_s >= stale_after_s` - the
 /// time-based fallback that evicts externally-completed and
 /// externally-terminated runs whose terminal signal never arrived in
 /// this process. The predicates are per-entry; nothing else gates the
 /// removal, so a caller driving this on a schedule prunes regardless
 /// of any lease bookkeeping's drift: zero expired leases is exactly
-/// where the fallback must still fire, and it does — the count is a
+/// where the fallback must still fire, and it does - the count is a
 /// report, never a trigger.
 pub fn prune(slots: &mut HashMap<String, Slot>, now_s: f64, stale_after_s: f64) -> usize {
     let before = slots.len();
@@ -96,8 +96,8 @@ mod tests {
     }
 
     /// The conditional-pruning pitfall (issue #176): entries whose runs
-    /// complete externally — no release, no terminal mark, zero
-    /// expired leases anywhere — still leave on the next pass, by the
+    /// complete externally - no release, no terminal mark, zero
+    /// expired leases anywhere - still leave on the next pass, by the
     /// time fallback alone.
     #[test]
     fn the_time_fallback_prunes_externally_completed_entries_without_any_lease_count() {
@@ -107,7 +107,7 @@ mod tests {
             ("archive:owner/repo#3", 1400.0, false),
         ]);
         // Three ticks with no release and no completion observed here:
-        // nothing to gate the prune on but the schedule itself — each
+        // nothing to gate the prune on but the schedule itself - each
         // abandoned entry leaves on the tick that crosses its stamp.
         assert_eq!(prune(&mut slots, 1001.0, 300.0), 0);
         assert_eq!(prune(&mut slots, 1301.0, 300.0), 1);
@@ -116,7 +116,7 @@ mod tests {
         assert!(slots.is_empty(), "every abandoned entry left: {slots:?}");
     }
 
-    /// A terminal entry — the run's final state, how it ever arrived —
+    /// A terminal entry - the run's final state, how it ever arrived -
     /// is prunable on the very next pass, with no waiting for the age
     /// threshold and no dependence on the pass observing anything.
     #[test]
@@ -155,7 +155,7 @@ mod tests {
         assert!(slots.is_empty());
     }
 
-    /// Zero prunable entries answer a zero count — and the empty map
+    /// Zero prunable entries answer a zero count - and the empty map
     /// passes through untouched, so a schedule may call forever.
     #[test]
     fn an_empty_map_prunes_zero_and_stays_empty() {

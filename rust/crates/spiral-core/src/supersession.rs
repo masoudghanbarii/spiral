@@ -1,4 +1,4 @@
-//! spiral-core::supersession — the async request supersession utility (issue #353).
+//! spiral-core::supersession - the async request supersession utility (issue #353).
 //!
 //! The desktop app continuously fetches data from the local JSON API to populate
 //! the fleet list, item timeline, live run view, and command palette. These fetches
@@ -113,7 +113,7 @@ impl RequestSupersession {
         self.next_token > 0 && token == self.next_token - 1
     }
 
-    /// The token the fold's next [`begin`](Self::begin) will hand out —
+    /// The token the fold's next [`begin`](Self::begin) will hand out -
     /// the newest one so far, minus one. Exposed for tests that pin the
     /// token an answer or effect must carry.
     pub fn latest_token(&self) -> Option<u64> {
@@ -121,7 +121,7 @@ impl RequestSupersession {
     }
 
     /// Whether a request is still in flight: `true` from the first
-    /// [`begin`](Self::begin) until its answer — the latest one — settles.
+    /// [`begin`](Self::begin) until its answer - the latest one - settles.
     ///
     /// This is the loading indicator's single source of truth: a stale
     /// answer never touches it, and the newest answer clears it.

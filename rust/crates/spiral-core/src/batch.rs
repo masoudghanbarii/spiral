@@ -1,23 +1,23 @@
-//! spiral_core::batch — batch job orchestration with concurrency control,
+//! spiral_core::batch - batch job orchestration with concurrency control,
 //! per-task isolation, retry on fresh worktrees, timeout kills, repo-level
 //! PR rate limiting and bulk JSONL export (issue #264).
 //!
 //! The orchestrator is the single source of truth for the state of every
 //! task of one submitted batch: nothing mutates a task except
 //! [`submit_batch`], [`BatchOrchestrator::advance`] and the executor
-//! callbacks [`complete_task`] / [`fail_task`] / [`record_pr`] — no
+//! callbacks [`complete_task`] / [`fail_task`] / [`record_pr`] - no
 //! external scheduler drives the loop, and no external hand can edit a
 //! task's state past these functions.
 //!
 //! `submit_batch` queues every work item; [`BatchOrchestrator::advance`]
-//! makes one scheduling pass (`now` passed in — the edge owns the clock):
+//! makes one scheduling pass (`now` passed in - the edge owns the clock):
 //!
 //!   - timed-out dispatches are killed first: the returned
 //!     [`BatchAction::Kill`] names the agent process's worktree, the
 //!     task is marked failed with the timeout reason, and re-queued
 //!     when its retry budget allows;
 //!   - queued tasks dispatch in submission order while the batch's
-//!     active count stays under the concurrency limit — the limit gates
+//!     active count stays under the concurrency limit - the limit gates
 //!     dispatch *before* anything runs, never as a post-hoc cancellation
 //!     (nothing is launched just to be torn down);
 //!   - a repository whose sliding-window PR count has reached its cap is
@@ -25,7 +25,7 @@
 //!     repositories proceed.
 //!
 //! Every dispatch (first run or retry) provisions the task's worktree as
-//! a fresh, unique path — never shared between tasks, never shared with
+//! a fresh, unique path - never shared between tasks, never shared with
 //! the previous attempt (the attempt number is baked into the path), so
 //! no filesystem state, environment or live process can leak between
 //! attempts. The actual FS create/destroy and process spawn/kill are the
@@ -34,7 +34,7 @@
 //! [`complete_task`] / [`fail_task`] record the destroy.
 //!
 //! [`export_jsonl`] serializes the batch's task states as one JSON
-//! object per line — status, duration, retry count and failure reason —
+//! object per line - status, duration, retry count and failure reason -
 //! the bulk export the `spiral batch export` CLI verb and the
 //! `GET /api/batch/{id}/export` endpoint serve unchanged.
 
@@ -114,19 +114,19 @@ impl BatchConfig {
 pub struct WorkItem {
     /// The item's unique reference within the batch.
     pub id: String,
-    /// The repository the work targets — the rate limit's per-repo key.
+    /// The repository the work targets - the rate limit's per-repo key.
     pub repo: String,
 }
 
 impl WorkItem {
     /// An `owner/repo#n` issue reference: the repo is the ref's prefix,
     /// the id the full reference. `None` when the reference does not
-    /// carry the shape — the submission refuses it rather than guessing.
+    /// carry the shape - the submission refuses it rather than guessing.
     pub fn from_reference(reference: &str) -> Option<WorkItem> {
         let (repo, number) = reference.split_once('#')?;
         let repo = repo.trim();
         // The slug rules (issue #225): the repo half is judged by the
-        // one repository-slug validator — traversal and off-alphabet
+        // one repository-slug validator - traversal and off-alphabet
         // text never become a batch task's per-repo key.
         if !crate::repo_slug::is_valid(repo) || number.is_empty() {
             return None;
@@ -183,7 +183,7 @@ pub struct BatchTask {
     /// Attempts so far: 1 while the first run is live, `retries + 1`
     /// at the most.
     pub attempts: u32,
-    /// The worktree of the current (or last) attempt — fresh per
+    /// The worktree of the current (or last) attempt - fresh per
     /// attempt, unique across the batch. `None` while queued.
     pub worktree: Option<String>,
     /// Unix seconds the current attempt was dispatched at.
@@ -201,7 +201,7 @@ impl BatchTask {
         self.attempts.saturating_sub(1)
     }
 
-    /// The seconds the current (or final) attempt has run / ran —
+    /// The seconds the current (or final) attempt has run / ran -
     /// `None` while queued; a terminal task measures to its finish
     /// timestamp, a live dispatch runs to `now`.
     fn duration_secs(&self, now: u64) -> Option<u64> {
@@ -210,7 +210,7 @@ impl BatchTask {
 }
 
 /// One pull request the executor opened against a repository, `ts` in
-/// unix seconds — the sliding window's only entries.
+/// unix seconds - the sliding window's only entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrEvent {
     pub repo: String,
@@ -228,7 +228,7 @@ pub enum BatchAction {
         worktree: String,
         attempt: u32,
     },
-    /// Kill the task's agent process and destroy its worktree — its
+    /// Kill the task's agent process and destroy its worktree - its
     /// timeout elapsed; the orchestrator has already recorded the
     /// failure and any allowed retry.
     Kill { task: String, worktree: String },
@@ -247,7 +247,7 @@ pub struct BatchOrchestrator {
     pub pr_events: Vec<PrEvent>,
 }
 
-/// The batch's state counts — the status view's headline.
+/// The batch's state counts - the status view's headline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct BatchCounts {
     pub total: usize,
@@ -259,7 +259,7 @@ pub struct BatchCounts {
 
 /// Submit a batch: every work item enters the queued state, untouched
 /// until the first advance. The submission itself is the only way a
-/// batch comes to exist — there is no external scheduler to race it.
+/// batch comes to exist - there is no external scheduler to race it.
 pub fn submit_batch(
     batch_id: &str,
     items: Vec<WorkItem>,
@@ -271,7 +271,7 @@ pub fn submit_batch(
 
 impl BatchOrchestrator {
     /// The struct spelling of [`submit_batch`]: validates the config and
-    /// the items (empty id/repo, duplicates, empty batch — all refused).
+    /// the items (empty id/repo, duplicates, empty batch - all refused).
     pub fn submit_batch(
         batch_id: &str,
         items: Vec<WorkItem>,
@@ -367,7 +367,7 @@ impl BatchOrchestrator {
         self.counts().dispatched
     }
 
-    /// The worktree path of one attempt: fresh by construction — the
+    /// The worktree path of one attempt: fresh by construction - the
     /// task's sanitized id and the attempt number make the path unique
     /// across every task and every attempt of every batch.
     pub fn worktree_path(&self, task: &BatchTask, attempt: u32) -> String {
@@ -398,7 +398,7 @@ impl BatchOrchestrator {
             .count()
     }
 
-    /// Record a pull request the executor opened for `repo` at `ts` —
+    /// Record a pull request the executor opened for `repo` at `ts` -
     /// the sliding window grows only through this callback.
     pub fn record_pr(&mut self, repo: &str, ts: u64) {
         self.pr_events.push(PrEvent {
@@ -417,14 +417,14 @@ impl BatchOrchestrator {
 
     /// One scheduling pass at `now`: kill the timed out, dispatch the
     /// queued. Returns the executor's actions in the order taken; the
-    /// orchestrator's state is already past the pass — the returned
+    /// orchestrator's state is already past the pass - the returned
     /// [`BatchAction::Kill`]s are the effects to apply (the process
     /// terminations), never state edits.
     pub fn advance(&mut self, now: u64) -> Vec<BatchAction> {
         let mut actions = Vec::new();
 
         // 1. Timeout enforcement: a dispatched task past its wall clock
-        //    is killed — forcefully terminated and marked failed; the
+        //    is killed - forcefully terminated and marked failed; the
         //    retry logic below re-queues it when the budget allows.
         let timeout = self.config.timeout_secs;
         let stuck: Vec<(String, String)> = self
@@ -500,7 +500,7 @@ impl BatchOrchestrator {
         };
         if task.state != TaskState::Dispatched {
             return Err(format!(
-                "task {id:?} cannot complete from {} — only a dispatched attempt completes",
+                "task {id:?} cannot complete from {} - only a dispatched attempt completes",
                 task.state.as_str()
             ));
         }
@@ -511,9 +511,9 @@ impl BatchOrchestrator {
     }
 
     /// The executor's failure callback (and the timeout kill's internal
-    /// path): a task with retry budget re-queues — its next dispatch
+    /// path): a task with retry budget re-queues - its next dispatch
     /// provisions a fresh worktree, no filesystem state, environment or
-    /// process carried over — and a task past its budget fails terminal
+    /// process carried over - and a task past its budget fails terminal
     /// with the reason recorded.
     pub fn fail_task(&mut self, id: &str, reason: &str, now: u64) -> Result<(), String> {
         let Some(task) = self.tasks.iter_mut().find(|t| t.item.id == id) else {
@@ -521,7 +521,7 @@ impl BatchOrchestrator {
         };
         if task.state != TaskState::Dispatched {
             return Err(format!(
-                "task {id:?} cannot fail from {} — only a dispatched attempt fails",
+                "task {id:?} cannot fail from {} - only a dispatched attempt fails",
                 task.state.as_str()
             ));
         }

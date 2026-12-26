@@ -1,41 +1,41 @@
 //! Run liveness derivation (issue #1570): the live run view's working /
-//! stalled / idle indicator, computed from span ingest freshness — never
+//! stalled / idle indicator, computed from span ingest freshness - never
 //! from an explicit daemon flag.
 //!
 //! The state the desktop live run view paints:
 //!
 //! - **Working**: the run produced spans within the freshness window
-//!   (default [`DEFAULT_FRESHNESS_WINDOW_S`] seconds) — active progress.
+//!   (default [`DEFAULT_FRESHNESS_WINDOW_S`] seconds) - active progress.
 //! - **Stalled**: the run is in-flight but its newest span is older than
-//!   the window — a hang or a silent wait, exactly what the operator must
+//!   the window - a hang or a silent wait, exactly what the operator must
 //!   see before a Stop decision.
-//! - **Idle**: nothing timestamps the run — it never started (queued only)
+//! - **Idle**: nothing timestamps the run - it never started (queued only)
 //!   or the record carries no readable stamp at all.
 //!
-//! ## Pitfall 1 (of #1570) — one derivation, every view
+//! ## Pitfall 1 (of #1570) - one derivation, every view
 //!
 //! The state is DERIVED at the lifecycle fold ([`crate::lifecycle::build_lifecycle`]),
 //! stamped once per in-flight run as its `liveness` key, and every view
 //! (the JSON API payload, the desktop UI, the CLI tables) reads that one
-//! field. No view recomputes it, so no view can disagree with another —
+//! field. No view recomputes it, so no view can disagree with another -
 //! and a mid-run state push is impossible: the state is a function of the
 //! fold's inputs plus `now`, nothing else.
 //!
 //! ## Freshness signals, by input shape
 //!
 //! - [`derive_liveness`] reads a run's span list directly (the newest span
-//!   ts, RFC 3339 UTC strings) — the shape the trace-store-backed views
+//!   ts, RFC 3339 UTC strings) - the shape the trace-store-backed views
 //!   hold.
 //! - [`derive_liveness_from_run`] reads a lifecycle run record (the
 //!   folded `Value`): the newest of `started_ts` / `exit_ts` /
-//!   `finished_ts` plus every span-ish stamp the record carries — the
+//!   `finished_ts` plus every span-ish stamp the record carries - the
 //!   `exits`, `model_retries` and `quota_retries` entries' `ts` fields
 //!   (raw ISO strings), and a top-level `ts` should a span-shaped record
 //!   ever be passed in. All stamps are read through
 //!   [`crate::lifecycle::to_epoch_scalar`], the fold's own parser, so
 //!   timezone offsets are honoured exactly as everywhere else.
 //!
-//! Pure (ADR-0001 D2): takes data and returns data — `now` is always a
+//! Pure (ADR-0001 D2): takes data and returns data - `now` is always a
 //! parameter, never read from a clock.
 
 use crate::lifecycle::to_epoch_scalar;
@@ -57,7 +57,7 @@ pub enum Liveness {
 }
 
 impl Liveness {
-    /// The canonical word for this state — the `liveness` key's value on
+    /// The canonical word for this state - the `liveness` key's value on
     /// the lifecycle record, and the label every view reads.
     pub fn word(&self) -> &'static str {
         match self {
@@ -67,7 +67,7 @@ impl Liveness {
         }
     }
 
-    /// Whether the state carries live movement — the working indicator's
+    /// Whether the state carries live movement - the working indicator's
     /// spinner predicate. Stalled is deliberately NOT spinning: a hung
     /// run must look different from a working one.
     pub fn spinning(&self) -> bool {
@@ -78,7 +78,7 @@ impl Liveness {
 /// The liveness of a run's span list, from its newest span ts and the
 /// current time.
 ///
-/// `spans` are JSON objects carrying a `ts` field — an RFC 3339 UTC string
+/// `spans` are JSON objects carrying a `ts` field - an RFC 3339 UTC string
 /// (the span shape) or an epoch number. The newest readable ts wins; when
 /// none is readable the run is [`Liveness::Idle`] (no spans, or none the
 /// parser can read). `freshness_window_s` overrides the default window.
@@ -100,16 +100,16 @@ fn newest_span_ts(spans: &[Value]) -> Option<f64> {
 /// The liveness of a lifecycle run record (the folded `Value` shape),
 /// from the newest stamp it carries and the current time.
 ///
-/// A record with no readable stamp is [`Liveness::Idle`] — the queued-only
+/// A record with no readable stamp is [`Liveness::Idle`] - the queued-only
 /// run (no `started_ts`) and the unreadable record both read here. The
 /// stamps read, in the fold's own order of truth:
 ///
-/// 1. `started_ts` / `exit_ts` / `finished_ts` — the run's own phase
+/// 1. `started_ts` / `exit_ts` / `finished_ts` - the run's own phase
 ///    stamps (epoch numbers or ISO strings via `to_epoch_scalar`);
 /// 2. every `exits` / `model_retries` / `quota_retries` entry's `ts`
-///    (the raw ISO strings the fold carries verbatim — mid-run span
+///    (the raw ISO strings the fold carries verbatim - mid-run span
 ///    evidence);
-/// 3. a top-level `ts` — a span-shaped record passed in directly.
+/// 3. a top-level `ts` - a span-shaped record passed in directly.
 pub fn derive_liveness_from_run(
     run: &Value,
     now: f64,
@@ -142,14 +142,14 @@ fn run_freshness_ts(run: &Value) -> Option<f64> {
     newest
 }
 
-/// The liveness of a single timestamp — the newest span ts a caller
-/// already holds — against the current time.
+/// The liveness of a single timestamp - the newest span ts a caller
+/// already holds - against the current time.
 ///
 /// The shape the desktop fold reads: [`crate::state::ItemView::last_ts`]
 /// (the selected item's newest span ts, a raw ISO string) is the item's
 /// span-ingest freshness, and the window classification is the same one
-/// every other shape gets — one derivation, every view (pitfall 1).
-/// `None` reads [`Liveness::Idle`] — no readable stamp, no liveness.
+/// every other shape gets - one derivation, every view (pitfall 1).
+/// `None` reads [`Liveness::Idle`] - no readable stamp, no liveness.
 /// `freshness_window_s` overrides the default window.
 pub fn derive_liveness_from_ts(
     newest_ts: Option<&str>,
@@ -162,7 +162,7 @@ pub fn derive_liveness_from_ts(
 
 /// The window classification: no stamp → idle; stamp within the window →
 /// working; older → stalled. A stamp in the future (a clock skew between
-/// the daemon and the viewer) reads as working — the run cannot be stale
+/// the daemon and the viewer) reads as working - the run cannot be stale
 /// before it started.
 fn classify_freshness(newest: Option<f64>, now: f64, freshness_window_s: Option<f64>) -> Liveness {
     let Some(ts) = newest else {
@@ -183,7 +183,7 @@ mod tests {
     use serde_json::json;
 
     // A fixed "now" far from any real date, so tests never touch a clock.
-    /// `2024-01-15T07:50:45Z` — the epoch of the ISO strings the tests
+    /// `2024-01-15T07:50:45Z` - the epoch of the ISO strings the tests
     /// use, so ISO and epoch stamps read the same instant.
     const NOW: f64 = 1_705_305_045.0;
 

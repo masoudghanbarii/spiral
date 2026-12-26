@@ -1,4 +1,4 @@
-//! Review tests (issue #129) — the human review gate's cross-module
+//! Review tests (issue #129) - the human review gate's cross-module
 //! regressions, over the same pure surfaces the daemon and the API use:
 //!
 //!   - the fold: `review_requested` holds the item in `ReviewPending`
@@ -7,8 +7,8 @@
 //!     pending, a `merge_blocked` span moves nothing, and a `pr_merged`
 //!     after a request still folds to `Merged`;
 //!   - the (item, token) unique index: a repeated decision of one round
-//!     builds the very same span id — the store's dedupe makes the race
-//!     a no-op — while a different decision is a different span;
+//!     builds the very same span id - the store's dedupe makes the race
+//!     a no-op - while a different decision is a different span;
 //!   - the round bookkeeping: tokens count the requests (never reusing
 //!     one), `round_open_for` closes with the first decision, and a
 //!     fresh SHA gets a fresh round;
@@ -158,7 +158,7 @@ fn a_merge_block_moves_nothing_and_a_later_merge_still_lands() {
         Some(ItemState::ReviewPending),
         "the block records the refusal, the fold stays review-pending"
     );
-    // The merged-pr fact arrives after a live approval — and folds to
+    // The merged-pr fact arrives after a live approval - and folds to
     // `Merged`, whatever the block's earlier rejection of the same SHA
     // looked like: the trace order governs.
     let approve = span_review_decision(
@@ -256,7 +256,7 @@ fn round_tokens_count_requests_and_rounds_close_with_a_decision() {
         "an undecided round stays open (the pass must not re-request)"
     );
     assert_eq!(current_token(&undecided), Some("r1-abc1234d".into()));
-    // A decision closes the round — the approval satisfies it, the
+    // A decision closes the round - the approval satisfies it, the
     // dismissal empties it; the next pass re-requests a closed round,
     // and the fresh request's token counts one more (never reusing r1).
     let closed = span_review_decision(
@@ -421,7 +421,7 @@ fn a_recorded_decision_blocks_the_same_tokens_second_write() {
     assert_eq!(existing.len(), 1);
     assert!(!existing[0].superseded);
     // The round decided once: any second write about the same token is
-    // the unique index's duplicate — whatever the second writer hoped.
+    // the unique index's duplicate - whatever the second writer hoped.
     assert_eq!(
         validate_decision(
             &[round, approve],
@@ -630,8 +630,8 @@ fn round_verdict_reports_the_open_round_the_dashboard_reads() {
 
 // ── the publish gate (issue #237) ─────────────────────────────────────────
 
-/// The reviewed commit of an item: the newest `verdict` span's SHA — the
-/// exact commit the verifier judged — with the newest `ci_completed`
+/// The reviewed commit of an item: the newest `verdict` span's SHA - the
+/// exact commit the verifier judged - with the newest `ci_completed`
 /// fact as the fallback while no verdict exists yet.
 #[test]
 fn reviewed_sha_reads_the_newest_verdict_then_the_newest_ci_fact() {
@@ -677,7 +677,7 @@ fn reviewed_sha_reads_the_newest_verdict_then_the_newest_ci_fact() {
 fn reviewed_sha_skips_unreadable_and_foreign_evidence() {
     let item: ItemRef = ITEM.parse().unwrap();
     // This item's own evidence: a sha-less verdict (nothing to read),
-    // then its CI fact — the fallback answers.
+    // then its CI fact - the fallback answers.
     let ours = vec![
         span(
             "2026-12-10T09:00:00Z",
@@ -702,7 +702,7 @@ fn reviewed_sha_skips_unreadable_and_foreign_evidence() {
         "the sha-less verdict is skipped; the CI fact answers"
     );
 
-    // Another item's verdict (and its CI) never answers for ITEM —
+    // Another item's verdict (and its CI) never answers for ITEM -
     // the `span` fixture stamps ITEM, so the foreign rows carry #8.
     let other: ItemRef = "octo/sp#8".parse().unwrap();
     let foreign = vec![verdict("2026-12-10T09:30:00Z", "zzz999", "pass")]
@@ -761,15 +761,15 @@ fn status_publish_parked_reads_its_own_note_and_only_the_newest_cycle() {
     );
 }
 
-/// The merge gate of #237: judged on the SHA the verifier *reviewed* —
-/// not the live head the CI happened to cover last — and blocked while
+/// The merge gate of #237: judged on the SHA the verifier *reviewed* -
+/// not the live head the CI happened to cover last - and blocked while
 /// the verdict's status write is parked unpublished.
 #[test]
 fn merge_gate_judges_the_reviewed_sha_and_the_published_status() {
     let item = ITEM.parse().unwrap();
     // The stale-verdict hole (the issue's scenario): the verifier passed
     // `aaa111`, a push landed `bbb222`, and the builder-side CI covered
-    // `bbb222` — the old `(ci_completed, head)` pair allowed the merge
+    // `bbb222` - the old `(ci_completed, head)` pair allowed the merge
     // of a commit no verifier ever judged.
     let stale = vec![
         span(
@@ -791,7 +791,7 @@ fn merge_gate_judges_the_reviewed_sha_and_the_published_status() {
     );
 
     // The fix's other half: the verdict is of the head, but its status
-    // write was refused and the item sits parked — no published
+    // write was refused and the item sits parked - no published
     // `spiral/verify` status, no merge.
     let unpublished = vec![
         verdict("2026-12-10T10:00:00Z", "aaa111", "pass"),
@@ -808,7 +808,7 @@ fn merge_gate_judges_the_reviewed_sha_and_the_published_status() {
     );
 
     // The reviewed SHA matches the merge candidate, nothing parked: the
-    // merge passes (rules None here — the review verdict layers on top).
+    // merge passes (rules None here - the review verdict layers on top).
     let aligned = vec![verdict("2026-12-10T10:00:00Z", "aaa111", "pass")];
     assert_eq!(
         merge_gate(&aligned, &item, None, Some("aaa111")),

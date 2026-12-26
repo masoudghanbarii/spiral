@@ -8,10 +8,10 @@ date: 2026-12-14
 # Check-run publishing for the verification lifecycle
 
 A verification showed up only as a bare commit status: the pull
-request's checks section had nothing to watch — no spinner while an
+request's checks section had nothing to watch - no spinner while an
 assessment ran, no green or red to read after it delivered. Every
 verification status write now also publishes its check-run twin on the
-exact commit it verifies — `in_progress` while the assessment runs, a
+exact commit it verifies - `in_progress` while the assessment runs, a
 terminal `success`/`failure` when the verdict lands. The run carries a
 stable, deterministic external id, so a retried or replayed publish
 recovers the run it already made instead of duplicating it; terminal

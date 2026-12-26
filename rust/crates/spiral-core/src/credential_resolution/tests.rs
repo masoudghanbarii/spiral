@@ -52,7 +52,7 @@ fn no_later_source_overrides_an_earlier_match() {
     assert_eq!(resolution.source_kind, CredentialSourceKind::RunOverride);
     assert_eq!(resolution.identifier, "github-api");
     // Dropping the run's binding hands the win to the next source, and
-    // dropping further sources walks the order — each drop re-resolves
+    // dropping further sources walks the order - each drop re-resolves
     // to the next kind, never back to an earlier one.
     let without_override = &candidates[1..];
     let resolution = resolve(without_override, &resolved_at()).expect("a candidate matched");
@@ -80,7 +80,7 @@ fn resolve_returns_none_when_no_candidate_matches() {
 
 #[test]
 fn the_resolution_carries_a_non_sensitive_identifier_only() {
-    // The identifier is the candidate's name — the span, the API, and
+    // The identifier is the candidate's name - the span, the API, and
     // the dashboard carry it, so it must never be the secret value.
     let candidates = vec![CredentialCandidate::SavedSecret {
         identifier: "secret-42".into(),

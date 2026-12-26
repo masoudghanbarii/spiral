@@ -3,7 +3,7 @@ name = "spiral-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The spiral binary: the edge of the workspace — CLI parsing, the loopback dashboard server and all I/O (ADR-0001 D2)"
+description = "The spiral binary: the edge of the workspace - CLI parsing, the loopback dashboard server and all I/O (ADR-0001 D2)"
 
 [[bin]]
 name = "spiral"
@@ -23,13 +23,13 @@ toml = "0.9"
 # The optional KVM desktop backend (issue #1561): the feature-off
 # build carries no backend and reports the host unsupported; the
 # feature-on build swaps in the KVM provider behind the same
-# `DesktopProvider` trait. No new third-party crate (ADR-0001 D13) —
+# `DesktopProvider` trait. No new third-party crate (ADR-0001 D13) -
 # the backend drives `qemu-system-*` through `std::process` alone.
 [features]
 desktop-kvm = []
 
 # The integration tests' throwaway checkouts and stores (the same
-# shape the other crates' tests use; ADR-0001 D13 — already a
+# shape the other crates' tests use; ADR-0001 D13 - already a
 # workspace dev-dependency, no new third-party crate).
 [dev-dependencies]
 tempfile = "3"

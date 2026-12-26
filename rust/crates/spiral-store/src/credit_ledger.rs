@@ -1,4 +1,4 @@
-//! spiral_store::credit_ledger — the append-only JSONL credit ledger store (issue #1866).
+//! spiral_store::credit_ledger - the append-only JSONL credit ledger store (issue #1866).
 //!
 //! The credit ledger holds usage-credit records with scope metadata and per-window
 //! views. This is an append-only store following the same pattern as the trace store:
@@ -77,7 +77,7 @@ pub struct CreditLedgerEntry {
 pub struct CreditLedgerStore {
     home: PathBuf,
     /// Serializes dedup-scan + append per store instance (issue #220).
-    /// An `Arc` so clones of one store — one home — share the lock.
+    /// An `Arc` so clones of one store - one home - share the lock.
     append_lock: Arc<Mutex<()>>,
 }
 
@@ -123,8 +123,8 @@ impl CreditLedgerStore {
     /// (ADR-0001 D12).
     ///
     /// The per-store append mutex (issue #220) is held for the dedup scan
-    /// and the write — never for validation, path resolution or line
-    /// formatting, which all run before it — so two threads appending the
+    /// and the write - never for validation, path resolution or line
+    /// formatting, which all run before it - so two threads appending the
     /// same credit or racing two `Appended` writes cannot interleave partial
     /// lines in the JSONL file.
     pub fn append(&self, credit: &UsageCredit) -> io::Result<AppendStatus> {

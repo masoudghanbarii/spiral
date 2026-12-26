@@ -1,4 +1,4 @@
-//! The Kite frame "Main — Terminal blocks"
+//! The Kite frame "Main - Terminal blocks"
 //! (`9678611e-d5ff-46f1-932c-705bb5b939a8`): each command and what it
 //! printed is one card.
 
@@ -34,7 +34,7 @@ pub struct View {
 pub fn session_card(tree: Option<&WorkingTree>) -> SessionTab {
     let branch = tree.and_then(|tree| tree.branch.as_deref());
     let title = match (branch, tree) {
-        (Some(branch), Some(tree)) => format!("● {branch} — {}", tree.path),
+        (Some(branch), Some(tree)) => format!("● {branch} - {}", tree.path),
         (None, Some(tree)) => format!("● {}", tree.path),
         _ => "● Terminal".to_string(),
     };
@@ -139,7 +139,7 @@ impl Render for Preview {
                 border: GOLD600,
                 lines: vec![
                     soft("Reading release gate annotations…"),
-                    soft("Editing scripts/ci.sh — token validator path"),
+                    soft("Editing scripts/ci.sh - token validator path"),
                     BlockLine::Plain(vec![
                         ("● verifying".into(), INFO),
                         (" running design token validation".into(), TEXT_SOFT),

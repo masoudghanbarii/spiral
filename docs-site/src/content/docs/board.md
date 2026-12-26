@@ -1,6 +1,6 @@
 ---
 title: The project board and the label taxonomy
-description: How Spiral work is tracked on GitHub Projects — board lanes, the dispatch gate, and the category labels that carry priority.
+description: How Spiral work is tracked on GitHub Projects - board lanes, the dispatch gate, and the category labels that carry priority.
 ---
 
 The project board is the queue. [Spiral Project] lives on GitHub next to the
@@ -12,10 +12,10 @@ The board's Status field is the board's own vocabulary, managed by hand:
 
 | Lane | Meaning | What the fleet does |
 | --- | --- | --- |
-| **Backlog** | Not started | Nothing — parked work |
+| **Backlog** | Not started | Nothing - parked work |
 | **Todo** | Queued | The bridge arms the issue (`agent-ready` label); the fleet works it in order |
-| **In progress** | Actively being worked on | Armed first — the current run (the agent runs **one by one**) |
-| **In review** | Under review | Nothing — a PR is open on the item |
+| **In progress** | Actively being worked on | Armed first - the current run (the agent runs **one by one**) |
+| **In review** | Under review | Nothing - a PR is open on the item |
 | **Done** | Completed per the delivery gates | The bridge moves finished rows here automatically |
 
 ## How the work moves
@@ -31,14 +31,14 @@ The board's Status field is the board's own vocabulary, managed by hand:
    board's own sort.
 3. **DoD moves the row.** When a run's work ships per the delivery gates
    (green CI → merged → the issue closed by the daemon), the next sweep
-   moves the board row's Status to **Done** — idempotently, and only on
+   moves the board row's Status to **Done** - idempotently, and only on
    the finished issue's own row. Closed issues arm nothing and are never
    re-opened from the queue side; issues that are done/resolved receive no
    further sync writes at all.
 
 ## The label taxonomy
 
-The boards' categories used to be Jira epics. They are **labels** now —
+The boards' categories used to be Jira epics. They are **labels** now -
 one label per category, stamped on every open issue at filing time:
 
 | Label | Category |
@@ -61,13 +61,13 @@ one label per category, stamped on every open issue at filing time:
 
 The same category word rides every filed issue's body trailer
 (`spiral-watcher:taxonomy`), and both are decided by one classifier
-(`watch.classify_category`) — filing stamps the label, so priority
+(`watch.classify_category`) - filing stamps the label, so priority
 identification reads labels straight off the board.
 
 ## What left
 
 Jira (project SPR, board 2) was the prioritization lens until 2026-12-22;
-its epics, lanes and write-back are retired — see the stub [Jira (retired)].
+its epics, lanes and write-back are retired - see the stub [Jira (retired)].
 No Jira↔GitHub sync runs anymore; the board's own bridge and the daemon's
 label gate replaced it.
 

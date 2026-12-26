@@ -9,15 +9,15 @@
 - [ ] Tests cover the new behavior (CI runs the full suites on this PR).
 - [ ] `scripts/ci.sh fast` passes locally.
 - [ ] Feature record: added `docs/features/<issue>-<slug>.md` and ran
-      `scripts/gen_capabilities.py` — **or** this change has no user-visible
+      `scripts/gen_capabilities.py` - **or** this change has no user-visible
       effect, stated below.
 - [ ] `no-feature-record: <reason>` (delete this line when a record is added)
 
-## UI changes (spiral-gpui only — otherwise delete this section)
+## UI changes (spiral-gpui only - otherwise delete this section)
 
 <!-- One screen per PR. Name the Kite frame exactly as in docs/design/kite/README.md. -->
 
-- **Kite frame:** `<!-- e.g. Settings — Spiral Agent -->`
+- **Kite frame:** `<!-- e.g. Settings - Spiral Agent -->`
 - **Kite node id:** `<!-- from docs/design/kite/manifest.json -->`
 - **Tier:** `<!-- Tier 1 / Tier 2 -->`
 

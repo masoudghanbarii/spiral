@@ -1,4 +1,4 @@
-//! spiral_core::model_resolver — model/profile resolution with multi-level
+//! spiral_core::model_resolver - model/profile resolution with multi-level
 //! fallback chain (issue #323).
 //!
 //! The resolver takes a model identifier string and resolves it to a
@@ -12,7 +12,7 @@
 //! resolvable to a display name, even when profiles are renamed, retired,
 //! or when a run used a model that was never registered as a named profile.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};

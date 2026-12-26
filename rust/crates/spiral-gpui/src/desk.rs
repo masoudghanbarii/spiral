@@ -7,7 +7,7 @@
 //! group, the way the issue agent itself ends an overdue run.
 //!
 //! What runs *now* and what waits *now* lives in the issue agent's own
-//! registry and queue ([`DeskFacts`]), read beside every trace ingest — a run
+//! registry and queue ([`DeskFacts`]), read beside every trace ingest - a run
 //! the trace never saw finish does not read as "building" forever.
 
 use std::collections::BTreeSet;
@@ -262,7 +262,7 @@ fn assign(gh: &dyn GitHub, item: &ItemRef) -> Result<String, String> {
 }
 
 /// The issue's GitHub state, best effort: `None` when gh fails for any
-/// reason (no gh, no token, network) — the caller treats that as unknown.
+/// reason (no gh, no token, network) - the caller treats that as unknown.
 fn issue_state(item: &ItemRef) -> Option<String> {
     let output = Command::new("gh")
         .args([

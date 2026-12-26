@@ -1,9 +1,9 @@
-//! spiral_cli::scanner — the `spiral scanner` verb (issue #287): the
+//! spiral_cli::scanner - the `spiral scanner` verb (issue #287): the
 //! operator edge of the dependency-vulnerability scanner. One checkout
 //! in, one JSON report out: every lockfile the tree holds (Go modules,
 //! PyPI pins), every advisory the OSV database answers for the resolved
-//! pins — severity, aliases, affected ranges folded into the advisory
-//! id — and every fix version verified by re-querying the database at
+//! pins - severity, aliases, affected ranges folded into the advisory
+//! id - and every fix version verified by re-querying the database at
 //! the proposed version.
 //!
 //! `--escalate <dir>` additionally writes the verified bumps into a
@@ -13,7 +13,7 @@
 //!
 //! Exit codes: 0 when the scan ran to an answer (the report's `ok`
 //! carries the merge-gate colour), 2 when it could not (missing path,
-//! unreadable lockfile, a database that did not answer) — the error
+//! unreadable lockfile, a database that did not answer) - the error
 //! report is one JSON line with `ok: false`.
 
 use spiral_core::scanner::{AdvisorySource, ScanReport};
@@ -23,7 +23,7 @@ use spiral_exec::scanner::{escalate_pins, scan_checkout, OsvSource};
 pub const USAGE: &str = "usage: spiral scanner <path> [--json] [--escalate <dir>]\n\n\
 the dependency-vulnerability scanner of issue #287: walk <path> for the\n\
 lockfiles it recognises (go.mod, go.sum, requirements.txt), resolve the\n\
-pins and query the OSV advisory database for every resolved version —\n\
+pins and query the OSV advisory database for every resolved version -\n\
 one `security_finding` fact per advisory. Every fix version is verified\n\
 by re-querying the database at the proposed version; a fix that still\n\
 answers advisories is escalated past, and an advisory with no `fixed`\n\
@@ -35,7 +35,7 @@ carries the gate colour), 2 on error\n";
 /// The verb's entry: parse the flags, run the scan over the shipped
 /// OSV bridge (one bounded `curl` per query), print the report.
 pub fn run(args: &[String]) -> i32 {
-    // The real edge: OSV over the shared curl transport (issue #287 —
+    // The real edge: OSV over the shared curl transport (issue #287 -
     // no new HTTP client, ADR-0001 D13).
     let transport = spiral_exec::sandbox_http::CurlTransport::new();
     run_with_source(args, &OsvSource::new(&transport))
@@ -116,8 +116,8 @@ pub fn run_with_source(args: &[String], source: &impl AdvisorySource) -> i32 {
     0
 }
 
-/// One JSON report line: the scan's gate colour, its findings and —
-/// with `--escalate` — the escalated tree's re-verification.
+/// One JSON report line: the scan's gate colour, its findings and -
+/// with `--escalate` - the escalated tree's re-verification.
 fn report_line(
     path: &str,
     report: &ScanReport,
@@ -153,7 +153,7 @@ fn print_report(
     escalated: Option<&spiral_core::scanner::Escalated>,
 ) {
     println!(
-        "scan {}: {} lockfile(s), {} pin(s), {} finding(s) — {}",
+        "scan {}: {} lockfile(s), {} pin(s), {} finding(s) - {}",
         path,
         report.lockfiles.len(),
         report.pins.len(),
@@ -162,7 +162,7 @@ fn print_report(
     );
     for finding in &report.findings {
         println!(
-            "  {} {}@{} — {} ({}), fix: {}",
+            "  {} {}@{} - {} ({}), fix: {}",
             finding.lockfile,
             finding.package,
             finding.version,

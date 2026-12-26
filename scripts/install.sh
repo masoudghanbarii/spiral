@@ -16,14 +16,14 @@
 # Exits: 2 usage, 3 checksum mismatch (nothing installed), 4 failed health
 # check (the new version directory is removed), 1 everything else (the
 # pre-flight checks included: an unsupported platform, no checksum tool, or
-# the release lookup and its API errors, issue #230) — and the post-checksum
+# the release lookup and its API errors, issue #230) - and the post-checksum
 # archive traps (issue #216): a corrupt, oversized or symlink-escaping
 # archive installs nothing and removes the unpacked directory.
 set -euo pipefail
 
 # check_checksum_tool (issue #230, trap 1): the archive is worthless when
 # its SHA256SUMS cannot be verified, so this runs before the first network
-# request — no download starts when verification is impossible.
+# request - no download starts when verification is impossible.
 check_checksum_tool() {
   if command -v sha256sum >/dev/null 2>&1; then
     return 0
@@ -84,7 +84,7 @@ fi
 
 # check_platform (issue #216): the release assets are the macOS-universal
 # binaries, so an on-machine delivery anywhere else can never pass the
-# health check — refuse before the first request instead of discovering it
+# health check - refuse before the first request instead of discovering it
 # after a full download and unpack.
 host_os="$(uname -s 2>/dev/null || true)"
 case "$host_os" in
@@ -163,7 +163,7 @@ for archive in "$tmp/$tar_asset" "$tmp/$app_asset"; do
   fi
 done
 
-sha256_of() { # sha256_of <file> — the hex digest, whichever tool exists
+sha256_of() { # sha256_of <file> - the hex digest, whichever tool exists
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
   elif command -v sha256sum >/dev/null 2>&1; then
@@ -263,7 +263,7 @@ if [ -d "$version_dir/Spiral.app" ] && grep -q '<key>SpiralSelfCheck</key>' "$ap
   fi
 fi
 
-# Step 6: switch <home>/current to the new version — record the target in
+# Step 6: switch <home>/current to the new version - record the target in
 # <home>/previous first, then an atomic rename of a temporary symlink.
 current="$home/current"
 previous_file="$home/previous"
@@ -271,7 +271,7 @@ previous_json="null"
 switched="false"
 protected="$tag"
 
-# switch_symlink <target> <link> — point <link> at <target> with an atomic
+# switch_symlink <target> <link> - point <link> at <target> with an atomic
 # rename of a temporary symlink. BSD mv follows a destination that is a
 # symlink to a directory and has no -T, so rename(2) comes from GNU mv
 # first, then python3; where neither exists the fallback is two steps and

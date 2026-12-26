@@ -1,12 +1,12 @@
-//! spiral_core::ingest_daemon — daemon records into spans (ADR-0001 F3,
+//! spiral_core::ingest_daemon - daemon records into spans (ADR-0001 F3,
 //! issue #13). The issue-agent daemon writes one JSON object per line to
 //! `logs/daemon.jsonl` (rotated to `daemon.jsonl.1`) and keeps run history
 //! in `state/ledger.json`; this module is the pure record → [`Span`]
 //! conversion. The file side (byte-offset cursors, missing files) lives in
-//! `spiral_store::ingest` (ADR-0001 D2) — nothing here touches a file.
+//! `spiral_store::ingest` (ADR-0001 D2) - nothing here touches a file.
 //!
 //! Field routing: `ts` → `ts`, `kind` → `kind`, `repo` + `issue` →
-//! `item`, `run_id` → `run`; `attrs` holds every other field unchanged —
+//! `item`, `run_id` → `run`; `attrs` holds every other field unchanged -
 //! a field that was not routed (a lone `repo`, an unusable `run_id`)
 //! stays in `attrs`, so nothing is lost. The keys `url`, `secret`,
 //! `token` and `hook_secret` are dropped at any nesting depth
@@ -20,7 +20,7 @@
 //!
 //! Failure shapes: `daemon_line_to_span` rejects a non-object line, a
 //! record without a usable `kind`, and a record without a usable
-//! timestamp (strict — a corrupt log line is a typed error the store
+//! timestamp (strict - a corrupt log line is a typed error the store
 //! counts). `ledger_run_to_span` never errors: a row that cannot become
 //! a span returns `None`, and a row with a malformed item ref degrades
 //! to `item: None` with the raw keys kept in `attrs`.
@@ -41,12 +41,12 @@ pub const LEDGER_KIND: &str = "ledger_run";
 /// The daemon kinds that are pipeline `build` records; everything else is
 /// `intake` (ADR-0001 F3). `action_failed` (issue #151) is the in-run,
 /// discrete-agent-action record (file edit, command, tool call): by
-/// construction it is a build-stage event — it is emitted inside a run and
-/// carries that run's number — so it is classified `build`, not `intake`.
+/// construction it is a build-stage event - it is emitted inside a run and
+/// carries that run's number - so it is classified `build`, not `intake`.
 /// `credential_resolved` and `credential_divergence_warning` (issue
 /// #357) join the list on the same rule: both are emitted inside a run,
 /// carry that run's number, and record what the run's credential
-/// resolved to — build-stage records, never intake.
+/// resolved to - build-stage records, never intake.
 const BUILD_KINDS: [&str; 8] = [
     "run_started",
     "model_retry",
@@ -64,7 +64,7 @@ const REDACTED_KEYS: [&str; 4] = ["url", "secret", "token", "hook_secret"];
 /// One daemon JSONL record → one span, or `Ok(None)` for a blank line
 /// (padding, not a record). Every other malformed input is a typed
 /// [`SpanError`]: not JSON, not an object, no usable `kind`, no usable
-/// `ts`, or a `repo`/`issue` pair that does not parse as an item —
+/// `ts`, or a `repo`/`issue` pair that does not parse as an item -
 /// the ingest pass counts these as parse errors and carries on
 /// (ADR-0001 F3). `factory_version` goes to the span's `factory` field.
 pub fn daemon_line_to_span(
@@ -157,7 +157,7 @@ pub fn daemon_line_to_span(
     // its linked PR merging). It is the terminal transition the state
     // fold needs (issue #90, "eternal Building"): the line becomes an
     // `issue_closed` span with a distinct id, so the retroactive cursor
-    // re-read (schema 2) appends it exactly once — the unsuffixed id the
+    // re-read (schema 2) appends it exactly once - the unsuffixed id the
     // old pass could have stored is never re-emitted.
     let (kind, id) = if kind == "notify_only"
         && attrs.get("action").and_then(Value::as_str) == Some("closed")
@@ -189,7 +189,7 @@ pub fn daemon_line_to_span(
 }
 
 /// The attribution of issue #106 applied to a finished span, once, in
-/// one place — daemon log records and ledger rows arrive here.
+/// one place - daemon log records and ledger rows arrive here.
 fn attributed(mut span: Span, attribution: &Attribution) -> Span {
     attribution.apply_to(&mut span);
     // Issue #304: the last stop before either conversion returns. The
@@ -202,7 +202,7 @@ fn attributed(mut span: Span, attribution: &Attribution) -> Span {
 }
 
 /// One `state/ledger.json` run row → one span, or `None` when the row
-/// cannot become one: not an object, or no usable timestamp — `ts_epoch`
+/// cannot become one: not an object, or no usable timestamp - `ts_epoch`
 /// (epoch seconds) first, then the `ts` string (ADR-0001 F3). Kind
 /// [`LEDGER_KIND`], stage `build`, source [`DAEMON_SOURCE`]. The id comes
 /// from the canonical JSON of the row (object keys sorted), so a row
@@ -254,7 +254,7 @@ pub fn ledger_run_to_span(
     );
     span.environment = environment.map(|s| s.to_string());
     // The ledger row is the run record (issue #106): it declares the
-    // scope its usage costs are accounted at — the row's `cost_scope`
+    // scope its usage costs are accounted at - the row's `cost_scope`
     // when the daemon spells one, the `workspace` default otherwise.
     // The row's own `usage_cost` figure stays in `attrs`, where the
     // cost queries read it; `cost_scope` becomes a first-class field.
@@ -266,7 +266,7 @@ pub fn ledger_run_to_span(
 }
 
 /// The `cost_scope` a ledger row spells (issue #106): any non-empty
-/// string the row carries, `workspace` — the run-record default —
+/// string the row carries, `workspace` - the run-record default -
 /// otherwise. Unreadable values keep records consistent, never invent
 /// an `item` scope a row did not declare.
 fn cost_scope_of_row(obj: &Map<String, Value>) -> &str {
@@ -373,7 +373,7 @@ fn bad_ts(text: &str, reason: &str) -> SpanError {
 /// Epoch seconds → `YYYY-MM-DDTHH:MM:SS[.frac]Z` (UTC). Years outside
 /// `0000..=9999` are rejected: the span schema is a 4-digit-date format.
 /// The fractional digits come from the shortest round-trip text of the
-/// epoch — the same spelling the daemon wrote — not from a padded
+/// epoch - the same spelling the daemon wrote - not from a padded
 /// conversion, so `1796769875.7210948` keeps `.7210948` exactly.
 fn format_epoch_utc(epoch: f64) -> Result<String, SpanError> {
     let secs = epoch.floor() as i64;
@@ -400,7 +400,7 @@ fn format_epoch_utc(epoch: f64) -> Result<String, SpanError> {
     Ok(out)
 }
 
-/// Days since 1970-01-01 → civil (year, month, day) — Howard Hinnant's
+/// Days since 1970-01-01 → civil (year, month, day) - Howard Hinnant's
 /// algorithm, the same date math `lifecycle::iso` uses.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -475,7 +475,7 @@ mod tests {
     use serde_json::json;
 
     /// Issue #304: free-form prose in the record's attrs carries a
-    /// secret-shaped token — the returned span ships it as the
+    /// secret-shaped token - the returned span ships it as the
     /// placeholder, the id (computed from the raw line before
     /// redaction) stays byte-identical and clean attribution labels
     /// pass through.
@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(span.id, span_id(DAEMON_SOURCE, &line));
     }
 
-    /// A record without a sender — the legacy shape — produces exactly
+    /// A record without a sender - the legacy shape - produces exactly
     /// the same span shape as before #106: no attribution fields, and
     /// the id unchanged (issue #106: graceful legacy records).
     #[test]
@@ -608,7 +608,7 @@ mod tests {
         assert!(span.source_identity.is_none());
         assert!(span.source_label.is_none());
         assert!(span.creator_identity.is_none());
-        // issue #106: the routed item is still the origin ticket — the
+        // issue #106: the routed item is still the origin ticket - the
         // one attribution a legacy record carries.
         assert_eq!(
             span.origin_ticket.as_deref(),
@@ -617,9 +617,9 @@ mod tests {
     }
 
     /// A ledger run row is the run record: it carries the `cost_scope`
-    /// its usage costs are accounted at — the row's own spelling when it
+    /// its usage costs are accounted at - the row's own spelling when it
     /// declares one, `workspace` (the run-record default) otherwise
-    /// (issue #106) — plus the sender attribution a row carried.
+    /// (issue #106) - plus the sender attribution a row carried.
     #[test]
     fn a_ledger_row_declares_its_cost_scope() {
         let default_row = json!({

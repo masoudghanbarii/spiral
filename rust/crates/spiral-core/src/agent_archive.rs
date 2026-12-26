@@ -1,4 +1,4 @@
-//! spiral_core::agent_archive — the agent run's guarded archival path
+//! spiral_core::agent_archive - the agent run's guarded archival path
 //! (issue #2115). A run may put a work item it created away: the same
 //! `archived` span the operator's board appends (issue #189), produced
 //! by a run instead, and subject to the guards this module holds in one
@@ -12,7 +12,7 @@
 //!     (the item's own provenance answers "creator", never trust the
 //!     body alone);
 //!   - the result restriction: the only terminal result an archival
-//!     request may name is `archived` — anything else is a bad
+//!     request may name is `archived` - anything else is a bad
 //!     request, never a silent substitution;
 //!   - the ownership guard: only the run that created the task may
 //!     archive it (provenance's `created_by_run`, issue #113); a
@@ -25,7 +25,7 @@
 //!   - the already-archived item is a conflict, the operator board's
 //!     own wording.
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2);
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2);
 //! the time rides in as a parameter. The server (`spiral_cli::serve`)
 //! owns the row lock, the double-submit window and the store writes.
 
@@ -100,14 +100,14 @@ impl IdleReason {
     pub fn message(self) -> String {
         match self {
             IdleReason::ActiveRun => {
-                "the work item has an active run — only idle work may be archived".to_string()
+                "the work item has an active run - only idle work may be archived".to_string()
             }
             IdleReason::OpenPr => {
-                "the work item has an open pull request — only idle work may be archived"
+                "the work item has an open pull request - only idle work may be archived"
                     .to_string()
             }
             IdleReason::InFlightStage => {
-                "the work item is in an in-flight stage — only idle work may be archived"
+                "the work item is in an in-flight stage - only idle work may be archived"
                     .to_string()
             }
         }
@@ -143,29 +143,29 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Refusal::Unconfirmed => {
-                "the archival request must carry a literal confirmation — \"confirm\": true"
+                "the archival request must carry a literal confirmation - \"confirm\": true"
                     .to_string()
             }
             Refusal::MissingCaller => {
-                "the archival request must name the requesting run — \"run\": <number>".to_string()
+                "the archival request must name the requesting run - \"run\": <number>".to_string()
             }
             Refusal::BadResult { requested } => format!(
                 "the archival result may only be \"{RESULT_ARCHIVED}\", not \"{requested}\""
             ),
-            Refusal::ModeOff => "the agent_archive capability is off — the factory does not allow \
+            Refusal::ModeOff => "the agent_archive capability is off - the factory does not allow \
                  agent runs to archive work items"
                 .to_string(),
             Refusal::Ownership { creator } => match creator {
                 Some(run) => format!(
-                    "the work item was created by run {run} — only the creating run may archive it"
+                    "the work item was created by run {run} - only the creating run may archive it"
                 ),
-                None => "the work item has no recorded creator — only an item a run created \
+                None => "the work item has no recorded creator - only an item a run created \
                       may be archived by a run"
                     .to_string(),
             },
             Refusal::Idle { reason } => reason.message(),
             Refusal::AlreadyArchived => {
-                "the work item is already archived — restore it first to change it".to_string()
+                "the work item is already archived - restore it first to change it".to_string()
             }
         }
     }
@@ -175,7 +175,7 @@ impl Refusal {
 /// whether the decision was taken in shadow (evaluated, not taken).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
-    /// The state the fold answers after the archival span — always
+    /// The state the fold answers after the archival span - always
     /// `archived` (the result restriction is the plan's own).
     pub state: ItemState,
     /// True when the capability is shadow: the guards were evaluated
@@ -185,7 +185,7 @@ pub struct Decision {
 }
 
 /// A pull request counts open when one was opened and nothing moved
-/// the item past the merge — `merged`, `released`, `live` or their
+/// the item past the merge - `merged`, `released`, `live` or their
 /// terminal descendants.
 fn open_pr(state: Option<ItemState>, pr: Option<u64>) -> bool {
     let merged_past = state.is_some_and(|state| {
@@ -197,7 +197,7 @@ fn open_pr(state: Option<ItemState>, pr: Option<u64>) -> bool {
     pr.is_some() && !merged_past
 }
 
-/// Is `state` one of the fold's in-flight stages — the states a queue
+/// Is `state` one of the fold's in-flight stages - the states a queue
 /// row or a run occupies before anything terminal?
 fn in_flight_stage(state: Option<ItemState>) -> bool {
     state.is_some_and(|state| {
@@ -212,7 +212,7 @@ fn in_flight_stage(state: Option<ItemState>) -> bool {
 /// run and the body's words say whether the archival may be appended
 /// right now. Every guard names its own refusal; the plan answers the
 /// state the fold will hold (`archived`) and whether the decision was
-/// taken in shadow (the trace stays untouched either way — appending
+/// taken in shadow (the trace stays untouched either way - appending
 /// is the server's job, under the row lock).
 pub fn plan(
     spans: &[Span],
@@ -301,7 +301,7 @@ fn evaluate(
 }
 
 /// The archival span (issue #2115): the operator board's `archived`
-/// span (issue #189) produced by a run — `spiral`-sourced, run stage,
+/// span (issue #189) produced by a run - `spiral`-sourced, run stage,
 /// the run's identity and the literal confirmation riding the attrs,
 /// so every surface treats the record exactly as it treats the
 /// operator's own. The factory version is the caller's (the server
@@ -311,7 +311,7 @@ pub fn agent_archive_span(item: &ItemRef, ts: f64, caller_run: u64, reason: Opti
     agent_archive_span_for(item, ts, caller_run, reason, "unknown")
 }
 
-/// The archival span with an explicit factory version — the server's
+/// The archival span with an explicit factory version - the server's
 /// own spelling: the loaded definition's version stamp rides the
 /// record, so the audit trail names the definition the guards ran
 /// under.

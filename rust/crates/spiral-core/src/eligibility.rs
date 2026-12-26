@@ -1,21 +1,21 @@
-//! Environment-eligibility spans — the assignment map's missing
+//! Environment-eligibility spans - the assignment map's missing
 //! half (issue #1699, SPR-1465): *why* a candidate environment was
 //! ineligible and *where* a fallback went.
 //!
 //! The assignment map decides which environment takes the work. Before
 //! issue #1699 the map's decisions were opaque: a rejected candidate
-//! left no record (silent fallback — the rejected environment's
+//! left no record (silent fallback - the rejected environment's
 //! reason could not be inspected after the fact), and the chosen
 //! environment's eligibility rested on whatever the caller had
 //! checked. This module adds the two span kinds that make the
 //! decision inspectable:
 //!
-//!   - `eligibility_evaluated` — one environment's evaluation: its id,
+//!   - `eligibility_evaluated` - one environment's evaluation: its id,
 //!     the run/job it was evaluated under, the verdict (eligible or
 //!     ineligible), a stable machine-checkable reason code, a
 //!     human-readable message, the observed values the verdict rests
 //!     on, and the evaluation timestamp.
-//!   - `fallback_chosen` — a reassignment: the rejected environment,
+//!   - `fallback_chosen` - a reassignment: the rejected environment,
 //!     its reason, and the chosen replacement.
 //!
 //! ## Hard failures and soft conditions
@@ -30,7 +30,7 @@
 //!   - **Soft conditions** are retryable by construction: a budget
 //!     exhausted for this run, a cooldown that expires, an hourly cap
 //!     that rolls over, a worktree lock another job holds. The same
-//!     environment may be eligible an hour later — which the fold
+//!     environment may be eligible an hour later - which the fold
 //!     records by marking the earlier record stale when a newer
 //!     evaluation for the same environment supersedes it. An
 //!     environment whose scratch root failed once and works now folds
@@ -43,7 +43,7 @@
 //! ## Fold contract
 //!
 //! The fold's arms (state.rs) read these spans through
-//! [`evaluation_of_span`] / [`fallback_of_span`] — gated on
+//! [`evaluation_of_span`] / [`fallback_of_span`] - gated on
 //! [`SOURCE`] and the kinds below, so a foreign span can never pose as
 //! a verdict. Evaluation records accumulate per environment (the
 //! newest per environment wins the "current" slot; superseded ones
@@ -75,13 +75,13 @@ pub const KIND_FALLBACK: &str = "fallback_chosen";
 
 /// The stable, machine-checkable reason code of an eligibility verdict.
 ///
-/// The string values are the API's contract — UI and clients gate on
+/// The string values are the API's contract - UI and clients gate on
 /// them, never on the human message. New codes may be added; existing
 /// codes never change meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReasonCode {
     /// The environment's scratch root path does not exist: nothing to
-    /// run in. Hard — the environment cannot take work until an
+    /// run in. Hard - the environment cannot take work until an
     /// operator recreates it.
     #[serde(rename = "scratch_root_missing")]
     ScratchRootMissing,
@@ -102,20 +102,20 @@ pub enum ReasonCode {
     #[serde(rename = "budget_exhausted")]
     BudgetExhausted,
     /// The cooldown has not elapsed since the last run on this
-    /// environment. Soft — it expires by itself.
+    /// environment. Soft - it expires by itself.
     #[serde(rename = "cooldown_active")]
     CooldownActive,
-    /// The hourly run cap is reached. Soft — it rolls over.
+    /// The hourly run cap is reached. Soft - it rolls over.
     #[serde(rename = "hourly_cap_reached")]
     HourlyCapReached,
-    /// Another job holds the environment's worktree lock. Soft — the
+    /// Another job holds the environment's worktree lock. Soft - the
     /// holder finishes and releases it.
     #[serde(rename = "worktree_lock_held")]
     WorktreeLockHeld,
 }
 
 impl ReasonCode {
-    /// Every code's stable string form — the API's contract.
+    /// Every code's stable string form - the API's contract.
     pub fn as_str(&self) -> &'static str {
         match self {
             ReasonCode::ScratchRootMissing => "scratch_root_missing",
@@ -129,7 +129,7 @@ impl ReasonCode {
         }
     }
 
-    /// Parse a code's stable string back. Unknown codes are `None` —
+    /// Parse a code's stable string back. Unknown codes are `None` -
     /// a reader never guesses what a future code means.
     pub fn parse(text: &str) -> Option<ReasonCode> {
         Some(match text {
@@ -175,7 +175,7 @@ impl std::fmt::Display for ReasonCode {
 pub enum Verdict {
     /// The environment may take the work.
     Eligible,
-    /// The environment may not — always carrying a [`ReasonCode`].
+    /// The environment may not - always carrying a [`ReasonCode`].
     Ineligible,
 }
 
@@ -189,7 +189,7 @@ pub enum Verdict {
 /// environment supersedes this one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EligibilityEvaluation {
-    /// The environment's stable id — never a mutable display name.
+    /// The environment's stable id - never a mutable display name.
     pub environment: String,
     /// The run/job this evaluation was recorded under, when the
     /// evaluation belongs to one.
@@ -198,17 +198,17 @@ pub struct EligibilityEvaluation {
     /// The verdict: eligible or ineligible.
     pub verdict: Verdict,
     /// The machine-checkable reason the verdict rests on. An eligible
-    /// evaluation carries none; an ineligible one always does — a
+    /// evaluation carries none; an ineligible one always does - a
     /// verdict without a reason is the hidden-reason failure this
     /// issue exists to stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<ReasonCode>,
     /// The human-readable message: what was observed, in words.
-    /// Display data only — consumers gate on [`Self::reason`], never
+    /// Display data only - consumers gate on [`Self::reason`], never
     /// on this prose.
     pub message: String,
-    /// The observed values the verdict rests on — the scratch root
-    /// path, the error text, the permission bits — as recorded. The
+    /// The observed values the verdict rests on - the scratch root
+    /// path, the error text, the permission bits - as recorded. The
     /// lossy-logging guard: the values survive into the fold, not
     /// only into a log line.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -224,7 +224,7 @@ pub struct EligibilityEvaluation {
 
 /// One reassignment's record, as folded (issue #1699): the rejected
 /// environment, its reason, and the chosen replacement. A fallback
-/// without the rejected environment's name is the silent fallback —
+/// without the rejected environment's name is the silent fallback -
 /// this struct's shape makes the record unspellable without it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FallbackDecision {
@@ -267,7 +267,7 @@ fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
 /// Build one environment's evaluation record from its span.
 ///
 /// Gates on the source and kind exactly the way the confidence gate's
-/// parsers do — a foreign span is never a verdict. An ineligible
+/// parsers do - a foreign span is never a verdict. An ineligible
 /// record without a parsable reason is refused (the hidden-reason
 /// guard): the fold never carries a verdict it cannot explain.
 pub fn evaluation_of_span(span: &Span) -> Option<EligibilityEvaluation> {
@@ -435,7 +435,7 @@ impl EligibilityEvaluation {
 
 /// Build the `eligibility_evaluated` span of one evaluation record
 /// (issue #1699). The span's `environment` field carries the same
-/// identity as the attrs' — the field is the candidate environment's
+/// identity as the attrs' - the field is the candidate environment's
 /// stable name (issue #1816's field, reused).
 pub fn evaluation_span(
     evaluation: &EligibilityEvaluation,

@@ -1,7 +1,7 @@
-//! `spiral_store::chat_store` — the durable per-task chat store's
+//! `spiral_store::chat_store` - the durable per-task chat store's
 //! regressions (issue #187): the log and its state artifact order and
 //! content survive a restart, a re-send dedupes by entry id on both
-//! edges, a stale writer is a version conflict — never a silent
+//! edges, a stale writer is a version conflict - never a silent
 //! clobber (pitfall 3), and the expiry pass releases the expired
 //! holds, records each release in the log and stays idempotent
 //! (pitfall 4).
@@ -37,7 +37,7 @@ fn entry(id: &str, text: &str, ts: &str) -> ChatEntry {
 // ------------------------------------------------------- persistence
 
 /// The issue's first requirement: order and content survive the
-/// process — the daemon restart reopens the store and replays the
+/// process - the daemon restart reopens the store and replays the
 /// conversation in file order, and the state artifact replays with it.
 #[test]
 fn the_log_and_its_state_survive_a_restart() {
@@ -69,7 +69,7 @@ fn the_log_and_its_state_survive_a_restart() {
             .write_state(&item_ref(), state.version, &state)
             .expect("the state writes");
     }
-    // The daemon dies here — only the files are left.
+    // The daemon dies here - only the files are left.
     let fresh = ChatStore::open(&home).expect("the store reopens");
     let log = fresh.read(&item_ref()).expect("the log reads");
     let texts = log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>();
@@ -85,7 +85,7 @@ fn the_log_and_its_state_survive_a_restart() {
 }
 
 /// The log order is append order, not ts order, for entries the
-/// conversation wrote out of order — the replay is the file order and
+/// conversation wrote out of order - the replay is the file order and
 /// a re-open does not reshuffle it.
 #[test]
 fn the_log_replays_in_file_order() {
@@ -144,7 +144,7 @@ fn a_resend_of_one_entry_dedupes_by_id() {
         AppendStatus::Duplicate
     );
     // A different payload under the same id is still the same entry id
-    // — the id is the key, the store dedupes it too.
+    // - the id is the key, the store dedupes it too.
     assert_eq!(
         store
             .append(
@@ -182,7 +182,7 @@ fn each_item_reads_its_own_thread() {
 
 // --------------------------------------------------- optimistic CAS
 
-/// Pitfall 3: the stale writer is refused before any rewrite — a
+/// Pitfall 3: the stale writer is refused before any rewrite - a
 /// second writer's version bump between the snapshot and the write is
 /// an explicit conflict, never a silent clobber, and the loser's
 /// snapshot loses nothing on disk.
@@ -201,7 +201,7 @@ fn a_stale_writer_conflicts_and_the_fresh_one_wins() {
         }),
         Ok(1)
     );
-    // B's write, still against version 0, is the conflict — and the
+    // B's write, still against version 0, is the conflict - and the
     // on-disk state is exactly A's (no partial, no clobber).
     let error = store
         .write_state(
@@ -238,7 +238,7 @@ fn a_stale_writer_conflicts_and_the_fresh_one_wins() {
 
 /// Two concurrent store handles (two daemon threads sharing the home)
 /// CAS through each other: the loser re-arms on the fresh version and
-/// both changes land — no update is ever silently lost.
+/// both changes land - no update is ever silently lost.
 #[test]
 fn two_racing_writers_merge_through_version_conflicts() {
     let home = temp_home("race");
@@ -284,7 +284,7 @@ fn two_racing_writers_merge_through_version_conflicts() {
 }
 
 /// The state write is atomic: a crash between the temp write and the
-/// rename leaves the old document — the version counter never
+/// rename leaves the old document - the version counter never
 /// half-moves, and the fresh document is pretty-printed with its
 /// bumped version stamped.
 #[test]
@@ -378,7 +378,7 @@ fn the_expiry_pass_releases_records_stays_idempotent() {
 }
 
 /// A born-expired question (asked with an expiry already past) is
-/// released on the very next sync — never holding for an answer that
+/// released on the very next sync - never holding for an answer that
 /// cannot arrive.
 #[test]
 fn a_born_expired_question_releases_on_the_next_sync() {
@@ -411,7 +411,7 @@ fn a_born_expired_question_releases_on_the_next_sync() {
 // ----------------------------------------------------------- permissions
 
 /// The files are owner-only (ADR-0001 D12): the directories `0700`,
-/// the log `0600` — and an existing lax directory is tightened on
+/// the log `0600` - and an existing lax directory is tightened on
 /// open.
 #[test]
 #[cfg(unix)]

@@ -1,4 +1,4 @@
-//! spiral_core::scanner — the dependency-vulnerability scanner's pure half
+//! spiral_core::scanner - the dependency-vulnerability scanner's pure half
 //! (issue #287, ADR-0001 D2). Lockfile parsing (Go modules, PyPI pins),
 //! advisory correlation, and fix-version verification: given the resolved
 //! pins of a checkout and an advisory database, judge every pin for known
@@ -6,8 +6,8 @@
 //! version until it holds zero advisories (a bump that leaves the package
 //! vulnerable is escalated past, or marked unverified when none exists).
 //!
-//! The I/O half — the OSV client over an HTTP transport, the lockfile
-//! discovery and rewriting, the store appends — is `spiral_exec::scanner`.
+//! The I/O half - the OSV client over an HTTP transport, the lockfile
+//! discovery and rewriting, the store appends - is `spiral_exec::scanner`.
 //! Nothing here touches the network, the clock or the filesystem: bytes
 //! in, data out.
 
@@ -106,7 +106,7 @@ impl Query {
     }
 }
 
-/// A lockfile line that names a package without a resolvable version —
+/// A lockfile line that names a package without a resolvable version -
 /// outside the scan's scope, and recorded so the report says why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unpinned {
@@ -137,7 +137,7 @@ pub struct Finding {
     /// The minimum fix version re-verified against the database (`None`
     /// when the advisory names no fix), with [`Finding::fix_verified`]
     /// telling verification from proposal: `false` means the target still
-    /// matched advisories — the escalation must keep going.
+    /// matched advisories - the escalation must keep going.
     pub fix_version: Option<String>,
     pub fix_verified: bool,
 }
@@ -180,13 +180,13 @@ pub struct Escalated {
 pub trait AdvisorySource {
     /// The advisories the database holds for one resolved package
     /// version. A transport failure is an error, never read as "no
-    /// advisories" — the scan must fail closed, not green.
+    /// advisories" - the scan must fail closed, not green.
     fn advisories(&self, query: &Query) -> Result<Vec<Advisory>, String>;
 }
 
 /// One advisory in the OSV record's shape the scanner works on: the id,
 /// the aliases, the source's severity word, and the versions known to
-/// fix it (sorted, deduplicated — empty when the record names no
+/// fix it (sorted, deduplicated - empty when the record names no
 /// `fixed` event, an advisory with no patch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advisory {
@@ -208,7 +208,7 @@ pub fn parse_advisories(body: &str) -> Result<Vec<Advisory>, String> {
     let value: serde_json::Value =
         serde_json::from_str(trimmed).map_err(|e| format!("osv answer is not JSON: {e}"))?;
     let Some(vulns) = value.get("vulns") else {
-        // OSV answers `{}` — no `vulns` key at all — for a clean query.
+        // OSV answers `{}` - no `vulns` key at all - for a clean query.
         return Ok(Vec::new());
     };
     let Some(vulns) = vulns.as_array() else {
@@ -286,13 +286,13 @@ fn parse_advisory(vuln: &serde_json::Value) -> Advisory {
 
 // ------------------------------------------------------------- parsing
 
-/// Parse a `go.mod`: every `require` — top-level and inside a
-/// `require ( … )` block, direct or `// indirect` — is a pin.
+/// Parse a `go.mod`: every `require` - top-level and inside a
+/// `require ( … )` block, direct or `// indirect` - is a pin.
 pub fn parse_go_mod(text: &str) -> Vec<Pin> {
     let mut pins = Vec::new();
     let mut in_block = false;
     for line in text.lines() {
-        // The `// indirect` marker rides the original line — the
+        // The `// indirect` marker rides the original line - the
         // comment is stripped below, before the pin is split out.
         let indirect = line.contains("// indirect");
         let trimmed = strip_go_comment(line).trim();
@@ -319,7 +319,7 @@ pub fn parse_go_mod(text: &str) -> Vec<Pin> {
 }
 
 /// Parse a `go.sum`: every `module version hash` line is a resolved
-/// module version — the `vX/go.mod /go.sum` hash spellings and the
+/// module version - the `vX/go.mod /go.sum` hash spellings and the
 /// duplicate lines fold into one pin per resolved pair.
 pub fn parse_go_sum(text: &str) -> Vec<Pin> {
     let mut pins: Vec<Pin> = Vec::new();
@@ -430,7 +430,7 @@ pub fn parse_requirements(text: &str) -> (Vec<Pin>, Vec<Unpinned>) {
 /// against the same database. Each pin rides its lockfile's name, so the
 /// findings say where the pin came from.
 ///
-/// A database failure propagates — the scan fails closed, never green.
+/// A database failure propagates - the scan fails closed, never green.
 pub fn correlate(
     scoped: &[(&Pin, &str)],
     db: &impl AdvisorySource,
@@ -460,7 +460,7 @@ pub fn correlate(
 /// smallest candidate whose exact version re-queries to zero advisories
 /// is the verified fix. A candidate that still matches is escalated
 /// past; when every candidate (or a record that names none) leaves the
-/// package matchable, the last candidate — or nothing — is the proposal,
+/// package matchable, the last candidate - or nothing - is the proposal,
 /// marked unverified.
 fn verify_fix(
     query: &Query,
@@ -515,7 +515,7 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 // ------------------------------------------------------------- escalation
 
 /// The report's bump plan (issue #287, step 4): for each package and
-/// lockfile, the highest fix version its findings propose — the bump
+/// lockfile, the highest fix version its findings propose - the bump
 /// that removes the worst advisory first. Findings with no fix at all
 /// contribute nothing; there is nothing to bump to.
 pub fn bump_plan(report: &ScanReport) -> Vec<PinChange> {
@@ -552,7 +552,7 @@ pub fn bump_plan_for(report: &ScanReport, lockfile: &str) -> Vec<PinChange> {
 
 /// Rewrite a `requirements.txt` with its lockfile's bumps applied: a
 /// bumped pin line becomes `name==<fixed version>` (the stale
-/// `--hash=…` continuations of the old version are dropped — they would
+/// `--hash=…` continuations of the old version are dropped - they would
 /// be wrong), and every other line, comment and blank stays
 /// byte-identical.
 pub fn rewrite_requirements(text: &str, bumps: &[PinChange]) -> String {
@@ -578,8 +578,8 @@ pub fn rewrite_requirements(text: &str, bumps: &[PinChange]) -> String {
 }
 
 /// Rewrite a `go.mod` with its lockfile's bumps applied: a bumped
-/// module's requirement version becomes `v<fixed>` — inside a block or
-/// at top level, direct or `// indirect`, comment included — and every
+/// module's requirement version becomes `v<fixed>` - inside a block or
+/// at top level, direct or `// indirect`, comment included - and every
 /// other line (the module's own, the `go` directive, blank) stays
 /// byte-identical.
 pub fn rewrite_go_mod(text: &str, bumps: &[PinChange]) -> String {
@@ -662,8 +662,8 @@ fn strip_go_comment(line: &str) -> &str {
 /// One `security_finding` span (issue #287, step 5): the advisory's
 /// identity, the pin it matched and the verified fix version, on the
 /// work item's trace. The id derives from the finding itself, so a
-/// re-scan of the same tree appends the same span once — the store
-/// dedupes — and the finding is never silently ignored.
+/// re-scan of the same tree appends the same span once - the store
+/// dedupes - and the finding is never silently ignored.
 pub fn security_finding_span(
     item: &ItemRef,
     run: Option<u64>,
@@ -1093,7 +1093,7 @@ mod tests {
             "2026-12-17T01:00:00Z",
             "fac1",
         );
-        assert_eq!(span.id, again.id, "same finding, same id — re-scan dedupes");
+        assert_eq!(span.id, again.id, "same finding, same id - re-scan dedupes");
     }
 
     /// The query body the OSV API expects, with the canonical PyPI name

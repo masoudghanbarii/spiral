@@ -2,7 +2,7 @@
 //! (ADR-0001 A2) on top of the ADR-0001 A1 shell tests: an
 //! `egui_kittest` harness paints `spiral_app::ui::paint` against a literal
 //! `AppState` and queries the resulting accessibility tree. No GPU, no
-//! window, no trace store — the worker thread is never involved here,
+//! window, no trace store - the worker thread is never involved here,
 //! and every message the paint forwards goes through the pure
 //! `spiral_core::app::update`, exactly like the window does.
 
@@ -171,7 +171,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
 
 /// The exact text of one central row (ADR-0001 A2): glyph, item
 /// reference, state, run count, retry count and the relative age of the
-/// last activity — the same words `ui::row_text` paints, rebuilt here so
+/// last activity - the same words `ui::row_text` paints, rebuilt here so
 /// a mismatch fails the test with both texts in the message.
 fn central_row(ref_: &str, state: ItemState, runs: usize, retries: usize) -> String {
     let run_word = if runs == 1 { "run" } else { "runs" };
@@ -186,8 +186,8 @@ fn central_row(ref_: &str, state: ItemState, runs: usize, retries: usize) -> Str
 
 #[test]
 fn aliases_rename_the_rows_and_the_inspector() {
-    // Issue #1673: the table holds one alias — spiral#11 becomes
-    // "spiral core" — and the app paints it where it names the item:
+    // Issue #1673: the table holds one alias - spiral#11 becomes
+    // "spiral core" - and the app paints it where it names the item:
     // the central row, the inspector header. The other rows keep their
     // references; the alias never replaces the reference in state.
     let mut state = state_with(three_items(), Some(item("masoudghanbarii/spiral#11")));
@@ -211,7 +211,7 @@ fn aliases_rename_the_rows_and_the_inspector() {
     // The inspector header shows the alias too.
     harness.get_by_label("spiral core");
 
-    // The selection is still the reference — the alias is display only.
+    // The selection is still the reference - the alias is display only.
     assert_eq!(
         harness.state().selected.as_ref().map(|i| i.to_string()),
         Some("masoudghanbarii/spiral#11".to_string()),
@@ -292,8 +292,8 @@ fn inspector_appears_when_an_item_is_selected() {
 }
 
 /// The parked item's status note (issue #186): the inspector's header
-/// paints the folded park note — the newest park's own words, the same
-/// sentence the executor parked the item with — so the operator reads
+/// paints the folded park note - the newest park's own words, the same
+/// sentence the executor parked the item with - so the operator reads
 /// the *why* straight from the row's detail, without opening raw spans.
 #[test]
 fn inspector_header_paints_the_park_note() {
@@ -439,7 +439,7 @@ fn typing_a_query_that_matches_nothing_shows_no_items_match() {
 
 /// Issue #1853, regression A at the UI: with the scope unset, the
 /// sidebar's scope controls paint, no clear row (the scope is not
-/// active), and the work-items panel shows the whole fleet — the
+/// active), and the work-items panel shows the whole fleet - the
 /// unrestricted view an unset scope means, resolved in
 /// `spiral_core::sidebar_scope::resolve_sidebar_scope` (called from
 /// `spiral_app::ui`'s work-items panel), which skips all scope work.
@@ -465,7 +465,7 @@ fn unset_scope_paints_the_whole_fleet_and_offers_no_clear() {
 
 /// Issue #1853, regression B at the UI: an active scope (pinned-first
 /// set here, the key the sidebar's toggle carries) makes the view a
-/// real resolution — the archived item is excluded and the pinned item
+/// real resolution - the archived item is excluded and the pinned item
 /// leads, both applied in `spiral_core::sidebar_scope`, consumed by
 /// `spiral_app::ui`'s work-items panel.
 #[test]
@@ -536,7 +536,7 @@ fn clearing_never_set_scope_keys_leaves_the_view_unrestricted() {
 }
 
 /// Issue #1853, regression D at the UI: the pinned-flag-only scope is
-/// a non-null resolution with the pinned-first ordering — the same
+/// a non-null resolution with the pinned-first ordering - the same
 /// contract `spiral_core::sidebar_scope`'s regression D states, read
 /// through `spiral_app::ui`'s work-items panel.
 #[test]
@@ -664,7 +664,7 @@ fn the_group_toggles_filter_the_central_list() {
 #[test]
 fn arrow_keys_move_the_selection_and_escape_clears_it() {
     // In store order the oldest first, so the visible order (newest
-    // first) is #3, #2, #1 — the keys walk that order.
+    // first) is #3, #2, #1 - the keys walk that order.
     let items = vec![
         view_ts("r/a#1", ItemState::Building, "2026-12-01T08:00:00Z"),
         view_ts("r/b#2", ItemState::Queued, "2026-12-01T09:00:00Z"),
@@ -777,7 +777,7 @@ fn sp(ts: &str, kind: &str, run: Option<u64>, attrs: spiral_core::serde_json::Va
     )
 }
 
-/// The selected item's state with its detail injected — the way the real
+/// The selected item's state with its detail injected - the way the real
 /// window holds it after the reader thread answered `Effect::LoadDetail`
 /// with `Msg::DetailLoaded` (the reader thread never runs here).
 fn state_with_detail(spans: &[Span]) -> AppState {
@@ -829,7 +829,7 @@ fn selecting_an_item_shows_the_timeline_groups_and_summaries() {
     ];
     let mut harness = harness(state_with_detail(&spans));
 
-    // Each run is its group, headed by the run number and its outcome —
+    // Each run is its group, headed by the run number and its outcome -
     // both runs are unfinished here, so in flight.
     harness.get_by_label("Run 11 · in flight");
     harness.get_by_label("Run 12 · in flight");
@@ -850,7 +850,7 @@ fn selecting_an_item_shows_the_timeline_groups_and_summaries() {
     );
 
     // … the summaries name what happened: the run's start with its model,
-    // the red CI result, the verdict's count, the action's kind —
+    // the red CI result, the verdict's count, the action's kind -
     harness.get_by_label_contains("run 11 started with claude-3");
     harness.get_by_label_contains("CI failure on abc1234");
     harness.get_by_label_contains("run 12 started with claude-4");
@@ -1038,7 +1038,7 @@ fn the_run_tab_renders_three_blocks_with_their_titles() {
     // … the Follow toggle is on screen …
     harness.get_by_label("Follow");
 
-    // … and every block carries its title — the `tool`, the `title`
+    // … and every block carries its title - the `tool`, the `title`
     // fallback of a typeless-named note, then the `name` key.
     harness.get_by_label("tool_use · bash");
     harness.get_by_label("note · plan");
@@ -1182,7 +1182,7 @@ fn an_unavailable_snapshot_says_the_snapshot_never_landed() {
 #[test]
 fn a_custom_automations_name_leads_the_run_heading() {
     // Regression (issue #117): the automation's own name is the display
-    // label of the run tab's heading — whole, never reduced to a
+    // label of the run tab's heading - whole, never reduced to a
     // built-in stage key.
     let spans = vec![sp(
         "2026-12-01T09:00:00Z",
@@ -1324,8 +1324,8 @@ fn the_run_view_stays_under_the_two_thousand_block_cap() {
 
 #[test]
 fn an_oversized_single_line_payload_folds_to_chunk_blocks_and_renders() {
-    // Issue #1565: a multi-megabyte agent reply on one line — the
-    // pathological payload that used to stall the UI — folds to chunk
+    // Issue #1565: a multi-megabyte agent reply on one line - the
+    // pathological payload that used to stall the UI - folds to chunk
     // blocks (one per BODY_LIMIT-sized chunk) and the tab renders them
     // with their fold buttons, never one unbounded block.
     // Each chunk line is its own line in the chunk body, so the fold
@@ -1337,7 +1337,7 @@ fn an_oversized_single_line_payload_folds_to_chunk_blocks_and_renders() {
     // honest if the chunking horizon ever shifts.
     let body_limit = 4000;
     let line: Vec<String> = (0..2000)
-        .map(|i| format!("chunk line {i:04} — a bounded window of a long reply"))
+        .map(|i| format!("chunk line {i:04} - a bounded window of a long reply"))
         .collect();
     let line = line.join("\n");
     assert!(line.len() > body_limit * 3);
@@ -1417,7 +1417,7 @@ fn palette_field<'h>(h: &'h Harness<'static, AppState>) -> Node<'h> {
 
 /// A harness like [`harness`], but routing the human-action effects the
 /// way the shell does: through the same worker glue, against a shared
-/// fake gh — so what gh would receive is exactly what the tree received.
+/// fake gh - so what gh would receive is exactly what the tree received.
 fn action_harness(state: AppState, gh: Rc<RefCell<FakeGitHub>>) -> Harness<'static, AppState> {
     Harness::builder()
         .with_size(egui::vec2(1024.0, 768.0))
@@ -1516,7 +1516,7 @@ fn typing_hold_ranks_hold_first_and_enter_holds() {
         "release hold follows it, unmarked"
     );
 
-    // Enter runs the row under the cursor: one hold label, one add —
+    // Enter runs the row under the cursor: one hold label, one add -
     // and the palette went away with it.
     harness.key_press(egui::Key::Enter);
     harness.run();
@@ -1560,8 +1560,8 @@ fn steer_stages_and_cmd_enter_posts_the_comment_as_written() {
         "the draft is exactly what was typed"
     );
 
-    // Cmd+Enter submits it: one comment, verbatim, no marker — human
-    // input (ADR-0001 D3) — through the worker's gh client.
+    // Cmd+Enter submits it: one comment, verbatim, no marker - human
+    // input (ADR-0001 D3) - through the worker's gh client.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     harness.run();
     assert!(!harness.state().palette.open, "the palette closed");
@@ -1616,13 +1616,13 @@ fn a_failed_action_shows_its_error_text_in_the_toast() {
     let mut bad = selected_fleet();
     bad.toast = Some(Toast {
         ok: false,
-        text: "gh: HTTP 403 — resource not accessible".into(),
+        text: "gh: HTTP 403 - resource not accessible".into(),
         since: NOW,
     });
     let bad_view = harness(bad);
     assert_eq!(
         bad_view
-            .query_all(By::new().label("✗ gh: HTTP 403 — resource not accessible"))
+            .query_all(By::new().label("✗ gh: HTTP 403 - resource not accessible"))
             .count(),
         1
     );
@@ -1666,7 +1666,7 @@ fn factory() -> Factory {
     .expect("the test factory.toml parses")
 }
 
-/// Lines joined with newlines — the readable way to write one TOML.
+/// Lines joined with newlines - the readable way to write one TOML.
 fn indoc(lines: &[&str]) -> String {
     lines.join("\n") + "\n"
 }
@@ -1748,7 +1748,7 @@ fn the_factory_screen_lists_one_row_per_capability() {
     // The columns: configured and effective (empty store: nothing
     // promotes, so both read the configured mode) and the shadow
     // streak. verify acts `on` in both columns, the other three actors
-    // `shadow` in both, intake `off` in both — and five zero streaks.
+    // `shadow` in both, intake `off` in both - and five zero streaks.
     for (word, times) in [("on", 2), ("shadow", 6), ("off", 2), ("0", 5)] {
         assert_eq!(
             view.query_all(By::new().label(word)).count(),
@@ -1835,7 +1835,7 @@ fn the_factory_screen_renders_with_an_empty_trace_store() {
 #[test]
 fn a_broken_factory_shows_its_validation_errors() {
     // The worker reads `factory/` from the checkout root; here the
-    // factory.toml does not parse, so the answer is the errors text —
+    // factory.toml does not parse, so the answer is the errors text -
     // which the screen paints instead of any view.
     let root = std::env::temp_dir().join(format!("spiral-a6-broken-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -1893,7 +1893,7 @@ fn trigger_rule() -> TriggerRule {
 }
 
 /// The triggers create form's one text input, in paint order (id,
-/// event, repo, item, label, target stage, action) — one query shape,
+/// event, repo, item, label, target stage, action) - one query shape,
 /// only the index differs.
 macro_rules! text_input {
     ($harness:expr, $index:expr) => {
@@ -1960,7 +1960,7 @@ fn the_triggers_screen_lists_the_rules_and_their_handoff() {
 #[test]
 fn the_triggers_screen_hints_at_the_migration_when_the_artifact_is_absent() {
     // With a view answered but `present: false`, the screen points at
-    // the migration — the feature is strictly opt-in.
+    // the migration - the feature is strictly opt-in.
     let view = harness(triggers_state(false));
     view.get_by_label_contains("spiral triggers up");
 
@@ -2016,7 +2016,7 @@ fn typing_a_valid_draft_and_submitting_creates_the_toast_and_empties_the_form() 
     text_input!(&harness, 1).type_text("issue_labeled");
     harness.run();
 
-    // The submit validates through the fold's one path — the toast's
+    // The submit validates through the fold's one path - the toast's
     // words say what went out.
     harness.get_by_label("Create trigger").click();
     harness.run();
@@ -2077,7 +2077,7 @@ fn work_span(
     )
 }
 
-/// The triggers view with exactly these rules — the same table the
+/// The triggers view with exactly these rules - the same table the
 /// backend reads, here staged for the button's visibility fold.
 fn trigger_view(rules: Vec<TriggerRule>) -> TriggersView {
     TriggersView {
@@ -2104,7 +2104,7 @@ fn widget_trigger() -> TriggerRule {
 }
 
 /// The app holding the `octo/widget#7` item (folded from the given
-/// spans), selected, with the given trigger rules loaded — everything
+/// spans), selected, with the given trigger rules loaded - everything
 /// the inspector's manual-run row folds from.
 fn force_start_state(spans: Vec<Span>, rules: Vec<TriggerRule>) -> AppState {
     let selected = item("octo/widget#7");
@@ -2132,12 +2132,12 @@ fn queued_spans() -> Vec<Span> {
 #[test]
 fn the_manual_run_button_renders_for_a_triggered_invokable_item_and_survives_the_toggle() {
     // The item is queued, the trigger covers its repo: the button is
-    // rendered and enabled — no pulse, no disabled note under it.
+    // rendered and enabled - no pulse, no disabled note under it.
     let first = harness(force_start_state(queued_spans(), vec![widget_trigger()]));
     assert!(first.query_all(By::new().label("Force start")).count() == 1);
 
     // The trigger goes away (the artifact edits between passes): the
-    // button goes away with it — the trigger state governs, both ways.
+    // button goes away with it - the trigger state governs, both ways.
     let second = harness(force_start_state(queued_spans(), Vec::new()));
     assert!(second.query_all(By::new().label("Force start")).count() == 0);
     assert!(
@@ -2179,7 +2179,7 @@ fn the_manual_run_button_holds_for_the_other_invokable_states() {
 #[test]
 fn the_button_waits_disabled_while_a_run_is_in_flight() {
     // The item is building: the button still renders (pitfall 2) but is
-    // disabled, with the collision words under it — the API would
+    // disabled, with the collision words under it - the API would
     // refuse the press anyway, so none reaches it.
     let spans = vec![
         work_span(
@@ -2202,10 +2202,10 @@ fn the_button_waits_disabled_while_a_run_is_in_flight() {
 
     let harness = harness(app);
     assert!(harness.query_all(By::new().label("Force start")).count() == 1);
-    harness.get_by_label("A run is in flight — the manual run would collide with it.");
+    harness.get_by_label("A run is in flight - the manual run would collide with it.");
 
     // The disabled button's click folds to nothing: no pulse label ever
-    // shows. The fold guard is asserted directly — a refusal emits
+    // shows. The fold guard is asserted directly - a refusal emits
     // nothing.
     let pressed = {
         let mut guard = force_start_state(spans, vec![widget_trigger()]);
@@ -2224,10 +2224,10 @@ fn a_pressed_button_pulses_until_the_trace_answers() {
     assert_eq!(effects, vec![Effect::ForceStart { item: item.clone() }]);
 
     // The paint shows the press: the pulse label, unclickable, with the
-    // queue words under it — until the reloaded trace's record arrives.
+    // queue words under it - until the reloaded trace's record arrives.
     let pulse = harness(ok_state);
     pulse.get_by_label("Force-started ✓");
-    pulse.get_by_label("Queued — the intake picks this run up ahead of the line.");
+    pulse.get_by_label("Queued - the intake picks this run up ahead of the line.");
 
     // An errored answer clears the pulse at once (the fold of
     // ForceStartFinished(Err)): the toast carries the API's words.
@@ -2254,7 +2254,7 @@ fn a_pressed_button_pulses_until_the_trace_answers() {
 // ------------------------------------------------------------ merge gate (#235)
 
 /// The merge-gate view the worker would have answered with: observe
-/// mode, two rules, one gap warning, one hold and one observation —
+/// mode, two rules, one gap warning, one hold and one observation -
 /// every queried text unique in the tree.
 fn merge_gate_view() -> MergeGateView {
     MergeGateView {
@@ -2343,7 +2343,7 @@ fn the_merge_gate_screen_names_an_absent_tripwire() {
     let view = harness(state);
     view.get_by_label("Merge gate review");
     view.get_by_label(
-        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+        "No merge-gate view yet - the checkout's factory and the traces read on entry.",
     );
 
     // A view with no definition (mode off, no rules, nothing recorded)
@@ -2356,7 +2356,7 @@ fn the_merge_gate_screen_names_an_absent_tripwire() {
     });
     let view = sized_harness(state, egui::vec2(1024.0, 768.0));
     view.get_by_label(
-        "The checkout's factory defines no [merge_gate] rules — the tripwire is off.",
+        "The checkout's factory defines no [merge_gate] rules - the tripwire is off.",
     );
 }
 
@@ -2373,7 +2373,7 @@ fn clicking_merge_gate_in_the_sidebar_switches_the_screen() {
     // The view arrives with the worker's load; until then the screen
     // says so.
     view.get_by_label(
-        "No merge-gate view yet — the checkout's factory and the traces read on entry.",
+        "No merge-gate view yet - the checkout's factory and the traces read on entry.",
     );
 }
 
@@ -2401,7 +2401,7 @@ fn the_gate_view_folds_in_through_its_message() {
 // ---------------------------------------------------------------- dora (#239)
 
 /// The DORA report the worker would have answered with: two
-/// repository-weeks — one with the four metrics filled, one clean —
+/// repository-weeks - one with the four metrics filled, one clean -
 /// and one unlinked-revert warning. Every queried text unique in the
 /// tree.
 fn dora_report() -> DoraReport {
@@ -2483,7 +2483,7 @@ fn the_dora_screen_names_an_absent_report() {
     state.screen = Screen::Dora;
     let view = harness(state);
     view.get_by_label("DORA metrics");
-    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+    view.get_by_label("No DORA report yet - the whole trace store folds on entry.");
 
     // An empty store folds to no rows: the ingest hint.
     let mut state = state_with(three_items(), None);
@@ -2493,7 +2493,7 @@ fn the_dora_screen_names_an_absent_report() {
         warnings: Vec::new(),
     });
     let view = harness(state);
-    view.get_by_label("No deployments or reverts in the traces yet — run `spiral ingest`.");
+    view.get_by_label("No deployments or reverts in the traces yet - run `spiral ingest`.");
 }
 
 #[test]
@@ -2506,7 +2506,7 @@ fn clicking_dora_in_the_sidebar_switches_the_screen() {
     view.run();
 
     assert_eq!(view.state().screen, Screen::Dora);
-    view.get_by_label("No DORA report yet — the whole trace store folds on entry.");
+    view.get_by_label("No DORA report yet - the whole trace store folds on entry.");
 }
 
 #[test]
@@ -2599,7 +2599,7 @@ fn the_pipelines_screen_lists_the_definitions_and_their_live_loops() {
     view.get_by_label("Pipeline definitions");
     // The one definition's row: name, step count, loop count, delete.
     view.get_by_label("Definitions (1)");
-    // The definition's name paints twice — the definitions row and
+    // The definition's name paints twice - the definitions row and
     // the live loop's pipeline cell.
     assert_eq!(
         view.query_all(By::new().label("retry-loop")).count(),
@@ -2726,12 +2726,12 @@ fn an_invalid_document_stays_on_the_form_with_the_folds_words() {
 
 // ---------------------------------------------------------------------
 // The failure panel (issue #193): the Run tab's diagnostic above the
-// transcript — one click, auto-opened for a failed item, the position
+// transcript - one click, auto-opened for a failed item, the position
 // and the page-back visible in the tree, and the missing-log finding
 // announced instead of an empty panel.
 
 /// The failed item's Run tab with its answered failure slice installed
-/// — the shape after the worker read the folded `failure_log` name.
+/// the shape after the worker read the folded `failure_log` name.
 fn state_with_failure(found: bool, folded: bool) -> AppState {
     let mut state = state_with_detail(&[
         sp(
@@ -2808,7 +2808,7 @@ fn a_folded_failure_panel_hides_its_body_until_the_header_click() {
 #[test]
 fn a_missing_failure_log_says_the_log_is_gone() {
     // The worker couldn't resolve the folded name (rotated or deleted):
-    // the finding, not silence — and the gone message names the log.
+    // the finding, not silence - and the gone message names the log.
     let harness = harness(state_with_failure(false, false));
     harness.get_by_label_contains(
         "is gone from the store (rotated or deleted): 20261201T093000Z-run11-spiral-i24.log",
@@ -2846,8 +2846,8 @@ fn a_named_log_whose_read_is_out_says_reading() {
 // -- The notifications opt-in (issue #298) -------------------------------
 
 /// The top bar's Notifications checkbox forwards the fold message: the
-/// click flips the pure state — which is what owns the settings write and
-/// the issue #297 write-through — exactly like the Follow toggle does.
+/// click flips the pure state - which is what owns the settings write and
+/// the issue #297 write-through - exactly like the Follow toggle does.
 #[test]
 fn the_notifications_toggle_moves_the_core_state() {
     let mut harness = harness(AppState::default());
@@ -2885,7 +2885,7 @@ fn view_ws(ref_: &str, state: ItemState, workspace: &str, last_ts: &str) -> Item
 /// workspaces × 9 items = 54 items, past [`TREE_THRESHOLD`], so the
 /// group tree is the sidebar's default presentation. Every workspace
 /// name is unique per container, so a query naming one workspace can
-/// only match its container's items — deterministic group visibility.
+/// only match its container's items - deterministic group visibility.
 /// The item references run `corp/<repo>#1..54` in fixture order, so the
 /// leaf at `corp/gateway#19` is (container `runner`, workspace `gamma`).
 fn tree_fleet() -> Vec<ItemView> {
@@ -2919,8 +2919,8 @@ fn tree_harness(state: AppState) -> Harness<'static, AppState> {
     sized_harness(state, egui::vec2(1024.0, 2400.0))
 }
 
-/// A fleet past the threshold renders the group tree — headers with
-/// the name and the item count, the leaves nested under them — and a
+/// A fleet past the threshold renders the group tree - headers with
+/// the name and the item count, the leaves nested under them - and a
 /// leaf selects its item.
 #[test]
 fn a_fleet_past_the_threshold_renders_the_group_tree() {
@@ -3057,7 +3057,7 @@ fn reexpanding_a_parent_restores_children_state() {
     harness.get_by_label("▾ store · 18");
 
     // Both toggles folded: the container's key left the set on the
-    // re-expand, and the workspace's stayed — the collapsed set is
+    // re-expand, and the workspace's stayed - the collapsed set is
     // exactly the still-collapsed group.
     assert_eq!(
         harness.state().settings.tree_collapsed,
@@ -3102,13 +3102,13 @@ fn a_filter_hides_empty_groups() {
     );
 
     // The sidebar says nothing is wrong when a query empties the whole
-    // tree — a wider query would, and the fold owns the count.
+    // tree - a wider query would, and the fold owns the count.
     harness.get_by_label("9 items");
 }
 
 /// A query matching one child keeps the whole chain: the container and
 /// workspace headers stay, carrying the narrowed counts (issue #302
-/// pitfall (d)) — the hierarchy is never flattened by the filter.
+/// pitfall (d)) - the hierarchy is never flattened by the filter.
 #[test]
 fn a_filter_keeps_matched_children_nested() {
     let mut harness = tree_harness(state_with(tree_fleet(), None));
@@ -3145,7 +3145,7 @@ fn a_filter_keeps_matched_children_nested() {
 /// The collapse state the tree persists by semantic keys comes back
 /// collapsed after a restart: the saved settings read back through
 /// `Msg::SettingsLoaded` and the fold applies them (issue #302's
-/// persistence criterion) — and a key that outlives the items it names
+/// persistence criterion) - and a key that outlives the items it names
 /// reads as dormant, never as corruption.
 #[test]
 fn collapse_state_survives_a_restart_by_semantic_keys() {
@@ -3292,7 +3292,7 @@ fn clean_ownership_transfer_on_state_transitions() {
 }
 
 // ---------------------------------------------------------------------
-// Issue #1707: scope-aware keybindings — the palette's focus gating,
+// Issue #1707: scope-aware keybindings - the palette's focus gating,
 // the MRU tab walks, and the sheet's Escape, resolved through the
 // declarative registry exactly as the window resolves them.
 
@@ -3350,7 +3350,7 @@ fn palette_open_gates_the_screen_keys_and_the_typing_passes_through() {
         "the typed text reached the palette's query"
     );
 
-    // Escape closes the palette — the palette scope owns it.
+    // Escape closes the palette - the palette scope owns it.
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(!harness.state().palette.open);
@@ -3358,7 +3358,7 @@ fn palette_open_gates_the_screen_keys_and_the_typing_passes_through() {
 
 /// The MRU tab walk through the keys: ⌘⇧T / ⌃Tab forward, ⌃⇧Tab back,
 /// over the screens the operator actually visited. The guard declines
-/// the walk when the history holds nothing else — the first press on a
+/// the walk when the history holds nothing else - the first press on a
 /// fresh state is a no-op, not a crash. The history is built through
 /// the fold directly (not ⌘-digit): those jumps are mac-reserved and
 /// skipped on macOS, where this test runs.
@@ -3386,7 +3386,7 @@ fn mru_tab_walks_follow_the_visited_screens() {
     );
 
     // ⌃⇧Tab walks back: the most recent tab that is not the current
-    // one — the factory. The walk records the visit, so the factory is
+    // one - the factory. The walk records the visit, so the factory is
     // now the front of the history.
     harness.key_press_modifiers(
         egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
@@ -3399,7 +3399,7 @@ fn mru_tab_walks_follow_the_visited_screens() {
         &[Screen::Factory, Screen::Triggers]
     );
 
-    // ⌘⇧T walks forward: the oldest tab that is not the current one —
+    // ⌘⇧T walks forward: the oldest tab that is not the current one -
     // back to triggers, the tab the walk just left.
     harness.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -3415,7 +3415,7 @@ fn mru_tab_walks_follow_the_visited_screens() {
 #[test]
 fn the_sheet_owns_escape_while_it_shows() {
     let mut harness = harness(selected_fleet());
-    // Open the sheet through the fold: Loading is enough — the overlay
+    // Open the sheet through the fold: Loading is enough - the overlay
     // paints and the scope stack claims the Sheet scope.
     update(harness.state_mut(), Msg::OpenAgentSheet);
     assert!(matches!(
@@ -3423,7 +3423,7 @@ fn the_sheet_owns_escape_while_it_shows() {
         spiral_core::app::AgentSheetState::Loading
     ));
 
-    // Escape closes the sheet — and only the sheet: the selection
+    // Escape closes the sheet - and only the sheet: the selection
     // survives, because the Sheet scope claimed the press before the
     // screen scope could clear it.
     harness.key_press(egui::Key::Escape);
@@ -3441,7 +3441,7 @@ fn the_sheet_owns_escape_while_it_shows() {
         "the selection survived the sheet's Escape"
     );
 
-    // With the sheet gone, the next Escape clears the selection again —
+    // With the sheet gone, the next Escape clears the selection again -
     // the screen scope owns it now.
     harness.key_press(egui::Key::Escape);
     harness.run();
@@ -3575,7 +3575,7 @@ fn clicking_automations_in_the_sidebar_switches_the_screen() {
 }
 
 // The pitfall 1 (deep-link ownership / stale answers) regression: an
-// answer to a superseded token writes nothing — the newest load owns
+// answer to a superseded token writes nothing - the newest load owns
 // the screen.
 #[test]
 fn a_stale_automations_answer_writes_nothing() {
@@ -3641,7 +3641,7 @@ fn a_stale_automations_answer_writes_nothing() {
 #[test]
 fn the_read_error_shows_with_retry_and_a_good_answer_clears_it() {
     // The good view first, then a failed read: the error is written
-    // onto the existing view (the last good view is kept — a transient
+    // onto the existing view (the last good view is kept - a transient
     // failure never blanks the screen).
     let mut state = automations_state();
     let token = state.loads.automations.begin();
@@ -3724,7 +3724,7 @@ fn editing_seeds_the_body_and_a_valid_submit_closes_the_editor() {
         draft.body
     );
 
-    // The valid submit closes the editor and emits the store effect —
+    // The valid submit closes the editor and emits the store effect -
     // the worker owns the write from here.
     let effects = update(&mut state, Msg::SubmitAutomation);
     assert_eq!(
@@ -3758,8 +3758,8 @@ fn an_invalid_yaml_submit_toasts_and_keeps_the_draft() {
         Msg::SetAutomationBody("automations: [not: a: mapping".into()),
     );
 
-    // The submit validates through the fold's one path — the store's
-    // own parse — and refuses on the form.
+    // The submit validates through the fold's one path - the store's
+    // own parse - and refuses on the form.
     let effects = update(&mut state, Msg::SubmitAutomation);
     assert!(
         effects.is_empty(),
@@ -3789,7 +3789,7 @@ fn cancel_closes_the_editor_and_is_inert_when_none_is_open() {
     update(&mut state, Msg::CancelAutomationEdit);
     assert_eq!(state.automation_draft, None);
 
-    // With no editor open the cancel is inert — no panic, no state
+    // With no editor open the cancel is inert - no panic, no state
     // change beyond the already-closed draft (the pitfall-3 sibling).
     update(&mut state, Msg::CancelAutomationEdit);
     assert_eq!(state.automation_draft, None);
@@ -3798,7 +3798,7 @@ fn cancel_closes_the_editor_and_is_inert_when_none_is_open() {
 // -- Inline title editing (issue #1595) -------------------------------------
 
 /// The query for the rename editor: the work-items view carries two
-/// `TextInput`s — the search field and, while the editor is open, the
+/// `TextInput`s - the search field and, while the editor is open, the
 /// editor itself. The editor is the one holding a non-empty value (the
 /// draft; the search field is empty while the tests type into it), so the
 /// predicate separates them without relying on the hint, which the
@@ -3822,7 +3822,7 @@ fn rename_state() -> AppState {
 
 #[test]
 fn a_titled_row_shows_the_title_after_the_item_reference() {
-    // The title rides the identity: `owner/repo#7 — the title`, and the
+    // The title rides the identity: `owner/repo#7 - the title`, and the
     // item with no title shows the reference alone.
     let bare = harness(state_with(
         vec![view("octo/widget#7", ItemState::Queued)],
@@ -3838,14 +3838,14 @@ fn a_titled_row_shows_the_title_after_the_item_reference() {
     let mut titled = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
     titled.items[0].title = Some("Fix the widget".into());
     let harness = harness(titled);
-    harness.get_by_label_contains("— Fix the widget octo/widget#7");
+    harness.get_by_label_contains("- Fix the widget octo/widget#7");
 }
 
 #[test]
 fn double_clicking_a_row_opens_the_editor_seeded_with_the_title() {
     // The double-click is standard egui plumbing; what the paint must get
     // right is the fold: the editor opens on the clicked item, seeded with
-    // its current title. The row is not selected by the message — the
+    // its current title. The row is not selected by the message - the
     // paint sends only `Msg::StartRename`, and selection stays the
     // single-click's job.
     let mut state = state_with(vec![view("octo/widget#7", ItemState::Queued)], None);
@@ -3954,7 +3954,7 @@ fn a_blank_submit_keeps_the_editor_open() {
 #[test]
 fn a_refusal_reopens_the_editor_with_the_draft_kept() {
     // The server refused: the editor reopens on the same item with the
-    // draft the operator typed, so they can fix it and resubmit — the
+    // draft the operator typed, so they can fix it and resubmit - the
     // refusal must not wipe their work.
     let mut state = rename_state();
     state.rename_draft = "half a title".into();
@@ -3985,7 +3985,7 @@ fn a_refusal_reopens_the_editor_with_the_draft_kept() {
 #[test]
 fn a_success_toasts_and_re_reads_the_items_and_detail() {
     // The success fold: a toast, then re-reads of both the items list and
-    // the open detail — the supersession tokens are what the shell's
+    // the open detail - the supersession tokens are what the shell's
     // worker hands back, so the assertion pins the tokens through. The
     // editor is already closed (the submit closed it); the success must
     // not reopen it.
@@ -4028,7 +4028,7 @@ fn a_success_toasts_and_re_reads_the_items_and_detail() {
 // Row action menu regression tests (issue #1696)
 // ---------------------------------------------------------------------------
 
-/// Pitfall 1: the menu trigger stays enabled while a request is in flight —
+/// Pitfall 1: the menu trigger stays enabled while a request is in flight -
 /// the row is tracked in `row_in_flight` and the trigger is not gated on it.
 #[test]
 fn row_menu_trigger_stays_enabled_during_in_flight_request() {
@@ -4091,7 +4091,7 @@ fn row_disappearing_with_pending_request_keeps_state() {
 // ------------------------------------------------ live runs (issue #1516)
 
 /// The Fleet sidebar's live runs (issue #1516): rows only from the
-/// ANSWERED daemon reading — one row per confirmed pairing — and never a
+/// ANSWERED daemon reading - one row per confirmed pairing - and never a
 /// fold-only row: a shared store's Building item no pairing confirms is
 /// other readers' activity, unasserted here.
 #[test]
@@ -4128,7 +4128,7 @@ fn the_live_run_rows_paint_only_the_confirmed_pairings() {
 }
 
 /// An ownership reading that has not answered yet (pitfall 1, issue
-/// #1516) is no render trigger: no live row — the fold's Building items
+/// #1516) is no render trigger: no live row - the fold's Building items
 /// stay unasserted until the read confirms.
 #[test]
 fn a_pending_read_renders_nothing_in_the_live_section() {
@@ -4155,7 +4155,7 @@ fn a_pending_read_renders_nothing_in_the_live_section() {
 
 /// Clicking a confirmed live row opens the run record: the fold lands on
 /// the item with the Run tab open and registers the pane this window
-/// owns (issue #1516's open action — the fresh-owner case).
+/// owns (issue #1516's open action - the fresh-owner case).
 #[test]
 fn clicking_a_live_row_opens_the_run_record() {
     let mut state = state_with(

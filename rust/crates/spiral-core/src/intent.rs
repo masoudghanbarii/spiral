@@ -1,44 +1,44 @@
-//! spiral_core::intent — the task-intent classifier for the intake fast
+//! spiral_core::intent - the task-intent classifier for the intake fast
 //! path (issue #169). The intake currently judges every admitted event
 //! the same: run the triage → build → verify → merge lifecycle. But a
-//! share of incoming items needs no code change at all — a health-check
-//! ping, a question, a status query — and running those through the
+//! share of incoming items needs no code change at all - a health-check
+//! ping, a question, a status query - and running those through the
 //! full pipeline burns a run, a model and a reviewer on nothing.
 //!
-//! The classifier reads exactly what the queued material carries —
+//! The classifier reads exactly what the queued material carries -
 //! the issue title, the issue body, a triggering comment's body and
-//! the issue's label names — and returns the item's [`TaskIntent`].
+//! the issue's label names - and returns the item's [`TaskIntent`].
 //! It is deliberately conservative: an ambiguous item is
 //! [`TaskIntent::CodeChange`], the default the full pipeline exists
 //! for, so the fast path only ever takes items that are unmistakably
 //! asking for no work:
 //!
-//!   * [`TaskIntent::HealthCheck`] — the item's whole content is a
+//!   * [`TaskIntent::HealthCheck`] - the item's whole content is a
 //!     liveness probe (`ping`, `health check`, `heartbeat`, …), with
 //!     no code-change verb anywhere in it;
-//!   * [`TaskIntent::Informational`] — the item asks a question or
-//!     carries an explicit informational prefix — a question mark is
+//!   * [`TaskIntent::Informational`] - the item asks a question or
+//!     carries an explicit informational prefix - a question mark is
 //!     the one punctuation a probe never needs, but every question
 //!     has. A body that reads like a spec (an acceptance-criteria
 //!     checklist or a code fence) is a change request even when the
 //!     title asks a question;
-//!   * [`TaskIntent::CodeChange`] — everything else, unchanged
+//!   * [`TaskIntent::CodeChange`] - everything else, unchanged
 //!     pipeline.
 //!
 //! A dedicated label wins outright (`health-check`, `question`, …):
 //! the operator labelled it, the classifier does not second-guess a
-//! human. "Add a health-check endpoint" stays a change request — the
+//! human. "Add a health-check endpoint" stays a change request - the
 //! code-change verb decides, the words inside it never do.
 //!
 //! All matching is over lowercased, alphanumeric tokens: a substring
 //! match would misread "shipping" as a ping and "important" as porting
-//! work. Pure: takes strings, returns an enum — no I/O, no clock, no
+//! work. Pure: takes strings, returns an enum - no I/O, no clock, no
 //! spawning (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
 
 /// The task intents the intake distinguishes (issue #169). Serialised
-/// snake_case — the same spelling the fast-path span's `attrs.intent`
+/// snake_case - the same spelling the fast-path span's `attrs.intent`
 /// carries, and the fold later surfaces on the item view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +63,7 @@ impl TaskIntent {
         }
     }
 
-    /// The snake_case spelling back — `None` for any other text (the
+    /// The snake_case spelling back - `None` for any other text (the
     /// fold leaves an unreadable spelling alone, never invents one).
     pub fn parse_name(text: &str) -> Option<TaskIntent> {
         match text {
@@ -87,11 +87,11 @@ impl TaskIntent {
     pub fn response(&self) -> &'static str {
         match self {
             TaskIntent::HealthCheck => {
-                "pong — the pipeline is receiving events; this health \
+                "pong - the pipeline is receiving events; this health \
                  check was resolved without a build job (the fast path)."
             }
             TaskIntent::Informational => {
-                "answered as an informational request — the item was \
+                "answered as an informational request - the item was \
                  read; no code was changed and no build job was queued \
                  (the fast path)."
             }
@@ -102,7 +102,7 @@ impl TaskIntent {
 
 /// The exact label spellings that pin an intent outright (issue #169):
 /// a human named the intent, the classifier trusts the label. A
-/// `bug` label beside it never matters — only these exact names do.
+/// `bug` label beside it never matters - only these exact names do.
 pub const HEALTH_CHECK_LABELS: &[&str] = &["health-check", "health check", "healthcheck", "ping"];
 pub const INFORMATIONAL_LABELS: &[&str] = &[
     "question",
@@ -114,7 +114,7 @@ pub const INFORMATIONAL_LABELS: &[&str] = &[
 ];
 
 /// The code-change verb stems (issue #169): a token starting with one
-/// of these makes the item a change request whatever else it says —
+/// of these makes the item a change request whatever else it says -
 /// "add a health-check endpoint" is work, not a probe. Stems, not
 /// words: `add` matches `adds`/`added`/`adding` too.
 pub const CODE_CHANGE_VERB_STEMS: &[&str] = &[
@@ -173,7 +173,7 @@ pub const INFORMATIONAL_PREFIXES: &[&str] = &[
     "status?",
 ];
 
-/// The item's lowercased alphanumeric tokens — the unit every
+/// The item's lowercased alphanumeric tokens - the unit every
 /// token-level match works over.
 fn tokens(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -207,7 +207,7 @@ pub fn is_informational_text(text: &str) -> bool {
 }
 
 /// The body-of-work markers: an acceptance-criteria checklist or a
-/// code fence means the item is a spec — a question mark in prose
+/// code fence means the item is a spec - a question mark in prose
 /// around one never makes it a question.
 pub fn looks_like_spec(texts: &[&str]) -> bool {
     texts
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(
             classify("shipping", "the release is important to us", "", &[]),
             TaskIntent::CodeChange,
-            "'shipping' holds a 'ping', 'important' holds a 'port' — \
+            "'shipping' holds a 'ping', 'important' holds a 'port' - \
              token matching must not read either"
         );
         assert_eq!(

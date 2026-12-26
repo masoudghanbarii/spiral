@@ -13,8 +13,8 @@ agent run follows them. `[runbook.delivery]` declares ordered steps
 requirement and a block/warn gate: the verify→merge transition holds until
 every blocking step has a passing `runbook_step` outcome recorded for the
 head SHA, so a pass verdict can no longer skip review. The build runs the
-format check over a filesystem walk of the worktree — untracked files
-included — and the fresh verifier records review outcomes.
+format check over a filesystem walk of the worktree - untracked files
+included - and the fresh verifier records review outcomes.
 `[runbook.rsi]` gives self-improvement runs circuit breakers (consecutive
 failures, consumed budget, cooldown) enforced from the trace before an
 improve pass starts; a tripped breaker parks the loop. `[runbook.scheduled]`

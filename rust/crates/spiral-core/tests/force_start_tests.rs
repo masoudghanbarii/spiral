@@ -1,13 +1,13 @@
-//! Force-start tests (issue #141) — the operator's manual run trigger
+//! Force-start tests (issue #141) - the operator's manual run trigger
 //! and the fleet UI's manual-run button:
 //!
 //!   - the `force_started` fold: a seen, queued or parked item
 //!     re-queues and the view's force-start flag turns on; other states
 //!     keep their state (and still carry the flag);
 //!   - [`plan`]: the pre-analysis gates never stand between an operator
-//!     and the queue — an item whose intake verdict skipped it
+//!     and the queue - an item whose intake verdict skipped it
 //!     (cooldown, cap, any gate) still force-starts;
-//!   - [`status`]: the button's state machine — visible whenever an
+//!   - [`status`]: the button's state machine - visible whenever an
 //!     enabled trigger stands and the item is in the manual-invocation
 //!     window (seen, queued, parked; disabled while a run is in
 //!     flight), pending from the accepted invocation until the new
@@ -40,7 +40,7 @@ fn span(item: &str, run: Option<u64>, ts: &str, kind: &str, attrs: serde_json::V
     )
 }
 
-/// The spans of one finished run, `status` spelled in `finish_attrs` —
+/// The spans of one finished run, `status` spelled in `finish_attrs` -
 /// the way the runner leaves a run's trail on file.
 fn finished_run(item: &str, run: u64, at: &str, finish_attrs: serde_json::Value) -> Vec<Span> {
     vec![
@@ -91,7 +91,7 @@ const REPO: &str = "masoudghanbarii/spiral";
 
 /// The appended force-start span re-queues a seen, queued or parked
 /// item and turns the view's flag on; every other state keeps its
-/// state (a merged item does not move) — and the flag is on for all of
+/// state (a merged item does not move) - and the flag is on for all of
 /// them, the manual origin readable even where the run never re-queued.
 #[test]
 fn test_fold_force_started_requeues_invokable_items() {
@@ -128,7 +128,7 @@ fn test_fold_force_started_requeues_invokable_items() {
     assert_eq!(fold(&parked).state, Some(ItemState::Parked));
     parked.push(force("2026-12-12T22:00:00Z"));
     assert_eq!(fold(&parked).state, Some(ItemState::Queued));
-    // A merged item does not move — but the flag records the attempt.
+    // A merged item does not move - but the flag records the attempt.
     let mut merged = finished_run(
         ITEM,
         51,
@@ -164,7 +164,7 @@ fn test_fold_force_started_requeues_invokable_items() {
 /// Pitfall one: the pre-analysis gates never stand between the
 /// operator and the queue. An intake pass judged this item and skipped
 /// it (a cooldown gate's skip span rides the item's trace); the item
-/// sits seen, unqueued — and the manual path still plans the run.
+/// sits seen, unqueued - and the manual path still plans the run.
 #[test]
 fn test_plan_bypasses_the_pre_analysis_gates() {
     let item = ITEM;
@@ -177,7 +177,7 @@ fn test_plan_bypasses_the_pre_analysis_gates() {
             serde_json::json!({}),
         ),
         // The gate's verdict that would have blocked the automatic
-        // path: a cooldown skip — exactly the shape the intake writes
+        // path: a cooldown skip - exactly the shape the intake writes
         // for a judged-and-refused event on a watched item (issue
         // #141's "fails pre-analysis" work item).
         span(
@@ -194,7 +194,7 @@ fn test_plan_bypasses_the_pre_analysis_gates() {
     // vocabulary has no gate code at all.
     assert!(matches!(plan(&spans, true), Ok(())));
     // The queue signal the endpoint writes: the span the fold re-queues
-    // on. After it, the item reads queued — the run is enqueued.
+    // on. After it, the item reads queued - the run is enqueued.
     spans.push(span(
         item,
         None,
@@ -232,7 +232,7 @@ fn test_status_tracks_the_manual_run_lifecycle() {
         attempt_run: None,
     };
     assert_eq!(s, want);
-    // The accepted invocation: the run is queued but has not linked —
+    // The accepted invocation: the run is queued but has not linked -
     // pending, still rendered (disabled), a second press refused.
     spans.push(span(
         item,
@@ -248,7 +248,7 @@ fn test_status_tracks_the_manual_run_lifecycle() {
     assert!(s.pending, "the queued run has not linked yet");
     assert_eq!(s.attempt_run, None);
     // The new attempt links (a later run_started): no longer pending,
-    // still visible and disabled — a run is in flight.
+    // still visible and disabled - a run is in flight.
     spans.push(span(
         item,
         Some(52),
@@ -263,7 +263,7 @@ fn test_status_tracks_the_manual_run_lifecycle() {
     assert!(!s.pending, "the attempt linked");
     assert_eq!(s.attempt_run, Some(52));
     // The attempt succeeds: the item is answered, outside the manual
-    // window — the button hides until the item is invokable again.
+    // window - the button hides until the item is invokable again.
     spans.push(span(
         item,
         Some(52),
@@ -280,7 +280,7 @@ fn test_status_tracks_the_manual_run_lifecycle() {
 // ------------------------------------------------------------ triggers
 
 /// Pitfall two: the button renders exactly when an enabled trigger
-/// covers the item, and a toggling sequence (off, on) lands it back —
+/// covers the item, and a toggling sequence (off, on) lands it back -
 /// no transient read can leave it stuck. The same rules table, the
 /// same read the backend makes ([`trigger_configured`]).
 #[test]
@@ -302,7 +302,7 @@ fn test_trigger_toggle_drives_the_button_visibility() {
         &item
     ));
     assert!(!status(&spans, false).visible);
-    // Toggled back on: rendered again — the toggle never wedges it.
+    // Toggled back on: rendered again - the toggle never wedges it.
     assert!(trigger_configured(&[rule("fleet-wide", None, true)], &item));
     assert_eq!(
         status(&spans, true),
@@ -331,7 +331,7 @@ fn test_trigger_toggle_drives_the_button_visibility() {
 
 /// The recorded span carries the manual trigger origin, the operator
 /// identity and the force-start flag (the issue's span criterion), on
-/// the span the endpoint appends — linked to the same work item,
+/// the span the endpoint appends - linked to the same work item,
 /// nothing rewritten.
 #[test]
 fn test_the_recorded_span_carries_the_origin_and_flag() {

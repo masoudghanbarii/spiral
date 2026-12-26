@@ -1,4 +1,4 @@
-# The runner image's pin file (issue #197) — the single place the
+# The runner image's pin file (issue #197) - the single place the
 # image's two pins live.
 #
 #   base_tag      the runtime base's FLOATING MINOR tag (`MAJOR.MINOR`,

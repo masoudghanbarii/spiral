@@ -1,7 +1,7 @@
-//! `spiral batch` — the batch job orchestration surface (issue #264):
+//! `spiral batch` - the batch job orchestration surface (issue #264):
 //! submit a batch of work items, poll its status, and export every
 //! task's final state as JSONL. The orchestrator (`spiral_core::batch`)
-//! owns all task state — this edge only serializes it into the spiral
+//! owns all task state - this edge only serializes it into the spiral
 //! home's `batch/` directory and answers the verbs; the executor that
 //! consumes the orchestrator's dispatch/kill actions calls
 //! [`spiral_core::batch::BatchOrchestrator::complete_task`] /
@@ -195,7 +195,7 @@ fn submit_fresh(
     check_batch_id(&batch_id).map_err(BatchFailure::Usage)?;
     if load(home, &batch_id).map_err(BatchFailure::Io)?.is_some() {
         return Err(BatchFailure::Usage(format!(
-            "batch id {batch_id:?} is already held — pick another"
+            "batch id {batch_id:?} is already held - pick another"
         )));
     }
     submit_batch(&batch_id, items, config, &worktree_root).map_err(BatchFailure::Usage)

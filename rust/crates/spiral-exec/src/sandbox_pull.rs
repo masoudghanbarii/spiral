@@ -1,32 +1,32 @@
-//! spiral_exec::sandbox_pull — the fleet pull's coordinator (issue
+//! spiral_exec::sandbox_pull - the fleet pull's coordinator (issue
 //! #205): the resilience layer between the runner and the sandbox
 //! runtime for the concurrent-run burst. The fleet sandbox create is
-//! the map's container-image pull — the external, rate-limited
-//! acquisition every agent run starts with — and the coordinator makes
+//! the map's container-image pull - the external, rate-limited
+//! acquisition every agent run starts with - and the coordinator makes
 //! one burst of N asks behave like one well-mannered pull:
 //!
 //!   - a **cooldown window** after a rate-limited create: every ask
 //!     inside the window is answered from the window itself (the
 //!     throttled reason and its remaining seconds) and the fleet API
-//!     is never re-asked — the skipped items wait in the queue's park
+//!     is never re-asked - the skipped items wait in the queue's park
 //!     at the runner's side (issue #205: skipped during the throttle
 //!     window, re-dispatched after recovery);
-//!   - an **escalating backoff**: each new window doubles the last —
+//!   - an **escalating backoff**: each new window doubles the last -
 //!     with a deterministic ±15% jitter so a fleet of runners does not
-//!     strike in unison — floored at the base, capped at the ceiling;
+//!     strike in unison - floored at the base, capped at the ceiling;
 //!     a successful create resets the ladder;
 //!   - a **burst budget**: at most `pull_concurrency` creates in
 //!     flight at once; a further ask queues behind the ones in flight
 //!     (the single-thread runner never contends, the shared-fleet
 //!     caller queues honestly);
 //!   - and **everything else exactly as shipped**: any non-429 failure
-//!     rides [`SandboxAcquire::Ready`]`(None)` — the graceful degrade
+//!     rides [`SandboxAcquire::Ready`]`(None)` - the graceful degrade
 //!     to the local worktree stays untouched, the pool is a benefit,
 //!     never a prerequisite.
 //!
 //! The runner parks a throttled job itself (the loud `parked` span,
 //! the run id kept) and re-dispatches when the window the wait named
-//! has passed; the coordinator keeps no queue and no store — the
+//! has passed; the coordinator keeps no queue and no store - the
 //! window math and the escalation are all it owns.
 
 use crate::sandbox_manager::{PullPolicy, SandboxAcquire, SandboxLease, SandboxRuntime};
@@ -35,7 +35,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 // --------------------------------------------------------- coordinator
 
-/// The pull coordinator's tally (issue #205): what the burst did —
+/// The pull coordinator's tally (issue #205): what the burst did -
 /// the creates admitted, the throttles answered, the asks the open
 /// window skipped without re-asking the fleet, and the concurrency
 /// the budget actually shaped.
@@ -60,7 +60,7 @@ pub struct PullStats {
 /// and the burst's in-flight count.
 #[derive(Debug)]
 struct PullState {
-    /// The epoch the open window closes (0 — closed — when none).
+    /// The epoch the open window closes (0 - closed - when none).
     cooldown_until: f64,
     /// The stable reason the open window was opened with.
     cooldown_reason: String,
@@ -106,9 +106,9 @@ impl PullState {
 }
 
 /// The fleet pull's coordinator (issue #205): one burst, one
-/// well-mannered pull. Wrap any [`SandboxRuntime`] — the shipped wiring
+/// well-mannered pull. Wrap any [`SandboxRuntime`] - the shipped wiring
 /// wraps the fleet's [`LifecycleManager`](crate::sandbox_manager::
-/// LifecycleManager) — and hand the runner the coordinator instead.
+/// LifecycleManager) - and hand the runner the coordinator instead.
 pub struct PullCoordinator<I> {
     /// The wrapped runtime: the coordinator answers from its window
     /// and escalates on the wrapped runtime's throttles, never in the
@@ -156,8 +156,8 @@ impl<I: SandboxRuntime> PullCoordinator<I> {
         }
     }
 
-    /// The gate ask (issue #205): `Ok(())` when no window is open —
-    /// the runner may begin the run exactly as shipped — `Err` with
+    /// The gate ask (issue #205): `Ok(())` when no window is open -
+    /// the runner may begin the run exactly as shipped - `Err` with
     /// the window's remaining answer when a throttle is in force, so
     /// the job parks before any lease, label or span of the run
     /// itself.
@@ -180,7 +180,7 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
     /// The coordinate begin (issue #205): the open window answers
     /// first (the fleet API is never re-asked inside it, and the skip
     /// is tallied), the budget admits bounded concurrency, and the
-    /// wrapped runtime's throttle opens — or extends — the window with
+    /// wrapped runtime's throttle opens - or extends - the window with
     /// the escalated backoff. A lease resets the ladder; every other
     /// failure is the shipped `Ready(None)` degrade, untouched.
     fn begin_gated(
@@ -191,7 +191,7 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
         now_epoch: f64,
     ) -> SandboxAcquire {
         // The fast skip first: a throttled spec never re-asks the
-        // fleet — the ask is answered from the window itself and
+        // fleet - the ask is answered from the window itself and
         // tallied as skipped (issue #205: items skipped during the
         // throttle window, re-dispatched after recovery).
         let mut state = Self::lock(&self.state);
@@ -201,7 +201,7 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
                 return SandboxAcquire::Throttled(wait);
             }
             // The burst budget: queues behind the creates in flight
-            // (a settle wakes every waiter — and the window it may
+            // (a settle wakes every waiter - and the window it may
             // have opened is re-checked above on wake, so a waiter
             // never re-asks into a fresh 429).
             if state.inflight < self.policy.concurrency as usize {
@@ -238,7 +238,7 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
             }
             SandboxAcquire::Ready(Some(_)) => {
                 state.created = state.created.saturating_add(1);
-                // The fleet answered: the ladder resets — the next 429
+                // The fleet answered: the ladder resets - the next 429
                 // starts a fresh window, not the spent run's.
                 state.attempt = 0;
                 answer
@@ -258,7 +258,7 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
     }
 
     /// Uncoordinated begin (the shipped trait method's shape): rides
-    /// the wrapped runtime directly — the runner uses the gate-aware
+    /// the wrapped runtime directly - the runner uses the gate-aware
     /// one.
     fn begin(
         &self,
@@ -282,8 +282,8 @@ impl<I: SandboxRuntime> SandboxRuntime for PullCoordinator<I> {
 // ---------------------------------------------------------- backoff
 
 /// The escalated window (issue #205): `base * 2^attempt` with a
-/// deterministic ±15% jitter — the same (item, run) strike always
-/// waits the same, a fleet of runners does not strike in unison —
+/// deterministic ±15% jitter - the same (item, run) strike always
+/// waits the same, a fleet of runners does not strike in unison -
 /// floored at one second, capped at the ceiling.
 pub fn escalation_backoff(policy: &PullPolicy, attempt: u32, seed: u64) -> u64 {
     let exponent = attempt.min(16);
@@ -368,7 +368,7 @@ mod tests {
     }
 
     /// The policy of these tests: one-second base, a 16-second
-    /// ceiling, the full budget — small windows the stepped clocks
+    /// ceiling, the full budget - small windows the stepped clocks
     /// walk past.
     fn policy() -> PullPolicy {
         PullPolicy {
@@ -402,7 +402,7 @@ mod tests {
 
     /// A rate-limited pull opens the window: the first ask throttles,
     /// the asks inside the window skip the fleet entirely, and the ask
-    /// after the window's end re-dispatches — the resumed create
+    /// after the window's end re-dispatches - the resumed create
     /// resets the ladder.
     #[test]
     fn the_window_skips_the_fleet_and_the_ask_resumes_after_it() {
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(coordinator.stats().throttled, 1);
 
         // The asks inside the window: throttled without re-asking the
-        // fleet — the skip is tallied, the second scripted answer
+        // fleet - the skip is tallied, the second scripted answer
         // still waits.
         let in_window = coordinator.begin_gated(&it, 2, 60, 1000.5);
         assert!(
@@ -505,7 +505,7 @@ mod tests {
     }
 
     /// A non-429 failure never throttles: the transport outage and the
-    /// pool's server error ride the shipped degrade — the gate stays
+    /// pool's server error ride the shipped degrade - the gate stays
     /// open, the next ask re-asks the fleet, nothing skipped.
     #[test]
     fn another_failure_never_throttles_the_pull() {
@@ -544,7 +544,7 @@ mod tests {
 
     /// The shipped fake (whose begin never fails) rides the
     /// coordinator unchanged: a runtime that has not opted into the
-    /// gate behaves exactly as before — the default `begin_gated`
+    /// gate behaves exactly as before - the default `begin_gated`
     /// wraps its `begin`.
     #[test]
     fn a_default_runtime_rides_the_coordinator_unchanged() {
@@ -559,7 +559,7 @@ mod tests {
         assert!(coordinator.pull_gate(&it, 1000.0).is_ok());
     }
 
-    /// A runtime that answers the fleet's 429 directly — what the
+    /// A runtime that answers the fleet's 429 directly - what the
     /// burst's thread test needs: it counts the direct asks it
     /// receives (the coordinator's admitted ones, never the window's
     /// skips) and always throttles.
@@ -599,7 +599,7 @@ mod tests {
     }
 
     /// The burst's acceptance shape (issue #205): fifty concurrent
-    /// begins in flight at once — the coordinator's budget shapes the
+    /// begins in flight at once - the coordinator's budget shapes the
     /// pull, so the wrapped fleet sees at most the budget's asks at
     /// once and every one of the fifty ends leased.
     #[test]
@@ -638,7 +638,7 @@ mod tests {
     }
 
     /// The throttled burst (issue #205): fifty concurrent begins, the
-    /// fleet rate-limited — at most the budget's worth of asks ever
+    /// fleet rate-limited - at most the budget's worth of asks ever
     /// reaches the fleet (the window answers the rest from itself, the
     /// skips tallied), every one of the fifty parks with the throttle.
     #[test]

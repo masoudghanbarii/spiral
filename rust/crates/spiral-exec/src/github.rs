@@ -1,4 +1,4 @@
-//! spiral-exec::github — GitHub facts behind a trait (ADR-0001 F6,
+//! spiral-exec::github - GitHub facts behind a trait (ADR-0001 F6,
 //! issue #16). The daemon log shows that a run happened; the pull request,
 //! the CI result, the merge and the release are read from here, through the
 //! `gh` CLI (ADR-0001 D5: bounded polling; D12: all GitHub access goes
@@ -14,7 +14,7 @@
 //! `serde_json`; each call is killed 30 seconds in ([`GH_TIMEOUT_SECS`]).
 //! [`FakeGitHub`] is the in-memory implementation the tests use (ADR-0001
 //! D2: tests use in-memory fakes; no test spawns a process or touches the
-//! network) — it records every `set_status` call in
+//! network) - it records every `set_status` call in
 //! [`FakeGitHub::statuses`], so a test can assert the effect did or did
 //! not happen. The `state`/`status`/`conclusion` string values are gh's,
 //! lowercased, so callers compare a single vocabulary.
@@ -34,8 +34,8 @@ use spiral_test_timing::{TestClock, WallClock};
 /// (issue #16, ADR-0001 F6).
 pub const GH_TIMEOUT_SECS: u64 = 30;
 
-/// How many of a repo's newest issues — and of its newest merged pull
-/// requests — one bounded `recent` read looks at (issue #35, ADR-0001
+/// How many of a repo's newest issues - and of its newest merged pull
+/// requests - one bounded `recent` read looks at (issue #35, ADR-0001
 /// D5).
 pub const RECENT_SCAN_LIMIT: usize = 30;
 
@@ -69,8 +69,8 @@ impl fmt::Display for GhError {
             GhError::Failed { stderr } => {
                 // The condensed report (issue #192): a stderr that
                 // carries a gateway's or firewall's HTML page reports
-                // one structured, capped line — the status gh named and
-                // the page's plain-text excerpt — and raw markup never
+                // one structured, capped line - the status gh named and
+                // the page's plain-text excerpt - and raw markup never
                 // leaves this edge. Plain prose keeps its own words.
                 if let Some(line) =
                     spiral_core::refresh::normalize_error_text(stderr, "github api (gh)")
@@ -108,7 +108,7 @@ impl GhError {
     pub fn is_permissions_error(&self) -> bool {
         match self {
             // The HTML deny page (issue #192): a 403 whose body rides
-            // an HTML page is the edge's refusal — its own
+            // an HTML page is the edge's refusal - its own
             // `spiral_core::refresh::RefreshErrorKind::PermissionDeniedHtml`
             // class, never the API's permissions error, so the
             // park-vs-retry decision differs: the page retries, the
@@ -151,7 +151,7 @@ pub struct PullRequest {
 
 /// One open pull request, as the import's candidate listing (issue #196)
 /// reads it: the host's open PRs with the head facts the import stamps
-/// onto the queued span. Open only — a merged pull request is history,
+/// onto the queued span. Open only - a merged pull request is history,
 /// not work to import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPr {
@@ -199,7 +199,7 @@ pub struct Issue {
     pub body: Option<String>,
     /// When the issue was created (RFC 3339, as gh reported it).
     pub created_at: String,
-    /// When the issue was last updated (RFC 3339, as gh reported it) —
+    /// When the issue was last updated (RFC 3339, as gh reported it) -
     /// for a reopened issue, the close fact behind the reopen (issue
     /// #35).
     pub updated_at: String,
@@ -222,7 +222,7 @@ pub struct Release {
 }
 
 /// One repository webhook (issue #108), as the hooks API answers it. The
-/// secret never comes back — GitHub does not return a hook's config
+/// secret never comes back - GitHub does not return a hook's config
 /// secret after the create, and this type carries no secret field at
 /// all, so no secret material can ride a read back into a log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,12 +239,12 @@ pub struct RepoHook {
 /// issue #26). Tests implement this with [`FakeGitHub`]; the only process
 /// ever spawned is `gh`, from [`GhCli`].
 pub trait GitHub {
-    /// The pull request of `branch` on `repo` — the newest one when a
+    /// The pull request of `branch` on `repo` - the newest one when a
     /// branch accumulated several (`--state all`), `None` when there is
     /// none.
     fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError>;
     /// One pull request by number on `repo` (issue #182): the
-    /// reconciliation pass's per-row host read — `None` names a pull
+    /// reconciliation pass's per-row host read - `None` names a pull
     /// request the host carries no answer for (removed), an `Err` a read
     /// that failed for another reason; neither is ever read as a closure.
     fn pr(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, GhError>;
@@ -260,18 +260,18 @@ pub trait GitHub {
     /// offered; `None` when nothing but previews is published.
     fn latest_stable_tag(&self, repo: &str) -> Result<Option<String>, GhError>;
     /// The issues of `repo` touched after `since_ts` (issue #35), in
-    /// gh's order, at most a bounded list — the `issue_seen` facts the
+    /// gh's order, at most a bounded list - the `issue_seen` facts the
     /// ingest folds on the new issues' own items, and the open-again
     /// reads of the items with an `issue_closed` span. The touch
     /// (`updated_at`), not the creation, is the window: an old issue
     /// reopened today must still be seen.
     fn recent_issues(&self, repo: &str, since_ts: &str) -> Result<Vec<Issue>, GhError>;
     /// The pull requests of `repo` merged after `since_ts` (issue #35),
-    /// in gh's order (newest first), at most a bounded list — whose
+    /// in gh's order (newest first), at most a bounded list - whose
     /// `Revert`-titled members fold into `revert_merged` facts.
     fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError>;
     /// The open pull requests of `repo` (issue #196), as gh answers
-    /// (newest first), at most `limit` — the import's candidates. Open
+    /// (newest first), at most `limit` - the import's candidates. Open
     /// only: a merged pull request is work already landed, never a
     /// candidate, and a failed read is the caller's error to answer.
     fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError>;
@@ -280,7 +280,7 @@ pub trait GitHub {
     /// no diff.
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError>;
     /// The CI conclusion of `branch`'s head commit on `repo` (issue #33,
-    /// ADR-0001 D7): `(conclusion, sha)` — the conclusion is gh's lowercased
+    /// ADR-0001 D7): `(conclusion, sha)` - the conclusion is gh's lowercased
     /// combined state (`success`, `failure`, `pending`), the sha is the
     /// branch head the answer read. Callers map a failed read to `unknown`.
     fn default_branch_ci(&self, repo: &str, branch: &str) -> Result<(String, String), GhError>;
@@ -291,7 +291,7 @@ pub trait GitHub {
     /// The review submissions of pull request `pr` on `repo` (issue
     /// #204), the review history REST returns paginated, in ascending
     /// submission order (the API's own order, never webhook arrival
-    /// order). A failed read is the caller's unknown decision — never
+    /// order). A failed read is the caller's unknown decision - never
     /// approval, never a block.
     fn pr_reviews(
         &self,
@@ -313,7 +313,7 @@ pub trait GitHub {
     /// `deploy_completed` facts, in gh's order (newest first).
     fn workflow_runs(&self, repo: &str, workflow: &str, limit: usize) -> Result<Vec<Run>, GhError>;
     /// Run `workflow` on `repo` once (issue #34): the rollback's deploy
-    /// re-run, with workflow input `input` set to `value` — the tag to
+    /// re-run, with workflow input `input` set to `value` - the tag to
     /// deploy. The executor performs this only in mode `On`.
     fn run_workflow(
         &self,
@@ -332,7 +332,7 @@ pub trait GitHub {
         labels: &[&str],
     ) -> Result<u64, GhError>;
     /// Open a pull request on `repo` (issue #128): the workspace setup's
-    /// result — `title`/`body`, head `head` on base `base`. Returns the
+    /// result - `title`/`body`, head `head` on base `base`. Returns the
     /// PR gh answered with (number, URL, head sha).
     fn create_pull_request(
         &self,
@@ -343,7 +343,7 @@ pub trait GitHub {
         body: &str,
     ) -> Result<PullRequest, GhError>;
     /// Set one pull request's body (issue #172): the publish path's
-    /// linkage enforcement — the pass appends or corrects the closing
+    /// linkage enforcement - the pass appends or corrects the closing
     /// reference when the agent's body lacks it. Returns only the
     /// write's outcome; the next read sees the new body.
     fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError>;
@@ -376,23 +376,23 @@ pub trait GitHub {
     fn remove_assignee(&self, repo: &str, number: u64, login: &str) -> Result<(), GhError>;
     /// The bodies of issue `number`'s comments, oldest first (issue #41):
     /// the runner's scan for the agent's landed `· summary` comment
-    /// before it writes the done note — the daemon's `gh api …
+    /// before it writes the done note - the daemon's `gh api …
     /// /comments?per_page=50` read. A missing body survives as no read.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
     /// The id of issue `number`'s first comment carrying `needle`
-    /// (issue #235): the merge-gate verdict's dedup needle — the HTML
+    /// (issue #235): the merge-gate verdict's dedup needle - the HTML
     /// marker naming the evaluated head and the fired rule ids. `None`
     /// when no comment carries it, the post's green light.
     fn comment_id_for(&self, repo: &str, number: u64, needle: &str)
         -> Result<Option<u64>, GhError>;
     /// Edit one comment's body (issue #235): `gh api -X PATCH
-    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the same
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` - the same
     /// comment the gate owns, updated in place instead of a second post
     /// (the dedup contract, pitfall 3).
     fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError>;
     /// The daemon token's effective permissions (issue #246): the
     /// GitHub App installation endpoint (`gh api /installation`) and
-    /// its `permissions` map, parsed — the introspection the merge
+    /// its `permissions` map, parsed - the introspection the merge
     /// step's scope gate compares against the factory's `[merge]`
     /// manifest. Any failure (a non-App token's 404, no network) is
     /// the gate's fail-closed `unverified` verdict, never an allow.
@@ -410,13 +410,13 @@ pub trait GitHub {
     ) -> Result<(), GhError>;
     /// The branch-protection required status checks of `repo`'s `branch`
     /// (issue #237): the configured contexts' names, the readiness read
-    /// the run pass warns from — the verifier's verdict holds a merge
+    /// the run pass warns from - the verifier's verdict holds a merge
     /// only while branch protection requires `spiral/verify`. No
     /// protection configured (or an unreadable one) is the caller's
     /// warning case, its error carries gh's.
     fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError>;
     /// The repository webhooks of `repo` (issue #108): the hooks' ids,
-    /// activity and URLs as the hooks API answers them — the sync flow's
+    /// activity and URLs as the hooks API answers them - the sync flow's
     /// "what already exists on the repository" read, and the readiness
     /// check for a hook created outside the ledger. No secret material
     /// comes back (`RepoHook` carries none).
@@ -426,7 +426,7 @@ pub trait GitHub {
     /// inside this call; the answer is the created hook's shape (id).
     fn create_repo_hook(&self, repo: &str, url: &str, secret: &str) -> Result<RepoHook, GhError>;
     /// Update hook `hook_id`'s secret on `repo` (issue #108): the
-    /// adopted-hook path of the manual sync — the hook exists at the
+    /// adopted-hook path of the manual sync - the hook exists at the
     /// right url, only its signing secret needs to match the fresh
     /// one. The secret exists only inside this call.
     fn update_repo_hook_secret(
@@ -441,12 +441,12 @@ pub trait GitHub {
     fn delete_repo_hook(&self, repo: &str, hook_id: u64) -> Result<(), GhError>;
     /// The check runs of `repo` on `sha` (issue #253): `gh api
     /// repos/<repo>/commits/<sha>/check-runs`, every run's id, name,
-    /// external id and state — the publisher's recovery read. The list
+    /// external id and state - the publisher's recovery read. The list
     /// answers the exact commit, never a branch's current head.
     fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, GhError>;
     /// Create one check run of `repo` on `sha` (issue #253): `name`,
     /// the stable `external_id`, the output as a `(title, summary)`
-    /// pair, and — when `conclusion` is set — a completed run with that
+    /// pair, and - when `conclusion` is set - a completed run with that
     /// terminal conclusion, otherwise an `in_progress` one. The answer
     /// is the created run (with gh's id).
     fn create_check_run(
@@ -459,7 +459,7 @@ pub trait GitHub {
         conclusion: Option<&str>,
     ) -> Result<CheckRun, GhError>;
     /// Update check run `id` of `repo` (issue #253): the output
-    /// (`title`/`summary`) and — when `conclusion` is set — the
+    /// (`title`/`summary`) and - when `conclusion` is set - the
     /// transition to `completed` with it, otherwise the run stays
     /// `in_progress`. The answer is the updated run.
     fn update_check_run(
@@ -473,7 +473,7 @@ pub trait GitHub {
     /// Merge pull request `pr` on `repo` (issue #229): the standing
     /// merge authorization's effect, a squash merge of the reviewed
     /// head. `expected_sha` is the pinned commit the authorization was
-    /// granted for — the adapter re-reads the pull request's live head
+    /// granted for - the adapter re-reads the pull request's live head
     /// and refuses the merge when it moved (`GhError::Failed` naming
     /// the divergence), so a push after the review can never ride the
     /// standing policy through. Only ever merged when `state` reads
@@ -606,7 +606,7 @@ impl CheckRun {
     }
 
     /// Whether the run reached a terminal state (`completed` with a
-    /// conclusion) — the states a later write must respect (issue
+    /// conclusion) - the states a later write must respect (issue
     /// #253: a delayed pending never reopens a final run, a recovery
     /// never downgrades a success).
     pub fn is_completed(&self) -> bool {
@@ -680,7 +680,7 @@ impl Release {
 
 /// One workflow run, as the post-release watch reads it back from
 /// `gh run list` (issue #34): the commit the run ran, the ref it ran on
-/// — a deploy tag's name when the deploy workflow was tagged — and,
+/// a deploy tag's name when the deploy workflow was tagged - and,
 /// once the run has finished, its conclusion and completion time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
@@ -726,7 +726,7 @@ impl Run {
 /// One `set_status` call, recorded by [`FakeGitHub`] (issue #26): the
 /// effect the executor (or anything else) asked for, exactly as the call
 /// carried it. An action performed twice is visible here as a duplicate
-/// — in On mode the executor's key guard makes that a bug.
+/// in On mode the executor's key guard makes that a bug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusCall {
     /// The repository the status was set on, `owner/name`.
@@ -756,7 +756,7 @@ pub struct CommentCall {
 
 /// One label call, recorded by [`FakeGitHub`] (issue #31): the label the
 /// app asked for and whether it was added (`added: true`) or removed
-/// (`added: false`), in the call order across both kinds — so a test can
+/// (`added: false`), in the call order across both kinds - so a test can
 /// assert `retrigger`'s add-then-remove sequence in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelCall {
@@ -772,7 +772,7 @@ pub struct LabelCall {
 
 /// One assignee call, recorded by [`FakeGitHub`] (issue #41): the
 /// runner's in-flight assignment and its cleanup, in the same call
-/// order as the label calls — a test can assert add-then-remove across
+/// order as the label calls - a test can assert add-then-remove across
 /// both records together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssigneeCall {
@@ -788,7 +788,7 @@ pub struct AssigneeCall {
 
 /// One `create_release` call, recorded by [`FakeGitHub`] (issue #33):
 /// the release publish the executor asked for, exactly as the call
-/// carried it. A tag published twice is visible here as a duplicate —
+/// carried it. A tag published twice is visible here as a duplicate -
 /// in On mode the executor's key guard makes that a bug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseCall {
@@ -803,7 +803,7 @@ pub struct ReleaseCall {
 }
 
 /// One `run_workflow` call, recorded by [`FakeGitHub`] (issue #34): the
-/// deploy re-run the rollback asked for — the trigger of an undo, so a
+/// deploy re-run the rollback asked for - the trigger of an undo, so a
 /// test asserts exactly which workflow ran with which input value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowCall {
@@ -831,7 +831,7 @@ pub struct IssueCall {
     pub labels: Vec<String>,
     /// The number the fake answered with (`1000 + n`, issue #34).
     pub number: u64,
-    /// The creation timestamp as the fake answers reads with (empty —
+    /// The creation timestamp as the fake answers reads with (empty -
     /// a fake takes no clock, the pattern of the default issue).
     pub created_at: String,
 }
@@ -855,7 +855,7 @@ pub struct PrCreateCall {
 }
 
 /// One merge call, recorded by [`FakeGitHub`] (issue #229): the standing
-/// merge authorization's effect, in call order — repository, pull
+/// merge authorization's effect, in call order - repository, pull
 /// request number and the pinned head the call was granted for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeCall {
@@ -869,7 +869,7 @@ pub struct MergeCall {
 
 /// One `edit_pull_request` call, recorded by [`FakeGitHub`]
 /// (issue #172): the linkage gate's body write, exactly as the pass
-/// asked for it — the appended or corrected reference included.
+/// asked for it - the appended or corrected reference included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrEditCall {
     /// The repository the PR lives in, `owner/name`.
@@ -882,7 +882,7 @@ pub struct PrEditCall {
 
 /// One repository-hook call, recorded by [`FakeGitHub`] (issue #108):
 /// the hook effect the sync asked for, in call order. The secret is
-/// *never* recorded — a create call's shape is the url, never the
+/// *never* recorded - a create call's shape is the url, never the
 /// material that went with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookCall {
@@ -899,7 +899,7 @@ pub struct HookCall {
 
 /// One check-run call, recorded by [`FakeGitHub`] (issue #253): the
 /// check-run effect the publisher asked for, in call order across
-/// lists, creates and updates — so a test asserts the recovery read
+/// lists, creates and updates - so a test asserts the recovery read
 /// happened before the write, and that a guard skipped the write
 /// entirely.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -929,7 +929,7 @@ type PrCreateFlaws = std::cell::RefCell<
 >;
 
 /// The queued failure responses of `edit_pull_request`, keyed per
-/// `(repo, pr)` (issue #172) — the edit-flaw twin of [`PrCreateFlaws`].
+/// `(repo, pr)` (issue #172) - the edit-flaw twin of [`PrCreateFlaws`].
 type PrEditFlaws = std::cell::RefCell<
     std::collections::BTreeMap<(String, u64), std::collections::VecDeque<Option<GhError>>>,
 >;
@@ -941,7 +941,7 @@ type PrEditFlaws = std::cell::RefCell<
 const FAKE_COMMENT_ID_BASE: u64 = 9500;
 
 /// The in-memory [`GitHub`] (ADR-0001 D2): the tests' fake. Everything
-/// unconfigured answers read-only defaults — no PR for a branch, no checks,
+/// unconfigured answers read-only defaults - no PR for a branch, no checks,
 /// no releases, an `unknown` branch CI, and a default open issue for any
 /// issue never configured. Every `set_status` is recorded in the call order
 /// of [`FakeGitHub::statuses`], every `comment` in [`FakeGitHub::comments`],
@@ -952,7 +952,7 @@ const FAKE_COMMENT_ID_BASE: u64 = 9500;
 pub struct FakeGitHub {
     /// The pull requests per `(repo, branch)`, newest first. `RefCell`
     /// (issue #172): the edit's body rewrite reads back on the next
-    /// read — the dedupe path an appended reference takes.
+    /// read - the dedupe path an appended reference takes.
     prs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<PullRequest>>>,
     checks: std::collections::BTreeMap<(String, u64), Vec<Check>>,
     issues: std::collections::BTreeMap<(String, u64), Issue>,
@@ -965,7 +965,7 @@ pub struct FakeGitHub {
     /// no pull requests.
     recent_prs: std::collections::BTreeMap<String, Vec<PullRequest>>,
     /// The open pull requests per repo (issue #196), as gh `pr list
-    /// --state open` answers — the import's candidates.
+    /// --state open` answers - the import's candidates.
     open_prs: std::collections::BTreeMap<String, Vec<OpenPr>>,
     diffs: std::collections::BTreeMap<(String, u64), String>,
     /// Branch-head CI per `(repo, branch)` (issue #33). Unconfigured
@@ -988,22 +988,22 @@ pub struct FakeGitHub {
     /// Every label call, in call order (issue #31).
     labels: std::cell::RefCell<Vec<LabelCall>>,
     /// The teardown-fixture switch (issue #3916): when set, every
-    /// `remove_label` call panics instead of answering — the cleanup
+    /// `remove_label` call panics instead of answering - the cleanup
     /// walk's caught-throw fixture, letting a runner test observe that a
     /// step which panicked skips nothing. Off on every default fake.
     remove_label_panic: std::cell::Cell<bool>,
     /// Every assignee call, in call order (issue #41).
     assignees: std::cell::RefCell<Vec<AssigneeCall>>,
-    /// The comment bodies per `(repo, issue)` — what `comment()` posted
-    /// plus what [`FakeGitHub::with_comments`] preset — the read side of
+    /// The comment bodies per `(repo, issue)` - what `comment()` posted
+    /// plus what [`FakeGitHub::with_comments`] preset - the read side of
     /// [`GitHub::issue_comments`] (issue #41).
     texts: std::cell::RefCell<std::collections::BTreeMap<(String, u64), Vec<String>>>,
     /// The comment bodies by id (issue #235): `(id → (repo, issue,
     /// body))`, the read side of the gate's dedup needle
     /// ([`GitHub::comment_id_for`]) and of [`GitHub::edit_comment`].
-    /// Every comment — preset or posted — gets an id from 9500.
+    /// Every comment - preset or posted - gets an id from 9500.
     comment_bodies: std::cell::RefCell<std::collections::BTreeMap<u64, (String, u64, String)>>,
-    /// The id the next comment answers (issue #235), from 9500 — clear
+    /// The id the next comment answers (issue #235), from 9500 - clear
     /// of both the created issues (1000+) and the created check runs
     /// (8000+).
     next_comment: std::cell::Cell<u64>,
@@ -1026,7 +1026,7 @@ pub struct FakeGitHub {
     /// answer none.
     repo_hooks: std::collections::BTreeMap<String, Vec<RepoHook>>,
     /// The hooks the fake's `create_repo_hook` made live, per repo
-    /// (issue #108) — `list_repo_hooks` answers the configured ones
+    /// (issue #108) - `list_repo_hooks` answers the configured ones
     /// plus these.
     hooks_live: std::cell::RefCell<std::collections::BTreeMap<String, Vec<RepoHook>>>,
     /// Every hook call, in call order (issue #108).
@@ -1035,7 +1035,7 @@ pub struct FakeGitHub {
     /// issue #108): created hooks number from 9000.
     next_hook: std::cell::Cell<u64>,
     /// The check runs per `(repo, sha)` (issue #253), as
-    /// `gh api repos/<repo>/commits/<sha>/check-runs` answers them —
+    /// `gh api repos/<repo>/commits/<sha>/check-runs` answers them -
     /// the configured ones plus every run the fake's check-run calls
     /// made. Unconfigured commits answer none.
     check_runs: std::cell::RefCell<std::collections::BTreeMap<(String, String), Vec<CheckRun>>>,
@@ -1044,7 +1044,7 @@ pub struct FakeGitHub {
     /// publisher asked GitHub for.
     check_run_calls: std::cell::RefCell<Vec<CheckRunCall>>,
     /// The queued check-run failures (issue #253): each check-run call
-    /// — list, create or update, in call order — consumes one queued
+    /// list, create or update, in call order - consumes one queued
     /// error and fails with it before doing anything else; an
     /// exhausted queue lets the call through. The publisher's bounded
     /// permission retries are tested against this.
@@ -1072,14 +1072,14 @@ pub struct FakeGitHub {
     /// the PR. `None` on the attempt means success.
     pr_edit_flaws: PrEditFlaws,
     /// The per-PR by-number reads (issue #182): the reconciliation pass's
-    /// `gh pr view <nr>` — the configured truths. An unconfigured
+    /// `gh pr view <nr>` - the configured truths. An unconfigured
     /// (repo, number) answers `None` (the host carries no answer for one
     /// it has removed). `RefCell` (issue #172) so the edit's body
     /// rewrite reads back on the next read.
     prs_by_number: std::cell::RefCell<std::collections::BTreeMap<(String, u64), PullRequest>>,
     /// The queued per-PR read flaws (issue #182): each `pr()` call
     /// consumes one queued error and fails with it before doing anything
-    /// else; an exhausted queue lets the call through — the same shape
+    /// else; an exhausted queue lets the call through - the same shape
     /// the check-run calls' flaw queue has (issue #253).
     pr_read_flaws: std::cell::RefCell<std::collections::VecDeque<GhError>>,
     /// The queued `pr_reviews` read flaws (issue #204): each review-history
@@ -1090,7 +1090,7 @@ pub struct FakeGitHub {
     /// The queued `set_status` flaws (issue #237): each `set_status`
     /// call on `repo` consumes one queued error and fails with it
     /// before recording anything; `None` = success. The permissions
-    /// failure a fork's or install-token's status write hits — the
+    /// failure a fork's or install-token's status write hits - the
     /// executor's park path.
     set_status_flaws:
         std::cell::RefCell<std::collections::BTreeMap<String, std::collections::VecDeque<GhError>>>,
@@ -1104,7 +1104,7 @@ pub struct FakeGitHub {
     /// The token's introspection answer (issue #246): the canned `gh
     /// api /installation` JSON (`Some(Ok(..))`), or the canned
     /// failure (`Some(Err(stderr))`). Unconfigured, the call fails
-    /// closed — the gate's `unverified` verdict — never an allow.
+    /// closed - the gate's `unverified` verdict - never an allow.
     token_answer: Option<Result<Value, String>>,
     /// Total calls, `Cell` because the trait reads through `&self`.
     calls: std::cell::Cell<u64>,
@@ -1139,7 +1139,7 @@ impl FakeGitHub {
     }
 
     /// Queue one per-PR read flaw (issue #182): the next `pr()` read
-    /// consumes it and fails with it — the reconciliation tests inject
+    /// consumes it and fails with it - the reconciliation tests inject
     /// the rate-limit and the unreachable reads precisely.
     pub fn with_pr_read_flaw(self, flaw: GhError) -> Self {
         self.pr_read_flaws.borrow_mut().push_back(flaw);
@@ -1147,7 +1147,7 @@ impl FakeGitHub {
     }
 
     /// Queue the edit answers for one `(repo, pr)` pair (issue #172):
-    /// each `edit_pull_request` attempt on that pair consumes one —
+    /// each `edit_pull_request` attempt on that pair consumes one -
     /// the bounded retry's flaky rate-limits (`Some(Err(..))` each) or
     /// a configured success (`None`). An exhausted or absent queue
     /// lets the edit through; only the edits that land are recorded in
@@ -1165,7 +1165,7 @@ impl FakeGitHub {
     }
 
     /// Queue one review-history read flaw (issue #204): the next
-    /// `pr_reviews` read consumes it and fails with it — the failed
+    /// `pr_reviews` read consumes it and fails with it - the failed
     /// lookup the fold routes to `unknown`, never to approval or a block.
     pub fn with_review_flaw(self, flaw: GhError) -> Self {
         self.review_flaws.borrow_mut().push_back(flaw);
@@ -1235,7 +1235,7 @@ impl FakeGitHub {
 
     /// Configure the review submissions of one pull request (issue
     /// #204), in the order the fetch answers (ascending submission
-    /// order — the history's own shape the fold reads).
+    /// order - the history's own shape the fold reads).
     pub fn with_reviews(
         mut self,
         repo: &str,
@@ -1261,7 +1261,7 @@ impl FakeGitHub {
     }
 
     /// Configure the check runs of one commit (issue #253), as `gh api
-    /// repos/<repo>/commits/<sha>/check-runs` answers them — the
+    /// repos/<repo>/commits/<sha>/check-runs` answers them - the
     /// pre-existing state a publisher's recovery read finds.
     pub fn with_check_runs(self, repo: &str, sha: &str, runs: Vec<CheckRun>) -> Self {
         self.check_runs
@@ -1270,8 +1270,8 @@ impl FakeGitHub {
         self
     }
 
-    /// Queue check-run failures (issue #253): each check-run call —
-    /// list, create or update, in call order — consumes one and fails
+    /// Queue check-run failures (issue #253): each check-run call -
+    /// list, create or update, in call order - consumes one and fails
     /// with it, before doing anything else. An exhausted queue lets
     /// every later call through, so the bounded-retry tests script
     /// exactly as many failures as the bound allows.
@@ -1286,7 +1286,7 @@ impl FakeGitHub {
         self.check_run_calls.borrow().clone()
     }
 
-    /// The check runs the fake holds for `(repo, sha)` right now —
+    /// The check runs the fake holds for `(repo, sha)` right now -
     /// configured ones plus everything its check-run calls made
     /// (issue #253), newest last.
     pub fn check_runs_of(&self, repo: &str, sha: &str) -> Vec<CheckRun> {
@@ -1306,7 +1306,7 @@ impl FakeGitHub {
         }
     }
 
-    /// Make every call on `repo` fail — the per-item error isolation of one
+    /// Make every call on `repo` fail - the per-item error isolation of one
     /// repo never stops the ingest pass (issue #16), and a failing
     /// `set_status` is the executor's failure path (issue #26).
     pub fn with_failing_repo(mut self, repo: &str) -> Self {
@@ -1316,7 +1316,7 @@ impl FakeGitHub {
 
     /// Queue the failure responses of `set_status` per `repo`
     /// (issue #237): the fake answers each call with the queue's next
-    /// error, then records freely once the queue is exhausted — the
+    /// error, then records freely once the queue is exhausted - the
     /// refused status write (an HTTP 403/404, the permissions class).
     pub fn with_set_status_failures(self, repo: &str, flaws: Vec<GhError>) -> Self {
         self.set_status_flaws
@@ -1337,7 +1337,7 @@ impl FakeGitHub {
     }
 
     /// Configure the token's introspection answer (issue #246): the
-    /// canned JSON the fake's `gh api /installation` read answers —
+    /// canned JSON the fake's `gh api /installation` read answers -
     /// the installation object's `permissions` map (or the bare map).
     /// The gate parses it at the call, so a malformed shape is the
     /// gate's `unverified` verdict at run time, not a build error.
@@ -1347,7 +1347,7 @@ impl FakeGitHub {
     }
 
     /// Configure the token's introspection failure (issue #246): the
-    /// canned stderr the fake's read fails with — a non-App token, no
+    /// canned stderr the fake's read fails with - a non-App token, no
     /// network, the endpoint unreachable. The gate's `unverified`
     /// verdict names it.
     pub fn with_token_permissions_error(mut self, stderr: &str) -> Self {
@@ -1358,7 +1358,7 @@ impl FakeGitHub {
     /// Queue the failure responses of `create_pull_request` per
     /// `(repo, head)` (issue #128): the fake answers each attempt with
     /// the queue's next response (`None` = success), then creates
-    /// freely once the queue is exhausted — the conflict race a PR
+    /// freely once the queue is exhausted - the conflict race a PR
     /// creation retries through.
     pub fn with_pr_create_failures(
         self,
@@ -1375,7 +1375,7 @@ impl FakeGitHub {
     }
 
     /// Queue `count` conflict responses for `create_pull_request` per
-    /// `(repo, head)` (issue #128), each the same conflict error — the
+    /// `(repo, head)` (issue #128), each the same conflict error - the
     /// two in-flight creations a setup's PR retry races through.
     pub fn with_conflict_creates(
         self,
@@ -1394,7 +1394,7 @@ impl FakeGitHub {
     }
 
     /// The pull-request edit calls so far, in call order (issue #172):
-    /// every body write the linkage gate asked for — the appended and
+    /// every body write the linkage gate asked for - the appended and
     /// the corrected references alike. Failed attempts never record
     /// (the write the retry never got through is `pr_edit_flaws`' story,
     /// told by the park span it leaves).
@@ -1415,28 +1415,28 @@ impl FakeGitHub {
 
     /// Every `set_status` call recorded so far, in call order (issue #26).
     /// The fake is read through `&self` (the rest of the trait is), so the
-    /// record lives behind a `RefCell` — a clone of the record comes back.
+    /// record lives behind a `RefCell` - a clone of the record comes back.
     pub fn statuses(&self) -> Vec<StatusCall> {
         self.statuses.borrow().clone()
     }
 
     /// Every `comment` call recorded so far, in call order (issue #29).
     /// The fake is read through `&self`, so the record lives behind a
-    /// `RefCell` — a clone of the record comes back.
+    /// `RefCell` - a clone of the record comes back.
     pub fn comments(&self) -> Vec<CommentCall> {
         self.comments.borrow().clone()
     }
 
     /// Every label call recorded so far, adds and removals together in
     /// call order (issue #31). The fake is read through `&self`, so the
-    /// record lives behind a `RefCell` — a clone of the record comes
+    /// record lives behind a `RefCell` - a clone of the record comes
     /// back.
     pub fn labels(&self) -> Vec<LabelCall> {
         self.labels.borrow().clone()
     }
 
     /// Configure the issue's comment bodies `issue_comments` answers
-    /// with (issue #41) — the agent's landed reporter comments a test
+    /// with (issue #41) - the agent's landed reporter comments a test
     /// wants the runner's `· summary` scan to find. Each preset body
     /// also registers with an id the gate's dedup read addresses.
     pub fn with_comments(self, repo: &str, number: u64, bodies: Vec<String>) -> Self {
@@ -1469,7 +1469,7 @@ impl FakeGitHub {
 
     /// Every assignee call recorded so far, assignments and removals
     /// together in call order (issue #41). The fake is read through
-    /// `&self`, so the record lives behind a `RefCell` — a clone of the
+    /// `&self`, so the record lives behind a `RefCell` - a clone of the
     /// record comes back.
     pub fn assignees(&self) -> Vec<AssigneeCall> {
         self.assignees.borrow().clone()
@@ -1477,28 +1477,28 @@ impl FakeGitHub {
 
     /// Every `create_release` call recorded so far, in call order (issue
     /// #33). The fake is read through `&self`, so the record lives
-    /// behind a `RefCell` — a clone of the record comes back.
+    /// behind a `RefCell` - a clone of the record comes back.
     pub fn releases_created(&self) -> Vec<ReleaseCall> {
         self.releases_created.borrow().clone()
     }
 
     /// Every `run_workflow` call recorded so far, in call order (issue
     /// #34). The fake is read through `&self`, so the record lives
-    /// behind a `RefCell` — a clone of the record comes back.
+    /// behind a `RefCell` - a clone of the record comes back.
     pub fn workflow_calls(&self) -> Vec<WorkflowCall> {
         self.workflow_calls.borrow().clone()
     }
 
     /// Every hook call recorded so far, in call order (issue #108). The
     /// fake is read through `&self`, so the record lives behind a
-    /// `RefCell` — a clone of the record comes back.
+    /// `RefCell` - a clone of the record comes back.
     pub fn hook_calls(&self) -> Vec<HookCall> {
         self.hook_calls.borrow().clone()
     }
 
     /// Every `create_issue` call recorded so far, in call order (issue
     /// #34). The fake is read through `&self`, so the record lives
-    /// behind a `RefCell` — a clone of the record comes back.
+    /// behind a `RefCell` - a clone of the record comes back.
     pub fn issues_created(&self) -> Vec<IssueCall> {
         self.issues_created.borrow().clone()
     }
@@ -1601,7 +1601,7 @@ impl GitHub for FakeGitHub {
 
     /// The repo's issues touched after `since_ts` (issue #35): when
     /// `since_ts` reads as a timestamp, the ones whose `updated_at`
-    /// reads after it — an issue without a usable touch stays (the
+    /// reads after it - an issue without a usable touch stays (the
     /// store drops its repeats either way).
     fn recent_issues(&self, repo: &str, since_ts: &str) -> Result<Vec<Issue>, GhError> {
         self.fail(repo)?;
@@ -1890,7 +1890,7 @@ impl GitHub for FakeGitHub {
     }
 
     /// The branch protection of `(repo, branch)` (issue #237): the
-    /// configured contexts; unconfigured is GitHub's 404 — no
+    /// configured contexts; unconfigured is GitHub's 404 - no
     /// protection configured for the read to answer.
     fn required_status_checks(&self, repo: &str, branch: &str) -> Result<Vec<String>, GhError> {
         self.fail(repo)?;
@@ -1966,7 +1966,7 @@ impl GitHub for FakeGitHub {
     }
 
     /// Update the adopted hook's secret (issue #108): the call is
-    /// recorded — never the secret itself.
+    /// recorded - never the secret itself.
     fn update_repo_hook_secret(
         &self,
         repo: &str,
@@ -2147,7 +2147,7 @@ impl GitHub for FakeGitHub {
 
     /// The open issues created through this fake carrying `label`
     /// (issue #37), newest first, as `gh issue list` orders. A created
-    /// issue is open — what closed one is a test's own business, by
+    /// issue is open - what closed one is a test's own business, by
     /// reconfiguring `with_recent_issues` for the read the ingest sees.
     fn open_issues_with_label(&self, repo: &str, label: &str) -> Result<Vec<Issue>, GhError> {
         self.fail(repo)?;
@@ -2171,8 +2171,8 @@ impl GitHub for FakeGitHub {
 
     /// Open the pull request (issue #128): the queued flaw for
     /// `(repo, head)` answers first (a conflict the creation retries
-    /// through), then the fake creates — numbered from 4000, clear of
-    /// configured PRs — and every call reads back through
+    /// through), then the fake creates - numbered from 4000, clear of
+    /// configured PRs - and every call reads back through
     /// [`FakeGitHub::pr_creates`].
     fn create_pull_request(
         &self,
@@ -2215,8 +2215,8 @@ impl GitHub for FakeGitHub {
     }
 
     /// Set one pull request's body (issue #172): the queued flaw for
-    /// `(repo, pr)` answers first — the flaky write the bounded retry
-    /// fights through — then the fake records the call and rewrites the
+    /// `(repo, pr)` answers first - the flaky write the bounded retry
+    /// fights through - then the fake records the call and rewrites the
     /// stored bodies (by branch and by number), so the next read sees
     /// the edit the way the real GitHub would.
     fn edit_pull_request(&self, repo: &str, pr: u64, body: &str) -> Result<(), GhError> {
@@ -2250,9 +2250,9 @@ impl GitHub for FakeGitHub {
     }
 
     /// Merge the pull request (issue #229): the pinned-commit guard
-    /// first — the configured pull request's head and state answer for
+    /// first - the configured pull request's head and state answer for
     /// the adapter's fresh read, a moved head or a non-open pull
-    /// request refuses — then the call records and the fake's PR
+    /// request refuses - then the call records and the fake's PR
     /// answers `merged` with the next ingest's `merged_at` unset (the
     /// caller stamps it when the merge record needs one).
     fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
@@ -2282,7 +2282,7 @@ impl GitHub for FakeGitHub {
             return Err(GhError::Failed {
                 stderr: format!(
                     "pr merge: the head moved after the review ({expected_sha} was pinned, \
-                     {head_sha} is live) — the standing merge authorization refuses"
+                     {head_sha} is live) - the standing merge authorization refuses"
                 ),
             });
         }
@@ -2303,7 +2303,7 @@ fn ordered_ts(ts: &str) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
 
 /// Filter the newest facts down to the ones touched after `since_ts`
 /// (issue #35): when `since_ts` reads as a timestamp, only the facts
-/// with a usable timestamp after it — a fact whose timestamp does not
+/// with a usable timestamp after it - a fact whose timestamp does not
 /// read is kept (the caller cannot place it, and the store still drops
 /// its repeats); when `since_ts` does not read, the caller's list whole.
 fn filter_after<T, F: Fn(&T) -> Option<String>>(facts: Vec<T>, since_ts: &str, ts_of: F) -> Vec<T> {
@@ -2322,7 +2322,7 @@ fn filter_after<T, F: Fn(&T) -> Option<String>>(facts: Vec<T>, since_ts: &str, t
 
 /// The `gh` CLI implementation of [`GitHub`] (ADR-0001 F6): every call runs
 /// `gh <subcommand> … --json …`, is killed [`GH_TIMEOUT_SECS`] seconds in,
-/// and no token is read or stored (ADR-0001 D12) — `gh` brings its own
+/// and no token is read or stored (ADR-0001 D12) - `gh` brings its own
 /// auth, found on `PATH`.
 #[derive(Debug, Clone)]
 pub struct GhCli {
@@ -2418,7 +2418,7 @@ impl GhCli {
     }
 
     /// Run a `gh` call whose success is its exit status and whose stdout
-    /// this caller does not parse — the write calls, `api` (issue #26:
+    /// this caller does not parse - the write calls, `api` (issue #26:
     /// the status response body needs no reading).
     fn gh_run(&self, args: &[String]) -> Result<(), GhError> {
         let (_, stderr, status) = self.gh_capture(args)?;
@@ -2457,7 +2457,7 @@ impl GitHub for GhCli {
 
     /// One pull request by number (issue #182): the reconciliation pass's
     /// per-row read. `gh pr view` answers one row's truth; a missing or
-    /// removed pull request is gh's non-zero exit — the failure's
+    /// removed pull request is gh's non-zero exit - the failure's
     /// `stderr` is what the pass classifies (never interpreted as a
     /// closure), `Ok(None)` never happens here.
     fn pr(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, GhError> {
@@ -2473,7 +2473,7 @@ impl GitHub for GhCli {
         let value = self.gh_json(&args)?;
         // One view answers ONE object; the list parser's array shape is
         // a different command. A single row parsed from the object, an
-        // error class on anything else — never a misread. The body rides
+        // error class on anything else - never a misread. The body rides
         // the read (issue #248): the visual-evidence gate's description.
         Ok(parse_pr_view(&value))
     }
@@ -2508,7 +2508,7 @@ impl GitHub for GhCli {
 
     /// The repo's newest issues (issue #35), at most
     /// [`RECENT_SCAN_LIMIT`], trimmed to the ones updated after
-    /// `since_ts` on the client side — the search grammar would be a
+    /// `since_ts` on the client side - the search grammar would be a
     /// second vocabulary to break, the fetch stays one bounded read
     /// (ADR-0001 D5). The touch, not the creation, is the filter: an
     /// old issue reopened today must still be seen.
@@ -2531,7 +2531,7 @@ impl GitHub for GhCli {
     }
 
     /// The repo's open issues labelled `label` (issue #37): the
-    /// engine analysis's read of its own improvement issues — at most
+    /// engine analysis's read of its own improvement issues - at most
     /// [`RECENT_SCAN_LIMIT`], one bounded read, the same list shape
     /// `recent_issues` asks gh for, filtered server-side by state and
     /// label.
@@ -2556,7 +2556,7 @@ impl GitHub for GhCli {
 
     /// The repo's newest merged pull requests (issue #35), at most
     /// [`RECENT_SCAN_LIMIT`], trimmed on the client side to the ones
-    /// merged after `since_ts` — the revert facts.
+    /// merged after `since_ts` - the revert facts.
     fn recent_merged_prs(&self, repo: &str, since_ts: &str) -> Result<Vec<PullRequest>, GhError> {
         let args = vec![
             "pr".to_string(),
@@ -2579,7 +2579,7 @@ impl GitHub for GhCli {
     }
 
     /// The repo's open pull requests (issue #196), at most `limit`, as
-    /// gh answers (newest first) — the import's candidates, each with
+    /// gh answers (newest first) - the import's candidates, each with
     /// its head facts (`headRefName`, `headRefOid`, `author`).
     fn open_pull_requests(&self, repo: &str, limit: usize) -> Result<Vec<OpenPr>, GhError> {
         let args = vec![
@@ -2680,7 +2680,7 @@ impl GitHub for GhCli {
 
     /// The branch protection's required checks (issue #237):
     /// `gh api repos/<repo>/branches/<branch>/protection/required_status_checks`
-    /// — `{"contexts": [...]}` shape. GitHub removed the endpoint for
+    /// `{"contexts": [...]}` shape. GitHub removed the endpoint for
     /// repos without branch protection (gh's 404) and answers
     /// `contexts` as strings; a legacy object entry is read by its
     /// `context` key and anything else is skipped. The unreadable read
@@ -2708,7 +2708,7 @@ impl GitHub for GhCli {
             .collect())
     }
 
-    /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` — a
+    /// The repo's hooks (issue #108): `gh api repos/<repo>/hooks` - a
     /// bounded read, the ids and configs the sync flow reconciles.
     fn list_repo_hooks(&self, repo: &str) -> Result<Vec<RepoHook>, GhError> {
         let args = vec!["api".to_string(), format!("repos/{repo}/hooks?per_page=50")];
@@ -2717,7 +2717,7 @@ impl GitHub for GhCli {
     }
 
     /// Create the hook (issue #108): `gh api repos/<repo>/hooks` with
-    /// the form fields GitHub's webhook create takes — `web` of push
+    /// the form fields GitHub's webhook create takes - `web` of push
     /// events, `json` content, the url and the signing secret. The
     /// secret lives only inside this call's arguments; the answer (a
     /// hook object) gives the created id.
@@ -2759,7 +2759,7 @@ impl GitHub for GhCli {
     }
 
     /// Update the hook's secret (issue #108): `gh api -X PATCH
-    /// repos/<repo>/hooks/<id>` — the config secret (and url and
+    /// repos/<repo>/hooks/<id>` - the config secret (and url and
     /// content type, so the update is whole). The secret lives only
     /// inside this call's arguments; the response body goes unread.
     fn update_repo_hook_secret(
@@ -2784,7 +2784,7 @@ impl GitHub for GhCli {
     }
 
     /// The check runs of the commit (issue #253): `gh api
-    /// repos/<repo>/commits/<sha>/check-runs?per_page=100` — the runs
+    /// repos/<repo>/commits/<sha>/check-runs?per_page=100` - the runs
     /// array's rows parse into [`CheckRun`]s (id, name, external id,
     /// status, conclusion, head sha). The head-sha read answers the
     /// exact commit, never the branch's current head.
@@ -2804,7 +2804,7 @@ impl GitHub for GhCli {
     /// Create one check run (issue #253): `gh api
     /// repos/<repo>/check-runs` with the head sha, the name, the
     /// stable external id and the output title/summary as form fields
-    /// — a set `conclusion` completes the run, none leaves it
+    /// a set `conclusion` completes the run, none leaves it
     /// `in_progress`. The answer (the created run) gives the id the
     /// recovery matches on.
     fn create_check_run(
@@ -2849,7 +2849,7 @@ impl GitHub for GhCli {
     }
 
     /// Update one check run (issue #253): `gh api -X PATCH
-    /// repos/<repo>/check-runs/<id>` with the output title/summary —
+    /// repos/<repo>/check-runs/<id>` with the output title/summary -
     /// a set `conclusion` completes the run, none refreshes the
     /// in-progress state. The answer (the updated run) goes back.
     fn update_check_run(
@@ -2887,7 +2887,7 @@ impl GitHub for GhCli {
         parse_check_run(&value)
     }
 
-    /// The pull request diff (issue #29): `gh pr diff <pr>` — plain text
+    /// The pull request diff (issue #29): `gh pr diff <pr>` - plain text
     /// on stdout, read straight through.
     fn pr_diff(&self, repo: &str, pr: u64) -> Result<String, GhError> {
         let args = vec![
@@ -2907,7 +2907,7 @@ impl GitHub for GhCli {
     }
 
     /// The branch-head CI (issue #33): `gh api
-    /// repos/<repo>/commits/<branch>/status` — the combined commit
+    /// repos/<repo>/commits/<branch>/status` - the combined commit
     /// status of the branch's head commit, whose `state` is the
     /// conclusion and whose `sha` names the commit read.
     fn default_branch_ci(&self, repo: &str, branch: &str) -> Result<(String, String), GhError> {
@@ -2925,7 +2925,7 @@ impl GitHub for GhCli {
         Ok((conclusion, sha))
     }
 
-    /// The changed files (issue #33): `gh pr view <pr> --json files` —
+    /// The changed files (issue #33): `gh pr view <pr> --json files` -
     /// the file paths, in gh's order, for the soak-path matching.
     fn pr_files(&self, repo: &str, pr: u64) -> Result<Vec<String>, GhError> {
         let args = vec![
@@ -3060,7 +3060,7 @@ impl GitHub for GhCli {
     }
 
     /// The issue's comment bodies (issue #41): `gh api
-    /// repos/<repo>/issues/<number>/comments?per_page=50` — the same
+    /// repos/<repo>/issues/<number>/comments?per_page=50` - the same
     /// bounded read the daemon's `_summary_posted` scan made.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
         let args = vec![
@@ -3079,7 +3079,7 @@ impl GitHub for GhCli {
     }
 
     /// The issue's labels (issue #235): `gh api
-    /// repos/<repo>/issues/<number>/labels?per_page=50` — the read the
+    /// repos/<repo>/issues/<number>/labels?per_page=50` - the read the
     /// gate's stale-label cleanup takes before it drops the prefix's
     /// stale members.
     fn issue_labels(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError> {
@@ -3100,7 +3100,7 @@ impl GitHub for GhCli {
 
     /// The id of the issue's first comment carrying the needle (issue
     /// #235): the same comments read the bodies scan, but the `id` is
-    /// kept — the handle the gate's edit-addressed dedup needs.
+    /// kept - the handle the gate's edit-addressed dedup needs.
     fn comment_id_for(
         &self,
         repo: &str,
@@ -3134,7 +3134,7 @@ impl GitHub for GhCli {
     }
 
     /// Edit one comment's body (issue #235): `gh api -X PATCH
-    /// repos/<repo>/issues/comments/<id> -F body=<body>` — the dedup
+    /// repos/<repo>/issues/comments/<id> -F body=<body>` - the dedup
     /// contract's update in place.
     fn edit_comment(&self, repo: &str, comment_id: u64, body: &str) -> Result<(), GhError> {
         let args = vec![
@@ -3149,10 +3149,10 @@ impl GitHub for GhCli {
     }
 
     /// The token's effective permissions (issue #246): `gh api
-    /// /installation` — the installation endpoint's answer for the
+    /// /installation` - the installation endpoint's answer for the
     /// GitHub App the daemon authenticates as (`{"permissions":
     /// {…}}`), parsed by the core. A non-App token's 404/403 lands
-    /// here as `GhError::Failed` — the gate's `unverified` verdict,
+    /// here as `GhError::Failed` - the gate's `unverified` verdict,
     /// never an allow.
     fn token_permissions(&self) -> Result<TokenPermissions, GhError> {
         let args = vec!["api".to_string(), "/installation".to_string()];
@@ -3248,7 +3248,7 @@ impl GitHub for GhCli {
 
     /// Open the pull request (issue #128): `gh pr create --head <head>
     /// --base <base> --title <title> --body <body> -R <repo> --json
-    /// number,url` — the number and URL the answer carries.
+    /// number,url` - the number and URL the answer carries.
     fn create_pull_request(
         &self,
         repo: &str,
@@ -3298,7 +3298,7 @@ impl GitHub for GhCli {
     }
 
     /// Set one pull request's body (issue #172): `gh pr edit <pr>
-    /// --body <body> -R <repo>` — the linkage gate's write, one call,
+    /// --body <body> -R <repo>` - the linkage gate's write, one call,
     /// the outcome the bounded retry reads. No read back: the next
     /// pass's `pr view` carries the new body the same way the real
     /// GitHub would.
@@ -3317,8 +3317,8 @@ impl GitHub for GhCli {
 
     /// Merge the pull request (issue #229): the standing merge
     /// authorization's squash merge, under the pinned-commit guard. The
-    /// adapter re-reads the pull request's live head and state first —
-    /// `gh pr view <n> -R <repo> --json headRefOid,state` — and refuses
+    /// adapter re-reads the pull request's live head and state first -
+    /// `gh pr view <n> -R <repo> --json headRefOid,state` - and refuses
     /// the merge when the head moved after the review or the request is
     /// no longer open: the validation step that rejects an auto-merge
     /// whose commit changed. Only then does `gh pr merge --squash` run.
@@ -3350,7 +3350,7 @@ impl GitHub for GhCli {
             return Err(GhError::Failed {
                 stderr: format!(
                     "pr merge: the head moved after the review ({expected_sha} was pinned, \
-                     {head} is live) — the standing merge authorization refuses"
+                     {head} is live) - the standing merge authorization refuses"
                 ),
             });
         }
@@ -3367,7 +3367,7 @@ impl GitHub for GhCli {
 
 /// Poll `poll` until it returns `Ok(true)` or `timeout` of the clock
 /// has passed; `Ok(false)` means "timed out". The clock is injected
-/// (`spiral-test-timing::TestClock`, issue #156 — the generalization of
+/// (`spiral-test-timing::TestClock`, issue #156 - the generalization of
 /// issue #16's injected sleep): the shipped path drives a real
 /// [`WallClock`], the tests inject a [`VirtualClock`]-shaped step
 /// function into the same loop, so the enforcement is tested without
@@ -3415,7 +3415,7 @@ fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
 
 /// gh's `pr view --json number,title,headRefOid,state,createdAt,mergedAt`:
 /// ONE object, the reconciliation pass's per-row read (issue #182).
-/// A value that is not that object answers `None` — the host carries no
+/// A value that is not that object answers `None` - the host carries no
 /// such row (a removed PR), never a misread state.
 fn parse_pr_view(value: &Value) -> Option<PullRequest> {
     let number = value.get("number")?.as_u64()?;
@@ -3483,7 +3483,7 @@ fn parse_pr_object(entry: &Value) -> Result<PullRequest, GhError> {
     })
 }
 
-/// gh's `pr list --json number,title,headRefName,headRefOid,author` —
+/// gh's `pr list --json number,title,headRefName,headRefOid,author` -
 /// the import's candidate listing (issue #196).
 fn parse_open_pr_list(value: &Value) -> Result<Vec<OpenPr>, GhError> {
     let entries = value
@@ -3656,7 +3656,7 @@ fn parse_release_target(value: &Value) -> Result<Option<String>, GhError> {
 }
 
 /// The hooks API's answer (issue #108): one entry per repository
-/// webhook — `id`, `active` and `config.url`. The API never returns a
+/// webhook - `id`, `active` and `config.url`. The API never returns a
 /// hook's secret, and this parse reads no other config key, so no
 /// secret material can ride a hooks read back into the process.
 fn parse_repo_hooks(value: &Value) -> Result<Vec<RepoHook>, GhError> {
@@ -3685,7 +3685,7 @@ fn parse_repo_hooks(value: &Value) -> Result<Vec<RepoHook>, GhError> {
 
 /// gh's `run list --json headSha,headBranch,conclusion,completedAt`
 /// (issue #34): one entry per workflow run. A run still going carries
-/// `null` for `conclusion` and `completedAt` — both read back as `None`.
+/// `null` for `conclusion` and `completedAt` - both read back as `None`.
 fn parse_run_list(value: &Value) -> Result<Vec<Run>, GhError> {
     let entries = value
         .as_array()
@@ -3726,7 +3726,7 @@ fn parse_pr_files(value: &Value) -> Result<Vec<String>, GhError> {
 /// The review history `gh api repos/…/pulls/…/reviews?per_page=100
 /// --paginate --slurp` answers (issue #204): the reviews' JSON, the
 /// pages slurped into one array of page-arrays, flattened in the
-/// answer's order — ascending submission order, the API's own shape.
+/// answer's order - ascending submission order, the API's own shape.
 /// A plain single array (a page without slurp, or one short answer)
 /// reads the same. Entries with no usable `id` are skipped, never a
 /// shape error: a review the caller cannot order is a review the fold
@@ -3788,7 +3788,7 @@ mod tests {
     }
 
     /// The bounded-run loop keeps polling while the child runs and stops as
-    /// soon as it is done — with an injected clock (issue #156: the
+    /// soon as it is done - with an injected clock (issue #156: the
     /// virtual clock's auto-advance stands in for the sleep), no process
     /// spawned and no wall time spent.
     #[test]
@@ -3817,7 +3817,7 @@ mod tests {
         assert_eq!(clock.now() - start, 2 * POLL_INTERVAL);
     }
 
-    /// A child still running at the timeout yields `Ok(false)` — the caller
+    /// A child still running at the timeout yields `Ok(false)` - the caller
     /// then kills. The poll count shows the deadline gates the loop, and
     /// the virtual clock's own arithmetic names the waited schedule.
     #[test]
@@ -3840,7 +3840,7 @@ mod tests {
         assert_eq!(polls, 5); // before each sleep, plus once at the deadline
     }
 
-    /// A failing poll is the error path of the loop — and a step of the
+    /// A failing poll is the error path of the loop - and a step of the
     /// clock that never happens: the error short-circuits the schedule.
     #[test]
     fn wait_for_propagates_a_failing_poll() {
@@ -4241,7 +4241,7 @@ mod tests {
     }
 
     /// The issue #33 reads: a configured branch CI, the `unknown` default,
-    /// the changed files, the recorded releases — and a failing repo
+    /// the changed files, the recorded releases - and a failing repo
     /// fails the reads and records nothing.
     #[test]
     fn fake_github_answers_branch_ci_files_and_records_releases() {
@@ -4287,7 +4287,7 @@ mod open_pr_tests {
 
     /// The open-PR read (issue #196): the FakeGitHub serves the list
     /// the builder staged, in order, and an unknown repo answers empty
-    /// — the import treats both spellings the same way.
+    /// the import treats both spellings the same way.
     #[test]
     fn the_fake_serves_the_open_pull_requests_of_a_target() {
         let gh = FakeGitHub::new().with_open_prs(

@@ -1,25 +1,25 @@
-//! spiral_core::api_error — the server-side HTTP error classification
+//! spiral_core::api_error - the server-side HTTP error classification
 //! of the JSON API `spiral serve` answers on (issue #282). One shared
 //! classifier for every REST route and the WebSocket handshake, so a
 //! malformed or unknown resource reference surfaces as a clean 404 and
-//! never as an unhandled HTTP 500 — the server-error class stays
+//! never as an unhandled HTTP 500 - the server-error class stays
 //! reserved for genuine operational failures (a store that cannot
 //! open, a file that cannot be read), which is what spurious
 //! server-error alerts used to fire on the wrong input.
 //!
 //! Three classes the API distinguishes (`ApiError`):
 //!
-//!   - [`ApiError::NotFound`] — the resource reference is well formed
+//!   - [`ApiError::NotFound`] - the resource reference is well formed
 //!     but the resource is not there; 404;
-//!   - [`ApiError::InvalidFormat`] — the resource reference is
+//!   - [`ApiError::InvalidFormat`] - the resource reference is
 //!     malformed (invalid key, missing required key, non-numeric
 //!     identifier); mapped to 404 *alongside* not-found (issue #282:
 //!     the same response, so the caller's malformed-path probes do not
 //!     split errors across status codes and dashboards do not alert on
 //!     expected bad input);
-//!   - [`ApiError::Operational`] — a genuine server failure; 500.
+//!   - [`ApiError::Operational`] - a genuine server failure; 500.
 //!
-//! [`classify`] turns one error into one [`ApiStatus`] — the status
+//! [`classify`] turns one error into one [`ApiStatus`] - the status
 //! code, the stable JSON `error` code and the message. [`not_found`]
 //! and [`invalid_key`] build the two 404 classes; [`operational`]
 //! builds the 500 one. The WebSocket handshake paths run the same
@@ -27,7 +27,7 @@
 //! a malformed `item` query parameter is answered as JSON, never
 //! swallowed into an open stream.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 // ------------------------------------------------------------- errors
@@ -43,7 +43,7 @@ pub enum ApiError {
     /// key, a non-numeric identifier or any other spelling the
     /// resource grammar refuses.
     InvalidFormat(String),
-    /// A genuine server failure — the store would not open, a read
+    /// A genuine server failure - the store would not open, a read
     /// failed, the run log is unreadable. Never raised by a validation
     /// path.
     Operational(String),
@@ -67,7 +67,7 @@ pub fn operational(message: impl Into<String>) -> ApiError {
 
 /// Map a resource-reference parse failure to its API class. Every
 /// `ParseError` the grammar raises is by definition malformed *input*,
-/// never a server fault — so an item key that fails the grammar is
+/// never a server fault - so an item key that fails the grammar is
 /// classified invalid-format (issue #282: the same 404 as not-found).
 pub fn from_parse_error(text: &str, error: &crate::span::SpanError) -> ApiError {
     ApiError::InvalidFormat(format!("{text}: {error}"))
@@ -98,11 +98,11 @@ pub struct ApiStatus {
 /// Classify one API error (issue #282):
 ///
 ///   - `NotFound` and `InvalidFormat` both answer 404 with the
-///     `not_found` error code — the shared classification maps
+///     `not_found` error code - the shared classification maps
 ///     key-validation errors alongside not-found onto the single
 ///     not-found response, preserving whatever visibility checks the
 ///     caller already applied;
-///   - `Operational` answers 500 with the `internal` error code — the
+///   - `Operational` answers 500 with the `internal` error code - the
 ///     only class allowed to be a server error.
 pub fn classify(error: &ApiError) -> ApiStatus {
     let (status, code, message) = match error {

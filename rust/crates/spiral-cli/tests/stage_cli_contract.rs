@@ -1,5 +1,5 @@
 //! Stage-action CLI contract tests (issue #188): `spiral stage` through
-//! the built binary — `actions` prints the generated catalog (a raw
+//! the built binary - `actions` prints the generated catalog (a raw
 //! merge named on no action), `move` lands and `view` reports the
 //! facts, the exit-code semantics the USAGE promises (0 a moved item, 1
 //! the store failed, 2 usage, 3 the 409-style conflict, 4 a refused
@@ -48,7 +48,7 @@ fn factory_text(stage: &str) -> String {
 }
 
 /// A root whose factory carries the given stage mode (with the
-/// invariants file copied — `load_factory` needs both).
+/// invariants file copied - `load_factory` needs both).
 fn mode_root(label: &str, stage: &str) -> PathBuf {
     let root = unique(label);
     std::fs::create_dir_all(root.join("factory")).unwrap();
@@ -136,7 +136,7 @@ fn report_of(output: &Output) -> (i32, serde_json::Value) {
 
 /// `spiral stage actions` prints the generated catalog from the one
 /// typed construction: `stage_move` and the guarded `merge`, schemas
-/// complete — and a raw merge named on no action.
+/// complete - and a raw merge named on no action.
 #[test]
 fn the_actions_verb_prints_the_one_catalog() {
     let output = stage(&["actions"]);
@@ -266,7 +266,7 @@ fn a_move_through_the_cli_lands_and_the_view_reports_it() {
 
 /// The usage contract: an unknown subcommand, a missing verb, the
 /// move's missing facts, unspellable item/stage/run spellings and the
-/// view's missing item — all exit 2 with the usage text, never a
+/// view's missing item - all exit 2 with the usage text, never a
 /// partial action.
 #[test]
 fn the_usage_refusals_are_exit_two() {
@@ -331,7 +331,7 @@ fn the_usage_refusals_are_exit_two() {
 
 /// The refusals are exit 4: the mode gate (`stage = "off"`), the
 /// missing factory's documented refusal (stderr, before any plan), the
-/// per-item cooldown and the scope cover — each refuses whole.
+/// per-item cooldown and the scope cover - each refuses whole.
 #[test]
 fn the_refusals_are_exit_four() {
     let home = unique("cli-refused");
@@ -524,7 +524,7 @@ fn a_held_lock_is_exit_three_the_conflict() {
 }
 
 /// An item no spans answer still views: the nil state, the nil last
-/// move — the facts, not a crash.
+/// move - the facts, not a crash.
 #[test]
 fn an_unknown_item_view_is_a_nil_state() {
     let home = unique("cli-view-nil");

@@ -1,12 +1,12 @@
-//! spiral-exec::ingest_github — one pass of GitHub facts into the trace
+//! spiral-exec::ingest_github - one pass of GitHub facts into the trace
 //! store (ADR-0001 F6, issue #16). The daemon log shows that a run
-//! happened; here the factory reads what came after it — the pull request,
-//! the CI result, the merge, the closed issue, the release — and appends
+//! happened; here the factory reads what came after it - the pull request,
+//! the CI result, the merge, the closed issue, the release - and appends
 //! each fact as a `github` span, stamping the span with the GitHub
 //! timestamp of the fact, never with the ingest time (ADR-0001 D3/D4).
 //!
-//! Only items whose fold says `Building` or `Verifying` — or `Merged` with
-//! `unreleased` — are considered (ADR-0001 D5: bounded polling, only for
+//! Only items whose fold says `Building` or `Verifying` - or `Merged` with
+//! `unreleased` - are considered (ADR-0001 D5: bounded polling, only for
 //! items that can still move); the builder's branch is `agent/issue-<n>`.
 //! An error for one item is counted in the report and does not stop the
 //! pass, and the store drops repeats by span id, so an unchanged GitHub
@@ -70,10 +70,10 @@ pub struct IngestReport {
     pub errors: usize,
 }
 
-/// Fold every work item of the store into its [`ItemView`] — the ingest
+/// Fold every work item of the store into its [`ItemView`] - the ingest
 /// side of the fold (the server has its own reading in `spiral-cli`): the
 /// items of `store` in the reader's canonical order, each folded from its
-/// spans by the pure `fold` — through the batch fetch's one pass (issue
+/// spans by the pure `fold` - through the batch fetch's one pass (issue
 /// #179): one store query, never one per item.
 pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
     let batch = store.read_all_items()?;
@@ -84,11 +84,11 @@ pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, Ite
 
 /// Run one GitHub ingest pass over `views` (ADR-0001 F6). The `now` stamp
 /// is the ingest time, passed in as the house rule goes (ADR-0001 D2); it
-/// upper-bounds the release window only — every span is stamped with the
+/// upper-bounds the release window only - every span is stamped with the
 /// GitHub timestamp of its fact (F6), never with `now`. `targets` are the
 /// factory's release targets: the ones with a configured deploy workflow
 /// get their deploy runs folded into `deploy_completed` facts (issue #34).
-/// `trusted_authors` are the factory's write-access users — the review
+/// `trusted_authors` are the factory's write-access users - the review
 /// gate's (issue #129) reviewer validation reads them; a gate that is off
 /// for the item's target reads nothing here.
 #[allow(clippy::too_many_arguments)]
@@ -106,7 +106,7 @@ pub fn ingest_github(
     let mut report = IngestReport::default();
     for (item, view) in views {
         // Building or Verifying, or ReviewPending behind the human review
-        // gate (issue #129), or Merged with unreleased — anything else
+        // gate (issue #129), or Merged with unreleased - anything else
         // causes no GitHub calls (issue #16).
         let considered = matches!(
             view.state,
@@ -135,7 +135,7 @@ pub fn ingest_github(
     }
     for target in targets {
         // The repo-level facts (issue #35): `issue_seen` and `revert_merged`
-        // for the repos the factory has work in — a store without items of
+        // for the repos the factory has work in - a store without items of
         // the repo reads nothing, the same bounded-polling rule the items
         // follow (ADR-0001 D5).
         if watched_repo(&target.repo, views) {
@@ -154,7 +154,7 @@ pub fn ingest_github(
 }
 
 /// True when the store has at least one item of `repo` (the
-/// `owner/name` string a target carries) — the gate of the repo-level
+/// `owner/name` string a target carries) - the gate of the repo-level
 /// reads (issue #35).
 fn watched_repo(repo_owner_name: &str, views: &[(ItemRef, ItemView)]) -> bool {
     views
@@ -162,7 +162,7 @@ fn watched_repo(repo_owner_name: &str, views: &[(ItemRef, ItemView)]) -> bool {
         .any(|(item, _)| format!("{}/{}", item.owner, item.repo) == repo_owner_name)
 }
 
-/// The repo-level facts of one target (issue #35), in pipeline order —
+/// The repo-level facts of one target (issue #35), in pipeline order -
 /// the new issues on the target's own items (`issue_seen`), the items
 /// that are open again (`issue_reopened`), and the merged `Revert`-titled
 /// pull requests (`revert_merged`, item-less). One target's read error is
@@ -312,7 +312,7 @@ fn since_of(now: &str) -> String {
 /// The completed deploy runs of one target's workflow (issue #34), folded
 /// into `deploy_completed` facts: item-less spans, the tag taken from the
 /// run's ref (`refs/tags/<tag>`, or the ref verbatim when it is the tag
-/// itself — branches never open a watch window; they carry no
+/// itself - branches never open a watch window; they carry no
 /// `release_published`). A run still going carries no conclusion or
 /// completion time and makes no fact. One target's read error is one
 /// counted error, not a stopped pass.
@@ -386,7 +386,7 @@ fn ingest_item(
     // One read, before any pull-request work: the linkage gate below
     // anchors a closing reference to this very issue, so an unreadable
     // one (deleted, or the read failing the pass's budget) must fail the
-    // item with its counted error BEFORE anything is written — the pass
+    // item with its counted error BEFORE anything is written - the pass
     // never anchors a reference to an issue it could not name. The
     // closed-issue fact later consumes this same read, exactly as before.
     let issue = match gh.issue(&repo, item.issue) {
@@ -422,7 +422,7 @@ fn ingest_item(
         // already-correct body through untouched (`found`); the audit
         // span records the action and the two body digests, never the
         // bodies. A reference to the work item is written even when the
-        // issue already stands closed (handoff 6 — the platform cannot
+        // issue already stands closed (handoff 6 - the platform cannot
         // auto-close it twice); the span's `issue_state` carries the
         // closed state as the warning.
         let linkage = spiral_core::linkage::enforce_pr_linkage(
@@ -444,7 +444,7 @@ fn ingest_item(
         )?;
         if linkage.action != spiral_core::linkage::LinkageAction::Found {
             // The bounded retry (issue #172): `LINKAGE_EDIT_ATTEMPTS`
-            // real write attempts, no sleep between them — then the item
+            // real write attempts, no sleep between them - then the item
             // parks with its diagnostic and the error is counted, never
             // silent. Nothing past the gate is read for the item this
             // pass: an unlinked pull request publishes nothing.
@@ -473,7 +473,7 @@ fn ingest_item(
             }
         }
 
-        // `ci_completed`: every check on the head SHA is completed —
+        // `ci_completed`: every check on the head SHA is completed -
         // `success` when all of them succeeded, `failure` otherwise.
         let checks = match gh.checks(&repo, pr.number) {
             Ok(checks) => checks,
@@ -514,7 +514,7 @@ fn ingest_item(
         // fold leaves Verifying the pending spinner is left alone (the
         // pitfall: a late write never reopens a settled item). The
         // verdict record rides the trace BEFORE the check-run write, so a
-        // crashed or suppressed write still has its handle — and a
+        // crashed or suppressed write still has its handle - and a
         // suppressed write lands as its own `check_write_failed` span,
         // never a silent failure.
         if view.state == Some(ItemState::Verifying) {
@@ -547,7 +547,7 @@ fn ingest_item(
                 // The phase maps the level onto GitHub's vocabulary:
                 // high rides, low refuses, medium holds its `neutral`
                 // middle, and a trace where neither verifiable signal
-                // has spoken yet is neutral too — no spinner held open,
+                // has spoken yet is neutral too - no spinner held open,
                 // no fake red, no fake green.
                 let phase = if assessment.ci.is_none() && assessment.verifier.is_none() {
                     crate::checkrun::Phase::Neutral
@@ -571,7 +571,7 @@ fn ingest_item(
                 };
                 if let Err(e) = crate::checkrun::publish(gh, &request) {
                     // The write was refused or failed: the span is the
-                    // visibility (pitfall g — a suppressed check write
+                    // visibility (pitfall g - a suppressed check write
                     // is a fact, not a shrug).
                     emit(
                         store,
@@ -594,11 +594,11 @@ fn ingest_item(
         // behind named flags that default to off. The gate reads the
         // changed paths off the pull request's diff and the declared
         // flags off its body (`Flags: …`); a user-facing diff with no
-        // valid declaration parks the run — a `flag_gate_parked` span
+        // valid declaration parks the run - a `flag_gate_parked` span
         // records it, no `pr_merged` fact follows, and the item never
         // reaches the release (the issue stays open). A gated merge
         // records one `flag_evaluated` companion: the change shipped
-        // dark while the flag evaluates off, so merge is not release —
+        // dark while the flag evaluates off, so merge is not release -
         // the flip is the policy's `enabled` list, the deliberate,
         // auditable edit.
         let flag_answer = flag_gate(gh, item, &repo, pr, flags, factory_version, now)?;
@@ -610,7 +610,7 @@ fn ingest_item(
             None => (None, None),
         };
         emit(store, report, flag_park)?;
-        // `pr_merged`: the pull request is merged — through the human
+        // `pr_merged`: the pull request is merged - through the human
         // review gate (issue #129) when the target turns it on, and
         // through the feature-flag gate (issue #238) when the factory
         // declares one. Either gate's refusal changes nothing on
@@ -631,14 +631,14 @@ fn ingest_item(
                 // review state, this pass's appends included). The
                 // recorded review facts ride as hints first (issue #204):
                 // a negative record (`review_rejected` / `review_dismissed`)
-                // a fresher fetched history does not corroborate is stale —
+                // a fresher fetched history does not corroborate is stale -
                 // reconciled out here, never a veto of an approval the
                 // history supports. No snapshot on the trace (or a failed
                 // lookup's unknown one) leaves the spans whole.
                 let raw_spans = store.read_item(item).spans;
                 let (spans, _) = spiral_core::review_history::reconcile_spans(&raw_spans);
                 // Issue #146 (merge confidence) + #237 (the merge gate):
-                // the gate judges the exact commit — the PR's head must
+                // the gate judges the exact commit - the PR's head must
                 // match the SHA the verifier *reviewed* (the newest
                 // `verdict` span's SHA; the #146 CI fallback when no
                 // verdict exists yet), and the item must not sit parked
@@ -649,7 +649,7 @@ fn ingest_item(
                 match review::merge_gate(&spans, item, rules.as_ref(), merge_sha) {
                     review::Verdict::Allow => {
                         // The confidence gate (issue #211) is the last
-                        // voice before the merge rides — and only the
+                        // voice before the merge rides - and only the
                         // `on` mode speaks: a `shadow` or absent gate
                         // folds exactly as before, every pre-#211 merge
                         // untouched. The signals read the exact head
@@ -657,7 +657,7 @@ fn ingest_item(
                         // head's check rollup and the live check names);
                         // the reasons come back in the gate's own stable
                         // order, so a repeated refusal dedupes to one
-                        // span. A refusal records NO `pr_merged` fact —
+                        // span. A refusal records NO `pr_merged` fact -
                         // `merge_refused` is the item's record, the fold
                         // parks the item, and a later pass repeats the
                         // record until the signals improve. Never a
@@ -716,7 +716,7 @@ fn ingest_item(
                                     ),
                                 )?;
                                 // The gated merge's audit (issue #238): the flag
-                                // and the darkness it evaluated at — the record a
+                                // and the darkness it evaluated at - the record a
                                 // deliberate flip later reads against.
                                 if let Some(FlagGateOutcome::Audit(
                                     spiral_core::flags::Verdict::Gated { flag, dark },
@@ -768,7 +768,7 @@ fn ingest_item(
     // round per head SHA: exactly when no round is open for the SHA yet.
     // The round sits between the passed verification and the merge, and
     // the merge gate above refuses the merge until the assigned reviewer
-    // approves the round's token — a merge of a round-less item can never
+    // approves the round's token - a merge of a round-less item can never
     // satisfy an approval that does not exist yet.
     if pr.is_some() {
         if let Some(target) = targets.iter().find(|target| target.repo == repo) {
@@ -863,15 +863,15 @@ fn ingest_item(
 }
 
 /// The linkage gate's audit span (issue #172): the pass's own action, so
-/// the source is `spiral` (`review::SOURCE`) — never `github`, the label
+/// the source is `spiral` (`review::SOURCE`) - never `github`, the label
 /// of the *facts* this pass reads; a gate decision is not a GitHub fact,
 /// and the `github`-source filters must not see it. The timestamp is the
 /// ingest time (the write is the pass's own, ADR-0001 D3), the id stable
 /// per PR so a later pass with the enforced body appends nothing
-/// (ADR-0001 D4 — the first-observed outcome is what the store keeps).
+/// (ADR-0001 D4 - the first-observed outcome is what the store keeps).
 /// The attrs carry the pr, the source issue's state as it stood (a closed
 /// issue still gets its reference; the state rides as the warning), the
-/// action name and the two body digests — hashes, never the bodies.
+/// action name and the two body digests - hashes, never the bodies.
 fn pr_linkage_span(
     now: &str,
     item: &ItemRef,
@@ -901,9 +901,9 @@ fn pr_linkage_span(
 }
 
 /// What the flag gate told the merge block (issue #238): `Hold` (the
-/// ungated user-facing merge — record no `pr_merged` fact, the park
-/// span stands) or `Audit` (the verdict to read at the merge — a
-/// `Gated` one appends the darkness record). No policy answers none —
+/// ungated user-facing merge - record no `pr_merged` fact, the park
+/// span stands) or `Audit` (the verdict to read at the merge - a
+/// `Gated` one appends the darkness record). No policy answers none -
 /// the gate is absent, the merge folds as before.
 enum FlagGateOutcome {
     Hold,
@@ -911,7 +911,7 @@ enum FlagGateOutcome {
 }
 
 /// The gate's answer to one pass (issue #238): what the merge block may
-/// do, plus the park span to append — kept beside the outcome so the
+/// do, plus the park span to append - kept beside the outcome so the
 /// park stands for an open pull request too, merged or not.
 struct FlagGateAnswer {
     outcome: FlagGateOutcome,
@@ -919,13 +919,13 @@ struct FlagGateAnswer {
 }
 
 /// The feature-flag gate of one item's pull request (issue #238). With
-/// no policy (`flags: None`) the gate is absent — every merge folds
+/// no policy (`flags: None`) the gate is absent - every merge folds
 /// exactly as before, the pre-#238 behavior. With a policy the pull
 /// request's diff is read (`gh pr diff`'s unified text, the verifier's
 /// material), its paths classified against the policy's user paths, and
 /// the declared flags read off the pull-request body. An ungated
-/// verdict under `require` parks the run — the `flag_gate_parked` span
-/// rides back, the caller records no `pr_merged` fact against it — and
+/// verdict under `require` parks the run - the `flag_gate_parked` span
+/// rides back, the caller records no `pr_merged` fact against it - and
 /// an ungated verdict under a lax policy only audits (observe before
 /// enforce, the ladder the deterministic gates follow). A `Gated`
 /// verdict always audits: the merge records with its `flag_evaluated`
@@ -1005,7 +1005,7 @@ fn emit(store: &TraceStore, report: &mut IngestReport, span: Option<Span>) -> Re
 /// One GitHub fact as a v1 span: source `github`, the GitHub timestamp of
 /// the fact, the id from `span_id("github", id_seed)` so an unchanged fact
 /// is a duplicate on the next pass (ADR-0001 D4). `None` when the
-/// timestamp is missing or does not validate — one unusable fact is
+/// timestamp is missing or does not validate - one unusable fact is
 /// skipped, never a rejected line in the store.
 fn fact_span(
     id_seed: &str,
@@ -1038,7 +1038,7 @@ fn fact_span(
 }
 
 /// The completion timestamp of a pull request's checks: the newest
-/// `completed_at` of the checks — but only when the rollup is non-empty,
+/// `completed_at` of the checks - but only when the rollup is non-empty,
 /// every check is completed, and at least one completion timestamp
 /// validates (an empty rollup is a CI that has not spoken yet).
 fn all_checks_completed_at(checks: &[Check]) -> Option<String> {
@@ -1066,7 +1066,7 @@ fn overall_conclusion(checks: &[Check]) -> &'static str {
     }
 }
 
-/// The names of the checks on one head, in rollup order (issue #211) —
+/// The names of the checks on one head, in rollup order (issue #211) -
 /// the signal the confidence gate reads for its required checks.
 fn check_names(checks: &[Check]) -> Vec<String> {
     checks.iter().map(|check| check.name.clone()).collect()
@@ -1074,13 +1074,13 @@ fn check_names(checks: &[Check]) -> Vec<String> {
 
 /// The summary line the merge-confidence check run carries (issue
 /// #211): the score, the level and the two verifiable signals it read
-/// — the CI rollup and the verifier verdict, each honestly `n/a` when
+/// the CI rollup and the verifier verdict, each honestly `n/a` when
 /// it never spoke.
 fn confidence_summary(assessment: &confidence::Assessment) -> String {
     let ci = assessment.ci.as_deref().unwrap_or("n/a");
     let verifier = assessment.verifier.as_deref().unwrap_or("n/a");
     format!(
-        "merge confidence {}/100 ({}) — CI {}, verifier {}",
+        "merge confidence {}/100 ({}) - CI {}, verifier {}",
         assessment.score,
         assessment.level.as_str(),
         ci,
@@ -1088,7 +1088,7 @@ fn confidence_summary(assessment: &confidence::Assessment) -> String {
     )
 }
 
-/// The timestamp of the item's newest `pr_merged` span — the item's merge,
+/// The timestamp of the item's newest `pr_merged` span - the item's merge,
 /// which the shipping release must be published after. The span exists
 /// whenever a fold says `Merged` (the fold only gets there over it).
 fn latest_pr_merged_ts(store: &TraceStore, item: &ItemRef) -> Option<String> {
@@ -1128,13 +1128,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Ingest time of the test passes — deliberately far away from every
+    /// Ingest time of the test passes - deliberately far away from every
     /// GitHub timestamp, so any span stamped with it would be obvious.
     const NOW: &str = "2027-01-01T00:00:00Z";
     const FACTORY: &str = "testfactory";
 
     /// A temporary store home, unique per construction (process id +
-    /// counter), removed on drop — even when the test body panics.
+    /// counter), removed on drop - even when the test body panics.
     struct TempHome {
         path: PathBuf,
     }
@@ -1316,7 +1316,7 @@ mod tests {
         );
 
         // The first pass's `pr_opened` fold moved the item to `Verifying`
-        // — still considered, and every fact is now a store duplicate.
+        // - still considered, and every fact is now a store duplicate.
         let second = ingest_github(
             &store,
             &gh,
@@ -1351,7 +1351,7 @@ mod tests {
 
     /// Regression test for pitfall 1 (the agent omits the reference): the
     /// gate writes the missing `Closes #N` itself, records `appended`,
-    /// and the audit span carries the two body digests — never the bodies.
+    /// and the audit span carries the two body digests - never the bodies.
     #[test]
     fn the_gate_appends_the_reference_the_agent_left_out() {
         let home = TempHome::new("linkage-append");
@@ -1413,7 +1413,7 @@ mod tests {
     }
 
     /// Regression test for pitfall 2 (duplicate reference): a body that
-    /// already carries the correct closing reference is never rewritten —
+    /// already carries the correct closing reference is never rewritten -
     /// no write goes out, and the audit span records `found`.
     #[test]
     fn the_gate_never_duplicates_a_correct_reference() {
@@ -1455,8 +1455,8 @@ mod tests {
     }
 
     /// Regression test for pitfall 3 (wrong issue number): a reference
-    /// naming another issue is corrected in place — the keyword and the
-    /// rest of the body stand, only the number changes — and the audit
+    /// naming another issue is corrected in place - the keyword and the
+    /// rest of the body stand, only the number changes - and the audit
     /// records `corrected`.
     #[test]
     fn the_gate_corrects_a_reference_to_the_wrong_issue() {
@@ -1492,7 +1492,7 @@ mod tests {
 
     /// Regression test for pitfall 4 (silent failure): a body write that
     /// fails through the whole bounded retry parks the item with the
-    /// diagnostic `parked` span and the counted error — and nothing past
+    /// diagnostic `parked` span and the counted error - and nothing past
     /// the gate is read for it (no ci fact, never a merge).
     #[test]
     fn a_linkage_write_failure_parks_the_item_with_its_diagnostic() {
@@ -1567,7 +1567,7 @@ mod tests {
         );
 
         // A failure the bounded retry gets through: two failing answers
-        // and the third attempt lands — no error, no park, one write.
+        // and the third attempt lands - no error, no park, one write.
         let home2 = TempHome::new("linkage-retry");
         let st = open_store(&home2);
         let other = item("octo/sp#8");
@@ -1591,8 +1591,8 @@ mod tests {
     }
 
     /// Regression test for pitfall 5 (issue already closed): the gate
-    /// still writes the reference and records no error — the platform
-    /// simply does not auto-close a closed issue — and the span carries
+    /// still writes the reference and records no error - the platform
+    /// simply does not auto-close a closed issue - and the span carries
     /// the closed state as the warning.
     #[test]
     fn a_closed_issue_still_gets_its_reference_without_an_error() {
@@ -1653,7 +1653,7 @@ mod tests {
         let store = open_store(&home);
         let it = item("octo/sp#16");
         // The item's fold state: Merged (with the merge timestamp), and
-        // nothing released after — `unreleased`.
+        // nothing released after - `unreleased`.
         seed(&store, &it, "pr_merged", "2026-12-10T11:00:00Z", &[]);
 
         let gh = FakeGitHub::new()
@@ -1771,7 +1771,7 @@ mod tests {
         }
     }
 
-    /// The item's confidence spans (issue #211) — the three `spiral`-sourced
+    /// The item's confidence spans (issue #211) - the three `spiral`-sourced
     /// kinds the confidence pass writes, by kind (the source alone is
     /// shared with every `spiral` span now: the review rounds, the flag
     /// kinds, the linkage audit of issue #172).
@@ -1843,7 +1843,7 @@ mod tests {
 
         // The verdict record rode the trace before the check-run write:
         // score 70 (green CI 45 + clean history 25), level `high`, risk
-        // 10 for the still-silent verifier — one span, source `spiral`,
+        // 10 for the still-silent verifier - one span, source `spiral`,
         // merge stage, sha/stamped to the exact head.
         let verdicts = confidence_spans(&store, &it);
         assert_eq!(verdicts.len(), 1);
@@ -1865,7 +1865,7 @@ mod tests {
         );
 
         // The check run: the default name, the stable per-commit
-        // external id, and the phase the level maps to — `success`.
+        // external id, and the phase the level maps to - `success`.
         let calls = gh.check_run_calls();
         let create = calls
             .iter()
@@ -1883,7 +1883,7 @@ mod tests {
         let store = open_store(&home);
         let it = item("octo/sp#16");
         // Verifying with an empty check rollup: neither verifiable
-        // signal has spoken. The check concludes `neutral` — no fake
+        // signal has spoken. The check concludes `neutral` - no fake
         // red, no spinner held open over the head.
         seed(
             &store,
@@ -1915,7 +1915,7 @@ mod tests {
             .expect("the create lands");
         assert_eq!(create.result, "neutral", "no signal is not a failure");
         // The span is honest about the level: without readings the
-        // score folds low — the phase, not it, holds the middle.
+        // score folds low - the phase, not it, holds the middle.
         let verdicts = confidence_spans(&store, &it);
         assert_eq!(verdicts.len(), 1);
         assert_eq!(attr(&verdicts[0], "level"), Some(&json!("low")));
@@ -1926,7 +1926,7 @@ mod tests {
         let home = TempHome::new("confidence-late");
         let store = open_store(&home);
         let it = item("octo/sp#16");
-        // `pr_opened` then a run record: the fold reads Building — a
+        // `pr_opened` then a run record: the fold reads Building - a
         // re-build mid-flight. The confidence reporting is a
         // Verifying-phase capability (pitfall h): the pass writes no
         // check run and records no verdict, and a late pending never
@@ -1980,7 +1980,7 @@ mod tests {
         );
         // The verifier's token holds no check-run permission: every
         // write is refused. The publisher's bounded retries exhaust and
-        // the error surfaces — as the item's own `check_write_failed`
+        // the error surfaces - as the item's own `check_write_failed`
         // span (pitfall g), never as a silent shrug.
         let flaw = || crate::github::GhError::Failed {
             stderr: String::from("HTTP 403: Resource not accessible by integration"),
@@ -2038,7 +2038,7 @@ mod tests {
 
     /// The merged pull request of a confident item: CI green on the
     /// head, the verifier's pass verdict recorded on it. The item's
-    /// fold rests on `pr_opened` (Verifying) — the `pr_merged` fact is
+    /// fold rests on `pr_opened` (Verifying) - the `pr_merged` fact is
     /// the pass's own emission, the thing under test.
     fn confident_merged(store: &TraceStore, it: &ItemRef) -> FakeGitHub {
         seed(
@@ -2121,7 +2121,7 @@ mod tests {
         let it = item("octo/sp#16");
         // Merged on GitHub, weak on the trace: the verifier's verdict
         // is a fail (a spent retry), CI green, the item's fold rests on
-        // `pr_opened` (Verifying) — the pass must judge the fresh
+        // `pr_opened` (Verifying) - the pass must judge the fresh
         // merged_at and refuse.
         seed(
             &store,
@@ -2170,7 +2170,7 @@ mod tests {
         );
         assert_eq!(report.errors, 0);
 
-        // No `pr_merged` fact — the refusal is the item's record: the
+        // No `pr_merged` fact - the refusal is the item's record: the
         // reasons in the gate's own order, the id stable over the same
         // verdict, so a repeated pass dedupes.
         assert!(
@@ -2220,7 +2220,7 @@ mod tests {
         let it = item("octo/sp#16");
         let gh = confident_merged(&store, &it);
         // The identical weak verdict under `shadow`: the merge folds
-        // exactly as before — the promotion window never blocks.
+        // exactly as before - the promotion window never blocks.
         let report = ingest_github(
             &store,
             &gh,
@@ -2314,7 +2314,7 @@ mod tests {
     }
 
     /// A merged user-facing pull request whose body carries one
-    /// `Flags:` line (the declaration contract) — body `None` when the
+    /// `Flags:` line (the declaration contract) - body `None` when the
     /// text is empty.
     fn merged_flag_pr(number: u64, body: &str) -> PullRequest {
         PullRequest::merged(
@@ -2384,8 +2384,8 @@ mod tests {
         assert_eq!(report.errors, 0);
 
         let spans = github_spans(&store, &it);
-        // `ci_completed` recorded as usual — the verification is not the
-        // gate's business — but no `pr_merged` fact: the merge is held
+        // `ci_completed` recorded as usual - the verification is not the
+        // gate's business - but no `pr_merged` fact: the merge is held
         // out of the trace, so the item never reaches the release.
         assert_eq!(
             report.appended, 4,
@@ -2472,7 +2472,7 @@ mod tests {
         let it = item("octo/sp#16");
         seed(&store, &it, "pr_opened", "2026-12-10T10:55:00Z", &[]);
         // The declaration names a flag; the policy's `enabled` list is
-        // empty, so the flag evaluates off — dark.
+        // empty, so the flag evaluates off - dark.
         let gh = FakeGitHub::new()
             .with_pr(
                 "octo/sp",
@@ -2622,7 +2622,7 @@ mod tests {
         let it = item("octo/sp#16");
         seed(&store, &it, "pr_opened", "2026-12-10T10:55:00Z", &[]);
         // The diff only touches docs: no gate applies, the merge records
-        // with no flag span — the pre-#238 behavior, policy or not.
+        // with no flag span - the pre-#238 behavior, policy or not.
         let diff = "diff --git a/docs/features/238-x.md b/docs/features/238-x.md\n\
                     --- a/docs/features/238-x.md\n+++ b/docs/features/238-x.md\n\
                     @@ -1 +1 @@\n-old\n+new\n";
@@ -2678,7 +2678,7 @@ mod tests {
             )
             .with_diff("octo/sp", 21, &flag_diff());
         // Observe before enforce: `require = false` computes the
-        // verdict but holds nothing — the merge records as before, and
+        // verdict but holds nothing - the merge records as before, and
         // no park span stands.
         let policy = spiral_core::flags::FlagPolicy {
             require: false,
@@ -2733,7 +2733,7 @@ mod tests {
 
         assert_eq!(
             report.appended, 3,
-            "pr_opened, the linkage audit, pr_merged — no ci (no checks), no release"
+            "pr_opened, the linkage audit, pr_merged - no ci (no checks), no release"
         );
         assert!(!github_spans(&store, &it)
             .iter()
@@ -3035,7 +3035,7 @@ mod tests {
     /// The finished deploy runs of the watched targets fold into
     /// `deploy_completed` facts (issue #34): item-less `github` spans in
     /// the fleet file, tagged from the run's ref, stamped with the run's
-    /// completion time — never the ingest time (F6).
+    /// completion time - never the ingest time (F6).
     #[test]
     fn a_watched_targets_finished_deploy_runs_fold_into_deploy_completed() {
         let home = TempHome::new("deploy-runs");
@@ -3275,7 +3275,7 @@ mod tests {
 
     /// An item that has an `issue_closed` span and whose issue reads
     /// open again is an `issue_reopened` fact on the item, stamped with
-    /// the issue's last touch (issue #35) — whatever the issue's age.
+    /// the issue's last touch (issue #35) - whatever the issue's age.
     #[test]
     fn an_open_again_issue_appends_issue_reopened() {
         let home = TempHome::new("issue-reopened");
@@ -3455,7 +3455,7 @@ mod tests {
         assert_eq!(second.duplicates, first.appended);
     }
 
-    /// A target whose repo the store has no items of reads nothing —
+    /// A target whose repo the store has no items of reads nothing -
     /// the failing fake would count an error on any read (ADR-0001 D5,
     /// issue #35).
     #[test]
@@ -3538,7 +3538,7 @@ mod tests {
     }
 
     /// The `pr_linkage` audit spans of one item currently in the store
-    /// (issue #172) — the pass's own action, `spiral`-sourced, so the
+    /// (issue #172) - the pass's own action, `spiral`-sourced, so the
     /// gate's filter and the GitHub-fact filter both pass them by.
     fn linkage_spans(store: &TraceStore, item: &ItemRef) -> Vec<Span> {
         store
@@ -3551,7 +3551,7 @@ mod tests {
 
     /// A gated target's item with a passed verification opens exactly
     /// one review round: one `spiral`-sourced `review_requested` span
-    /// with the assigned reviewer and the round token `r1-<sha>` — and
+    /// with the assigned reviewer and the round token `r1-<sha>` - and
     /// the next pass re-requests nothing (the round is still open).
     #[test]
     fn a_gated_item_with_a_passed_verification_opens_one_round() {
@@ -3623,7 +3623,7 @@ mod tests {
     /// A merged pull request of a gated item whose round has no
     /// approval is held: a `merge_blocked` span records the refusal (in
     /// the merge stage, with the stable reason), no `pr_merged` span is
-    /// recorded, and the round still opens — the item waits its turn.
+    /// recorded, and the round still opens - the item waits its turn.
     /// After a live approval of the round's token, the next pass
     /// records the real `pr_merged` fact (stamped with the merge time).
     #[test]
@@ -3668,7 +3668,7 @@ mod tests {
         assert_eq!(
             attr(blocked, "reason"),
             Some(&json!("review_not_requested")),
-            "the gate check runs before the same pass opens the round — the \
+            "the gate check runs before the same pass opens the round - the \
              merge arrives while no round exists yet, so that is the refusal"
         );
         assert!(
@@ -3689,7 +3689,7 @@ mod tests {
 
         // A live approval of the round's token (the review API's own
         // append, validation passed) unblocks the merge on the next
-        // pass. Its stamp is later than the request's — the real order
+        // pass. Its stamp is later than the request's - the real order
         // the store sorts on.
         let approve = spiral_core::review::span_review_decision(
             "2027-01-02T00:00:00Z",
@@ -3802,7 +3802,7 @@ mod tests {
     /// The merge gate judges the SHA the verifier *reviewed*, not the
     /// commit the CI happened to cover last (issue #237): a verdict of
     /// `aaa111`, a later push landing `bbb222` whose CI is green, and
-    /// the merge of `bbb222` is refused — `merge_blocked` with the
+    /// the merge of `bbb222` is refused - `merge_blocked` with the
     /// diverged reason, no `pr_merged` fact. The pass re-verifies the
     /// new head; a fresh verdict of `bbb222` lets the merge land.
     #[test]
@@ -3830,7 +3830,7 @@ mod tests {
             &[("sha", json!("aaa111")), ("overall", json!("pass"))],
         );
         // The push: the head moved to `bbb222` and the builder-side CI
-        // covered it — but no verifier ever judged `bbb222`.
+        // covered it - but no verifier ever judged `bbb222`.
         seed(
             &store,
             &it,
@@ -3932,11 +3932,11 @@ mod tests {
     /// The merge gate refuses a merge while the item's last verification
     /// cycle ended with an unpublished status write (issue #237): the
     /// verdict's `spiral/verify` status was refused, so no published
-    /// status — and no platform required check — can vouch for the
+    /// status - and no platform required check - can vouch for the
     /// merge. While parked the pass skips the item entirely (the
     /// executor's hold); the gate is the second line for the window the
     /// operator re-queues the item (`force_started`) and the builder
-    /// runs again. A later verdict — a retried, published cycle —
+    /// runs again. A later verdict - a retried, published cycle -
     /// clears the hold and the merge lands.
     #[test]
     fn a_merge_stays_blocked_while_the_verdict_status_is_unpublished() {
@@ -4021,7 +4021,7 @@ mod tests {
         );
 
         // The retried cycle: the verdict's status published (the park
-        // is behind a newer verdict) — the merge records as ever.
+        // is behind a newer verdict) - the merge records as ever.
         seed(
             &store,
             &it,
@@ -4056,7 +4056,7 @@ mod tests {
 
     /// The empty-run gate's downstream skip (issue #177, pitfall 2): a
     /// run failed as an empty run folds the item `Failed`, and a
-    /// `Failed` item is not considered by the pass at all — no pull
+    /// `Failed` item is not considered by the pass at all - no pull
     /// request is opened, no CI recorded, no merge judged, exactly
     /// even when a pull request for the branch exists. The empty-run
     /// shape carries no branch of its own; the configured PR here is
@@ -4098,7 +4098,7 @@ mod tests {
         );
         assert_eq!(github_spans(&store, &it).len(), 0, "no GitHub facts");
         assert_eq!(gate_spans(&store, &it).len(), 0, "no merge-block, no round");
-        // The fold confirms the state the pass read — a terminal failed
+        // The fold confirms the state the pass read - a terminal failed
         // state, so future passes skip it too.
         assert_eq!(
             views(&store)
@@ -4112,7 +4112,7 @@ mod tests {
     }
 
     /// Pitfall 3 (issue #177): an item with the review gate on never
-    /// reaches a review round on an empty run — no reviewer is asked
+    /// reaches a review round on an empty run - no reviewer is asked
     /// to review an empty diff, because the item's state is terminal
     /// `Failed` before the pass ever looks.
     #[test]

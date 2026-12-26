@@ -1,7 +1,7 @@
 //! The release-defaults versus local-configuration diff and merge
-//! (issue #163): the pure comparison of two TOML documents — the
+//! (issue #163): the pure comparison of two TOML documents - the
 //! release's default configuration (`factory/factory.toml`) and the
-//! user's local configuration (`$SPIRAL_HOME/local.toml`) — flattened
+//! user's local configuration (`$SPIRAL_HOME/local.toml`) - flattened
 //! into dotted keys so every divergence is one visible line, plus the
 //! merge that writes the local values on top of the defaults without
 //! clobbering any intentional customization.
@@ -10,17 +10,17 @@
 //!
 //! - **diff** classifies every dotted key of either document:
 //!   `added` (only the local file carries it), `removed` (only the
-//!   defaults carry it — the release dropped or renamed a knob) and
+//!   defaults carry it - the release dropped or renamed a knob) and
 //!   `changed` (both carry it, different values). This is the
 //!   silent-misconfiguration visibility an upgrade needs: a default
 //!   that moved, a field the release removed, a value the user edited
-//!   long ago and forgot — each is one line, never a surprise.
+//!   long ago and forgot - each is one line, never a surprise.
 //! - **merge** is the defaults document with the local values written
 //!   on top: every local value preserved (the user's customization is
 //!   never lost), every default the local document does not carry
 //!   filled in. Structural differences stay structural: a table stays
 //!   a table, an array stays an array (whole value, not merged
-//!   element-wise — the user's array wins as one value).
+//!   element-wise - the user's array wins as one value).
 //!
 //! Both sides are compared as generic TOML values (`toml::Value`), not
 //! against the `Factory` schema: the local document is machine-local
@@ -99,11 +99,11 @@ impl DiffSummary {
 /// The dotted keys of one document, in the document's own order:
 /// top-level keys in their written order, nested tables dotted under
 /// them, array-of-tables entries indexed (`models.list.0.model`).
-/// Arrays stay whole values — an element-wise comparison would call
+/// Arrays stay whole values - an element-wise comparison would call
 /// every reordered array a divergence, and the user's array is their
 /// value, one by one. `Err` is a TOML parse error naming the side: a
 /// document that does not parse is never silently compared as empty
-/// (that would hide every key behind a parse failure — the silent
+/// (that would hide every key behind a parse failure - the silent
 /// misconfiguration the diff exists to surface).
 fn flatten(doc: &str, side: &str) -> Result<Vec<(String, toml::Value)>, String> {
     let mut out = Vec::new();
@@ -144,7 +144,7 @@ fn flatten_into(out: &mut Vec<(String, toml::Value)>, prefix: &str, value: &toml
 /// The diff of two TOML documents (issue #163), one entry per
 /// diverging dotted key, in the defaults' order then the local-only
 /// keys. Identical documents produce an empty diff. `Err` is a TOML
-/// parse error on either side — the diff never guesses at a document
+/// parse error on either side - the diff never guesses at a document
 /// that does not parse.
 pub fn diff_entries(defaults: &str, local: &str) -> Result<Vec<DiffEntry>, String> {
     let default_keys = flatten(defaults, "defaults")?;
@@ -184,13 +184,13 @@ pub fn diff_entries(defaults: &str, local: &str) -> Result<Vec<DiffEntry>, Strin
 }
 
 /// The merge of two TOML documents (issue #163): the defaults
-/// document with the local document's values written on top — every
+/// document with the local document's values written on top - every
 /// local value preserved, every default the local document does not
 /// carry filled in, structural differences kept structural. Tables are
 /// filled key by key: a local table that carries only some of the
 /// defaults' keys gets the missing ones filled in beneath it (the user
 /// edited one knob of a table, not the table wholesale). Scalars and
-/// arrays replace as whole values — the user's value wins, element-wise
+/// arrays replace as whole values - the user's value wins, element-wise
 /// array merging is never attempted. The merged document's text;
 /// `Err` is a TOML parse error on either side.
 pub fn merge_defaults(defaults: &str, local: &str) -> Result<String, String> {
@@ -211,8 +211,8 @@ pub fn merge_defaults(defaults: &str, local: &str) -> Result<String, String> {
             (Some(toml::Value::Table(base)), toml::Value::Table(local)) => {
                 fill_table(base, local);
             }
-            // Everything else — scalars, arrays, a table replacing a
-            // scalar and vice versa — the local value wins as one
+            // Everything else - scalars, arrays, a table replacing a
+            // scalar and vice versa - the local value wins as one
             // value.
             _ => {
                 merged.insert(key.clone(), value.clone());
@@ -225,7 +225,7 @@ pub fn merge_defaults(defaults: &str, local: &str) -> Result<String, String> {
 
 /// The keys of `local` written on top of `base`: every local key wins,
 /// every key `base` carries and `local` does not stays. Shared nested
-/// tables recurse — the fill reaches every depth, so a local table
+/// tables recurse - the fill reaches every depth, so a local table
 /// carrying one key of a deeply nested default never drops the
 /// default's other keys.
 fn fill_table(base: &mut toml::Table, local: &toml::Table) {
@@ -243,7 +243,7 @@ fn fill_table(base: &mut toml::Table, local: &toml::Table) {
 
 /// The number of defaults the local document does not carry and the
 /// merge therefore fills in (issue #163): the `added`-shaped count
-/// from the merge's perspective — every dotted key of the defaults
+/// from the merge's perspective - every dotted key of the defaults
 /// the local document lacks. `Err` is a TOML parse error on either
 /// side.
 pub fn added_defaults(defaults: &str, local: &str) -> Result<usize, String> {

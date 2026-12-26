@@ -1,7 +1,7 @@
-//! spiral_core::factory — parse, validate and the factory version
+//! spiral_core::factory - parse, validate and the factory version
 //! (issue #15, ADR-0001 D9–D11). Pure tests over inline TOML; the
 //! committed `factory/` files are read from the repo root (reading files
-//! in tests is fine — the D2 purity gate covers `src/` only).
+//! in tests is fine - the D2 purity gate covers `src/` only).
 
 use spiral_core::capabilities::EffortLevel;
 use spiral_core::factory::{
@@ -33,7 +33,7 @@ fn the_committed_factory_files_parse_and_validate() {
     let factory = committed_factory();
     let invariants = committed_invariants();
     // The schema range (issue #199): the reader accepts every stamp the
-    // fleet's binaries may still hold — 1..=SCHEMA_VERSION — and the
+    // fleet's binaries may still hold - 1..=SCHEMA_VERSION - and the
     // committed definition is NOT required to carry the newest stamp the
     // moment the code ships it. Only the `[switch]` table demands the
     // newest (schema 2); a workspace that adds it must bump its own
@@ -188,7 +188,7 @@ fn an_unknown_key_in_either_file_is_rejected() {
         "an unknown key in invariants.toml is rejected"
     );
 
-    // And a missing one, too — serde knows exactly what the file needs.
+    // And a missing one, too - serde knows exactly what the file needs.
     assert!(
         Factory::parse("schema = 1\n").is_err(),
         "a missing table is rejected"
@@ -236,7 +236,7 @@ fn factory_text(trusted_authors: &str, budgets: &str, targets: &str) -> String {
 #[test]
 fn the_optional_improve_keys_default_and_overrides_parse() {
     // The test factories omit the optional `[improve]` keys: each
-    // defaults (issue #37) — min_count 3, window_items 30, every_hours 24.
+    // defaults (issue #37) - min_count 3, window_items 30, every_hours 24.
     let factory =
         Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)).expect("parses");
     assert_eq!(factory.improve.min_count, 3);
@@ -273,7 +273,7 @@ fn the_target_owner_parses_and_drops_out_when_absent() {
 
 #[test]
 fn the_export_round_trips_the_whole_definition() {
-    // Parse → to_toml → parse: equality, not byte equality — the
+    // Parse → to_toml → parse: equality, not byte equality - the
     // serialisation is canonical, the definition is identical (issue
     // #126). The owner serialises as the email the factory carries.
     let factory = Factory::parse(&owned_factory(Some("who@example.com"))).expect("parses");
@@ -357,7 +357,7 @@ fn guarded_factory(guard: &str) -> String {
 
 #[test]
 fn the_loop_guard_defaults_when_absent_and_names_itself_when_explicit() {
-    // Absent: the conservative defaults (issue #139) — no identity
+    // Absent: the conservative defaults (issue #139) - no identity
     // named, `Bot`-typed senders rejected, three enqueues per item
     // inside an hour.
     let factory = Factory::parse(&guarded_factory("")).expect("parses");
@@ -397,7 +397,7 @@ fn the_loop_guard_table_rejects_an_unknown_key() {
 // -------------------------------------------------- the diff guard (issue #243)
 
 /// A factory body with `[diff_guard]` inserted before `[[_target]]`
-/// — absent means no diff-guard table at all.
+/// absent means no diff-guard table at all.
 fn size_guarded_factory(guard: &str) -> String {
     factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET)
         .replace("[[target]]", &format!("{guard}\n[[target]]"))
@@ -405,7 +405,7 @@ fn size_guarded_factory(guard: &str) -> String {
 
 #[test]
 fn the_diff_guard_defaults_when_absent_and_parses_when_explicit() {
-    // Absent: the module defaults — 2000 lines, the lock/snapshot
+    // Absent: the module defaults - 2000 lines, the lock/snapshot
     // exclusions, no per-target overrides; the runs keep the
     // pre-#243 posture without an edit.
     let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
@@ -427,7 +427,7 @@ fn the_diff_guard_defaults_when_absent_and_parses_when_explicit() {
         ])
     );
 
-    // An empty exclusion list is the kill switch for exclusions —
+    // An empty exclusion list is the kill switch for exclusions -
     // every line counts.
     let text = size_guarded_factory("[diff_guard]\nexclude_paths = []\n");
     let factory = Factory::parse(&text).expect("parses");
@@ -491,7 +491,7 @@ fn the_diff_guard_validates_the_glob_hygiene() {
         "the error names the repetition: {err:?}"
     );
 
-    // The absent table accepts — no hygiene to check.
+    // The absent table accepts - no hygiene to check.
     let factory = Factory::parse(&size_guarded_factory("")).expect("parses");
     validate(&factory, &invariants).expect("the absent table validates");
 }
@@ -798,8 +798,8 @@ fn the_factory_version_matches_the_fnv1a_reference() {
 // ------------------------------------------- the cross-field warnings (#155)
 
 /// A dead pair (issue #155): a sub-table set while the mode that would
-/// ever read it sits off. Diagnostics — named once each on the path
-/// style of `validate`'s messages, with a concrete alternative — never
+/// ever read it sits off. Diagnostics - named once each on the path
+/// style of `validate`'s messages, with a concrete alternative - never
 /// errors: an operator whose factory works today keeps it working.
 #[test]
 fn a_dead_ci_table_says_its_name_but_parses() {
@@ -820,7 +820,7 @@ fn a_dead_ci_table_says_its_name_but_parses() {
 
 #[test]
 fn a_dead_intake_routing_table_warns_under_shadow_too() {
-    // The routing set while the intake mode sits in shadow — shadow
+    // The routing set while the intake mode sits in shadow - shadow
     // never reads it either; only `on` would.
     let text = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET).replace(
         "[improve]",
@@ -1047,7 +1047,7 @@ fn the_models_export_omits_absent_tables_and_round_trips() {
 fn a_factory_without_runbook_sections_loads_and_validates() {
     // Runbooks are optional (issue #231): a definition without any
     // `[runbook]` table parses, validates and exports with no
-    // `runbook` key — every factory from before #231 behaves exactly
+    // `runbook` key - every factory from before #231 behaves exactly
     // as before.
     let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
     assert!(factory.runbook.is_none(), "{factory:?}");
@@ -1124,7 +1124,7 @@ fn merge_policy_factory_text(table: &str) -> String {
 #[test]
 fn the_merge_policy_table_defaults_off_and_parses() {
     // The absent table: the standing authorization is off, the pin is
-    // on, no modes ride — exactly the pre-#229 behaviour.
+    // on, no modes ride - exactly the pre-#229 behaviour.
     let factory = parse_factory(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET));
     assert!(!factory.merge_policy.enabled, "absent means off");
     assert!(
@@ -1212,7 +1212,7 @@ fn the_standing_merge_policy_validates() {
         "allowed_capability_modes",
     );
 
-    // A mode name outside the capability vocabulary is caught — armed
+    // A mode name outside the capability vocabulary is caught - armed
     // or not (a typo cannot pass silently, on or off).
     one_error_matching(
         &invariants,
@@ -1229,7 +1229,7 @@ fn the_standing_merge_policy_validates() {
 
 #[test]
 fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
-    // The definition: chain a/one, a/two — a/one tuned per-step, a/two
+    // The definition: chain a/one, a/two - a/one tuned per-step, a/two
     // riding the pipeline defaults, a/three naming neither (it names
     // nothing and is not on the chain, resolved as the defaults say).
     let models = Models {
@@ -1259,7 +1259,7 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     };
     assert_eq!(models.resolved_effort("a/one"), Some(EffortLevel::High));
 
-    // An unparseable value resolves to None — never a silently invented
+    // An unparseable value resolves to None - never a silently invented
     // level (validate catches it already; this is belt and braces).
     let models = Models {
         effort: Some("urgent".into()),
@@ -1398,7 +1398,7 @@ fn switch_factory(schema: u64, enrolled: bool, source: Option<&str>) -> Factory 
 fn a_switch_table_under_schema_1_is_told_to_bump_its_stamp() {
     // The version stamp always names what the file really uses: the
     // table is a schema-2 feature, so a schema-1 file carrying it is
-    // refused until it bumps — never silently accepted.
+    // refused until it bumps - never silently accepted.
     let factory = switch_factory(1, true, Some("ollama-cloud/glm-5.3-flash:cloud"));
     let errors = validate(&factory, &committed_invariants()).expect_err("the stamp is stale");
     assert!(
@@ -1436,7 +1436,7 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
         .unwrap_or_default();
     assert!(!errors.iter().any(|e| e.contains("switch")), "{errors:?}");
 
-    // The empty field names nothing — a real error, not an absence.
+    // The empty field names nothing - a real error, not an absence.
     let factory = switch_factory(2, true, Some("  "));
     let errors = validate(&factory, &committed_invariants()).expect_err("empty source");
     assert!(
@@ -1444,7 +1444,7 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
         "{errors:?}"
     );
 
-    // Not the provider/model shape — the same judgement the model
+    // Not the provider/model shape - the same judgement the model
     // catalog's chain entries pass.
     let factory = switch_factory(2, true, Some("just-a-model"));
     let errors = validate(&factory, &committed_invariants()).expect_err("unparsable source");
@@ -1484,7 +1484,7 @@ fn the_switch_table_refuses_a_source_the_definition_cannot_run() {
         entry
     );
     let parsed = Factory::parse(&text).expect("the armed definition parses");
-    assert_eq!(parsed.schema, 1); // the committed stamp — the table is absent-inert there
+    assert_eq!(parsed.schema, 1); // the committed stamp - the table is absent-inert there
     assert!(parsed.switch.enrolled);
     assert_eq!(parsed.switch.source.as_deref(), Some(entry.as_str()));
 }
@@ -1505,7 +1505,7 @@ fn the_target_line_automation_id_parses_and_validates() {
     );
     assert!(validate(&factory, &Invariants::parse(INVARIANTS_OK).unwrap()).is_ok());
 
-    // Absent stays absent (the default) — a factory without stamps
+    // Absent stays absent (the default) - a factory without stamps
     // imports nothing different from before.
     let factory = Factory::parse(&factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET))
         .expect("the plain factory parses");
@@ -1666,8 +1666,8 @@ fn the_backend_table_parses_and_defaults_to_the_plain_shape() {
 
 /// The backend selection validates strictly: an unknown name is a
 /// startup error (never a silent fallback), a zero token ceiling is a
-/// configuration error, and a ceiling on the single backend — which
-/// keeps no usage accumulator — is an error, not a silently inert row.
+/// configuration error, and a ceiling on the single backend - which
+/// keeps no usage accumulator - is an error, not a silently inert row.
 #[test]
 fn the_backend_table_validates_strictly() {
     let base = factory_text("[\"a\"]", GOOD_BUDGETS, ONE_TARGET);
@@ -1758,7 +1758,7 @@ fn the_tracker_table_parses_and_defaults_to_no_tracker() {
 }
 
 /// The tracker's state map validates: every explicit value must name an
-/// internal state the fold can apply — an unmappable custom word is a
+/// internal state the fold can apply - an unmappable custom word is a
 /// configuration error at startup, never a silently dead mapping.
 #[test]
 fn the_tracker_state_map_validates_against_the_internal_states() {
@@ -1778,7 +1778,7 @@ fn the_tracker_state_map_validates_against_the_internal_states() {
 }
 
 /// The tracker table round-trips losslessly, and the export omits the
-/// default (absent) tables entirely — a factory without the section
+/// default (absent) tables entirely - a factory without the section
 /// stays byte-free of noise.
 #[test]
 fn the_tracker_table_round_trips_and_the_absent_one_exports_nothing() {

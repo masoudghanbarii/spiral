@@ -1,4 +1,4 @@
-//! spiral_core::factory_diff — the upgrade-diff tooling for the pipeline
+//! spiral_core::factory_diff - the upgrade-diff tooling for the pipeline
 //! definition file (issue #215): [`diff`] compares two `factory.toml`
 //! documents as value trees, reporting the leaf paths the local file
 //! added, dropped and changed against a reference; [`merge`] applies the
@@ -7,7 +7,7 @@
 //!
 //! Pure: takes TOML text, returns data. The trees are generic
 //! [`toml::Value`]s, so the two sides may come from different Spiral
-//! versions whose schemas disagree — a field the older reader never knew
+//! versions whose schemas disagree - a field the older reader never knew
 //! diffs as added, one the newer reader dropped as removed, and neither
 //! parse fails for a field the other side does not carry (that is the
 //! point of the comparison; admitting or rejecting the live definition
@@ -16,7 +16,7 @@
 //! Paths are dotted, the same shape the definition's validation errors
 //! speak: `budgets.run_minutes`, `models.chain`, `target`. An array is
 //! one leaf at its own path (an element address inside an upgrading
-//! definition is noise — the array moves as a unit); a table folds down
+//! definition is noise - the array moves as a unit); a table folds down
 //! to its leaves, and an empty table is its own leaf (it carries no
 //! children, so the path itself is the fact).
 
@@ -67,10 +67,10 @@ fn walk(value: &toml::Value, path: String, tree: &mut Tree) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueChange {
     /// The local definition's value (`None` when the local side does
-    /// not carry the path at all — the `added` case).
+    /// not carry the path at all - the `added` case).
     pub local: Option<toml::Value>,
     /// The reference definition's value (`None` when the reference
-    /// side does not carry the path at all — the `removed` case).
+    /// side does not carry the path at all - the `removed` case).
     pub reference: Option<toml::Value>,
 }
 
@@ -140,7 +140,7 @@ pub fn diff(local: &str, reference: &str) -> Result<DefinitionDiff, String> {
 }
 
 /// The merge result: the merged definition, plus the per-path report of
-/// where each fact came from — the applied defaults, the preserved
+/// where each fact came from - the applied defaults, the preserved
 /// customizations and the flags for manual review.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefinitionMerge {
@@ -151,7 +151,7 @@ pub struct DefinitionMerge {
     /// local tree named identically or did not know.
     pub applied: Vec<String>,
     /// Paths where the local value kept: the user customizations
-    /// preserved over the reference's change — the conflicts the merge
+    /// preserved over the reference's change - the conflicts the merge
     /// flags for manual review, each with both values named.
     pub preserved: Vec<(String, ValueChange)>,
     /// Paths only the local definition carries, written through
@@ -175,7 +175,7 @@ impl Default for DefinitionMerge {
 /// reference's new defaults everywhere the local definition did not
 /// customize, the local values preserved everywhere it did, and the
 /// local-only fields carried through and flagged. The merge never
-/// loses a local field — that is the whole promise.
+/// loses a local field - that is the whole promise.
 pub fn merge(local: &str, reference: &str) -> Result<DefinitionMerge, String> {
     let local_root = tree_of(local, "the local factory.toml")?;
     let reference_root = tree_of(reference, "the reference factory.toml")?;
@@ -195,7 +195,7 @@ pub fn merge(local: &str, reference: &str) -> Result<DefinitionMerge, String> {
 }
 
 /// The recursive merge of one node pair. The reference's value stands
-/// unless the local tree names the same path — then the local value
+/// unless the local tree names the same path - then the local value
 /// wins and the disagreement is the flagged conflict. A table recurses;
 /// a scalar or an array is a leaf.
 fn merge_node(
@@ -229,7 +229,7 @@ fn merge_node(
                 None => {
                     // The local tree does not know the key: the
                     // reference's subtree is adopted wholesale, and the
-                    // report accounts its leaf paths — the same shape
+                    // report accounts its leaf paths - the same shape
                     // `diff` speaks, so the two reports read alike.
                     let subtree = flatten(reference_value);
                     if subtree.is_empty() {
@@ -248,7 +248,7 @@ fn merge_node(
                 let child_path = join_path(&path, key);
                 // A local-only field is the operator's addition or a
                 // leftover from an older version: carried through and
-                // flagged, never dropped — the report accounts its leaf
+                // flagged, never dropped - the report accounts its leaf
                 // paths, the same shape `diff` and the applied list
                 // speak, so the three reports read alike.
                 let subtree = flatten(local_value);
@@ -293,7 +293,7 @@ fn join_path(path: &str, key: &str) -> String {
 }
 
 /// The merged definition serialised back to `factory.toml` text. A
-/// tree that cannot serialise is an error naming the fact — never a
+/// tree that cannot serialise is an error naming the fact - never a
 /// partial document.
 pub fn merged_toml(merged: &toml::Value) -> Result<String, String> {
     toml::to_string_pretty(merged).map_err(|e| format!("factory.toml merged document: {e}"))

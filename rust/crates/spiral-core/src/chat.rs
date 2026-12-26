@@ -1,18 +1,18 @@
-//! spiral_core::chat — post-run chat sessions (issue #149). After a work
+//! spiral_core::chat - post-run chat sessions (issue #149). After a work
 //! item's run reaches a completed state, the user can open a conversational
-//! session bound to that run's context and keep talking to the agent —
+//! session bound to that run's context and keep talking to the agent -
 //! without re-queuing the item and without mutating its state.
 //!
 //! Sessions live entirely in the trace store's append-only log (the same
 //! philosophy the fold follows: state is computed from spans, never stored):
 //!
-//!   - [`SESSION_OPENED`] — the session's opening record; `attrs` carry
+//!   - [`SESSION_OPENED`] - the session's opening record; `attrs` carry
 //!     the `session_id`, the `session_kind` discriminator (`"chat"`) and
 //!     the `parent_run` the session is bound to.
-//!   - [`SESSION_TURN`] — one conversational exchange (`attrs.step` counts
+//!   - [`SESSION_TURN`] - one conversational exchange (`attrs.step` counts
 //!     the session's turns, `attrs.role` names the speaker, `attrs.text`
 //!     the (clipped) turn text).
-//!   - [`SESSION_CLOSED`] — the session's close (`attrs.reason`).
+//!   - [`SESSION_CLOSED`] - the session's close (`attrs.reason`).
 //!
 //! Every span carries `attrs.session_kind = "chat"`, and [`is_chat_span`]
 //! is the discrimination key the rest of the pipeline reads: the fold's
@@ -25,11 +25,11 @@
 //!
 //! Step rules ([`validate_chat_steps`], [`restart_plan`]): a chat step is
 //! only ever a pipeline's final step, never fires on a scheduled trigger,
-//! and a session restart strips the turns already on the trace — the
+//! and a session restart strips the turns already on the trace - the
 //! conversation resumes at the first uncompleted step, side effects never
 //! replay.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the I/O edges (the JSON API that appends these spans)
 //! live in `spiral-cli::serve`.
 
@@ -57,7 +57,7 @@ pub const SOURCE: &str = "spiral";
 /// What a session is, in one discriminator. Every session record on the
 /// trace names its kind in `attrs.session_kind`; a span or run record
 /// without the field (all the history that predates sessions) reads as
-/// [`SessionKind::Automation`] — the default of everything that came
+/// [`SessionKind::Automation`] - the default of everything that came
 /// before, distinct from [`SessionKind::Chat`] by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SessionKind {
@@ -99,7 +99,7 @@ impl fmt::Display for SessionKind {
 
 /// The session kind a record carries: the `attrs.session_kind` field when
 /// it names one, [`SessionKind::Automation`] when the field is absent or
-/// unreadable — the default of every record that predates sessions.
+/// unreadable - the default of every record that predates sessions.
 pub fn session_kind_of(attrs: &Map<String, Value>) -> SessionKind {
     attrs
         .get("session_kind")
@@ -111,7 +111,7 @@ pub fn session_kind_of(attrs: &Map<String, Value>) -> SessionKind {
 /// Whether a span belongs to a chat session. **The write barrier's key**:
 /// every state-writing consumer consults this before a session-marked
 /// span may move state ([`crate::state::fold`] ignores the whole kind
-/// match for these spans). The field, not the span kind, is the key — so
+/// match for these spans). The field, not the span kind, is the key - so
 /// a conversational span can never pose as a pipeline kind and a
 /// pipeline-kind span that arrives marked as session-kind is still
 /// isolated.
@@ -189,7 +189,7 @@ pub struct ChatSession {
     pub item: Option<ItemRef>,
     /// The run the session is bound to. `parent_run` drives the
     /// completion gate and the context; the session's own spans carry it
-    /// in `attrs`, never in the span's `run` field — a chat session is
+    /// in `attrs`, never in the span's `run` field - a chat session is
     /// no pipeline run and never touches the run bookkeeping.
     pub parent_run: Option<u64>,
     /// The kind discriminator.
@@ -219,7 +219,7 @@ pub const CHAT_TEXT_MAX_CHARS: usize = 8_000;
 
 /// The session identity: the FNV-1a id of `source` "chat-session" over
 /// `owner/repo#issue`, one `0x1f`, the `parent_run`, one `0x1f`, the
-/// opening timestamp, one `0x1f` and the caller's `nonce` — 16 lowercase
+/// opening timestamp, one `0x1f` and the caller's `nonce` - 16 lowercase
 /// hex, valid as a span id, so the store's span-id dedupe is the
 /// session-open idempotency key: a replayed open request is a
 /// [`Duplicate`](crate::store append) append, not a second session.
@@ -272,7 +272,7 @@ fn session_attrs(
 
 /// The identity material every span of one chat session shares: the
 /// item the session talks about, the session id, the parent run and the
-/// factory version. The span constructors take `this` (by value —
+/// factory version. The span constructors take `this` (by value -
 /// cheap, two refs, a number and a static str) plus the
 /// span-specific fields, which keeps every constructor inside the
 /// seven-argument comfort zone while the session identity stays named.
@@ -311,7 +311,7 @@ impl<'a> SessionSpans<'a> {
             self.session_id.to_string(),
             ts.into(),
             Some(self.item.clone()),
-            // No `run`: a session span is not a pipeline run record — the
+            // No `run`: a session span is not a pipeline run record - the
             // fold's run bookkeeping (`view.runs`) never sees it.
             None,
             Stage::Improve,
@@ -374,7 +374,7 @@ impl<'a> SessionSpans<'a> {
 /// the spans sorted by `(ts, id)` (F2), so a close (or a turn) written
 /// in the same ISO second as its open can come back *before* the open
 /// whose id sorts larger. Pass one registers every open; pass two
-/// attaches the turns and closes — a close never reads as an orphan
+/// attaches the turns and closes - a close never reads as an orphan
 /// just because its bytes sorted first.
 pub fn sessions_from_spans(spans: &[Span]) -> Vec<ChatSession> {
     // Pass 1: the sessions themselves, in first-open order.
@@ -496,7 +496,7 @@ pub enum OpenError {
         run: u64,
     },
     /// The parent run (the item's folded state) is still in flight or
-    /// queued — sessions attach to completed work only.
+    /// queued - sessions attach to completed work only.
     RunInFlight {
         /// The run number.
         run: u64,
@@ -521,16 +521,16 @@ impl fmt::Display for OpenError {
             OpenError::RunInFlight { run, state } => match state {
                 Some(state) => write!(
                     f,
-                    "run {run}: the item is still {:?} — sessions attach to completed runs",
+                    "run {run}: the item is still {:?} - sessions attach to completed runs",
                     state
                 ),
                 None => write!(
                     f,
-                    "run {run}: the item has no folded state yet — sessions attach to completed runs"
+                    "run {run}: the item has no folded state yet - sessions attach to completed runs"
                 ),
             },
             OpenError::Duplicate { session_id } => {
-                write!(f, "a chat session is already open ({session_id}) — close it first")
+                write!(f, "a chat session is already open ({session_id}) - close it first")
             }
         }
     }
@@ -542,8 +542,8 @@ impl std::error::Error for OpenError {}
 /// to, as the item states the fold reaches when a run finishes its work.
 /// In-flight or queued work (`Seen`, `Queued`, `Building`, `Verifying`,
 /// `ReviewPending`, and the no-state-yet fold) refuses; every completed
-/// exit the fold produces — `Merged`, `Released`, `Live`, `Closed`,
-/// `Answered`, `Failed`, `Parked`, `RolledBack` — opens.
+/// exit the fold produces - `Merged`, `Released`, `Live`, `Closed`,
+/// `Answered`, `Failed`, `Parked`, `RolledBack` - opens.
 pub fn run_is_completed(view: &ItemView) -> bool {
     matches!(
         view.state,
@@ -573,7 +573,7 @@ pub struct SessionOpened {
 /// reads the item's own spans: the fold must have reached a completed
 /// state, the parent run must be on the item's trace, and no chat
 /// session may already be open on the same (item, parent run). `ts` is
-/// the edge's now and `nonce` its idempotency salt — the opening span's
+/// the edge's now and `nonce` its idempotency salt - the opening span's
 /// id *is* the session id (`session_id`), derived from `(item,
 /// parent_run, ts, nonce)`, so a replayed open request lands on the
 /// store's span-id dedupe, not a second session, while a *fresh* open
@@ -670,7 +670,7 @@ pub fn append_turn(
 }
 
 /// The close span for a session (the tombstone): the session must exist
-/// and be active. Closing a closed session is refused — the first close
+/// and be active. Closing a closed session is refused - the first close
 /// stands, the append-only record never rewrites it. `ts` is the edge's
 /// now; it rides the close span's id, so a replayed close is a dedupe,
 /// not a second tombstone.
@@ -698,7 +698,7 @@ pub fn close_session(
 // -------------------------------------------------------- discrimination
 
 /// The read-only tool set a conversational session runs under: reads,
-/// search, questions and answers — no file writes, no git operations, no
+/// search, questions and answers - no file writes, no git operations, no
 /// PR creation, nothing that moves the work item's state.
 pub const CHAT_TOOLS: [&str; 6] = [
     "read_issue",
@@ -722,7 +722,7 @@ pub const AUTOMATION_TOOLS: [&str; 6] = [
 ];
 
 /// The conversational system prompt: the session may read and reason,
-/// must never act on the pipeline — the prompt the fold's write barrier
+/// must never act on the pipeline - the prompt the fold's write barrier
 /// enforces from the other side.
 pub const CHAT_SYSTEM_PROMPT: &str = "You are in a post-run chat session, bound to one completed \
 run of one work item. You may read the item's issue, trace, run logs and answer the user's \
@@ -732,7 +732,7 @@ otherwise mutate the repository or the trace store. Answer conversationally.";
 
 /// The discriminated agent surface of one session kind
 /// (issue #149's pitfall): what the runner would dispatch a session's
-/// turns under — the system prompt and the tool allowlist. The
+/// turns under - the system prompt and the tool allowlist. The
 /// automation kind carries the builder's prompt and the full tool set;
 /// the chat kind carries [`CHAT_SYSTEM_PROMPT`] and [`CHAT_TOOLS`]
 /// only.
@@ -888,7 +888,7 @@ pub fn validate_chat_steps(steps: &[StepDef]) -> Result<(), ChatStepError> {
 pub struct RestartPlan {
     /// The session the plan restarts.
     pub session_id: String,
-    /// The completed steps: `(step index, turn span id)` — the replay
+    /// The completed steps: `(step index, turn span id)` - the replay
     /// the restart strips.
     pub completed: Vec<(usize, String)>,
     /// The step indices the restart still runs, in order, starting at
@@ -898,7 +898,7 @@ pub struct RestartPlan {
 
 /// The restart of a session after a crash or disconnect (issue #149's
 /// pitfall): the turns already on the trace are completed steps, never
-/// replayed — the plan names the steps from the record's turn count up
+/// replayed - the plan names the steps from the record's turn count up
 /// to the resuming side's `expected_steps` (the turn span ids double as
 /// the dedup identity: a turn already recorded is skipped, its span id
 /// makes a re-send of the same turn land on the store's span-id
@@ -1038,7 +1038,7 @@ mod tests {
     #[test]
     fn the_fold_write_barrier_ignores_every_chat_span() {
         // The regression (acceptance 2): a chat session that "triggers a
-        // state transition" — its spans carry the pipeline kinds —
+        // state transition" - its spans carry the pipeline kinds -
         // cannot move the work item's state.
         let base = open_run_terminal();
         let opened = open_session(&base, &item(), 7, "2026-12-14T10:00:00Z", "t4", "spiral")
@@ -1081,8 +1081,8 @@ mod tests {
             "the chat session moved nothing"
         );
         assert_eq!(view.pr, None, "a chat span's pr never reaches the view");
-        // The kind itself names a pipeline kind, so the barrier — the
-        // session_kind attr — is what holds. And without the kind
+        // The kind itself names a pipeline kind, so the barrier - the
+        // session_kind attr - is what holds. And without the kind
         // marker the same span *does* move the item: the barrier is the
         // session kind, not a kind list.
         let unmarked = Span::new(
@@ -1423,7 +1423,7 @@ mod tests {
 
     #[test]
     fn the_rebuild_is_order_independent() {
-        // The store's item read sorts spans by (ts, id) — a close or a
+        // The store's item read sorts spans by (ts, id) - a close or a
         // turn written in the same ISO second as its open can come back
         // before the open whose id sorts larger. The rebuild must not
         // care.

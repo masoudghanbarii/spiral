@@ -1,5 +1,5 @@
 //! `spiral owner` end-to-end (issue #126): the operator verbs against
-//! the real binary over a temp home — add, show, remove; a duplicate
+//! the real binary over a temp home - add, show, remove; a duplicate
 //! email or id and a non-email address are validation refusals (exit
 //! 2); the directory document is owner-only. No test touches the
 //! network.

@@ -1,17 +1,17 @@
-//! spiral-app::components::loading::helix — the long-job loader (issue #49):
+//! spiral-app::components::loading::helix - the long-job loader (issue #49):
 //! the top-down mark that is secretly a helix, unfolding on a 9 s loop
 //! (`motion.helixLoopMs`).
 //!
 //! The phases, all read from `ctx.input(|i| i.time)` through the pure
 //! [`helix_state`]:
 //!
-//! * **0–3 s** — the top-down spiral spinning, accelerating
+//! * **0–3 s** - the top-down spiral spinning, accelerating
 //!   (`angle = 0.08·t²` turns), then constant speed (0.48 turns/s).
-//! * **3–5.2 s** — an ease-in-out camera tilt to 62° while the curve lifts:
+//! * **3–5.2 s** - an ease-in-out camera tilt to 62° while the curve lifts:
 //!   `z = lift·210·(θ / 5π)`.
-//! * **5.2–8 s** — a bright marker rides the coil from core to tip while a
+//! * **5.2–8 s** - a bright marker rides the coil from core to tip while a
 //!   progress bar below fills 0–100%.
-//! * **8–9 s** — fade, then repeat.
+//! * **8–9 s** - fade, then repeat.
 //!
 //! The projection: `x = r·cos(θ+w)`, `y = r·sin(θ+w)`, then
 //! `screenY = y·cos(tilt) − z·sin(tilt)` and `depth = y·sin(tilt) + z·cos(tilt)`;
@@ -159,7 +159,7 @@ pub fn helix_loader(ui: &mut Ui) -> egui::Response {
 
     if reduced_motion(ui.ctx()) {
         // The settled coil: tilted, the marker done and the bar complete,
-        // static — no repaint is ever asked for.
+        // static - no repaint is ever asked for.
         paint_helix(ui.painter(), rect, helix_state(MARKER_END_S as f64));
         return response;
     }
@@ -222,7 +222,7 @@ fn paint_helix(painter: &egui::Painter, rect: Rect, state: HelixState) {
     }
 
     // The coil: the mark's formula projected, one segment at a time, each
-    // segment's opacity from its depth — the far side dimmer.
+    // segment's opacity from its depth - the far side dimmer.
     let samples = 128;
     let mut points: Vec<(Pos2, f32)> = Vec::with_capacity(samples + 1);
     for step in 0..=samples {
@@ -268,7 +268,7 @@ fn paint_helix(painter: &egui::Painter, rect: Rect, state: HelixState) {
 
     // The progress bar below, filling 0–100% while the marker rides (and
     // holding 100% while the loop fades): the kit bar's own mesh, drawn
-    // with the fade's alpha — the kit bar carries no opacity, this loop
+    // with the fade's alpha - the kit bar carries no opacity, this loop
     // does.
     if state.marker > 0.0 {
         let fraction = state.marker.clamp(0.0, 1.0);
@@ -336,7 +336,7 @@ mod tests {
     }
 
     /// The spin accelerates to 3 s (0.08·t² turns) and is constant speed
-    /// after — monotone, and equal steps after the boundary.
+    /// after - monotone, and equal steps after the boundary.
     #[test]
     fn the_spin_accelerates_then_cruises() {
         let thirds = [1.0, 2.0, 3.0].map(|t| helix_state(t).spin - helix_state(t - 1.0).spin);
@@ -348,7 +348,7 @@ mod tests {
 
     /// The containment: every projected point on the coil, for every
     /// instant of the loop, stays inside the ±115 × ±150 box about the
-    /// center — the acceptance's 2·115 by 2·150 box.
+    /// center - the acceptance's 2·115 by 2·150 box.
     #[test]
     fn every_projected_point_stays_in_the_box() {
         for frame in 0..=180 {

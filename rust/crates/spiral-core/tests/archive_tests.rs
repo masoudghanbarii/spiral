@@ -1,14 +1,14 @@
-//! Archive tests (issue #189) — the operator's archive and restore of a
+//! Archive tests (issue #189) - the operator's archive and restore of a
 //! work item, the pure half:
 //!
 //!   - the `archived`/`restored` spans fold (ADR-0001 D5): the archive
 //!     puts the item away, the restore brings it back to the state it
-//!     held at the archive moment — a never-started one re-enters as
-//!     `queued` — and the replay is deterministic (folding the same
+//!     held at the archive moment - a never-started one re-enters as
+//!     `queued` - and the replay is deterministic (folding the same
 //!     spans twice answers the same);
 //!   - the clamp: while archived, every later ambient span (a replayed
 //!     webhook, a run record) folds the item back to `archived` and
-//!     records no fake transitions — the item's own archive and restore
+//!     records no fake transitions - the item's own archive and restore
 //!     spans are the only transitions of an archived item;
 //!   - [`plan_archive`] / [`plan_restore`]: the restore of a live item
 //!     is an explicit named refusal, never a silent no-op; the archive
@@ -78,7 +78,7 @@ fn test_archive_span_folds_the_item_archived_and_replays_deterministically() {
     let item = "masoudghanbarii/spiral#189";
     let mut spans = building_run(item, 7, "2026-12-10T21:00");
     spans.push(archive_span(&item.parse().unwrap(), 1_765_000_000.0, None));
-    // The item holds `archived` — and folding the same history again
+    // The item holds `archived` - and folding the same history again
     // answers the same (the fold is deterministic, ADR-0001 D5).
     let once = fold(&spans);
     let twice = fold(&spans);
@@ -109,7 +109,7 @@ fn test_restore_of_a_never_started_item_reenters_queued() {
     let item = "masoudghanbarii/spiral#190";
     let aref = item.parse().unwrap();
     // A never-started item has no state spans at all (the fold's `None`
-    // pre-archive); the restore cannot answer `None` — it queues.
+    // pre-archive); the restore cannot answer `None` - it queues.
     let spans = vec![archive_span(&aref, 1_765_000_000.0, None)];
     assert_eq!(fold(&spans).state, Some(ItemState::Archived));
     assert_eq!(
@@ -138,7 +138,7 @@ fn test_terminal_states_restore_back_to_their_own_word() {
     let item = "masoudghanbarii/spiral#189";
     let aref = item.parse().unwrap();
     // Closed, parked and rolled-back items archive and restore to the
-    // state they held — the archive is one explicit operator act, not a
+    // state they held - the archive is one explicit operator act, not a
     // rewrite of the terminal state.
     for (kind, expected) in [
         ("issue_closed", ItemState::Closed),
@@ -194,9 +194,9 @@ fn test_archived_item_holds_against_ambient_spans_without_fake_transitions() {
     let view = fold(&spans);
     assert_eq!(view.state, Some(ItemState::Archived));
     // No fake transitions: the trace records the building run's own
-    // moves plus the archive span — and nothing from the ambient spans
+    // moves plus the archive span - and nothing from the ambient spans
     // that arrived afterwards. The archive is a recorded transition
-    // (None of the ambient ones is — the clamp holds the state at
+    // (None of the ambient ones is - the clamp holds the state at
     // `Archived` before the trace ever sees a move).
     let mut trace = Vec::new();
     fold_traced(&spans, Some(&mut trace));
@@ -240,7 +240,7 @@ fn test_archived_item_holds_against_ambient_spans_without_fake_transitions() {
         );
     }
     // The restore still answers with the archive moment's state:
-    // building — the ambient pr_merged never rewrote the return target.
+    // building - the ambient pr_merged never rewrote the return target.
     assert_eq!(
         restore_view(&spans, &aref, 1_765_002_000.0, None).state,
         Some(ItemState::Building)
@@ -269,7 +269,7 @@ fn test_restore_span_on_a_live_item_is_a_fold_no_op() {
     let mut spans = building_run(item, 7, "2026-12-10T21:00");
     // The API layer refuses a restore of a non-archived item with an
     // explicit 409; if one still reaches the store, the fold stays put
-    // — deterministic in both directions, never a stray move.
+    // - deterministic in both directions, never a stray move.
     spans.push(restore_span(&item.parse().unwrap(), 1_765_000_000.0, None));
     assert_eq!(fold(&spans).state, Some(ItemState::Building));
     assert!(!fold(&spans).archived);
@@ -310,7 +310,7 @@ fn test_every_state_word_round_trips_through_the_filter_parser() {
         assert_eq!(ItemState::parse_event(word), Some(state));
     }
     // The archived word is part of the same vocabulary the status
-    // filter enumerates — never a special case.
+    // filter enumerates - never a special case.
     assert_eq!(
         ItemState::parse_event("archived"),
         Some(ItemState::Archived)
@@ -412,7 +412,7 @@ fn test_confirmation_word_is_the_spelling_the_api_gates_on() {
 
 /// The next appended span strictly sorts after the item's newest span
 /// (issue #189): `iso` truncates to whole seconds, and same-key spans
-/// read in hash-id order — the same-second restore must land at the
+/// read in hash-id order - the same-second restore must land at the
 /// next second, or a restore read before its archive never un-archives.
 #[test]
 fn test_ts_after_orders_appends_strictly_after_the_newest_span() {
@@ -431,12 +431,12 @@ fn test_ts_after_orders_appends_strictly_after_the_newest_span() {
     let next_key = spiral_core::span::ts_key(&spiral_core::lifecycle::iso(Some(next)).unwrap());
     assert!(next_key > Some(newest_key));
     // The archive appended at the bump then restores in that same new
-    // second: bumped again, one more second — the pair never shares a
+    // second: bumped again, one more second - the pair never shares a
     // ts, whatever the clocks say.
     spans.push(archive_span(&item, next, None));
     assert_eq!(ts_after(&spans, next + 0.2), next + 1.0);
     // A far-future newest span (a seeded future ts): still strictly
-    // after it — ordering beats the clock.
+    // after it - ordering beats the clock.
     let future = vec![archive_span(&item, 4_000_000_000.0, None)];
     assert!(ts_after(&future, 1_765_000_123.0) > 4_000_000_000.0);
 }

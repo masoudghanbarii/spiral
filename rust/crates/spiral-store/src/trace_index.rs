@@ -1,4 +1,4 @@
-//! spiral_store::trace_index — the per-item span-kind index (issue #152).
+//! spiral_store::trace_index - the per-item span-kind index (issue #152).
 //!
 //! The item's JSONL is append-only, which makes (byte offset, byte length)
 //! stable: the index records them once at append time, so a "give me every
@@ -44,7 +44,7 @@ pub fn build(raw: &[u8]) -> KindIndex {
 
 /// Extracts the span kind of one raw JSONL line (the `"kind":"…"` token
 /// the store's writer puts at a stable position; a lenient search keeps
-/// the builder total even over foreign lines — they are simply unmapped
+/// the builder total even over foreign lines - they are simply unmapped
 /// and never indexed).
 fn kind_of_line(line: &[u8]) -> Option<&[u8]> {
     let needle = b"\"kind\":\"";
@@ -69,7 +69,7 @@ pub fn to_jsonl(index: &KindIndex) -> String {
 }
 
 /// Parses a sidecar back into the index; a malformed line is skipped
-/// (never a crash — the artifact is a cache, rebuildable by [`build`]).
+/// (never a crash - the artifact is a cache, rebuildable by [`build`]).
 pub fn from_jsonl(raw: &str) -> KindIndex {
     use serde_json::Value;
     let mut index: KindIndex = BTreeMap::new();

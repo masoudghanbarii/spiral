@@ -1,14 +1,14 @@
-//! spiral_store::trace_batch — the batch query layer of the trace store
+//! spiral_store::trace_batch - the batch query layer of the trace store
 //! (issue #179).
 //!
 //! The fleet listing endpoints used to resolve the store one work item at
-//! a time — `list_items()` (a directory walk) followed by one
-//! [`TraceStore::read_item`] call per item — an N+1 query pattern: a
+//! a time - `list_items()` (a directory walk) followed by one
+//! [`TraceStore::read_item`] call per item - an N+1 query pattern: a
 //! 100-item listing issued 101 store queries and 100 separate file
 //! open/read sequences. This layer replaces that loop with bulk fetches:
 //!
 //!   - [`TraceStore::read_all_items`] reads every item's trace in **one**
-//!     directory pass — one store query, one read per trace file, spans
+//!     directory pass - one store query, one read per trace file, spans
 //!     grouped into the reader-ordered map everything downstream already
 //!     expects (keys owner, repo, issue; spans `ts` then `id` per file).
 //!     Above a small serial boundary the trace files read through a
@@ -16,7 +16,7 @@
 //!     the one pass is also the fast pass.
 //!   - [`TraceStore::read_items`] reads a named identifier set, deduplicated
 //!     first-occurrence-wins and **chunked** at a configurable boundary
-//!     ([`DEFAULT_CHUNK`] = 200 — each chunk's fetch reads at most that many
+//!     ([`DEFAULT_CHUNK`] = 200 - each chunk's fetch reads at most that many
 //!     files, the safe bound the issue's parameter-limit pitfall demands),
 //!     every chunk merged transparently into one map.
 //!
@@ -24,12 +24,12 @@
 //! exactly like [`TraceStore::read_item`] (ADR-0001 D4), so bulk results
 //! stay in parity with the single-item reads they replace. The one
 //! fallible seam is the directory listing of the all-items fetch, which
-//! propagates I/O errors just like `list_items` did — endpoints keep
+//! propagates I/O errors just like `list_items` did - endpoints keep
 //! their existing error payload path.
 //!
 //! [`BatchStats`] is the regression seam: `store_ops` counts the **store
-//! read operations issued** — the bulk pattern stays constant (one per
-//! chunk) while the per-item pattern grew with the fleet — and
+//! read operations issued** - the bulk pattern stays constant (one per
+//! chunk) while the per-item pattern grew with the fleet - and
 //! `files_read` counts the trace files opened.
 
 use crate::trace::{read_file, ItemTrace, FLEET, TRACES};
@@ -41,20 +41,20 @@ use std::path::Path;
 
 /// The default chunk boundary of the explicit-identifier fetch
 /// ([`TraceStore::read_items`]): identifiers are served in groups of at
-/// most this many, one fetch per group — under every practical
+/// most this many, one fetch per group - under every practical
 /// parameter/file-handle limit, large sets merged transparently.
 pub const DEFAULT_CHUNK: usize = 200;
 
 /// The read-operation counts one bulk fetch issued.
 ///
 /// `store_ops` counts store read operations (one per chunk fetch; zero
-/// for an empty identifier set — no query is issued at all),
+/// for an empty identifier set - no query is issued at all),
 /// `files_read` counts the trace file bytes actually read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatchStats {
     /// The store read operations issued: 1 per chunk fetch of the
     /// explicit-identifier fetch, 1 for the all-items pass, 0 for an
-    /// empty input. The N+1 regression seam — the per-item pattern
+    /// empty input. The N+1 regression seam - the per-item pattern
     /// counted one more per item.
     pub store_ops: usize,
     /// The trace files opened across the fetches.
@@ -66,7 +66,7 @@ pub struct BatchStats {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BatchTraces {
     /// Per-item traces, keyed in the store's canonical order (owner,
-    /// repo, issue — the order `list_items` returned). Identifiers
+    /// repo, issue - the order `list_items` returned). Identifiers
     /// requested but absent from the store carry an empty trace, like a
     /// single-item read of them would.
     pub traces: BTreeMap<ItemRef, ItemTrace>,
@@ -137,17 +137,17 @@ pub(crate) fn read_all(home: &Path) -> io::Result<BatchTraces> {
     Ok(BatchTraces {
         traces,
         stats: BatchStats {
-            store_ops: 1, // one bulk query — the all-items pass
+            store_ops: 1, // one bulk query - the all-items pass
             files_read,
         },
     })
 }
 
 /// The fetcher's serial boundary: fewer trace files than this read one
-/// after another — spawning threads would cost more than it saves.
+/// after another - spawning threads would cost more than it saves.
 const PARALLEL_THRESHOLD: usize = 16;
 
-/// The fetcher's shard count: the machine's parallelism, capped — a
+/// The fetcher's shard count: the machine's parallelism, capped - a
 /// listing is I/O-shaped, and unbounded threads never help it.
 fn shard_count() -> usize {
     std::thread::available_parallelism()
@@ -196,10 +196,10 @@ fn fetch_files(wanted: &[(ItemRef, std::path::PathBuf)]) -> BTreeMap<ItemRef, It
 }
 
 /// The explicit-identifier bulk fetch: the deduplicated identifier set,
-/// chunked at `chunk` (a zero or one chunk size still terminates — one
+/// chunked at `chunk` (a zero or one chunk size still terminates - one
 /// item per fetch), each chunk one fetch over the repos it names.
 /// Directory-listing failures degrade to that repo's items reading empty
-/// (the parity of a single-item read of an absent item — never a crash,
+/// (the parity of a single-item read of an absent item - never a crash,
 /// never a partial silent success that differs from per-item reads).
 pub(crate) fn read_named(home: &Path, items: &[ItemRef], chunk: usize) -> BatchTraces {
     let mut traces: BTreeMap<ItemRef, ItemTrace> = BTreeMap::new();
@@ -208,7 +208,7 @@ pub(crate) fn read_named(home: &Path, items: &[ItemRef], chunk: usize) -> BatchT
         return BatchTraces { traces, stats }; // zero queries: nothing to fetch
     }
     // Deduplicate first-occurrence-wins: a repeated identifier is one
-    // fetch, not one per mention (parity — the map it returns is keyed,
+    // fetch, not one per mention (parity - the map it returns is keyed,
     // so a duplicate never doubled anything).
     let mut seen: HashSet<ItemRef> = HashSet::new();
     let unique: Vec<ItemRef> = items
@@ -230,7 +230,7 @@ pub(crate) fn read_named(home: &Path, items: &[ItemRef], chunk: usize) -> BatchT
 /// identifiers of a directory that cannot be listed degrade to empty the
 /// same way a single-item read does. Returns the files read.
 fn read_chunk(home: &Path, items: &[ItemRef], traces: &mut BTreeMap<ItemRef, ItemTrace>) -> usize {
-    // The chunk grouped by repository — one listing per repo, never one
+    // The chunk grouped by repository - one listing per repo, never one
     // probe per file (the per-item pattern this layer retires).
     let mut groups: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
     for item in items {
@@ -246,7 +246,7 @@ fn read_chunk(home: &Path, items: &[ItemRef], traces: &mut BTreeMap<ItemRef, Ite
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             // No such repository (or an unreadable directory): every one
-            // of the chunk's items in it reads empty — the parity of
+            // of the chunk's items in it reads empty - the parity of
             // read_item on absence.
             Err(_) => {
                 for item in items.iter().filter(|i| i.owner == owner && i.repo == repo) {
@@ -270,7 +270,7 @@ fn read_chunk(home: &Path, items: &[ItemRef], traces: &mut BTreeMap<ItemRef, Ite
             }
         }
         // The present files go through the shared bounded-parallel
-        // fetcher; every requested item ends in the map afterwards —
+        // fetcher; every requested item ends in the map afterwards -
         // present files with their spans, absent ones empty (never-fail
         // reads).
         let fetch: Vec<(ItemRef, std::path::PathBuf)> = present
@@ -380,7 +380,7 @@ mod tests {
     }
 
     /// A chunk smaller than the set splits per chunk and still returns
-    /// everything; a zero chunk is clamped to one-item fetches — the
+    /// everything; a zero chunk is clamped to one-item fetches - the
     /// parameter-limit bound can be tightened without losing items.
     #[test]
     fn tiny_chunk_still_terminates_and_splits_per_chunk() {

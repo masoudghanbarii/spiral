@@ -1,15 +1,15 @@
-//! spiral_core::run_ownership — the ownership epochs that fence a work
+//! spiral_core::run_ownership - the ownership epochs that fence a work
 //! item's runs (issue #2030).
 //!
 //! A forced recovery / takeover starts a new execution of a work item
 //! while the superseded process may still be finishing: without
-//! ownership fencing its late finish callback writes mixed output — the
-//! winner's text next to the loser's messages — and the work-item state,
+//! ownership fencing its late finish callback writes mixed output - the
+//! winner's text next to the loser's messages - and the work-item state,
 //! the scorecards and the audit trail fold the mixture. The fence:
 //!
 //! - a durable ownership record per work item (the epoch, the current
 //!   run, the holder) is persisted BEFORE any execution starts and is
-//!   advanced by every takeover — the record, never a cached flag, is
+//!   advanced by every takeover - the record, never a cached flag, is
 //!   the authority a callback consults (a boolean set moments after the
 //!   takeover event can race late outputs; a read of the same append
 //!   that recorded the takeover cannot);
@@ -38,7 +38,7 @@ pub const EPOCH_ATTR: &str = "ownership_epoch";
 /// identity check reads it).
 pub const ORIGIN_ATTR: &str = "origin_epoch";
 
-/// The span kind of one quarantined superseded payload (audit trail —
+/// The span kind of one quarantined superseded payload (audit trail -
 /// never merged into accounting).
 pub const QUARANTINE_KIND: &str = "superseded_payload";
 
@@ -56,7 +56,7 @@ pub struct RunOwnership {
     /// The executing identity the holder reported when it claimed.
     pub holder: Option<String>,
     /// Unix seconds the current holder claimed (the store persists the
-    /// value it was handed — no clock here).
+    /// value it was handed - no clock here).
     pub claimed_at: u64,
 }
 
@@ -71,7 +71,7 @@ pub enum ClaimOutcome {
     #[serde(rename = "held")]
     Held(u64),
     /// A different run claimed while the previous record was live: a
-    /// takeover (or forced recovery) — the epoch advanced and the old
+    /// takeover (or forced recovery) - the epoch advanced and the old
     /// run is superseded.
     TookOver { epoch: u64, superseded: String },
 }
@@ -88,7 +88,7 @@ impl ClaimOutcome {
 
 /// The one durable-transition rule of claims (issue #2030, proposed
 /// work item 1 and 2): a takeover is the same atomic record update that
-/// hands out the new epoch — the claiming run reads its new epoch from
+/// hands out the new epoch - the claiming run reads its new epoch from
 /// the record it just wrote, and a superseded run's later read sees an
 /// epoch it does not own. Epochs start at 1; a takeover from a live
 /// different-run record advances it.
@@ -136,7 +136,7 @@ pub enum Fence {
 }
 
 /// The fence check a finish callback path runs (pitfall a/b): it reads
-/// the durable record it was handed — same read the takeover appended —
+/// the durable record it was handed - same read the takeover appended -
 /// never a cached flag, never a stale snapshot it keeps for itself.
 pub fn fence(record: Option<&RunOwnership>, run: &str, epoch: u64) -> Fence {
     match record {
@@ -210,7 +210,7 @@ pub fn payload_identity(payload: &Value) -> PayloadIdentity {
 }
 
 /// One quarantined superseded payload: the whole callback (or span) the
-/// fence rejected, kept for audit — never merged into the work item's
+/// fence rejected, kept for audit - never merged into the work item's
 /// accounting, and only a bounded number survive per item (the
 /// quarantine is evidence, not storage).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,7 +293,7 @@ mod tests {
 
     /// (b) A cached ownership-lost flag that lands after output delivery
     /// cannot leak stale emissions: the fence is the record read, and a
-    /// flag written separately is always weaker — the record that was
+    /// flag written separately is always weaker - the record that was
     /// read under the takeover's lock decides before any flag exists.
     #[test]
     fn flag_races_cannot_leak_stale_emissions() {

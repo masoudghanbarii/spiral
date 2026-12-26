@@ -1,7 +1,7 @@
 //! spiral_core::experiment (ADR-0001 D8 H3, issue #38): the ledger's
 //! start at the `pr_merged` span, its baseline window, the verdict rules
-//! — the pending window, the primary metric, the guard metrics with the
-//! `guard_delta` slack, the null rules — `can_start`, the revert issue's
+//! the pending window, the primary metric, the guard metrics with the
+//! `guard_delta` slack, the null rules - `can_start`, the revert issue's
 //! shape and marker, the ledger spans' identity, and the fold back from
 //! spans.
 
@@ -28,7 +28,7 @@ fn item(text: &str) -> ItemRef {
     text.parse::<ItemRef>().expect("a valid item ref")
 }
 
-/// One synthetic scorecard — the builder the tests fold their windows
+/// One synthetic scorecard - the builder the tests fold their windows
 /// from. `finished_ts` `None` pairs with `InFlight` (in flight).
 #[allow(clippy::too_many_arguments)]
 fn card(
@@ -258,7 +258,7 @@ fn the_baseline_is_the_last_trial_items_items_that_finished_before_the_merge() {
         ),
     ];
     let experiment = experiment_start(&spans, &cards, 2).expect("starts");
-    // The window: the last two items that finished before the merge —
+    // The window: the last two items that finished before the merge -
     // not the item that finished after, and not the in-flight one.
     assert_eq!(experiment.baseline, fleet_metrics(&cards[0..2]));
     // A wider window finds exactly as many qualifying items as exist.
@@ -301,7 +301,7 @@ fn a_later_pass_reads_the_same_baseline() {
 
 #[test]
 fn the_trial_is_pending_until_the_distinct_items_have_finished() {
-    // The baseline: two runs of one item — 2 runs per shipped item, the
+    // The baseline: two runs of one item - 2 runs per shipped item, the
     // trial's equal-primary fixture.
     let baseline_cards = vec![
         card(
@@ -330,7 +330,7 @@ fn the_trial_is_pending_until_the_distinct_items_have_finished() {
         fleet_metrics(&baseline_cards),
         "2026-12-05T12:00:00Z",
     );
-    // One distinct item finished after, even with two runs — pending.
+    // One distinct item finished after, even with two runs - pending.
     let window = vec![
         card(
             "octo/sp#9",
@@ -386,7 +386,7 @@ fn the_trial_is_pending_until_the_distinct_items_have_finished() {
         Decision::Keep { delta: Some(0.0) }
     );
     // A run finishing exactly at the merge counts for no window: the
-    // trial items here are two, both strictly before the merge — the
+    // trial items here are two, both strictly before the merge - the
     // window has none after, so the trial stays pending.
     let at_merge = vec![
         card(
@@ -424,7 +424,7 @@ fn the_trial_is_pending_until_the_distinct_items_have_finished() {
 
 #[test]
 fn a_worse_primary_metric_reverts() {
-    // Baseline: two items, one shipped run each — 1 run per shipped
+    // Baseline: two items, one shipped run each - 1 run per shipped
     // item.
     let baseline = fleet_metrics(&[
         card(
@@ -448,7 +448,7 @@ fn a_worse_primary_metric_reverts() {
             None,
         ),
     ]);
-    // Trial: two items, two shipped runs each — 2 runs per shipped item,
+    // Trial: two items, two shipped runs each - 2 runs per shipped item,
     // twice the baseline.
     let trial_cards = vec![
         card(
@@ -509,7 +509,7 @@ fn a_worse_primary_metric_reverts() {
 
 #[test]
 fn an_equal_or_better_primary_keeps() {
-    // Baseline: two items, two shipped runs each — 2 runs per shipped
+    // Baseline: two items, two shipped runs each - 2 runs per shipped
     // item.
     let baseline = fleet_metrics(&[
         card(
@@ -553,7 +553,7 @@ fn an_equal_or_better_primary_keeps() {
             None,
         ),
     ]);
-    // Trial: two items, one shipped run each — half the baseline.
+    // Trial: two items, one shipped run each - half the baseline.
     let trial_cards = vec![
         card(
             "octo/sp#9",
@@ -585,7 +585,7 @@ fn an_equal_or_better_primary_keeps() {
 
 #[test]
 fn a_guard_worse_by_more_than_the_delta_reverts() {
-    // Baseline: two items x four shipped runs, all clean — park, fail,
+    // Baseline: two items x four shipped runs, all clean - park, fail,
     // escaped at 0, verifier at 1, 2 runs per shipped... 4 runs per
     // item x 2 items: 8 runs, 4 per shipped item... 8 runs over 2
     // shipped items is 4.
@@ -660,7 +660,7 @@ fn a_guard_at_exactly_the_delta_keeps() {
         .collect();
     let baseline = fleet_metrics(&baseline_cards);
     // The trial with one parked run of eight: park_rate 1/8 = 0.125,
-    // worsened by exactly the 0.125 guard delta — the boundary keeps.
+    // worsened by exactly the 0.125 guard delta - the boundary keeps.
     let mut trial_cards = baseline_cards.clone();
     for card in trial_cards.iter_mut() {
         card.finished_ts = card
@@ -686,7 +686,7 @@ fn a_guard_at_exactly_the_delta_keeps() {
 #[test]
 fn the_higher_is_better_guards_revert_when_they_fall() {
     // Baseline: two items x four shipped runs, all verifier-clean and
-    // first-pass green (so the baseline's `first_pass_ci_rate` is 1.0 —
+    // first-pass green (so the baseline's `first_pass_ci_rate` is 1.0 -
     // an unset rate would be `null` and so ignored).
     let baseline_cards: Vec<Scorecard> = ["octo/sp#1", "octo/sp#2"]
         .iter()
@@ -706,7 +706,7 @@ fn the_higher_is_better_guards_revert_when_they_fall() {
         })
         .collect();
     let baseline = fleet_metrics(&baseline_cards);
-    // The trial: all eight shipped, but three with a failed verdict —
+    // The trial: all eight shipped, but three with a failed verdict -
     // verifier_pass_rate 5/8 = 0.625 vs 1.0.
     let mut trial_cards = baseline_cards.clone();
     for card in trial_cards.iter_mut() {
@@ -746,7 +746,7 @@ fn the_higher_is_better_guards_revert_when_they_fall() {
         other => panic!("the escaped defect reverts, got {other:?}"),
     }
     // And `first_pass_ci_rate`: CI green on the first pass is
-    // higher-is-better — one red-first run of eight is 0.875 vs 1.0.
+    // higher-is-better - one red-first run of eight is 0.875 vs 1.0.
     let mut ci_cards = baseline_cards.clone();
     for card in ci_cards.iter_mut() {
         card.finished_ts = card
@@ -823,7 +823,7 @@ fn null_metrics_are_ignored() {
         Decision::Keep { delta: Some(0.0) }
     );
     // The primary null on the trial's side is ignored too: a parked
-    // trial ships nothing, its `runs_per_shippped_item` is null — here
+    // trial ships nothing, its `runs_per_shippped_item` is null - here
     // the parked trial reverts by its guard (the park rate), which is
     // the *guard's* doing, while the primary stays silent.
     let parked = vec![
@@ -931,7 +931,7 @@ fn a_second_regressed_guard_joins_the_reasons() {
         })
         .collect();
     let baseline = fleet_metrics(&baseline_cards);
-    // Trial: one parked run and one failed run of eight — two guards
+    // Trial: one parked run and one failed run of eight - two guards
     // beyond the delta, one reason each.
     let mut trial_cards = baseline_cards.clone();
     for card in trial_cards.iter_mut() {
@@ -1052,7 +1052,7 @@ fn the_ledger_spans_carry_the_identity_and_are_at_most_once() {
         Some(&json!("2026-12-05T12:00:00Z"))
     );
     assert!(started.attrs.get("baseline").is_some());
-    // The same experiment yields the same span id — the store's dedup
+    // The same experiment yields the same span id - the store's dedup
     // makes the fact at-most-once, whatever the pass's ts.
     let again = experiment_started_span(&experiment, "2026-12-05T14:00:00Z", "fac0");
     assert_eq!(started.id, again.id);
@@ -1129,7 +1129,7 @@ fn the_ledger_folds_from_the_spans() {
         experiments_from_spans(&by_item)[0].status,
         ExperimentStatus::Kept
     );
-    // The reverted span, later, is the last verdict — it wins.
+    // The reverted span, later, is the last verdict - it wins.
     by_item
         .get_mut(&id)
         .expect("the trace")
@@ -1186,7 +1186,7 @@ fn baseline_cards_fixture() -> Vec<Scorecard> {
 fn an_unreadable_baseline_skips_the_ledger_entry() {
     let (id, _spans) = improvement_spans("2026-12-05T12:00:00Z");
     // A started span whose baseline attr is not a metrics table is
-    // skipped — reader tolerance.
+    // skipped - reader tolerance.
     let started = Span::new(
         span_id("spiral", &format!("{EXPERIMENT_STARTED}:{id}")),
         "2026-12-05T13:00:00Z".into(),

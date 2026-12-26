@@ -1,4 +1,4 @@
-//! spiral_core::state — the work-item state fold (ADR-0001 D5, F4,
+//! spiral_core::state - the work-item state fold (ADR-0001 D5, F4,
 //! issue #14). A work item's state is never stored; it is computed from
 //! the item's spans by a pure function. Every decision the factory makes
 //! later starts from this view.
@@ -12,11 +12,11 @@
 //!
 //! The terminal-state gate (issue #256): a bare `run_started` record can
 //! never drag a delivered item (`Merged`, `Released`, `Live`, `Closed`,
-//! `RolledBack`) back to `Building` — the build phase only starts from the
+//! `RolledBack`) back to `Building` - the build phase only starts from the
 //! queue-side, build-side and review-side phases, so a late or
 //! intermediate run record cannot regress the board.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{ItemRef, Span, Stage};
@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 /// snake_case. `Answered` is the side exit for a successful run that needs
 /// no implementation; `Failed`, `Parked` and `RolledBack` are the other
 /// side exits. `A Merged item with no release span is called unreleased`
-/// — that moment is the [`ItemView::unreleased`] flag.
+/// that moment is the [`ItemView::unreleased`] flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {
@@ -51,18 +51,18 @@ pub enum ItemState {
     Parked,
     RolledBack,
     /// A run stopped without failing (issue #217): the harness killed
-    /// it at its timeout or by signal — the `run_finished` status
+    /// it at its timeout or by signal - the `run_finished` status
     /// `interrupted` (or the legacy `timeout` spelling). Not a failure:
     /// the fold raises the item here only from `Building`, and the
     /// metrics and retry paths treat it as a non-failure stop.
     Interrupted,
     /// A run the agent explicitly marked partial (issue #217): the
-    /// `run_finished` status `split` — work divided across multiple
+    /// `run_finished` status `split` - work divided across multiple
     /// runs, this run published only its portion. Not a failure; the
     /// item waits for the rest.
     Partial,
     /// The mid-step human input checkpoint (issue #160): the agent
-    /// stopped mid-task to ask a question — the runner recorded the
+    /// stopped mid-task to ask a question - the runner recorded the
     /// pause (the `checkpoint` span, or the finish's own status
     /// `checkpoint`), its runner slot released and the durable
     /// `CheckpointRecord` saved. Not a failure and not a stop: the
@@ -71,18 +71,18 @@ pub enum ItemState {
     /// expired pause (`checkpoint_cancelled` / `checkpoint_expired`,
     /// the deadline's anti-forever contract) fails it instead.
     AwaitingInput,
-    /// The operator's archive (issue #189): the work item is put away —
-    /// out of the active boards — until an explicit `restored` span
+    /// The operator's archive (issue #189): the work item is put away -
+    /// out of the active boards - until an explicit `restored` span
     /// brings it back. The restore returns the item to the state it
     /// held at the archive moment (a never-started one re-enters as
     /// [`ItemState::Queued`]); every later ambient span folds the item
     /// back to `Archived` until then, so it can never silently vanish
-    /// from the API — it sits in the archived view, timeline readable.
+    /// from the API - it sits in the archived view, timeline readable.
     Archived,
 }
 
 impl ItemState {
-    /// The state's serialised name — the snake_case spelling every
+    /// The state's serialised name - the snake_case spelling every
     /// surface keeps. (Also the exact text the tracker's state map
     /// validates against, issue #284.)
     pub fn as_name(&self) -> &'static str {
@@ -108,7 +108,7 @@ impl ItemState {
         }
     }
 
-    /// The state a name names — the inverse of [`ItemState::as_name`].
+    /// The state a name names - the inverse of [`ItemState::as_name`].
     /// (The external tracker's state mapping reads it, issue #284.)
     pub fn parse_name(name: &str) -> Option<ItemState> {
         let state = match name {
@@ -137,7 +137,7 @@ impl ItemState {
 }
 
 impl ItemState {
-    /// The snake_case event word (issue #209) — the name the outbound
+    /// The snake_case event word (issue #209) - the name the outbound
     /// observability events, the destination filters and the filter
     /// parsing all speak. Identical to the serde serialisation (`rename
     /// = "snake_case"`).
@@ -164,7 +164,7 @@ impl ItemState {
         }
     }
 
-    /// The event word's state, or `None` for anything unshipped — the
+    /// The event word's state, or `None` for anything unshipped - the
     /// filter parser.
     pub fn parse_event(word: &str) -> Option<ItemState> {
         match word {
@@ -192,13 +192,13 @@ impl ItemState {
 }
 
 /// One child entity of an item's run resource tree (issue #1545): an
-/// agent attempt, a model fallback step, or a verification stage —
+/// agent attempt, a model fallback step, or a verification stage -
 /// derived from the span stream, never stored. Each child names the
 /// span that carries it (`id`), so every aggregate indicator is
 /// traceable to a named child through the API (acceptance criterion 1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunChild {
-    /// The span id that names this child — the traceable anchor.
+    /// The span id that names this child - the traceable anchor.
     pub id: String,
     /// The run this child belongs to.
     pub run: u64,
@@ -215,7 +215,7 @@ pub struct RunChild {
     /// The carrying span's timestamp.
     pub started_at: String,
     /// The timestamp of the next child of the same run, `None` while
-    /// the child is still open — the live end of the child's activity.
+    /// the child is still open - the live end of the child's activity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
 }
@@ -255,15 +255,15 @@ fn is_attempt_kind(kind: &str) -> bool {
 
 /// Derive the child entities of one item's runs from its span stream
 /// (issue #1545): each span of a child-carrying kind, in stream order,
-/// becomes one child descriptor — `id` (the span that names it), `phase`
+/// becomes one child descriptor - `id` (the span that names it), `phase`
 /// (its stage), `attempt` (the 1-based attempt index within the run),
 /// and the open/end timestamps.
 ///
 /// The derivation is a pure fold over the existing span stream: it
 /// filters and groups, never re-orders, and it reads no other state.
 /// Automation- and background-sourced spans carry children exactly like
-/// human-triggered ones (pitfall 4): a child stays visible — open,
-/// `ended_at == None` — until a later child of the same run closes it or
+/// human-triggered ones (pitfall 4): a child stays visible - open,
+/// `ended_at == None` - until a later child of the same run closes it or
 /// the run reaches its terminal span.
 pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
     let mut carriers: Vec<&Span> = spans
@@ -308,14 +308,14 @@ pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
 pub struct ItemView {
     /// `owner/repo#issue`, the latest item reference in the spans.
     pub item: Option<ItemRef>,
-    /// The folded state; `None` until a state-setting kind arrives —
+    /// The folded state; `None` until a state-setting kind arrives -
     /// `event_seen` only sets [`ItemState::Seen`] "when there is no state
     /// yet", so the no-state moment must stay representable.
     pub state: Option<ItemState>,
     /// Distinct run numbers, in first-appearance order.
     pub runs: Vec<u64>,
-    /// The item's run resource tree (issue #1545): child entities —
-    /// agent attempts, model fallback steps, verification stages —
+    /// The item's run resource tree (issue #1545): child entities -
+    /// agent attempts, model fallback steps, verification stages -
     /// derived from the span stream by [`derive_children`]. Every
     /// active parent row must resolve to at least one child; an active
     /// item with none resolves as indeterminate, never busy.
@@ -323,7 +323,7 @@ pub struct ItemView {
     pub children: Vec<RunChild>,
     /// Whether the item's active state is unresolvable (issue #1545,
     /// pitfall 2): the item's folded state is active (Building or
-    /// Verifying) but no child span resolved — the row renders
+    /// Verifying) but no child span resolved - the row renders
     /// indeterminate rather than falsely busy.
     #[serde(default, skip_serializing_if = "is_false")]
     pub indeterminate: bool,
@@ -335,21 +335,21 @@ pub struct ItemView {
     pub pr: Option<u64>,
     /// The latest `attrs.sha` on a `pr_opened` or `ci_completed` span.
     pub head_sha: Option<String>,
-    /// The overall of the newest `verdict` span — `pass`, `fail`,
-    /// `skipped` or `error` — or `None` when the item has no readable
+    /// The overall of the newest `verdict` span - `pass`, `fail`,
+    /// `skipped` or `error` - or `None` when the item has no readable
     /// verdict yet. The release decision reads it (issue #33, ADR-0001
     /// D7): a `Merged` item whose latest verdict is not passing holds
     /// the release.
     pub verdict: Option<Overall>,
     /// The commit SHA the newest `verdict` span judged (issue #237):
     /// `attrs.sha` riding with the verdict, the reviewed SHA the merge
-    /// gate holds a merge against — a later push moves `head_sha` while
+    /// gate holds a merge against - a later push moves `head_sha` while
     /// this one stays, and the mismatch is exactly a stale verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_sha: Option<String>,
     /// The authoritative reviewer decision the newest
     /// `review_snapshot` span recorded (issue #204): `approved`,
-    /// `changes_requested`, `none` or `unknown` — the fold of the pull
+    /// `changes_requested`, `none` or `unknown` - the fold of the pull
     /// request's fetched review history, never a webhook-only fact. A
     /// decision read after the span loop, callers route an `unknown`
     /// (a failed lookup) to the retry path, never to approval.
@@ -361,22 +361,22 @@ pub struct ItemView {
     /// An `issue_reopened` span exists.
     pub reopened: bool,
     /// A `force_started` span exists (issue #141): the operator's
-    /// manual run trigger fired on this item at least once — the
+    /// manual run trigger fired on this item at least once - the
     /// force-start flag of the state model, on for every later fold.
     pub force_started: bool,
     /// Count of `action_failed` spans whose `attrs.status == "failed"`
     /// (issue #151): discrete agent actions (file edits, commands, tool
     /// calls) that failed inside this item's runs. The in-run mask:
     /// a `run_finished` success in a run containing one never folds the
-    /// item to `Answered` — the item stays `Failed`.
+    /// item to `Answered` - the item stays `Failed`.
     pub action_failures: usize,
     /// Count of `action_failed` spans with `attrs.status == "ambiguous"`
-    /// (issue #151): actions whose outcome could not be classified —
+    /// (issue #151): actions whose outcome could not be classified -
     /// surfaced for review, never silently a success, never a hard
     /// failure.
     pub action_ambiguous: usize,
     /// Count of `permission_denied` spans (issue #157): runs the
-    /// permission gate stopped before anything ran — the work item
+    /// permission gate stopped before anything ran - the work item
     /// asked for an elevated capability the operator manifest does not
     /// authorize. The distinct class the API and dashboard read; a
     /// denial is never a generic build failure.
@@ -395,7 +395,7 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_ticket: Option<String>,
     /// Task-to-run provenance (issue #113): the run that created the
-    /// item and the automation that executed it — the item's
+    /// item and the automation that executed it - the item's
     /// first-carried stamp (`provenance::first_run`). Unset fields stay
     /// unset: a pre-#113 item serialises exactly as before. The
     /// automation's name is display data (issue #117): the fold speaks
@@ -407,14 +407,14 @@ pub struct ItemView {
     pub created_by_automation: Option<String>,
     /// The external issue URL the latest run that carried one started
     /// from (`attrs.issue_url` of the newest non-empty `run_started`
-    /// span, issue #121) — the originating GitHub issue, strictly
+    /// span, issue #121) - the originating GitHub issue, strictly
     /// separate from the item ref, which is the internal routing
     /// identifier. `None` when the trace carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
     /// The base branch the item's run context works from (issue #224):
     /// the latest `run_started`'s `attrs.base_branch`, kept current by
-    /// `base_branch_changed` spans — the branch a rerun builds on.
+    /// `base_branch_changed` spans - the branch a rerun builds on.
     /// `None` when no run carried one (an unreadable checkout reports
     /// nothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,14 +432,14 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_contention: Option<String>,
     /// The item's accountable owner (issue #126): the email the intake
-    /// queued it under — the first span's non-empty `attrs.owner`
+    /// queued it under - the first span's non-empty `attrs.owner`
     /// (`owners::first_in`, read the way `attribution::first_in` reads
     /// its fields). Unset means the item was queued owner-less (a
     /// pre-#126 item serialises exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The pinned rotation agent (issue #210): the item's newest
-    /// `run_started` span's non-empty `attrs.agent` — the member whose
+    /// `run_started` span's non-empty `attrs.agent` - the member whose
     /// credentials funded the item's newest run. The *newest* one: the
     /// pin is per-run, and the view shows the present truth, with an
     /// older run's pin superseded by a newer run's. Unset means no run
@@ -449,7 +449,7 @@ pub struct ItemView {
     pub agent: Option<String>,
     /// The agent session identity (issue #1989): the item's newest
     /// non-empty `attrs.session` from `run_started`, `agent_exit`, or
-    /// `run_finished` spans — the factory phase/session responsible for
+    /// `run_finished` spans - the factory phase/session responsible for
     /// the run. The *newest* one wins: the session is per-run, and the
     /// view shows the present truth. Unset means no session identity
     /// was recorded (the pre-#1989 posture and the silent exit
@@ -462,17 +462,17 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
     /// The open review round's token (issue #129): the newest
-    /// `spiral`-sourced `review_requested` span's `attrs.token` — the
+    /// `spiral`-sourced `review_requested` span's `attrs.token` - the
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
     /// The owner-set display title (issue #1595): the `attrs.title` of
     /// the latest `title_renamed` span. `None` when the item was never
-    /// renamed — the UI falls back to the run-derived title then.
+    /// renamed - the UI falls back to the run-derived title then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The item's change revision (issue #1595, extended by issue #1568):
-    /// the count of the item's change-carrying spans — a `title_renamed`
+    /// the count of the item's change-carrying spans - a `title_renamed`
     /// span, a run's start, a run's finish, and a checkpoint. Zero until
     /// the item's first change.
     ///
@@ -485,14 +485,14 @@ pub struct ItemView {
     #[serde(default)]
     pub revision: usize,
     /// The newest `ci_completed` span's `attrs.conclusion` (issue #258):
-    /// `success` or `failure` — the check failure the tracker answers
+    /// `success` or `failure` - the check failure the tracker answers
     /// with, surfaced where the item is shown instead of left buried in
     /// the span log. `None` while no readable check result exists; a
     /// later round's conclusion supersedes the earlier one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_conclusion: Option<String>,
     /// The queued event's label names (issue #242): `attrs.labels` of
-    /// the newest `queued` span that carried a non-empty list — the
+    /// the newest `queued` span that carried a non-empty list - the
     /// labels the item was admitted under. The scheduler's priority,
     /// group membership and retry overrides read these. A pre-#242
     /// item (or a label-less admission) serialises exactly as before:
@@ -501,7 +501,7 @@ pub struct ItemView {
     pub labels: Vec<String>,
     /// The granular failure reason of the item's newest stop (issue
     /// #212): `real_failure` for a failed run, `interrupted` for a
-    /// harness-killed one, `split` for a marked-partial one — the one
+    /// harness-killed one, `split` for a marked-partial one - the one
     /// name the operator and the metrics read instead of inferring
     /// from the state alone. `None` while the item's newest stop needs
     /// no reason (in-flight, delivered, answered): a stale reason on a
@@ -518,12 +518,12 @@ pub struct ItemView {
     pub failed_step: Option<String>,
     /// The canonical run-log name the item's newest stop is diagnosed
     /// in (issue #193): `attrs.log` of the `run_started` span that
-    /// recorded the stop's run — the name the failure-log route and
+    /// recorded the stop's run - the name the failure-log route and
     /// the app's failure panel resolve under the store's `logs/runs/`
     /// area, so no surface ever reconstructs a path. For `Failed`,
     /// `Interrupted` and `Partial` it is the run the newest stop
-    /// belongs to; for `Parked` and `RolledBack` — the attention
-    /// states without a stop-run behind them — the newest run's log
+    /// belongs to; for `Parked` and `RolledBack` - the attention
+    /// states without a stop-run behind them - the newest run's log
     /// (the run whose work the rollback undrew, or whose stop parked
     /// the item). `None` for every other state, when no run carried a
     /// log name (a `pre-#124` trace, backfill out of scope), or when
@@ -532,10 +532,10 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_log: Option<String>,
     /// The status note the item's newest park carries (issue #186): the
-    /// `parked` or `run_denied` span's own words — the executor's park
+    /// `parked` or `run_denied` span's own words - the executor's park
     /// note (`verifier unavailable`, `verifier status not published`),
     /// the scheduler's spent-retry-budget sentence, the anti-churn stop
-    /// rule's note, or the dispatch denial's reason — folded, so the
+    /// rule's note, or the dispatch denial's reason - folded, so the
     /// operator's surfaces show *why* a parked item sits parked instead
     /// of leaving that reason buried in the span log. The note rides
     /// only a live `Parked` state: a note on a delivered, queued or
@@ -551,7 +551,7 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub ci_feedback_rounds: usize,
     /// The newest merge-confidence verdict (issue #211): the fold's read
-    /// of the newest `spiral`-sourced `merge_confidence` span — the score
+    /// of the newest `spiral`-sourced `merge_confidence` span - the score
     /// and level the check run on the pull request carries, and the raw
     /// CI/verifier readings behind it. `None` while no verdict was ever
     /// published for the item; a later verdict supersedes the earlier one.
@@ -570,7 +570,7 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
     /// The run context (issue #185): the newest `run_started` or
-    /// `run_finished`-carried context — where the item's newest run
+    /// `run_finished`-carried context - where the item's newest run
     /// executed (`worktree`, `isolated`, `shared`), read off the span
     /// record rather than inferred from the runner's code position.
     /// `None` while no run carried one: a pre-#185 item serialises
@@ -579,7 +579,7 @@ pub struct ItemView {
     pub run_context: Option<crate::factory::RunContext>,
     /// The newest sandbox allocation the item's runs recorded (issue
     /// #328): `warm`, `cold` or `unknown`, read off the newest sandbox
-    /// lifecycle span carrying `attrs.sandbox_allocation` — how the
+    /// lifecycle span carrying `attrs.sandbox_allocation` - how the
     /// item's most recent sandbox was acquired, the pool's own answer
     /// rather than an inference from timing. The newest event wins: a
     /// later run's allocation replaces the earlier one. `None` while
@@ -597,16 +597,16 @@ pub struct ItemView {
     pub run_context_misplaced: usize,
     /// The runner fleet (issue #184): the newest `queued` or
     /// `run_started`-carried fleet the item's work resolved onto
-    /// (`attrs.runner`, the same spelling the spans carry) — the fold's
+    /// (`attrs.runner`, the same spelling the spans carry) - the fold's
     /// own record of the runner-pool identity, so the fleet the runs
     /// belong to reads straight off the view. The newest carries
     /// (`run_started` replaces the queued stamp, a later run replaces
-    /// the earlier one); `None` while no span named one — a pre-#208
+    /// the earlier one); `None` while no span named one - a pre-#208
     /// item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
     /// The workspace (issue #302): the named workspace the item's work
-    /// ran in — `attrs.workspace`, stamped by the daemon's row fold, the
+    /// ran in - `attrs.workspace`, stamped by the daemon's row fold, the
     /// newest span carrying a non-empty name wins. `None` is the
     /// unnamed default workspace every pre-#302 span implies: the item
     /// serialises exactly as before and the sidebar's group tree files
@@ -614,20 +614,20 @@ pub struct ItemView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The credential source the item's newest run resolved (issue
-    /// #357): `attrs.credential_source` of the newest `run_started` —
+    /// #357): `attrs.credential_source` of the newest `run_started` -
     /// `run_override`, `saved_secret`, `connected_account` or
     /// `environment_default`, the machine spellings the resolution
     /// contract's kinds carry. The newest run wins: a later run's
     /// resolution replaces the earlier one, so the card always names
     /// the source the item's most recent run rode. `None` while no run
-    /// stamped one: a pre-#357 item serialises exactly as before — and
+    /// stamped one: a pre-#357 item serialises exactly as before - and
     /// an ambient run stamps its resolution, so "no value" means a run
     /// predates the contract, never a hidden default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_source: Option<String>,
     /// The task intent the item's newest fast-path resolution carried
     /// (issue #169): `attrs.intent` of the newest `fast_path_resolved`
-    /// span — `health_check` or `informational`, the snake_case
+    /// span - `health_check` or `informational`, the snake_case
     /// spelling the spans carry. An item resolved without a build job
     /// shows the intent beside its answered state; a full-pipeline
     /// item (or a pre-#169 item) serialises exactly as before.
@@ -637,22 +637,22 @@ pub struct ItemView {
     /// recovery instructions (issue #169) are still live: the
     /// `attrs.recovery` the span carried, passed to the next attempt's
     /// context envelope. `None` while the item never saw a startup
-    /// failure — a pre-#169 item serialises exactly as before.
+    /// failure - a pre-#169 item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_instructions: Option<String>,
     /// The environment-eligibility evaluations of this item (issue
     /// #1699): every `eligibility_evaluated` record the trace carries,
     /// newest-first, each one marked [`EligibilityEvaluation::stale`]
     /// when a newer evaluation for the same environment supersedes it.
-    /// The trace keeps *every* evaluation — a failing-then-recovering
+    /// The trace keeps *every* evaluation - a failing-then-recovering
     /// scratch root folds to the fresh verdict, but the earlier record
     /// stays visible and marked stale, so nothing about the rejection
     /// history is silently dropped. Empty while the item never saw an
-    /// evaluation — a pre-#1699 item serialises exactly as before.
+    /// evaluation - a pre-#1699 item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eligibility_evaluations: Vec<crate::eligibility::EligibilityEvaluation>,
     /// The fallback decisions of this item (issue #1699): every
-    /// `fallback_chosen` record the trace carries, newest-first — each
+    /// `fallback_chosen` record the trace carries, newest-first - each
     /// naming the rejected environment, its reason code, and the chosen
     /// replacement. A reassignment without a named rejected environment
     /// is the silent fallback this issue exists to stop, and the
@@ -679,7 +679,7 @@ fn is_zero_usize(count: &usize) -> bool {
 type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 
 /// The queued event's label names (issue #242): `attrs.labels` as a
-/// string list. `None` when the span carries none — only a non-empty,
+/// string list. `None` when the span carries none - only a non-empty,
 /// all-string list reads.
 fn labels_of(span: &crate::span::Span) -> Option<Vec<String>> {
     let labels = span.attrs.get("labels")?.as_array()?;
@@ -701,7 +701,7 @@ fn labels_of(span: &crate::span::Span) -> Option<Vec<String>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transition {
     /// The causing span's identity (`span.id`, FNV-1a of the source
-    /// record) — the dedup key's record half.
+    /// record) - the dedup key's record half.
     pub span_id: String,
     /// The work item the transition belongs to (`None` on a fleet-level
     /// span that moved something it cannot name).
@@ -723,7 +723,7 @@ pub fn fold(spans: &[Span]) -> ItemView {
 }
 
 /// The same fold with an optional transition trace (issue #209): when
-/// `trace` is `Some`, every state move records one [`Transition`] — the
+/// `trace` is `Some`, every state move records one [`Transition`] - the
 /// exact per-span attribution of the fold's state work, nothing more.
 /// The fold's every other behaviour (`view`, its serialisation, its
 /// guards) is byte-identical to [`fold`]; parity is pinned by test.
@@ -736,7 +736,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     let mut released_after_merge = false;
     // Any `pr_opened` span has been folded ("no pr_opened span so far").
     let mut pr_seen = false;
-    // Per-action failures (issue #151): the in-run mask — a run whose
+    // Per-action failures (issue #151): the in-run mask - a run whose
     // discrete actions failed or ended ambiguously must not fold to
     // `Answered` on that run's success. Reset at every `run_started`; a
     // retried round re-arms it. The ambiguous half is the
@@ -745,15 +745,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     let mut in_run_action_failed = false;
     let mut in_run_action_ambiguous = false;
     // The failure-log bookkeeping (issue #193): `attrs.log` of every
-    // `run_started`, by run — the fold's only source for where a run's
-    // diagnostic log lives — and the run the newest stop-setting span
+    // `run_started`, by run - the fold's only source for where a run's
+    // diagnostic log lives - and the run the newest stop-setting span
     // names (the spans that move the state to a stop state).
     let mut run_log_names: BTreeMap<u64, String> = BTreeMap::new();
     let mut stop_run: Option<u64> = None;
     let mut last_ts_key: Option<TsKey> = None;
     // The archive bookkeeping (issue #189): whether an `archived` span was
     // folded and no `restored` span brought it back yet, and the state the
-    // item held at that archive moment — the restore's return target
+    // item held at that archive moment - the restore's return target
     // (`None`, a never-started item, restores to `Queued`).
     let mut archived = false;
     let mut pre_archive: Option<ItemState> = None;
@@ -782,7 +782,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 view.runs.push(run);
             }
             // The run's own record of its diagnostic log (issue #193):
-            // `attrs.log` of the `run_started` that opened the run —
+            // `attrs.log` of the `run_started` that opened the run -
             // a later record for the same run number replaces the
             // earlier one (the newest start wins the name).
             if span.kind == "run_started" {
@@ -798,11 +798,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
 
         // ------------------------------------------------------------
         // The chat write barrier (issue #149): a span marked
-        // `session_kind = "chat"` is a post-run chat session record —
+        // `session_kind = "chat"` is a post-run chat session record -
         // conversation, not pipeline. The fold keeps its last_ts (the
         // session is real activity on the item), but the whole state
         // match below is skipped, so a chat span (whatever kind its
-        // `kind` names — even a pipeline kind smuggled in) can never
+        // `kind` names - even a pipeline kind smuggled in) can never
         // move the work item's state, PR, run bookkeeping or verdicts.
         // Rust/crates/spiral-core/src/chat.rs:is_chat_span is the key.
         if crate::chat::is_chat_span(span) {
@@ -810,7 +810,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The run context (issue #185): a run-family record carries
-        // where the run executed — the newest run's context is the
+        // where the run executed - the newest run's context is the
         // view's, a later run superseding the earlier one. A context on
         // any other kind is a misplaced stamp: surfaced as a count
         // (never a state move, never a silent swallow), while the run's
@@ -824,8 +824,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The sandbox allocation (issue #328): a sandbox lifecycle
-        // record carries how its sandbox was acquired — `attrs.
-        // sandbox_allocation` (`warm`, `cold` or `unknown`) — the pool's
+        // record carries how its sandbox was acquired - `attrs.
+        // sandbox_allocation` (`warm`, `cold` or `unknown`) - the pool's
         // own event-driven answer, never inferred from timing or state.
         // The newest event wins: a later run's allocation replaces the
         // earlier one, so the view always names the mode the item's
@@ -843,7 +843,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
 
         // The runner fleet (issue #184): a queued or run-family record
         // carries the fleet the item's work resolves onto (`attrs.runner`,
-        // the same spelling the spans carry) — the newest carries, a
+        // the same spelling the spans carry) - the newest carries, a
         // later run replacing the earlier one, so the view always names
         // the fleet the item's most recent work belongs to. A fleet stamp
         // on any other kind is never read: the state table stays honest
@@ -857,7 +857,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The workspace (issue #302): any span may stamp
-        // `attrs.workspace` with the named workspace its work ran in —
+        // `attrs.workspace` with the named workspace its work ran in -
         // the newest stamp wins, a later name replacing an earlier one,
         // so the view always names the workspace the item's most recent
         // work belongs to. An absent or empty stamp keeps the
@@ -868,7 +868,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The credential source (issue #357): the newest `run_started`
-        // stamps where its run's credential came from — `attrs.
+        // stamps where its run's credential came from - `attrs.
         // credential_source`, the machine spelling of the resolution's
         // winning source kind. The newest run wins: a later run's
         // resolution replaces the earlier one, so the card always names
@@ -882,7 +882,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The transition trace (issue #209): the state before this
-        // span's match arm ran — the move the arm makes (if any) is
+        // span's match arm ran - the move the arm makes (if any) is
         // attributed to exactly this span after the match.
         let before = state;
 
@@ -904,7 +904,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Queued);
                 }
                 // The queued event's labels (issue #242): the newest
-                // `queued` span carrying a non-empty list wins — the
+                // `queued` span carrying a non-empty list wins - the
                 // admission's read of the issue. Absent or empty keeps
                 // the last-carried set.
                 if let Some(labels) = labels_of(span) {
@@ -912,12 +912,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             // The fast path (issue #169): a health-check ping or an
-            // informational request resolved without a run — one span,
+            // informational request resolved without a run - one span,
             // one response, no build job queued, nothing ever
             // started. The span's `attrs.intent` rides the view, and
             // the item lands in `Answered`: the question was closed
             // here, not by a pipeline verdict. The same guard `queued`
-            // has — a build or verify run in flight is never dragged
+            // has - a build or verify run in flight is never dragged
             // back to answered by a ping that arrived while it ran.
             "fast_path_resolved" => {
                 if let Some(read) = span
@@ -949,7 +949,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The drain re-queue (issue #155): a waiting job handed to
             // the fresh queue after a definition reload. The same guard
-            // as `queued` — a run in flight is never dragged back — and
+            // as `queued` - a run in flight is never dragged back - and
             // the fresh run id rides the span itself (`run`), so the
             // view's run list grows with the new number (from_run stays
             // in the attrs, readable in the trail).
@@ -961,8 +961,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Queued);
                 }
             }
-            // Per-action failure (issue #151): a discrete agent action —
-            // file edit, command, tool call — that failed, ended
+            // Per-action failure (issue #151): a discrete agent action -
+            // file edit, command, tool call - that failed, ended
             // ambiguously, or succeeded. The counters surface the bad
             // outcomes always; the failed status flips a `Building` item
             // to `Failed` at the span (the empty-run gate's precedent);
@@ -989,13 +989,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // The terminal-state gate (issue #256): a bare run record
                 // may only set the build phase when the item still sits in
                 // a queue-side, build-side or review-side phase. The
-                // terminal deliver phases — merged, released, live,
-                // closed, rolled back — never regress: a late or
+                // terminal deliver phases - merged, released, live,
+                // closed, rolled back - never regress: a late or
                 // intermediate run record (a replayed event, a parallel
                 // automation, an old ledger row) must not drag a
                 // delivered item back to `Building` before an explicit
                 // phase signal does (`issue_reopened`, `force_started`,
-                // `retry_initiated` — the operator-initiated re-queue
+                // `retry_initiated` - the operator-initiated re-queue
                 // kinds). Everything else keeps today's behaviour.
                 if !matches!(
                     state,
@@ -1009,13 +1009,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Building);
                 }
                 // The run's origin (issue #121): the external issue URL
-                // the newest run carried, read straight off the span —
+                // the newest run carried, read straight off the span -
                 // never derived from the run number or the item ref.
                 if let Some(url) = attr_url(span) {
                     view.issue_url = Some(url);
                 }
                 // The run's base branch (issue #224): the checkout's
-                // branch at dispatch — what a rerun builds on, until a
+                // branch at dispatch - what a rerun builds on, until a
                 // later change span moves it.
                 if let Some(branch) = attr_str(&span.attrs, "base_branch") {
                     view.base_branch = Some(branch);
@@ -1045,7 +1045,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     view.head_sha = Some(sha);
                 }
                 // The check result itself is surfaced (issue #258): the
-                // newest round's conclusion wins — a failure stays
+                // newest round's conclusion wins - a failure stays
                 // visible in the view until a later round succeeds.
                 if let Some(conclusion) = span
                     .attrs
@@ -1073,7 +1073,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     view.verdict = Some(verdict.overall);
                 }
                 // The reviewed commit (issue #237): the SHA the verdict
-                // judged, folded alongside the verdict itself — the
+                // judged, folded alongside the verdict itself - the
                 // merge gate's mismatch guard reads it back.
                 if let Some(sha) = attr_sha(span) {
                     view.verified_sha = Some(sha);
@@ -1086,19 +1086,19 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "run_finished" => {
                 // Per-action mask (issue #151): a successful finish may
                 // only fold to `Answered` when the run's discrete actions
-                // neither failed nor ended ambiguously inside it — the
+                // neither failed nor ended ambiguously inside it - the
                 // green-run-with-failures mask, and the review-required
                 // mask for the ambiguous half (an empty change list is
                 // surfaced for review, never marked completed). A retried
                 // round re-arms the mask at its own `run_started`.
                 //
                 // The non-failure stops (issue #217): the finish's own
-                // status names the stop the runner judged — `split` (the
+                // status names the stop the runner judged - `split` (the
                 // agent's explicit partial mark), `interrupted` (or the
-                // legacy `timeout` spelling — a timeout or signal kill),
+                // legacy `timeout` spelling - a timeout or signal kill),
                 // `no_change_needed` (the agent's explicit no-change
                 // determination). Each folds to its own item state, only
-                // from `Building` — the same one-gate precedent every
+                // from `Building` - the same one-gate precedent every
                 // status flip follows; anything else (a finish off
                 // `Building`, the unmasked success-with-PR case) leaves
                 // the state unchanged.
@@ -1117,13 +1117,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     // The split mask matches the scorecard's: the
                     // agent's mark is honored only when the run's
                     // discrete actions did not fail or end ambiguously
-                    // — a marked run that still failed its actions is
+                    // - a marked run that still failed its actions is
                     // a failure (the mask falls through to `Failed`).
                     state = Some(ItemState::Partial);
                 } else if (status == Some("interrupted") || status == Some("timeout"))
                     && state == Some(ItemState::Building)
                 {
-                    // The kill is the stop reason: no negative mask —
+                    // The kill is the stop reason: no negative mask -
                     // the harness ended the run whatever it was doing.
                     state = Some(ItemState::Interrupted);
                 } else if status == Some("no_change_needed")
@@ -1138,7 +1138,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     && state == Some(ItemState::Building)
                 {
                     // The mid-step human input checkpoint (issue #160):
-                    // the agent's own pause — the run finished waiting,
+                    // the agent's own pause - the run finished waiting,
                     // the work resumes in a later run's checkpoint
                     // resume. The same mask discipline the `split` mark
                     // keeps: a pausing run whose discrete actions
@@ -1154,7 +1154,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The mid-step checkpoint record's own spans (issue #160):
             // the pause, the resume, the cancel and the deadline
-            // expiry — each the one-gate move the statuses follow
+            // expiry - each the one-gate move the statuses follow
             // (flip only from the state they name), so a replayed or
             // stale record never drags a delivered or mid-flight item.
             "checkpoint" => {
@@ -1205,7 +1205,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             // The empty-run gate (issue #177): a run that produced no
-            // commits fails. Only a `Building` item flips — an item
+            // commits fails. Only a `Building` item flips - an item
             // already verifying carries a pull request with real
             // commits from an earlier round, and that work is not
             // empty.
@@ -1217,7 +1217,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The anti-churn gate (issue #180): a run whose measured
             // diff the gate rejected (cosmetic, speculative,
-            // coverage-padding, megadiff) fails — the empty-run
+            // coverage-padding, megadiff) fails - the empty-run
             // precedent. Only a `Building` item flips, for the same
             // reason the empty-run gate only flips one.
             "anti_churn" => {
@@ -1227,7 +1227,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             // The improvement-PR intake's rejection (issue #180,
-            // handoff 8): a proposal the protocol cannot prove fails —
+            // handoff 8): a proposal the protocol cannot prove fails -
             // no lane the body spelled, no served invariant, no pillar,
             // empty words. A `Building` item fails in place (the
             // anti-churn precedent); anything later keeps its state,
@@ -1241,7 +1241,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             // The diff-size guard (issue #243): a run whose changeset
-            // exceeds the configured `max_diff_lines` fails — the
+            // exceeds the configured `max_diff_lines` fails - the
             // empty-run and anti-churn precedent. Only a `Building`
             // item flips, for the same reason every gate only flips
             // one: an item already verifying carries an earlier
@@ -1254,7 +1254,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The commit-attribution policy's reject (issue #203): a
             // run whose worktree commits carry an author the factory's
-            // policy did not approve fails — the gates' precedent,
+            // policy did not approve fails - the gates' precedent,
             // reject never strip. Only a `Building` item flips, for the
             // same reason every gate only flips one: an item already
             // verifying carries an earlier round's real work.
@@ -1267,7 +1267,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // The permission gate (issue #157): a run the operator
             // manifest stopped before anything ran. The counter is the
             // distinct class the API and dashboard read; the flip is
-            // the empty-run precedent — the run's own failure record
+            // the empty-run precedent - the run's own failure record
             // (the `run_finished` it carries) would fail a `Building`
             // item anyway, and the span names why.
             "permission_denied" => {
@@ -1279,7 +1279,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The CI failure feedback loop's revise round (issue #212):
             // a failing check answered with a queued fix round for the
-            // PR's head SHA — the item is no longer verifying-and-
+            // PR's head SHA - the item is no longer verifying-and-
             // waiting, the loop is running again. The same terminal-
             // state gate as `run_started` (a delivered item never
             // regresses; a late or replayed round span is inert), and
@@ -1312,15 +1312,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "rolled_back" => state = Some(ItemState::RolledBack),
             "parked" => {
                 // The park's status note (issue #186): the newest park's
-                // own words, folded with the state move — a re-park
+                // own words, folded with the state move - a re-park
                 // replaces the earlier note wholesale, so the view
                 // speaks the present truth.
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
             // The dispatch-time denial (issue #208): a queued run
-            // refused before it started — the owner's authority lapsed
-            // mid queue, or the fleet's access said no — parks the
+            // refused before it started - the owner's authority lapsed
+            // mid queue, or the fleet's access said no - parks the
             // item, deterministic in both directions. Its denial words
             // (:detail prose, or the stable `reason` code) are this
             // park's status note (issue #186).
@@ -1329,8 +1329,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 park_note = park_note_of(span);
             }
             // The queue-time plugin denial (issue #293): the job's
-            // insertion itself was refused — the item is seen, never
-            // queued — and its denial words (the classified prose the
+            // insertion itself was refused - the item is seen, never
+            // queued - and its denial words (the classified prose the
             // span's `detail` carries) surface as this park's status
             // note, the same posture the dispatch denial keeps. The
             // operator's dashboard shows the denied item and *why*
@@ -1343,14 +1343,14 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // away. The archive moment's state is remembered for the
             // restore, and the post-arm clamp below holds the item at
             // `Archived` against every later ambient span until the
-            // restore comes — a re-archive while archived is inert.
+            // restore comes - a re-archive while archived is inert.
             "archived" => {
                 if !archived {
                     archived = true;
                     pre_archive = state;
                 }
             }
-            // The restore (issue #189): only an archived item moves — a
+            // The restore (issue #189): only an archived item moves - a
             // `restored` span on a live item is a no-op (the server's
             // plan layer refuses it explicitly, and the fold stays
             // deterministic in both directions). The return state is the
@@ -1385,7 +1385,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "retry_initiated" => {
                 // A user-initiated retry of a failed run (issue #115):
                 // the operator re-queues the failed item. Only a `Failed`
-                // item moves — the appended span is a new record linked
+                // item moves - the appended span is a new record linked
                 // to the same work item, and every span of the failed
                 // run stays readable in place (the store is append-only).
                 if state == Some(ItemState::Failed) {
@@ -1395,7 +1395,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "stage_moved" => {
                 // The stage-action catalog's move (issue #188): the one
                 // span the executor appended sets the state from
-                // `attrs.to` — the special stages included, so the
+                // `attrs.to` - the special stages included, so the
                 // Done-like `closed` closes the item and a move back
                 // into `backlog` re-opens (re-drafts) it, right here in
                 // the fold. A shadow decision records without effect:
@@ -1421,7 +1421,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "force_started" => {
                 // The operator's manual run trigger (issue #141): the
                 // pre-analysis gates were bypassed at the endpoint, and
-                // the appended span is the queue signal — seen, queued
+                // the appended span is the queue signal - seen, queued
                 // or parked items move to `Queued` (the same append-only
                 // re-queue shape the retry reads); every other state
                 // stays as it is. The flag rides the view, so the
@@ -1436,7 +1436,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             "title_renamed" => {
                 // Owner-side title editing (issue #1595): a rename is a
-                // pure title update — the item's state never moves on a
+                // pure title update - the item's state never moves on a
                 // rename, the append-only record is display data only.
                 // The title rides the view; the revision counts this
                 // change in the tail counter below (issue #1568), the
@@ -1447,11 +1447,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             // The merge-confidence records (issue #211): the same
-            // source discipline as the review spans — a `spiral`-sourced
+            // source discipline as the review spans - a `spiral`-sourced
             // record moves the view; the same kind from any other source
             // is inert (an agent-injected span can never pose as the
             // gate's verdict). The confidence verdict rides the view
-            // (newest wins); a refusal parks the item — the merge is
+            // (newest wins); a refusal parks the item - the merge is
             // real on GitHub but the gate refused to ride it, and the
             // pre-existing gates' precedent (`empty_run` flips only
             // Building) never drags a different stage's item: here the
@@ -1475,7 +1475,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The environment-eligibility records (issue #1699): the
             // daemon's evaluation pass, same source discipline as the
-            // confidence gate — a `daemon`-sourced record is the
+            // confidence gate - a `daemon`-sourced record is the
             // evaluation; the same kind from any other source is inert
             // (an agent-injected span can never pose as a verdict).
             // Evaluations accumulate newest-first and never move
@@ -1483,12 +1483,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // to make, and the fold only carries what it recorded.
             // The staleness pass after the loop marks every record
             // superseded by a newer evaluation of the same environment
-            // stale — the record stays (the trace keeps every
+            // stale - the record stays (the trace keeps every
             // evaluation), so a failing-then-recovering scratch root
             // folds to the fresh verdict while the failure history
             // stays visible. Fallback records accumulate the same way:
             // each names the rejected environment, its reason, and the
-            // chosen replacement — the silent fallback is unspellable.
+            // chosen replacement - the silent fallback is unspellable.
             "eligibility_evaluated" if span.source == crate::eligibility::SOURCE => {
                 if let Some(evaluation) = crate::eligibility::evaluation_of_span(span) {
                     view.eligibility_evaluations.push(evaluation);
@@ -1501,10 +1501,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             // The review-history snapshot (issue #204): the verify
             // stage's fold of the pull request's fetched review
-            // history. `spiral`-sourced like the review spans — the
+            // history. `spiral`-sourced like the review spans - the
             // same kind from any other source is inert. The decision
             // rides the view, newest snapshot wins (an `unknown`
-            // snapshot — a failed lookup — overwrites too: the callers
+            // snapshot - a failed lookup - overwrites too: the callers
             // route it to the retry path, never to approval). It moves
             // no state: the gate's verdicts still read the round spans.
             "review_snapshot" if span.source == crate::review::SOURCE => {
@@ -1543,7 +1543,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // The archive clamp (issue #189): while an item is archived and
         // unrestored, every later ambient span (a replayed webhook, a CI
         // record, a fresh run record) folds the state back to `Archived`
-        // — the item is out of the active board no matter what arrives.
+        // - the item is out of the active board no matter what arrives.
         // The clamp runs before the transition trace, so the ambient
         // spans record no fake state moves: the item's own archive and
         // restore spans are the only transitions of an archived item.
@@ -1552,7 +1552,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
 
         // The transition trace (issue #209): a state move gets one
-        // record here — the exact span that caused it, before and
+        // record here - the exact span that caused it, before and
         // after. The trace is pure bookkeeping: with no sink the fold
         // is byte-identical to `fold`.
         if state != before {
@@ -1569,7 +1569,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
 
         // The change counter (issue #1568): a span that carries a state
         // move or a change-carrying kind is an item change. Counted here
-        // — after the arm, beside the transition trace — so every
+        // - after the arm, beside the transition trace - so every
         // change-carrying span counts exactly once whatever path took
         // it, and the count stays deterministic from the spans alone
         // (the fold is pure, ADR-0001 D2). The run view's read cache
@@ -1587,7 +1587,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
     // The eligibility ordering (issue #1699): evaluations and fallbacks
     // newest-first (the spans arrive oldest-first, so the accumulated
-    // lists are reversed), then the staleness pass — for every
+    // lists are reversed), then the staleness pass - for every
     // environment, the newest evaluation keeps its place and every
     // earlier one is marked stale. The record stays: the trace keeps
     // every evaluation, and a superseded soft condition (a cooldown
@@ -1609,25 +1609,25 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     view.creator_identity = found.creator_identity;
     view.origin_ticket = found.origin_ticket;
     // Task-to-run provenance (issue #113): the item's first-carried
-    // stamp, read after the span loop in the same one place — so the
+    // stamp, read after the span loop in the same one place - so the
     // link the task-creation time wrote never moves across the state
     // transitions the fold walks (`provenance::first_run`).
     let provenance = crate::provenance::first_run(spans);
     view.created_by_run = provenance.created_by_run;
     // The automation's name is display data (issue #117): the pill it
-    // paints from speaks the name, never the markup — and a name that
+    // paints from speaks the name, never the markup - and a name that
     // strips to nothing is no name.
     view.created_by_automation = provenance
         .created_by_automation
         .map(|name| crate::run_summary::plain_label(&name))
         .filter(|name| !name.is_empty());
     // The owner identity (issue #126): the intake-time spelling, the
-    // first span that carried one — read after the span loop in the
+    // first span that carried one - read after the span loop in the
     // same one place as its siblings (`owners::first_in`).
     view.owner = crate::owners::first_in(spans);
     // The pinned rotation agent (issue #210): the item's newest
     // `run_started` span's non-empty `attrs.agent`, read after the
-    // span loop in the same one place — the run's own record of the
+    // span loop in the same one place - the run's own record of the
     // member whose credentials funded it, the newest pin being the
     // view's present truth.
     view.agent = spans
@@ -1659,7 +1659,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             _ => None,
         });
     // The granular failure reason (issue #212): read once, after the
-    // span loop, from the item's newest stop — `Failed` is a real
+    // span loop, from the item's newest stop - `Failed` is a real
     // failure and names its step, `Interrupted` and `Partial` carry
     // their own reasons without a step. An item whose newest stop is
     // none of these keeps the field unset: a reason without that
@@ -1674,7 +1674,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         _ => {}
     }
     // The park note (issue #186): only a live `Parked` state carries the
-    // newest park's own words — a delivered, queued or archived item's
+    // newest park's own words - a delivered, queued or archived item's
     // older note would be a stale inference (the failure-reason
     // precedent), so the field leaves the view with the state it named.
     if state == Some(ItemState::Parked) {
@@ -1682,8 +1682,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     }
     // The failure log's name (issue #193), read after the span loop in
     // the same one place: the attention states carry the canonical log
-    // name their surfaces resolve, everything else — a mid-build item
-    // after a failed round, a delivered or answered one — names none.
+    // name their surfaces resolve, everything else - a mid-build item
+    // after a failed round, a delivered or answered one - names none.
     if matches!(
         state,
         Some(ItemState::Failed)
@@ -1695,7 +1695,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // The stop's own run anchors the stops with a run behind them;
         // `Parked` and `RolledBack` have no stop-run to name (a denial
         // ran nothing, a rollback is the deploy's undo) and anchor on
-        // the newest run — the run whose work rolled back or whose
+        // the newest run - the run whose work rolled back or whose
         // stop parked the item.
         let run = match state {
             Some(ItemState::Parked) | Some(ItemState::RolledBack) => None,
@@ -1704,13 +1704,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         .or_else(|| view.runs.last().copied());
         view.failure_log = run.and_then(|run| run_log_names.get(&run).cloned());
     }
-    // The archive flag (issue #189): the fold's own archive bookkeeping —
+    // The archive flag (issue #189): the fold's own archive bookkeeping -
     // the view's one copy of it, read by the API's status filter, the
     // dashboard's archived board and the restore plan.
     view.archived = archived;
     view.state = state;
     // The run resource tree (issue #1545): children derived from the
-    // same span stream, in one pass — the derivation never feeds back
+    // same span stream, in one pass - the derivation never feeds back
     // into the state fold above. An active item (Building or Verifying)
     // with no child span resolves as indeterminate (pitfall 2), never
     // falsely busy.
@@ -1724,15 +1724,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
 
 /// The batch fold (issue #179): fold many work items' spans in **one**
 /// pass, producing the per-item [`ItemView`] map the fleet listings read.
-/// The store-file's item reference is authoritative — a view the fold
+/// The store-file's item reference is authoritative - a view the fold
 /// left without an item reference (no item-bearing span in the file)
-/// adopts its key — the exact rule every listing loop inlined per item,
+/// adopts its key - the exact rule every listing loop inlined per item,
 /// now applied uniformly in the one pass. Iteration order is the map's
-/// (owner, repo, issue — the reader's canonical order), and per-item
+/// (owner, repo, issue - the reader's canonical order), and per-item
 /// results are exactly `fold`'s: parity with the single-item calls the
 /// batch map replaces is pinned by test.
 ///
-/// Pure (ADR-0001 D2): data in, data out — no I/O, no clock.
+/// Pure (ADR-0001 D2): data in, data out - no I/O, no clock.
 pub fn fold_batch(spans_by_item: &BTreeMap<ItemRef, Vec<Span>>) -> BTreeMap<ItemRef, ItemView> {
     spans_by_item
         .iter()
@@ -1765,7 +1765,7 @@ fn attr_sha(span: &Span) -> Option<String> {
 }
 
 /// A span's `attrs.issue_url` as a non-empty string (issue #121): the
-/// external issue URL the run started from — never an empty string or a
+/// external issue URL the run started from - never an empty string or a
 /// placeholder.
 fn attr_url(span: &Span) -> Option<String> {
     span.attrs
@@ -1791,7 +1791,7 @@ fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
 /// Whether a span is one of the sandbox lifecycle records (issue #328):
 /// the kinds the sandbox lifecycle manager writes (`sandbox_created`,
 /// `sandbox_extended`, `sandbox_capped`, `sandbox_destroyed`,
-/// `sandbox_error`) — the records that carry the run's sandbox
+/// `sandbox_error`) - the records that carry the run's sandbox
 /// allocation (`attrs.sandbox_allocation`). A future lifecycle kind not
 /// listed here touches no view field (same discipline as the scorecard's
 /// match arms).
@@ -1807,7 +1807,7 @@ fn is_sandbox_lifecycle_span(kind: &str) -> bool {
 }
 
 /// The parked status note a park-folding arm reads (issue #186): the
-/// first non-empty string attribute of the span's own spellings win —
+/// first non-empty string attribute of the span's own spellings win -
 /// the executor's and scheduler's `note` (the verifier's park words),
 /// the dispatch denial's `detail` prose, and finally the stable
 /// `reason` code the governance park and the traces without a prose

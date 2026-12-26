@@ -1,4 +1,4 @@
-//! `spiral credproxy` — the CLI edge of the subscription credential
+//! `spiral credproxy` - the CLI edge of the subscription credential
 //! proxy (issue #102): add, rotate and revoke member subscription
 //! tokens in the sealed credential store (`<spiral home>/credproxy/
 //! credentials.json`), read the store's status, and run the loopback
@@ -17,7 +17,7 @@ use std::io::{Read, Take, Write};
 use std::sync::{Arc, Mutex};
 
 /// The `spiral credproxy` usage, printed on a bare or mistyped verb.
-const CREDPROXY_USAGE: &str = "usage: spiral credproxy add-token <member> <provider> <token> [--kind <api_key|oauth_token|subscription_token>] [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store, revoke it\n(open leases are reclaimed), rotate the credential's owner (open leases\nmove to revalidating), print the store's status as one JSON line, or\nserve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header). The master key comes from\nSPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed or\nstored. add-token records the auth kind (issue #282:\napi_key, oauth_token or subscription_token — default subscription_token)\nso each kind answers with its own auth header and env variables.\nexits 0 on success, 1 on I/O or store failures, 2 on usage\n";
+const CREDPROXY_USAGE: &str = "usage: spiral credproxy add-token <member> <provider> <token> [--kind <api_key|oauth_token|subscription_token>] [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store, revoke it\n(open leases are reclaimed), rotate the credential's owner (open leases\nmove to revalidating), print the store's status as one JSON line, or\nserve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header). The master key comes from\nSPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed or\nstored. add-token records the auth kind (issue #282:\napi_key, oauth_token or subscription_token - default subscription_token)\nso each kind answers with its own auth header and env variables.\nexits 0 on success, 1 on I/O or store failures, 2 on usage\n";
 
 /// The dispatch: `spiral credproxy <verb> ...`.
 pub fn run(argv: &[String]) -> i32 {
@@ -46,7 +46,7 @@ fn key_source(argv: &[String]) -> Result<KeySource, i32> {
         return Ok(KeySource::Environment("SPIRAL_CREDPROXY_KEY".into()));
     }
     eprintln!(
-        "spiral credproxy: no master key — set SPIRAL_CREDPROXY_KEY or pass --key-file <path>"
+        "spiral credproxy: no master key - set SPIRAL_CREDPROXY_KEY or pass --key-file <path>"
     );
     Err(2)
 }
@@ -100,7 +100,7 @@ fn add_token_cmd(argv: &[String]) -> i32 {
             Some(kind) => kind,
             None => {
                 eprintln!(
-                    "spiral credproxy: unknown credential kind `{kind_text}` — \
+                    "spiral credproxy: unknown credential kind `{kind_text}` - \
                      api_key, oauth_token or subscription_token"
                 );
                 return 2;
@@ -211,7 +211,7 @@ fn rotate_owner_cmd(argv: &[String]) -> i32 {
 /// The store's status as one JSON line: counts, the folded token
 /// bucket totals (issue #283), the pending revalidations, and
 /// per-credential facts (id, member, provider, status, current
-/// version — no token material, sealed or plain).
+/// version - no token material, sealed or plain).
 fn status_cmd() -> i32 {
     let store = match open_store() {
         Ok(s) => s,
@@ -247,7 +247,7 @@ fn status_cmd() -> i32 {
 /// The loopback proxy server (issue #102): bound to 127.0.0.1 only,
 /// one request per connection, the lease id in the `X-Spiral-Lease`
 /// header, the body streamed under the cap. Everything that comes
-/// back — delivered or rejected — is redacted of the leased token
+/// back - delivered or rejected - is redacted of the leased token
 /// before it reaches the socket.
 fn serve_cmd(argv: &[String]) -> i32 {
     let key = match key_source(argv) {

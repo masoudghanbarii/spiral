@@ -1,4 +1,4 @@
-//! spiral_core::tool_errors — cross-platform tool error classification
+//! spiral_core::tool_errors - cross-platform tool error classification
 //! (#286).
 //!
 //! Coding agents shell out to platform-dependent utilities (grep, sed, awk,
@@ -13,16 +13,16 @@
 //! live in a data-driven registry: adding a utility or a platform variant is
 //! a data change, never a change to the classification logic.
 //!
-//! Contract (ADR-0001 D2): [`classify`] is a pure function — no I/O, no
+//! Contract (ADR-0001 D2): [`classify`] is a pure function - no I/O, no
 //! clock, no process spawning. [`tool_error_span`] takes the caller's
 //! timestamp and factory version; the core takes no clock of its own.
 //!
 //! Public API:
-//! - [`classify`] — the classification entry point.
-//! - [`ErrorCategory`] — the platform-agnostic category enum.
-//! - [`ToolError`] — the classified error record.
-//! - [`ToolError::to_attrs`] — span attributes for trace ingestion.
-//! - [`tool_error_span`] — build a span carrying the classified tool error.
+//! - [`classify`] - the classification entry point.
+//! - [`ErrorCategory`] - the platform-agnostic category enum.
+//! - [`ToolError`] - the classified error record.
+//! - [`ToolError::to_attrs`] - span attributes for trace ingestion.
+//! - [`tool_error_span`] - build a span carrying the classified tool error.
 
 use serde_json::{Map, Value};
 
@@ -95,7 +95,7 @@ impl ToolError {
 ///
 /// Rules are data, not code paths: the classifier only ever asks "does this
 /// rule's exit set contain the exit?" and "does this rule's predicate match
-/// the message?" — so a new utility or platform variant is registered by
+/// the message?" - so a new utility or platform variant is registered by
 /// adding rules, never by touching classification logic.
 #[derive(Debug, Clone)]
 struct Rule {
@@ -104,8 +104,8 @@ struct Rule {
     /// Exit statuses that trigger this rule (empty = any exit).
     exits: &'static [i32],
     /// Message-shape predicate over lowercased stderr; `None` = any message.
-    /// Predicates match message *shape* (keywords, prefixes) — never a full
-    /// exact-string match — so GNU/BSD wording divergences classify the same.
+    /// Predicates match message *shape* (keywords, prefixes) - never a full
+    /// exact-string match - so GNU/BSD wording divergences classify the same.
     shape: Option<fn(&str) -> bool>,
     /// The category a matching rule produces.
     category: ErrorCategory,
@@ -161,10 +161,10 @@ fn timeout_shape(message: &str) -> bool {
 // Order matters: the first matching rule wins, so the more specific
 // (flag/pattern/missing/permission/timeout) rules precede the generic
 // exit-2 fallbacks. Utilities not listed here fall through to the generic
-// rules and finally to `Unknown` — never a panic.
+// rules and finally to `Unknown` - never a panic.
 
 static REGISTRY: &[Rule] = &[
-    // grep — GNU and BSD word regex errors differently; both hit the same
+    // grep - GNU and BSD word regex errors differently; both hit the same
     // shape predicate and classify identically (#286 regression).
     Rule {
         utilities: &["grep"],
@@ -424,13 +424,13 @@ mod tests {
         let out = classify(
             "grep",
             2,
-            "grep: error: unmatched [ in pattern — check your regex",
+            "grep: error: unmatched [ in pattern - check your regex",
         );
         assert_eq!(out, ErrorCategory::MalformedPattern);
     }
 
     // Regression 4: adding a new utility at test time requires no core
-    // change — the registry is data, and an unregistered utility falls
+    // change - the registry is data, and an unregistered utility falls
     // through to the generic rules without touching classification logic.
     #[test]
     fn new_utility_at_test_time_needs_no_core_change() {

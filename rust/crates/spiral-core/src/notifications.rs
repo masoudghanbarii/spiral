@@ -1,15 +1,15 @@
-//! spiral_core::notifications — the attention-event detector (issue
+//! spiral_core::notifications - the attention-event detector (issue
 //! #298). Pure, like every decision here (ADR-0001 D2): given one item's
-//! spans it answers which attention events the spans carry — a move the
+//! spans it answers which attention events the spans carry - a move the
 //! fold made into [`ItemState::Failed`], one into [`ItemState::Parked`]
 //! (the park's own note rides the detail), or a `merge_gate_held` span
-//! (issue #235's enforce hold) — each with the snapshots the
+//! (issue #235's enforce hold) - each with the snapshots the
 //! notification names. The [`Watch`] registry is the detector's only
 //! memory: the span keys it already answered for, so a re-fold of the
 //! same store answers nothing new and one span reaches the dispatch
 //! once. The I/O (the desktop popup, the fallback log, the API) lives
 //! beside the server (`spiral_cli::notify`, `spiral_cli::serve`) and in
-//! the store (`spiral_store::notifications`) — nothing here touches the
+//! the store (`spiral_store::notifications`) - nothing here touches the
 //! disk or a process.
 
 use std::collections::{BTreeSet, HashMap};
@@ -26,28 +26,28 @@ pub const SCHEMA_VERSION: u64 = 1;
 /// [`ItemState::Failed`].
 pub const RUN_FAILED: &str = "run_failed";
 /// The event kind of a park: any move the fold made into
-/// [`ItemState::Parked`] — the budget stops, the dispatch denials, an
+/// [`ItemState::Parked`] - the budget stops, the dispatch denials, an
 /// operator's park.
 pub const ITEM_PARKED: &str = "item_parked";
 /// The event kind of an enforce hold: one `merge_gate_held` span
 /// (issue #235), the gate's refusal of the named head.
 pub const MERGE_GATE_HELD: &str = "merge_gate_held";
 /// The event kind of a merge (issue #1517): any move the fold made
-/// into [`ItemState::Merged`] — the `pr_merged` span's own state move.
+/// into [`ItemState::Merged`] - the `pr_merged` span's own state move.
 pub const ITEM_MERGED: &str = "item_merged";
 /// The event kind of a rollback (issue #1517): any move the fold made
-/// into [`ItemState::RolledBack`] — the `rolled_back` span's own
+/// into [`ItemState::RolledBack`] - the `rolled_back` span's own
 /// state move.
 pub const ITEM_ROLLED_BACK: &str = "item_rolled_back";
 
 /// The user-state key the opt-in lives at (issue #298): the app's
 /// toggle writes it through issue #297's synced store, the watcher
-/// reads it each tick — default off, and an unreadable store is off.
+/// reads it each tick - default off, and an unreadable store is off.
 pub const OPT_IN_KEY: &str = "notifications_enabled";
 
 /// The notification class (issue #1517): the kinds a notification can
 /// carry, as an enum the desktop's click resolver matches exhaustively
-/// — adding a kind to the wire strings without a resolver case fails
+/// adding a kind to the wire strings without a resolver case fails
 /// here at compile time, not at runtime with a silently dropped click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,11 +113,11 @@ impl NotificationClass {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::RunFailed => "Spiral — a work item failed",
-            Self::ItemParked => "Spiral — a work item parked",
-            Self::MergeGateHeld => "Spiral — the merge gate held a head",
-            Self::ItemMerged => "Spiral — a work item merged",
-            Self::ItemRolledBack => "Spiral — a work item rolled back",
+            Self::RunFailed => "Spiral - a work item failed",
+            Self::ItemParked => "Spiral - a work item parked",
+            Self::MergeGateHeld => "Spiral - the merge gate held a head",
+            Self::ItemMerged => "Spiral - a work item merged",
+            Self::ItemRolledBack => "Spiral - a work item rolled back",
             Self::Unknown => "Spiral",
         }
     }
@@ -129,7 +129,7 @@ impl NotificationClass {
 /// to one of these; the fleet list is the landing of last resort.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Route {
-    /// The fleet list — the default and the fallback of last resort.
+    /// The fleet list - the default and the fallback of last resort.
     Fleet,
     /// One item's timeline: the fleet row focused on that item.
     Item(String),
@@ -139,7 +139,7 @@ pub enum Route {
 
 /// Resolve a notification payload's class to the route it lands on
 /// (issue #1517): the resolver's one dispatch point. Every class
-/// registers a case — an exhaustive match, so a class added to
+/// registers a case - an exhaustive match, so a class added to
 /// [`NotificationClass`] without one fails the build here; an unknown
 /// class (stale payload) and an empty item reference fall through to
 /// the fleet list, the logged no-navigation path, never an error.
@@ -189,7 +189,7 @@ impl Watch {
     }
 
     /// Whether `key` is fresh, recording it on the way. `true` says the
-    /// caller may emit — exactly once per key.
+    /// caller may emit - exactly once per key.
     fn is_fresh(&mut self, key: String) -> bool {
         self.seen.insert(key)
     }
@@ -207,7 +207,7 @@ impl Watch {
     }
 
     /// The bound ride: past the mark, drop a quarter of the keys ("the
-    /// oldest" by key order — the keys are opaque, what matters is the
+    /// oldest" by key order - the keys are opaque, what matters is the
     /// bound and that only that bounded loss of dedup memory ever
     /// rides the drop; the failure mode of a pruned key is an old
     /// event re-emitting once, at most).
@@ -224,7 +224,7 @@ impl Watch {
 }
 
 /// One attention event (issue #298): what happened, to which item, in
-/// which run — every snapshot captured at detection time, never re-read
+/// which run - every snapshot captured at detection time, never re-read
 /// later (a rebuilt backend or a re-run can never make an old event
 /// name the wrong thing). The kinds are the three consts above;
 /// `detail` is the causing span's own words when it carries any.
@@ -241,7 +241,7 @@ pub struct AttentionEvent {
     pub run: Option<u64>,
     /// The causing span's RFC 3339 UTC timestamp.
     pub ts: String,
-    /// The causing span's id — one span, one event, ever.
+    /// The causing span's id - one span, one event, ever.
     pub span_id: String,
     /// The causing span's own words (its note/reason/detail attrs), or
     /// the kind's plain fallback.
@@ -279,12 +279,12 @@ pub fn seed(spans: &[Span], watch: &mut Watch) {
 /// honest input) and report the moves into Failed and Parked plus the
 /// `merge_gate_held` spans the registry has not answered yet. Every
 /// reported span lands in the registry, whether or not the event
-/// dispatches — a key is answered exactly once, and the returned
+/// dispatches - a key is answered exactly once, and the returned
 /// events, in the fold's `ts` order, are the ones to dispatch.
 ///
 /// Fleet-level spans (`item: None`) name no item and produce nothing;
 /// an item whose newest state is far past the attention move still
-/// reports its unseen failure and park spans — the spans appended
+/// reports its unseen failure and park spans - the spans appended
 /// while the watcher was away speak when it is back, exactly once.
 #[must_use]
 pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
@@ -389,7 +389,7 @@ mod tests {
     const FACTORY: &str = "3fa9c1e2b7d0";
 
     /// One span of [`ITEM`]: timestamp + kind + attrs, a `daemon`
-    /// source, run 11 — the exact shape the spans carry.
+    /// source, run 11 - the exact shape the spans carry.
     fn sp(ts: &str, run: Option<u64>, kind: &str, attrs: serde_json::Value) -> Span {
         Span::new(
             crate::span::span_id("daemon", &format!("{ts}:{kind}")),
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(failed.source, "daemon");
         // The fold again answers nothing: the registry holds the span.
         assert!(detect(&spans, &mut watch).is_empty());
-        // The same spans in a fresh registry report again — a restart
+        // The same spans in a fresh registry report again - a restart
         // without seeding is a replays story, and seeding is the fix.
         let mut fresh = Watch::new();
         assert_eq!(detect(&spans, &mut fresh).len(), 1);
@@ -515,7 +515,7 @@ mod tests {
         );
         assert_eq!(events.len(), 1, "the hold reports, the queue move does not");
         assert_eq!(events[0].kind, MERGE_GATE_HELD);
-        assert_eq!(events[0].title(), "Spiral — the merge gate held a head");
+        assert_eq!(events[0].title(), "Spiral - the merge gate held a head");
         assert!(detect(std::slice::from_ref(&span), &mut watch).is_empty());
     }
 
@@ -573,7 +573,7 @@ mod tests {
         // A registry pushed past the mark drops its quarter exactly
         // once per call and reports the count. One item bouncing
         // between Building and Failed gives every failed span its own
-        // transition — its own registry key — past the mark.
+        // transition - its own registry key - past the mark.
         let mut watch = Watch::new();
         let loops = PRUNE_MARK + 10;
         let mut spans = Vec::with_capacity(loops * 2);

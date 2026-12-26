@@ -115,7 +115,7 @@ fn validate_passes_the_committed_definition_with_its_warnings() {
 #[test]
 fn validate_reports_the_parked_section_and_strict_fails_it() {
     // The fixture: the committed definition with the CI optimizer's
-    // mode parked to off while its [ci] table stays configured — the
+    // mode parked to off while its [ci] table stays configured - the
     // parked half-configuration the validate verb speaks about. The
     // budget section is dropped (a temp checkout has no codebase to
     // measure); every other table rides along untouched, so the
@@ -301,7 +301,7 @@ fn diff_self_is_empty_and_a_modified_reference_is_named_by_path() {
         .expect("changed")
         .is_empty());
 
-    // Against the modified reference: exit 1, the paths named — the
+    // Against the modified reference: exit 1, the paths named - the
     // changed leaf with both values, the added default with its value.
     let reference = temp_dir("diff-ref");
     temp_checkout(&reference, &modified_reference());
@@ -391,10 +391,10 @@ fn diff_errors_are_exit_two_and_missing_against_is_a_usage_error() {
 fn merge_applies_defaults_preserves_the_local_and_never_loses_a_field() {
     // Local: the codebase-checkable definition (no budget section; two
     // temp checkouts have no code tree for it to measure) plus one
-    // operator table the reference does not know — a real schema table
+    // operator table the reference does not know - a real schema table
     // with all-default fields ([permissions], empty = absent), so the
     // merged definition still parses for the end-to-end check. The
-    // reference's changed value meets the operator's local say —
+    // reference's changed value meets the operator's local say -
     // preserved.
     let local = committed_factory_without_budget() + "\n[permissions]\n";
     let root = temp_dir("merge-local");
@@ -460,7 +460,7 @@ fn merge_applies_defaults_preserves_the_local_and_never_loses_a_field() {
     assert_eq!(local_only, vec!["permissions"]);
 
     // The merged text parses back to the factory the merged doc speaks:
-    // the local value in, the new default in, the operator table in —
+    // the local value in, the new default in, the operator table in -
     // nothing lost. `factory check` over the merged definition green is
     // the end-to-end proof.
     let merged_text = report

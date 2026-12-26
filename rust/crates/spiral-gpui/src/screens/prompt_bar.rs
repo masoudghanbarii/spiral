@@ -19,12 +19,6 @@ pub(super) fn prompt_bar(
     chips: impl IntoElement,
     on: &OnAction,
 ) -> impl IntoElement {
-    let empty = prompt.text.is_empty();
-    let words = match (empty, prompt.active) {
-        (true, _) => placeholder.to_string(),
-        (false, true) => format!("{}▏", prompt.text),
-        (false, false) => prompt.text.clone(),
-    };
     div()
         .flex()
         .flex_col()
@@ -58,8 +52,8 @@ pub(super) fn prompt_bar(
                 .font_family(FONT_MONO)
                 .text_size(px(CODE_SIZE))
                 .line_height(px(17.0))
-                .text_color(rgb(if empty { TEXT_MUTED } else { TEXT }))
-                .child(words),
+                .text_color(rgb(TEXT))
+                .child(prompt.element(placeholder, false)),
         ))
         .child(chips)
 }

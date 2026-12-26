@@ -1,26 +1,26 @@
-//! spiral_core::authz — credential-scoped authorization (issue #124).
+//! spiral_core::authz - credential-scoped authorization (issue #124).
 //!
 //! The shared authorization vocabulary the JSON API and the real-time
 //! stream check every credential against: scopes are the ordered strings
 //! `action:resource` a credential holds (`read:workitems`, `write:runs`,
 //! …, with `action:*` and the bare `*` wildcards), a credential is a
 //! parsed identity document (id + scopes + an optional resource
-//! allow-list) and a permission is (action, resource[, item]) — the
+//! allow-list) and a permission is (action, resource[, item]) - the
 //! resource-level check every route class shares: standard JSON
 //! endpoints, file downloads, log retrieval and WebSocket subscriptions.
 //!
 //! The server layer (`spiral_cli::serve`) owns the I/O: reading headers
 //! and the credential registry, refusing requests. This module is pure
-//! — bytes and strings in, decisions out (ADR-0001 D2).
+//! bytes and strings in, decisions out (ADR-0001 D2).
 //!
 //! Two failure modes the issue names are first-class here, because they
 //! live in this module by construction:
 //!
-//! - **multi-header scope collection** — a request may repeat
+//! - **multi-header scope collection** - a request may repeat
 //!   `X-Spiral-Scopes`; [`collect_scope_headers`] merges every
 //!   occurrence (and every token inside it), never reading only the
 //!   first;
-//! - **field-level gating** — the optional response fields a caller may
+//! - **field-level gating** - the optional response fields a caller may
 //!   see (task provenance, creator/role identity, origin ticket, run
 //!   internals) require the [`FIELD_SCOPE`] scope; [`strip_provenance`]
 //!   removes them from a serialized payload when the credential lacks it.
@@ -36,8 +36,8 @@ pub const FIELD_SCOPE: &str = "read:provenance";
 
 /// The optional response fields a caller without [`FIELD_SCOPE`] never
 /// sees: the task-to-run provenance (created_by_run, created_by_automation
-/// — the task details of the #113 stamp) and the creator/owner identity
-/// fields (issue #106's attribution — the role assignments side), plus
+/// the task details of the #113 stamp) and the creator/owner identity
+/// fields (issue #106's attribution - the role assignments side), plus
 /// the originating external ticket the run started from (#121).
 pub const PROVENANCE_FIELDS: [&str; 7] = [
     "source_identity",
@@ -50,7 +50,7 @@ pub const PROVENANCE_FIELDS: [&str; 7] = [
 ];
 
 /// A parsed credential (issue #124): the identity, the ordered scope
-/// list it presents, and — when the issuer restricted it — the resource
+/// list it presents, and - when the issuer restricted it - the resource
 /// allow-list (item refs such as `owner/repo#12`, resource names such
 /// as `workitems`, or the `*` wildcard). An empty allow-list is
 /// unrestricted: the scopes alone govern.
@@ -135,7 +135,7 @@ impl Credential {
     /// The resource-level check: `true` when the allow-list is empty
     /// (unrestricted) or names a covering entry. An item-scoped route
     /// (`logs`, `trace`, `retry`, a one-item stream subscription) checks
-    /// the item ref — `owner/repo#12`; a fleet-wide route checks the
+    /// the item ref - `owner/repo#12`; a fleet-wide route checks the
     /// route's resource name. `*` covers everything; a restricted
     /// credential may also name the resource itself to reach every item
     /// of it.
@@ -156,7 +156,7 @@ impl Credential {
     }
 }
 
-/// One presentable scope token: `"action:resource"` — or the bare `*`.
+/// One presentable scope token: `"action:resource"` - or the bare `*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     action: String,
@@ -164,7 +164,7 @@ pub struct Scope {
     wildcard: bool,
 }
 
-/// Parse one scope token (or several: whitespace and comma separated —
+/// Parse one scope token (or several: whitespace and comma separated -
 /// a header value may carry them all): returns every successfully
 /// parsed scope, skipping the malformed ones for lenient merging (the
 /// server layer refuses a request whose presentation is unusable).
@@ -204,7 +204,7 @@ fn split_tokens(text: &str) -> impl Iterator<Item = &str> {
 /// Scope tokens of one or more header occurrences, merged (issue #124):
 /// every occurrence and token in it, in first-appearance order,
 /// deduplicated. The regression pin: a request that repeats
-/// `X-Spiral-Scopes` widens to the union — the server must never read
+/// `X-Spiral-Scopes` widens to the union - the server must never read
 /// only the first header.
 pub fn collect_scopes(values: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -218,7 +218,7 @@ pub fn collect_scopes(values: &[&str]) -> Vec<String> {
     out
 }
 
-/// Resource allow-list tokens of one or more header occurrences — the
+/// Resource allow-list tokens of one or more header occurrences - the
 /// same merge rule as [`collect_scopes`].
 pub fn collect_resources(values: &[&str]) -> Vec<String> {
     collect_scopes(values)
@@ -298,7 +298,7 @@ pub struct WsFrame {
 /// Parse the frame at the front of `data`: returns the frame and how
 /// many bytes it consumed; `None` on a truncated or malformed prefix.
 /// `masked` tells the peer direction: a server reads client frames
-/// (RFC 6455 §5.1 masks every client frame — a maskless client frame is
+/// (RFC 6455 §5.1 masks every client frame - a maskless client frame is
 /// refused) and its own server frames parse unmasked.
 pub fn ws_parse_frame(data: &[u8], masked: bool) -> Option<(WsFrame, usize)> {
     if data.len() < 2 {
@@ -355,7 +355,7 @@ pub fn ws_parse_frame(data: &[u8], masked: bool) -> Option<(WsFrame, usize)> {
 
 // --------------------------------------------------------------- sha1 + base64
 
-/// SHA-1 of `data` (FIPS 180-1) — the pure primitive the WebSocket
+/// SHA-1 of `data` (FIPS 180-1) - the pure primitive the WebSocket
 /// accept digest needs. Not new crypto: the protocol's fixed algorithm.
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn multi_scope_headers_merge_every_occurrence() {
         // issue #124: two `X-Spiral-Scopes` header occurrences, each
-        // with several tokens, all collected — never just the first.
+        // with several tokens, all collected - never just the first.
         let scopes = collect_scopes(&["read:workitems write:runs", "read:provenance, read:stream"]);
         assert_eq!(
             scopes,

@@ -1,40 +1,40 @@
-//! spiral_core::outbox — the durable, deduplicated owner-notification
+//! spiral_core::outbox - the durable, deduplicated owner-notification
 //! outbox (issue #1594).
 //!
 //! The factory owes the owner one message per event per work item: when
 //! an item is parked, failed or needs a decision, the owner hears about it
-//! on their connected channel (Feishu, Telegram, iMessage — the channel
+//! on their connected channel (Feishu, Telegram, iMessage - the channel
 //! system of issue #126). The machine restarts mid-delivery; the daemon
 //! re-dispatches. Without a durable record of what was already sent, the
 //! same message goes out twice.
 //!
 //! This module is the pure half of that guarantee. Every message carries a
-//! **deterministic per-post id** derived from stable inputs only — the
+//! **deterministic per-post id** derived from stable inputs only - the
 //! work item, the event kind, the channel and the content hash (the same
 //! FNV-1a [`crate::span::span_id`] the trace uses, over a `|`-joined
 //! canonical string). A retry, a replay or a restart recomputes the exact
-//! same id, so a dispatcher that sees the id already recorded — pending or
-//! sent — **skips** the post. Idempotence lives in the identity, not in
+//! same id, so a dispatcher that sees the id already recorded - pending or
+//! sent - **skips** the post. Idempotence lives in the identity, not in
 //! the transport.
 //!
 //! Delivery goes through the [`Connector`] trait: the module builds the
 //! wire payload and the send is one trait call, so tests drive the whole
-//! flow through stub transports (the workspace pins serde only —
-//! ADR-0001 D13 — so there is no HTTP client here; the real transports
+//! flow through stub transports (the workspace pins serde only -
+//! ADR-0001 D13 - so there is no HTTP client here; the real transports
 //! live behind the seam in the CLI). The connector set:
 //!
-//! - [`FeishuConnector`] — the Feishu bot webhook (the channel the factory
+//! - [`FeishuConnector`] - the Feishu bot webhook (the channel the factory
 //!   ships with);
-//! - [`TelegramConnector`] — the Telegram Bot API sendMessage;
-//! - [`IMessageConnector`] — the macOS Messages bridge, **stubbed**: it
+//! - [`TelegramConnector`] - the Telegram Bot API sendMessage;
+//! - [`IMessageConnector`] - the macOS Messages bridge, **stubbed**: it
 //!   reports the platform condition instead of sending, and the transport
 //!   seam keeps it swappable.
 //!
 //! ## Resolution
 //!
 //! [`resolve_owner`] picks the owner destination from the pairing records
-//! **deterministically**: sort by (owner id, channel id) — no HashMap
-//! iteration, no insertion order, no first-found — and take the winner.
+//! **deterministically**: sort by (owner id, channel id) - no HashMap
+//! iteration, no insertion order, no first-found - and take the winner.
 //! The chosen pair is stamped on the message, so a retry or a restart
 //! re-derives the same destination instead of re-running the resolution.
 //!
@@ -53,14 +53,14 @@
 //!
 //! The `target` attribute is a free-form string. Known values parse to
 //! [`Target`]; **anything else parses to [`Target::Unknown`] and is
-//! treated as opaque** — a downgraded reader skips the record instead of
+//! treated as opaque** - a downgraded reader skips the record instead of
 //! failing, so a newer writer can always add target values.
 
 use crate::span::span_id;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The source string of every outbox post id — the same role
+/// The source string of every outbox post id - the same role
 /// `"spiral-triggers"` plays for trigger dispatches.
 const OUTBOX_SOURCE: &str = "spiral-outbox";
 
@@ -70,14 +70,14 @@ const OUTBOX_SOURCE: &str = "spiral-outbox";
 /// API both write this struct as-is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboxMessage {
-    /// The deterministic per-post id ([`post_id`]) — 16 lowercase hex.
+    /// The deterministic per-post id ([`post_id`]) - 16 lowercase hex.
     /// A retry, a replay or a restart recomputes exactly this value.
     pub id: String,
     /// The work item the message is about (`null` for fleet-level
     /// notices, mirroring [`crate::span::Span::item`]).
     pub item: Option<String>,
     /// The event kind that produced the message (`parked`, `failed`,
-    /// …) — the trigger engine's vocabulary.
+    /// …) - the trigger engine's vocabulary.
     pub event: String,
     /// The channel the message goes out on (`feishu`, `telegram`,
     /// `imessage`).
@@ -85,12 +85,12 @@ pub struct OutboxMessage {
     /// The resolved owner's email (the factory speaks emails,
     /// ADR-0001 D9).
     pub owner_id: String,
-    /// The chosen pairing record's opaque channel id — stamped at
+    /// The chosen pairing record's opaque channel id - stamped at
     /// resolve time so retries re-derive the same destination.
     pub channel_id: String,
     /// The rendered message text (the payload the transport sends).
     pub body: String,
-    /// FNV-1a hex of the canonical content string — the content half of
+    /// FNV-1a hex of the canonical content string - the content half of
     /// the per-post id, kept for audit.
     pub content_hash: String,
     /// RFC 3339 UTC timestamp of when the message was queued. Part of
@@ -112,7 +112,7 @@ pub struct OutboxMessage {
 pub enum OutboxStatus {
     /// Queued; the dispatcher has not (successfully) sent it yet.
     Pending,
-    /// Sent exactly once — the per-post id is recorded, never re-sent.
+    /// Sent exactly once - the per-post id is recorded, never re-sent.
     Sent,
     /// Exhausted its attempts; the dispatcher leaves it alone.
     DeadLetter,
@@ -126,7 +126,7 @@ pub enum OutboxStatus {
 /// target values without breaking an older reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// `owner` — the message goes to the resolved owner channel.
+    /// `owner` - the message goes to the resolved owner channel.
     Owner,
     /// Any value this reader does not know; carried as-is, never
     /// interpreted.
@@ -158,10 +158,10 @@ impl Target {
 /// `channel` is the connector name (`feishu`, `telegram`, `imessage`);
 /// `destination` is the channel-side address (chat id, user id, phone
 /// handle) the connector sends to; `channel_id` is the record's opaque
-/// id — unique per (owner, channel, destination).
+/// id - unique per (owner, channel, destination).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingRecord {
-    /// The opaque record id — unique; the deterministic tie-break of
+    /// The opaque record id - unique; the deterministic tie-break of
     /// [`resolve_owner`] is (owner id, channel id), never insertion
     /// order.
     pub channel_id: String,
@@ -184,7 +184,7 @@ pub struct PairingRecord {
 ///
 /// `last_error` is the *last* attempt's error when the deterministic
 /// winner could not be resolved to a usable destination; it never changes
-/// the chosen destination (the message always has one — the deterministic
+/// the chosen destination (the message always has one - the deterministic
 /// winner), it only records why the attempt failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
@@ -222,7 +222,7 @@ pub struct OutboxPayload {
 
 /// The delivery seam (issue #1594): one call per post.
 ///
-/// The trait is the transport boundary — spiral-core stays pure (no
+/// The trait is the transport boundary - spiral-core stays pure (no
 /// I/O, no clocks; ADR-0001 D2), so the real HTTP/Messages transports
 /// live behind this seam in the CLI, and tests drive the whole flow
 /// through stubs. Implementations must be idempotent on `post_id`: a
@@ -230,7 +230,7 @@ pub struct OutboxPayload {
 /// re-delivered (the per-post id makes the dispatcher skip already-sent
 /// posts; the transport is the second net).
 pub trait Connector {
-    /// The lowercase connector name — also the pairing record's
+    /// The lowercase connector name - also the pairing record's
     /// `channel` value.
     fn name(&self) -> &'static str;
 
@@ -257,7 +257,7 @@ impl<T: Transport> FeishuConnector<T> {
     }
 
     /// The Feishu bot text-message envelope: `{"msg_type":"text",
-    /// "content":{"text":…}}` — the exact shape the Feishu custom bot
+    /// "content":{"text":…}}` - the exact shape the Feishu custom bot
     /// webhook accepts.
     pub fn payload_for(post_id: &str, body: &str) -> serde_json::Value {
         serde_json::json!({
@@ -285,7 +285,7 @@ impl<T: Transport> Connector for FeishuConnector<T> {
 ///
 /// Builds the `sendMessage` JSON (chat id + text, plus the post id in
 /// the entity-free `reply_parameters`-free form the Bot API tolerates as
-/// an unknown field is not possible — so the post id rides the text
+/// an unknown field is not possible - so the post id rides the text
 /// header) and hands it to the transport seam. The bot token and the
 /// HTTP call live outside this module.
 pub struct TelegramConnector<T: Transport> {
@@ -323,12 +323,12 @@ impl<T: Transport> Connector for TelegramConnector<T> {
     }
 }
 
-/// The macOS Messages bridge connector (issue #1594) — **stubbed**.
+/// The macOS Messages bridge connector (issue #1594) - **stubbed**.
 ///
 /// The AppleScript/osascript bridge is the real transport; it is not
 /// wired here (it needs the CLI's process seam). The stub reports the
 /// platform condition as an error, so a message on this channel stays
-/// pending (and the dispatcher retries) instead of silently vanishing —
+/// pending (and the dispatcher retries) instead of silently vanishing -
 /// and the transport seam keeps it swappable for the real bridge.
 pub struct IMessageConnector<T: Transport> {
     transport: T,
@@ -369,12 +369,12 @@ impl<T: Transport> Connector for IMessageConnector<T> {
 /// in the CLI behind the same seam.
 pub struct StubTransport {
     /// Every `(destination, payload)` pair the stub **accepted**, in
-    /// order. A suppressed retry is not recorded here — that is the
+    /// order. A suppressed retry is not recorded here - that is the
     /// point of the suppression.
     pub sent: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
     /// The configured outcome: `Ok(())` accepts, `Err` keeps pending.
     pub outcome: std::sync::Mutex<Result<(), String>>,
-    /// The post ids this stub has already accepted — the transport
+    /// The post ids this stub has already accepted - the transport
     /// boundary's second net (issue #1594). A crash between the
     /// transport's acceptance and the store's status write leaves the
     /// message pending; the retry that follows is suppressed here even
@@ -424,7 +424,7 @@ impl Transport for StubTransport {
         let outcome = self.outcome.lock().unwrap().clone();
         // The transport boundary's second net: an accepted post id is
         // never accepted twice. Only a successful send marks a post
-        // seen — a failed send stays retryable and is not recorded as
+        // seen - a failed send stays retryable and is not recorded as
         // accepted.
         if outcome.is_ok() {
             if let Some(id) = payload_post_id(payload) {
@@ -443,7 +443,7 @@ impl Transport for StubTransport {
     }
 }
 
-/// The post id a wire payload carries — the top-level `post_id`
+/// The post id a wire payload carries - the top-level `post_id`
 /// (Telegram, iMessage) or `context.post_id` (Feishu). `None` when the
 /// payload has neither, which simply disables suppression for it.
 fn payload_post_id(payload: &serde_json::Value) -> Option<String> {
@@ -472,7 +472,7 @@ pub trait Transport: Send + Sync {
 /// The deterministic per-post id of one message (issue #1594).
 ///
 /// FNV-1a [`span_id`] over the source `"spiral-outbox"` and the
-/// `|`-joined canonical string `item|event|channel|content_hash` — the
+/// `|`-joined canonical string `item|event|channel|content_hash` - the
 /// stable inputs only. **No timestamp, no randomness, no counter**: a
 /// retry, a replay or a restart recomputes the exact same id, which is
 /// what lets the dispatcher skip already-recorded posts instead of
@@ -492,7 +492,7 @@ pub fn post_id(item: Option<&str>, event: &str, channel: &str, content_hash: &st
 /// #1594): FNV-1a [`span_id`] over the source `"spiral-outbox-body"`
 /// and the `|`-joined `item|event|owner_id|channel_id|body`.
 ///
-/// Stable inputs only — the same message recomputes the same hash, so
+/// Stable inputs only - the same message recomputes the same hash, so
 /// the per-post id is stable. The body is part of the content: a
 /// *different* message for the same (item, event, channel) is a
 /// different post, by design (an edit is a new notification).
@@ -517,7 +517,7 @@ pub fn content_hash(
 /// Resolve the owner destination from the pairing records,
 /// **deterministically** (issue #1594, pitfall 3).
 ///
-/// The candidates are sorted by `(owner_id, channel_id)` — the sort key
+/// The candidates are sorted by `(owner_id, channel_id)` - the sort key
 /// is total (channel ids are unique per owner), so the winner is a pure
 /// function of the record set: **no HashMap iteration, no insertion
 /// order, no first-found**. `owner_filter` narrows the candidates to one
@@ -528,7 +528,7 @@ pub fn content_hash(
 /// `owner_id` + `channel_id`), so retries and restarts re-derive the
 /// same destination instead of re-running the resolution.
 ///
-/// Returns `Err(reason)` when no record matches — the caller queues the
+/// Returns `Err(reason)` when no record matches - the caller queues the
 /// message with the reason recorded, and the dispatcher retries once a
 /// pairing record appears.
 pub fn resolve_owner(
@@ -558,7 +558,7 @@ pub fn resolve_owner(
     })
 }
 
-/// Build the outbox message for one event (issue #1594) — the pure
+/// Build the outbox message for one event (issue #1594) - the pure
 /// factory of [`OutboxMessage`].
 ///
 /// The per-post id and the content hash come from the stable inputs;
@@ -614,7 +614,7 @@ pub fn delivery_history(messages: &[OutboxMessage]) -> BTreeMap<String, Vec<Outb
         grouped.entry(key).or_default().push(message.clone());
     }
     for list in grouped.values_mut() {
-        // Newest first: by queued timestamp, then id as the tie-break —
+        // Newest first: by queued timestamp, then id as the tie-break -
         // the store's own order, recomputed here so the API never
         // depends on the log's physical order.
         list.sort_by(|a, b| (&b.queued_ts, &b.id).cmp(&(&a.queued_ts, &a.id)));
@@ -653,7 +653,7 @@ impl OutboxCounts {
 /// records when it would have sent.
 ///
 /// Shadow resolves the owner and builds the message (the payload is
-/// recorded **without sending** — the assertions in the tests check
+/// recorded **without sending** - the assertions in the tests check
 /// exactly that), and the caller appends the shadow evidence span.
 pub fn plan_shadow(
     item: Option<&str>,
@@ -687,7 +687,7 @@ fn channel_of(records: &[PairingRecord], channel_id: &str) -> Option<String> {
 /// Whether the dispatcher should send `message` now (issue #1594).
 ///
 /// `true` only for [`OutboxStatus::Pending`]: a sent message is never
-/// re-sent (its per-post id is recorded — the dispatcher skips it), a
+/// re-sent (its per-post id is recorded - the dispatcher skips it), a
 /// dead-lettered message is left alone. The `already_sent` flag is the
 /// store's dedup view: when the log already carries the per-post id in
 /// any state, the dispatcher skips.
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn the_post_id_is_deterministic_over_stable_inputs() {
-        // The same inputs recompute the same id — retry, replay and
+        // The same inputs recompute the same id - retry, replay and
         // restart all land on it (issue #1594, pitfall 1).
         let a = post_id(Some("126"), "parked", "feishu", "abc123");
         let b = post_id(Some("126"), "parked", "feishu", "abc123");
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn the_post_id_never_depends_on_a_clock() {
-        // The signature takes no timestamp at all — the id is a pure
+        // The signature takes no timestamp at all - the id is a pure
         // function of the stable inputs.
         let id = post_id(Some("1"), "parked", "feishu", "h");
         assert_eq!(id, post_id(Some("1"), "parked", "feishu", "h"));
@@ -1055,7 +1055,7 @@ mod tests {
         // The destination is resolved and recorded…
         assert_eq!(resolution.owner_id, "o@x");
         assert_eq!(message.channel_id, "c1");
-        // …and the message is pending — nothing was sent (the transport
+        // …and the message is pending - nothing was sent (the transport
         // seam was never touched: there is no transport in this path).
         assert_eq!(message.status, OutboxStatus::Pending);
     }

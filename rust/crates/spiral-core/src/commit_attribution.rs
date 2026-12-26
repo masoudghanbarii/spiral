@@ -1,40 +1,40 @@
-//! spiral_core::commit_attribution — the commit authorship policy (issue
+//! spiral_core::commit_attribution - the commit authorship policy (issue
 //! #203): who the worktree's commits carry as their author and as their
 //! committer, decided by the factory and applied by the run.
 //!
 //! The gap it closes: the worktree's commits today are authored by
-//! whatever identity the builder's machine git config holds — the
+//! whatever identity the builder's machine git config holds - the
 //! task owner is nowhere in the raw git metadata. The policy spells the
 //! factory's three modes:
 //!
-//!   - `agent_identity` — the agent's own identity authors the commits,
+//!   - `agent_identity` - the agent's own identity authors the commits,
 //!     exactly as before; the allowlist, when non-empty, is the
 //!     approved-author set the run's commits are verified against.
-//!   - `owner_author` — the resolved owner is the author (the run's
+//!   - `owner_author` - the resolved owner is the author (the run's
 //!     builder child starts with `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`
 //!     named to the owner), the agent identity stays the committer
 //!     (`GIT_COMMITTER_*` when the policy names one, the machine's own
 //!     otherwise).
-//!   - `owner_author_with_trailer` — owner as author, agent as
+//!   - `owner_author_with_trailer` - owner as author, agent as
 //!     committer, and the `Co-authored-by: …` line handed to the builder
 //!     (`SPIRAL_ATTRIBUTION_TRAILER`) to append to its commit messages.
 //!
 //! An owner the account directory does not resolve to an active,
-//! connected human — or no owner at all, an unwired directory — is the
+//! connected human - or no owner at all, an unwired directory - is the
 //! recorded fallback: the builder child starts with no identity env at
 //! all, the agent identity authors the commits exactly as before, and
 //! the reason rides the span. The fallback completes the run; it is not
 //! a failure.
 //!
 //! After the agent has exited, the runner reads the worktree branches'
-//! commit author fields — the raw git metadata, never the agent's
-//! answer — and the allowed set is verified: each observed author must
+//! commit author fields - the raw git metadata, never the agent's
+//! answer - and the allowed set is verified: each observed author must
 //! be the policy's author or an allowlist entry. A commit authored by a
 //! non-approved identity is the policy violation: recorded, and the run
-//! fails the way the measured gates fail theirs (reject, never strip —
+//! fails the way the measured gates fail theirs (reject, never strip -
 //! the work stays on the ref, unmerged and unpublished).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The config lives in `factory.toml`'s
 //! `[commit_attribution]` table ([`Policy`]); the builder env and the
 //! post-run verification live in spiral-exec.
@@ -45,7 +45,7 @@ use serde_json::{json, Map, Value};
 use crate::owners::OwnerError;
 
 /// The span kind of the attribution record (issue #203): applied or
-/// fallback — who authored the run's commits, who committed them, the
+/// fallback - who authored the run's commits, who committed them, the
 /// policy mode and, on a fallback, its reason.
 pub const KIND: &str = "commit_attribution";
 /// The span kind of the policy violation (issue #203): a worktree commit
@@ -59,11 +59,11 @@ pub const VIOLATION_REASON: &str = "author_not_allowed";
 /// applied, and the run rides the agent identity. Each names its own
 /// condition on the span's `fallback` attribute.
 ///
-///   - `no_owner` — the target names no owner at all (pre-#126 shape);
-///   - `directory_unwired` — the runner has no account directory;
-///   - `directory_unreadable` — the directory store reads not;
-///   - `directory_defective` — the directory's rows do not build;
-///   - the [`OwnerError`] codes — `not_email`, `unknown_email`,
+///   - `no_owner` - the target names no owner at all (pre-#126 shape);
+///   - `directory_unwired` - the runner has no account directory;
+///   - `directory_unreadable` - the directory store reads not;
+///   - `directory_defective` - the directory's rows do not build;
+///   - the [`OwnerError`] codes - `not_email`, `unknown_email`,
 ///     `inactive_member`, `not_human`, `not_connected`.
 pub const FALLBACK_NO_OWNER: &str = "no_owner";
 pub const FALLBACK_DIRECTORY_UNWIRED: &str = "directory_unwired";
@@ -72,7 +72,7 @@ pub const FALLBACK_DIRECTORY_DEFECTIVE: &str = "directory_defective";
 
 /// The `[commit_attribution]` table of `factory.toml` (issue #203): the
 /// commit authorship mode and its approved authors. Absent is the
-/// feature off — no env, no verification, no spans, every run behaves
+/// feature off - no env, no verification, no spans, every run behaves
 /// exactly as before a policy existed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,7 +144,7 @@ impl Mode {
 /// The owner the account directory resolved to (issue #126's shape,
 /// plus the account's display name the git author field wants): the
 /// runner maps its directory read into this and hands it to
-/// [`Attribution::resolve`] — the pure piece never touches a store.
+/// [`Attribution::resolve`] - the pure piece never touches a store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnerResolution {
     /// The runner never read a directory (the job names no owner, or
@@ -164,7 +164,7 @@ pub enum OwnerResolution {
     /// The owner resolved: the identity's email and the account's
     /// display name, when it carried one.
     Resolved {
-        /// The owner's email — the factory's only spelling.
+        /// The owner's email - the factory's only spelling.
         email: String,
         /// The account's display name, when the directory carried one.
         display_name: Option<String>,
@@ -178,7 +178,7 @@ pub enum OwnerResolution {
 /// #203): the author (the resolved owner), the optional committer pair
 /// (the policy's agent identity) and the optional co-authored-by
 /// trailer. Rides [`crate::agent`]'s `BuilderContext` into the child's
-/// env — `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `SPIRAL_ATTRIBUTION_TRAILER`.
+/// env - `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `SPIRAL_ATTRIBUTION_TRAILER`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CommitEnv {
     /// `GIT_AUTHOR_NAME`.
@@ -220,7 +220,7 @@ impl CommitAuthor {
 /// #203): the policy mode, the author and committer the run actually
 /// carried (env-applied, or the observed identities on a fallback), and
 /// the fallback's reason. `None`-fields name what the run carried none
-/// of — never placeholders.
+/// of - never placeholders.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Facts {
     /// The policy mode (`mode`).
@@ -273,7 +273,7 @@ fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// One run's resolved attribution (issue #203): the policy as configured
-/// (`None` is the feature off — inert, no env, no verification, no
+/// (`None` is the feature off - inert, no env, no verification, no
 /// spans), the owner resolution and, when the policy names the owner as
 /// author, the [`CommitEnv`] the builder child runs under.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -306,7 +306,7 @@ impl Attribution {
         let owner = owner.map(str::trim).filter(|owner| !owner.is_empty());
         // The agent-identity mode carries no owner identity to apply:
         // the owner resolution is recorded only when it resolved, and
-        // no resolution is ever a fallback — the mode has nothing to
+        // no resolution is ever a fallback - the mode has nothing to
         // give up.
         if policy.mode == Mode::AgentIdentity {
             let owner_email = match &resolution {
@@ -338,7 +338,7 @@ impl Attribution {
             }
             OwnerResolution::Unresolved(error) => (None, None, Some(error.code().to_string())),
             // A resolution without a job owner is only reachable when
-            // the runner read a directory for an owner-less job — the
+            // the runner read a directory for an owner-less job - the
             // no_owner spelling again.
             OwnerResolution::NoOwner => (None, None, Some(FALLBACK_NO_OWNER.to_string())),
         };
@@ -412,7 +412,7 @@ pub enum Verdict {
 
 /// The verification of one run's commits (issue #203): the observed
 /// authors and the verdict the policy renders on them. Empty authors is
-/// the trivial pass — a run with no commits is the empty-run gate's
+/// the trivial pass - a run with no commits is the empty-run gate's
 /// verdict, never the attribution's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verification {
@@ -423,7 +423,7 @@ pub struct Verification {
 }
 
 impl Verification {
-    /// The violation, when the run's is one — the reject path's fact.
+    /// The violation, when the run's is one - the reject path's fact.
     pub fn violation(&self) -> Option<&Violation> {
         match &self.verdict {
             Verdict::Passed => None,
@@ -435,11 +435,11 @@ impl Verification {
 /// Verify the run's observed authors against the attribution (issue
 /// #203). The allowed set:
 ///
-///   - policy off — everything (the runner never calls with an
+///   - policy off - everything (the runner never calls with an
 ///     unconfigured policy; the shape stays honest here);
-///   - `agent_identity` — the allowlist, when non-empty; an empty one
+///   - `agent_identity` - the allowlist, when non-empty; an empty one
 ///     enforces nothing;
-///   - the owner modes — the resolved owner plus the allowlist; on the
+///   - the owner modes - the resolved owner plus the allowlist; on the
 ///     recorded fallback, the observed authors themselves (the fallback
 ///     completes the run, its authors ride the span).
 pub fn verify(attribution: &Attribution, authors: &[CommitAuthor]) -> Verification {
@@ -478,7 +478,7 @@ fn violation(policy: &Policy, attribution: &Attribution, authors: &[CommitAuthor
     {
         // The owner mode's own author: the resolved owner is who the
         // policy named. In `agent_identity` mode the policy named no
-        // author — the allowlist alone is the rule.
+        // author - the allowlist alone is the rule.
         allowed.push(email.clone());
     }
     let allowed: std::collections::BTreeSet<String> = allowed
@@ -501,7 +501,7 @@ fn violation(policy: &Policy, attribution: &Attribution, authors: &[CommitAuthor
 }
 
 /// The `commit_attribution` span (issue #203): the run's attribution
-/// record — who authored the worktree's commits and who committed them,
+/// record - who authored the worktree's commits and who committed them,
 /// the policy mode that named them and, on the recorded fallback, the
 /// reason (`attr.fallback`) beside the observed identities. The span is
 /// the trace's fact: the scorecard and the JSON API read the same
@@ -517,7 +517,7 @@ pub fn attribution_span(
 ) -> crate::span::Span {
     let author = attribution.env.as_ref().map(|env| env.author_email.clone());
     // The committer the run carried: the policy's explicit pair first,
-    // the observed committer otherwise — the raw identity of the last
+    // the observed committer otherwise - the raw identity of the last
     // observed commit is the machine that made them.
     let committer = attribution
         .env
@@ -570,7 +570,7 @@ pub fn attribution_span(
 }
 
 /// The `commit_attribution_violation` span (issue #203): the policy's
-/// reject verdict — the observed author emails nothing approved, the
+/// reject verdict - the observed author emails nothing approved, the
 /// stable reason and the mode the run ran under. The fold reads it and
 /// flips a `Building` item `Failed` (the gates' precedent), so the run
 /// is never published on a policy violation.
@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(attribution, Attribution::default());
     }
 
-    /// The agent-identity mode applies no env at all — and records no
+    /// The agent-identity mode applies no env at all - and records no
     /// fallback: the mode carries no owner identity to give up, an
     /// owner-less target is simply the mode it runs in.
     #[test]
@@ -667,7 +667,7 @@ mod tests {
     }
 
     /// The owner mode env-applies the resolved owner as the author, the
-    /// policy's agent identity as the committer and — trailer mode —
+    /// policy's agent identity as the committer and - trailer mode -
     /// the co-authored-by line.
     #[test]
     fn owner_mode_env_applies_the_resolved_owner() {
@@ -943,7 +943,7 @@ mod tests {
     }
 
     /// An unresolvable owner's membership spellings ride as fallback
-    /// reasons (the directory's codes, reused — never re-invented).
+    /// reasons (the directory's codes, reused - never re-invented).
     #[test]
     fn the_owner_errors_reuse_the_directory_codes() {
         let policy = policy(Mode::OwnerAuthor, &[]);

@@ -1,4 +1,4 @@
-//! spiral_core::span — the span record of ADR-0001 D4 (issue #12, F2).
+//! spiral_core::span - the span record of ADR-0001 D4 (issue #12, F2).
 //!
 //! A span is one event in the factory's memory: a webhook delivery, a run
 //! start, a CI result, a verifier verdict, a release, a probe, a human
@@ -11,7 +11,7 @@
 //!   - [`parse_line`] / [`to_line`], the JSONL line codec.
 //!
 //! Pure: takes data and returns data. The codec never rejects input with a
-//! panic — every malformed line is a typed [`SpanError`], so trace readers
+//! panic - every malformed line is a typed [`SpanError`], so trace readers
 //! can skip and count bad lines.
 
 use serde::de::{self, Deserializer};
@@ -85,7 +85,7 @@ impl ItemRef {
             Err(_) => return Err(bad_item(text, "issue must be an integer")),
         };
         // The slug rules (issue #225): the `owner/repo` pair must be a
-        // valid repository slug — the same judgement every other entry
+        // valid repository slug - the same judgement every other entry
         // point applies. The dot-prefixed special repositories
         // (`.github` among them) are valid; traversal, all-dot names
         // and off-alphabet text are refused with the slug's own reason.
@@ -135,14 +135,14 @@ impl<'de> Deserialize<'de> for ItemRef {
 }
 
 /// One span, schema version 1 (ADR-0001 D4, issue #12). Field order here
-/// is the serialisation order — the ADR example's ten fields
+/// is the serialisation order - the ADR example's ten fields
 /// `v, id, ts, item, run, stage, kind, source, factory, attrs`, then the
 /// five optional fields of issue #106 (`source_identity`, `source_label`,
 /// `creator_identity`, `origin_ticket` on every span; `cost_scope` on run
 /// records) and the two optional fields of issue #113 (`created_by_run`,
 /// `created_by_automation`, the task-to-run provenance stamp), each
 /// omitted entirely when unset (`skip_serializing_if`, so a span without
-/// them serialises exactly as before) and read as `None` when absent —
+/// them serialises exactly as before) and read as `None` when absent -
 /// pre-#106 and pre-#113 lines round-trip unchanged.
 ///
 /// `to_line` always emits all ten fields, optional ones as `null`, so a
@@ -166,7 +166,7 @@ pub struct Span {
     /// Open kind string (`run_started`, `ci_finished`, …).
     pub kind: String,
     /// Event source (`daemon`, `github`, `ci`, `deploy`, `runtime`,
-    /// `spiral`, `human`) — an open set (ADR-0001 D3).
+    /// `spiral`, `human`) - an open set (ADR-0001 D3).
     pub source: String,
     /// Factory version (ADR-0001 D9): first 12 hex of the factory hash.
     pub factory: String,
@@ -174,7 +174,7 @@ pub struct Span {
     pub attrs: Map<String, serde_json::Value>,
     /// Intake source attribution (issue #106): the stable, immutable
     /// identity of the automation or intake channel that produced the
-    /// work item — a GitHub sender id (`github-<kind>-<id>`), never a
+    /// work item - a GitHub sender id (`github-<kind>-<id>`), never a
     /// mutable display name. `None` on spans predating the field; those
     /// read as unknown (the migration backfills the literal "unknown").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,22 +185,22 @@ pub struct Span {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
     /// Who or what created the work item at intake (the event's author
-    /// or trigger) — independent of `source_identity` (issue #106).
+    /// or trigger) - independent of `source_identity` (issue #106).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_identity: Option<String>,
-    /// The originating event or issue, canonical `owner/repo#issue` —
+    /// The originating event or issue, canonical `owner/repo#issue` -
     /// independent of `creator_identity` (issue #106).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_ticket: Option<String>,
     /// The scope usage costs of this record are accounted at (issue
-    /// #106): `workspace` — the default, read wherever this is `None` on
-    /// a run record — or `item`. Only run records carry it (the ledger
+    /// #106): `workspace` - the default, read wherever this is `None` on
+    /// a run record - or `item`. Only run records carry it (the ledger
     /// run row, the runner's `run_started` span): a run's costs are never
     /// split across the work items the run touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_scope: Option<String>,
     /// Task-to-run provenance (issue #113): the run that created the
-    /// work item this span belongs to — the in-flight run whose work
+    /// work item this span belongs to - the in-flight run whose work
     /// produced it, stamped on the task's first span (see
     /// `crate::provenance`). `None` on spans with no provenance; a
     /// span's own `run` field above stays the run the span itself is
@@ -213,12 +213,12 @@ pub struct Span {
     /// automation's own marker carries. `None` when unstamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_automation: Option<String>,
-    /// The run context (issue #185): where the run executed —
+    /// The run context (issue #185): where the run executed -
     /// `worktree`, `isolated` or `shared` ([`RunContext`]). The
     /// definition's agent settings declare it; the run's spans carry
     /// it, so the folded work-item view answers "where did this run
     /// execute" from the record, not from the runner's code position.
-    /// `None` on spans predating the field and on non-run records —
+    /// `None` on spans predating the field and on non-run records -
     /// those round-trip unchanged, and [`crate::state`] folds a
     /// `run_context` found anywhere else into
     /// [`crate::state::ItemView::run_context_misplaced`], the drift
@@ -227,7 +227,7 @@ pub struct Span {
     pub run_context: Option<RunContext>,
     /// The keys a future schema version names beyond this build's field
     /// set (issue #292): captured verbatim on parse, re-emitted on
-    /// write — an older build reading a newer trace round-trips the
+    /// write - an older build reading a newer trace round-trips the
     /// fields it does not know, never silently dropping one into a
     /// rewrite. Empty (and not serialized) on every record this build
     /// wrote: the field is the forward-compatibility gate, not an
@@ -235,7 +235,7 @@ pub struct Span {
     /// The acting principal (user identity) that produced this span
     /// (issue #1818). `None` for spans predating the field; those read
     /// as unattributed. When present, this is the stable, immutable
-    /// identity of the human or service that drove the run — never a
+    /// identity of the human or service that drove the run - never a
     /// mutable display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
@@ -244,7 +244,7 @@ pub struct Span {
     /// identity. `None` for spans predating the field or single-environment
     /// deployments; those read as unqualified (the local environment).
     /// When present, this is the stable, immutable environment identifier
-    /// — never a mutable display name.
+    /// never a mutable display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     #[serde(default, flatten, skip_serializing_if = "Map::is_empty")]
@@ -257,7 +257,7 @@ const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
 /// The identity of a source record: FNV-1a 64-bit over the bytes of
-/// `source`, one `0x00` byte, then the bytes of `raw` — except when both
+/// `source`, one `0x00` byte, then the bytes of `raw` - except when both
 /// inputs are empty, where the empty record is the offset basis itself
 /// (no bytes hashed: `cbf29ce484222325`). The separator makes the hash
 /// prefix-free in every other case, so `("a", "bc")` and `("ab", "c")`
@@ -283,7 +283,7 @@ pub fn span_id(source: &str, raw: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// One span as one JSONL line — no trailing newline.
+/// One span as one JSONL line - no trailing newline.
 pub fn to_line(span: &Span) -> String {
     serde_json::to_string(span).expect("span serialisation is infallible")
 }
@@ -300,7 +300,7 @@ pub fn parse_line(line: &str) -> Result<Span, SpanError> {
 
 impl Span {
     /// A v1 span ready for the store: `v` preset, empty attrs. Time,
-    /// identity and factory version are the caller's — the core takes no
+    /// identity and factory version are the caller's - the core takes no
     /// clock (ADR-0001 D2). Pass [`span_id`] output as `id`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -347,7 +347,7 @@ impl Span {
     /// The checks live once, in [`crate::schema::span_shape`] (issue
     /// #3914): the declaration is the single authority, the direct check
     /// and the derived JSON Schema document are the same rules, and the
-    /// reason texts below are today's, verbatim — the declaration's
+    /// reason texts below are today's, verbatim - the declaration's
     /// matchers delegate to the very validators this method used to
     /// carry.
     pub fn validate(&self) -> Result<(), SpanError> {
@@ -392,14 +392,14 @@ impl Span {
         }
     }
 
-    /// Chronological sort key of the span's `ts` — see [`ts_key`], the
+    /// Chronological sort key of the span's `ts` - see [`ts_key`], the
     /// free function this delegates to.
     pub fn ts_key(&self) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
         ts_key(&self.ts)
     }
 }
 
-/// Chronological sort key of an RFC 3339 UTC timestamp — (y, m, d, h,
+/// Chronological sort key of an RFC 3339 UTC timestamp - (y, m, d, h,
 /// min, s, nanoseconds of the fractional part). Lexicographic comparing of
 /// the strings is not chronological once fractional seconds mix in
 /// (`…06.5Z` sorts before `…06Z`), so trace readers and the work-item API

@@ -2,7 +2,7 @@
 
 The CI/CD workflows reference actions by mutable tag (`@v7`, `@v4`,
 ...). A tag can be re-pointed at any commit by its upstream maintainer
-— a supply-chain risk for release runs. This report records the
+a supply-chain risk for release runs. This report records the
 immutable commit SHA each baselined mutable ref resolved to, so a
 reviewer can see exactly what the tag meant when it was baselined
 (`scripts/workflow_pin_baseline.txt` lists the allowed entries;

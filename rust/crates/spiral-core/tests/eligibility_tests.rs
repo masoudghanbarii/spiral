@@ -1,22 +1,22 @@
-//! spiral-core::tests — the environment-eligibility regression tests
+//! spiral-core::tests - the environment-eligibility regression tests
 //! (issue #1699).
 //!
 //! One pitfall per test, in the issue's words:
 //!
-//! - **Silent fallback** — a reassignment without a fallback span that
+//! - **Silent fallback** - a reassignment without a fallback span that
 //!   names the rejected environment, its reason, and the chosen
 //!   replacement leaves the gap visible: the rejection is on record and
 //!   no fallback claims a replacement.
-//! - **Hidden reasons** — an ineligible record without a parsable reason
+//! - **Hidden reasons** - an ineligible record without a parsable reason
 //!   is refused, never dropped silently.
-//! - **No alternatives listed** — every evaluated candidate, not just the
+//! - **No alternatives listed** - every evaluated candidate, not just the
 //!   chosen one, lands in the item's record.
-//! - **Lossy logging** — the observed values (scratch root path, error,
+//! - **Lossy logging** - the observed values (scratch root path, error,
 //!   permissions) and the evaluation timestamp survive the round trip.
-//! - **Stale permanence** — an environment that failed and later
+//! - **Stale permanence** - an environment that failed and later
 //!   recovered: the old record is marked stale, never treated as still
 //!   disqualifying.
-//! - **Prose as API** — the verdict and the reason codes serialize
+//! - **Prose as API** - the verdict and the reason codes serialize
 //!   machine-readably; the human message rides along beside them, and
 //!   consumers gate on codes, never on prose.
 //!
@@ -138,7 +138,7 @@ fn a_complete_record_parses_with_every_field() {
 #[test]
 fn an_ineligible_record_without_a_reason_is_refused_not_hidden() {
     // The hidden-reason pitfall: an ineligible record with no parsable
-    // reason must never read as a settled fact — it is refused.
+    // reason must never read as a settled fact - it is refused.
     for attrs in [
         json!({ "environment": "e", "verdict": "ineligible", "message": "something went wrong" }),
         json!({ "environment": "e", "verdict": "ineligible", "reason": "vibes", "message": "m" }),
@@ -223,7 +223,7 @@ fn a_fallback_without_a_reason_is_refused() {
 #[test]
 fn the_fold_carries_every_candidate_not_just_the_chosen_one() {
     // The no-alternatives pitfall: three environments evaluated, one
-    // rejected, one chosen — the record must carry all three.
+    // rejected, one chosen - the record must carry all three.
     let spans = vec![
         evaluated("2026-12-20T10:00:00Z", "eu-1", "eligible", None, "all good"),
         evaluated(
@@ -342,8 +342,8 @@ fn a_foreign_source_span_never_enters_the_record() {
 #[test]
 fn the_api_shape_carries_verdicts_and_reasons_not_prose() {
     // The prose-as-API pitfall: the serialized record must be
-    // machine-checkable — the verdict and the reason code as stable
-    // strings — with the human message beside them.
+    // machine-checkable - the verdict and the reason code as stable
+    // strings - with the human message beside them.
     let span = evaluated(
         "2026-12-20T10:00:00Z",
         "eu-1",
@@ -359,7 +359,7 @@ fn the_api_shape_carries_verdicts_and_reasons_not_prose() {
     assert_eq!(value["message"], json!("this hour's cap is reached"));
     assert!(value["timestamp"].is_string());
     // The freshness contract: a record that is not stale carries no
-    // `stale` field at all — a false never travels (the API's
+    // `stale` field at all - a false never travels (the API's
     // staleness markers are additive).
     assert!(value.get("stale").is_none());
     // The reason code is machine-checkable: parse it back.
@@ -371,8 +371,8 @@ fn the_api_shape_carries_verdicts_and_reasons_not_prose() {
 
 #[test]
 fn the_observed_values_survive_the_round_trip() {
-    // The lossy-logging pitfall: the observed values — the scratch root
-    // path, the error, the permissions — must survive to the reader.
+    // The lossy-logging pitfall: the observed values - the scratch root
+    // path, the error, the permissions - must survive to the reader.
     let observed = json!({
         "scratch_root": "/var/spiral/work",
         "error": "permission denied",
@@ -424,7 +424,7 @@ fn the_item_view_defaults_to_empty_lists() {
 #[test]
 fn a_reassignment_without_a_fallback_span_is_refused() {
     // The silent-fallback pitfall, end to end: an environment evaluated
-    // ineligible with no fallback recorded is a gap the API must show —
+    // ineligible with no fallback recorded is a gap the API must show -
     // the record lists the rejection even though no replacement was
     // chosen.
     let spans = vec![

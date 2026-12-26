@@ -8,7 +8,7 @@ date: 2026-12-14
 # Post-run agent chat sessions
 
 After an automation finishes, the agent can open a chat session bound to
-that run, exchange user/agent turns and close the conversation — every
+that run, exchange user/agent turns and close the conversation - every
 step lands as trace spans, and none of it moves the work item's folded
 state or its run bookkeeping. A session opens only on a completed run,
 one stands per run until closed (repeating is refused, fresh after the

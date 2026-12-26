@@ -1,17 +1,17 @@
-//! spiral-exec::format_check — the delivery playbook's format-check
+//! spiral-exec::format_check - the delivery playbook's format-check
 //! step (issue #231): the step a run executes to place a passing
 //! `runbook_step` outcome on the item's trail, so the delivery gate
 //! (the decide loop's verify→merge check) can release the transition.
 //!
 //! The shape is the same one `spiral_core::runbook` prescribes: the
-//! gate reads recorded outcomes; this module records one, honestly —
+//! gate reads recorded outcomes; this module records one, honestly -
 //! the walk includes every file on disk (untracked included, the
 //! pitfall issue #231 names) and the tool's answer is the step's
 //! answer, never the run's wish.
 //!
 //! The formatting boundary is the [`Formatter`] trait: production
 //! runs [`RustFmt`], a real `rustfmt --check`; tests bring their own
-//! recording fake — no test in this crate spawns a process (ADR-0001
+//! recording fake - no test in this crate spawns a process (ADR-0001
 //! D2).
 
 use spiral_store::workspace_files;
@@ -30,13 +30,13 @@ pub trait Formatter {
 }
 
 /// The production formatter: `rustfmt --check` over the walked files,
-/// reading the repo's `rustfmt.toml` at the root when one rides — the
+/// reading the repo's `rustfmt.toml` at the root when one rides - the
 /// repo's format opinions rule, the walker's list decides what the
 /// opinions judge.
 pub struct RustFmt {
     /// The Rust edition the check declares when the repo carries no
     /// `rustfmt.toml` (a config file sets its own edition). Read from
-    /// the repo's configuration per run — see [`repo_rs_edition`].
+    /// the repo's configuration per run - see [`repo_rs_edition`].
     pub edition: String,
 }
 
@@ -73,9 +73,9 @@ impl Formatter for RustFmt {
 }
 
 /// The format-check step, executed in the run's worktree (issue
-/// #231): walk the workspace — untracked files included — keep the
+/// #231): walk the workspace - untracked files included - keep the
 /// `.rs` files, and hand them to the formatter. `Ok(())` is a passing
-/// step's outcome; `Err` a failing one — the caller records either as
+/// step's outcome; `Err` a failing one - the caller records either as
 /// the item's `runbook_step` span.
 pub fn run(root: &Path, formatter: &dyn Formatter) -> Result<(), String> {
     let files = workspace_files::rs_files(root).map_err(|e| format!("workspace walk: {e}"))?;
@@ -90,8 +90,8 @@ pub fn is_rs(path: &Path) -> bool {
 /// The Rust edition the format check runs under, from the repo's own
 /// configuration (issue #231): the repo's `rustfmt.toml` edition first
 /// (a config file sets its own), then the manifest's `[package]`
-/// edition — a Cargo workspace's is the first one its `[[package]]`
-/// rows name — then the era's default `"2021"`. Best-effort by design:
+/// edition - a Cargo workspace's is the first one its `[[package]]`
+/// rows name - then the era's default `"2021"`. Best-effort by design:
 /// a repo whose configuration cannot be read is checked, not skipped,
 /// under the default.
 pub fn repo_rs_edition(root: &Path) -> String {
@@ -112,7 +112,7 @@ pub fn repo_rs_edition(root: &Path) -> String {
 }
 
 /// The first `edition = "..."` line of a configuration or manifest, as
-/// the value names it — quotes stripped.
+/// the value names it - quotes stripped.
 fn declared_edition(text: &str) -> Option<String> {
     text.lines()
         .map(str::trim)

@@ -1,7 +1,7 @@
 //! `spiral experiment list` and `GET /api/experiments` end-to-end (issue
 //! #38, ADR-0001 D8 H3). Runs the real binary against a temp store and a
-//! live HTTP server on an ephemeral port — the house contract-test
-//! shapes of `metrics_contract.rs` — and pins the parity acceptance
+//! live HTTP server on an ephemeral port - the house contract-test
+//! shapes of `metrics_contract.rs` - and pins the parity acceptance
 //! item: the CLI and the API return the same list for the same store.
 
 use serde_json::Value;
@@ -65,7 +65,7 @@ fn run_spans(item: &str, run: u64, start: &str, finish: &str) -> Vec<Span> {
 
 /// The store of the contract tests: the improvement `octo/sp#7` started
 /// at 12-05 (its baseline is item #1's one shipped run) and still in
-/// trial — its window (`trial_items`) never filled — and the older
+/// trial - its window (`trial_items`) never filled - and the older
 /// improvement `octo/sp#6` started at 12-01 and kept. The trial item
 /// #9's one shipped run after the 12-05 start leaves the ledger Trial.
 fn seed(home: &Path) {

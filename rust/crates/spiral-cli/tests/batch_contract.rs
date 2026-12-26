@@ -1,5 +1,5 @@
 //! `spiral batch` contract tests (issue #264): the orchestration layer's
-//! edge, end to end —
+//! edge, end to end -
 //!
 //!   - the CLI verbs against the real binary over a temp home: submit
 //!     (references or an items file), status, export; every validation
@@ -12,7 +12,7 @@
 //!     /api/batch/{id}` (status, 404 unknown), `GET
 //!     /api/batch/{id}/export` (one JSON line per task,
 //!     `application/x-ndjson`), and the scope gate (`write:batch`,
-//!     `read:batch` — the dashboard console carries both);
+//!     `read:batch` - the dashboard console carries both);
 //!   - the route table's batch entries.
 
 use serde_json::{json, Value};
@@ -179,7 +179,7 @@ fn the_driven_lifecycle_reads_back_through_the_cli() {
     let home = temp_home("driven");
     // Drive the orchestrator in-process (the executor's contract: the
     // advance/complete/fail calls), then persist with the same store
-    // helper the CLI writes — the CLI read verbs must serve the result
+    // helper the CLI writes - the CLI read verbs must serve the result
     // unchanged.
     let items: Vec<WorkItem> = ["masoudghanbarii/spiral#1", "masoudghanbarii/spiral#2"]
         .iter()

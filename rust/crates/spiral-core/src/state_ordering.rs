@@ -1,4 +1,4 @@
-//! spiral_core::state_ordering — canonical ordering of work-item states
+//! spiral_core::state_ordering - canonical ordering of work-item states
 //! for stable UI grouping (issue #1528, SPR-1295).
 //!
 //! The desktop fleet UI, the JSON API responses from `spiral serve`, and
@@ -36,7 +36,7 @@ use crate::state::ItemState;
 /// Failure, park, and rollback states are placed after all completion
 /// states because they represent non-standard exits from the normal
 /// lifecycle. A work item that is `Failed` is not "further along" than
-/// one that is `Closed`—it took a different path.
+/// one that is `Closed`-it took a different path.
 ///
 /// This rank is used by:
 /// - The desktop fleet UI to order status columns and group sections
@@ -94,9 +94,9 @@ pub fn state_rank(state: ItemState) -> u8 {
 /// sort by work-item id breaks ties within the same state.
 ///
 /// Example sort keys (rank, state_name, item_id):
-/// - `(0, "seen", "owner/repo#123")` — a `Seen` item
-/// - `(3, "building", "owner/repo#456")` — a `Building` item
-/// - `(14, "rolled_back", "owner/repo#789")` — a `RolledBack` item
+/// - `(0, "seen", "owner/repo#123")` - a `Seen` item
+/// - `(3, "building", "owner/repo#456")` - a `Building` item
+/// - `(14, "rolled_back", "owner/repo#789")` - a `RolledBack` item
 pub fn state_sort_key(state: ItemState, item_id: &str) -> (u8, &'static str, &str) {
     let rank = state_rank(state);
     let state_name = state_name(state);

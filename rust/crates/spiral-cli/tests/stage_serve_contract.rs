@@ -1,9 +1,9 @@
 //! Stage-action JSON API and MCP tool-surface contract tests (issue
 //! #188): the write route's permission, the POST contract over a live
-//! loopback server — 200 moved (persisted), 400 bad body / same-stage,
+//! loopback server - 200 moved (persisted), 400 bad body / same-stage,
 //! 409 the held state lock, 429 the cooldown, 403 the mode gate, 403
 //! the cross-scope caller, 500 the factory-unavailable posture, the
-//! 413 cap — and the MCP-style surface: `tools/list` generated from the
+//! 413 cap - and the MCP-style surface: `tools/list` generated from the
 //! one catalog (a raw merge named on no tool), `tools/call` for the
 //! move and the guarded merge, the JSON-RPC error codes for unknown
 //! methods and bad arguments, and the notification's empty 204.
@@ -312,7 +312,7 @@ fn post_json(port: u16, path: &str, body: &[u8], extra_scopes: &str) -> (u16, se
 
 // ------------------------------------------------------- route permissions
 
-/// Both stage routes are the one write resource (`stage`), item-less —
+/// Both stage routes are the one write resource (`stage`), item-less -
 /// the body names the item, the same shape the reviews route chose,
 /// and every other method stays un-routed.
 #[test]
@@ -333,7 +333,7 @@ fn the_stage_routes_are_the_stage_write_resource() {
 
 /// A queued item's active run moves over the live server: 200 with the
 /// moved payload (from, to, hooks, span), and the store under
-/// SPIRAL_HOME carries the move — the fold answers the new stage, the
+/// SPIRAL_HOME carries the move - the fold answers the new stage, the
 /// span's attrs record the reason. A bare repeat is the same-stage
 /// no-op refusal (400) and appends nothing.
 #[test]
@@ -405,7 +405,7 @@ fn a_move_over_the_api_hands_off_and_persists() {
 
 /// The body contract, refused before anything is touched: a non-object
 /// body, a missing item, an unspellable item, a missing or unknown
-/// `to`, a missing or non-integer run, and a non-string reason — the
+/// `to`, a missing or non-integer run, and a non-string reason - the
 /// typed errors, zero spans appended.
 #[test]
 fn the_stage_body_contract_refuses_before_anything_touches() {
@@ -550,7 +550,7 @@ fn the_cooldown_is_the_live_429() {
 }
 
 /// The cross-scope caller is the live 403: a presented scope list with
-/// a move scope that does not cover the item's repo — the typed
+/// a move scope that does not cover the item's repo - the typed
 /// authority refusal, nothing appended; the covering presentation
 /// moves.
 #[test]
@@ -587,7 +587,7 @@ fn a_cross_scope_caller_is_the_live_403() {
 }
 
 /// A stale caller (a run behind the item's active run) is the live 403
-/// with the typed `stale_run` refusal — the double-advance guard, all
+/// with the typed `stale_run` refusal - the double-advance guard, all
 /// the way out.
 #[test]
 fn a_stale_caller_is_the_live_403_stale_run() {
@@ -638,7 +638,7 @@ fn the_mode_off_gate_is_the_live_403() {
 
 /// The factory-unavailable posture (an in-process server in the test
 /// crate's cwd, where no factory definition sits): the 500 with the
-/// typed error — a stage move without a loadable factory is never
+/// typed error - a stage move without a loadable factory is never
 /// defaulted open.
 #[test]
 fn a_missing_factory_is_the_live_500() {
@@ -690,7 +690,7 @@ fn an_oversized_stage_body_is_the_413() {
 // --------------------------------------------------------------- MCP surface
 
 /// The MCP `tools/list` answer is the one catalog: `stage_move` and the
-/// guarded `merge`, schemas complete — and a raw merge named on no
+/// guarded `merge`, schemas complete - and a raw merge named on no
 /// tool, the raw operation on no service surface.
 #[test]
 fn the_mcp_tools_list_is_the_one_catalog() {
@@ -728,7 +728,7 @@ fn the_mcp_tools_list_is_the_one_catalog() {
 }
 
 /// The MCP `tools/call` moves: `result.content[0].text` carries the
-/// move payload (`isError` false), the store carries the span — and
+/// move payload (`isError` false), the store carries the span - and
 /// the `merge` tool maps to `to: merged`, where a gate-less item
 /// refuses through the same tool surface (`isError` true).
 #[test]
@@ -844,7 +844,7 @@ fn the_mcp_error_shapes_follow_the_json_rpc_map() {
     assert_eq!(status, 204, "the notification answers 204");
 }
 
-/// The stage view facts ride the dashboard's work-items row too — the
+/// The stage view facts ride the dashboard's work-items row too - the
 /// fold state the board paints and the stage view print agree.
 #[test]
 fn a_move_over_the_api_shows_on_the_items_board() {

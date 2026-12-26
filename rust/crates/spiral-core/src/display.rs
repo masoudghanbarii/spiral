@@ -1,9 +1,9 @@
-//! spiral_core::display — shared display helpers for UI surfaces (issue #1841).
+//! spiral_core::display - shared display helpers for UI surfaces (issue #1841).
 //!
 //! UTF-16-aware truncation for run titles and labels in the fleet UI:
 //! counts UTF-16 code units (the unit GUI text APIs truncate on), never
 //! splits surrogate pairs or grapheme clusters, and reads only a bounded
-//! byte prefix of the input — a 300 KB prompt costs the same as a short
+//! byte prefix of the input - a 300 KB prompt costs the same as a short
 //! one. The byte budget is structural: [`truncate_utf16_bounded`] takes an
 //! explicit cap, and the scan helpers stop at it by construction.
 
@@ -155,7 +155,7 @@ fn grapheme_safe_end(s: &str, end: usize) -> usize {
     }
     // Walk back over chars that belong to the same cluster as the char
     // ending at `start`: combining marks and ZWJ chains. Bounded by the
-    // scan window — at most a handful of chars back.
+    // scan window - at most a handful of chars back.
     let window = start.saturating_sub(SCAN_SLACK * 4);
     let mut prev: Option<char> = None;
     let mut cursor = start;
@@ -178,7 +178,7 @@ fn grapheme_safe_end(s: &str, end: usize) -> usize {
     start
 }
 
-/// Whether `ch` extends the grapheme cluster anchored at `base` — a
+/// Whether `ch` extends the grapheme cluster anchored at `base` - a
 /// combining mark after anything, or a ZWJ that chains emoji together.
 fn is_joinable(ch: char, base: char) -> bool {
     ch == '\u{200D}' // ZWJ joins the next emoji to this cluster
@@ -219,7 +219,7 @@ mod tests {
         let text = "🎉🎊🎈"; // Each emoji is 2 UTF-16 units
         let (result, truncated) = truncate_utf16(text, 4);
         // Budget is 3 units (4 - 1 for the ellipsis): one emoji fits, the
-        // next does not — the result must stay within the budget.
+        // next does not - the result must stay within the budget.
         assert!(truncated);
         assert!(utf16_len(&result) <= 4);
     }
@@ -255,7 +255,7 @@ mod tests {
     }
 
     /// The bounded-scan guarantee: a huge input costs a bounded number of
-    /// bytes read, structurally — not measured against a clock. The scan
+    /// bytes read, structurally - not measured against a clock. The scan
     /// outcome reports exactly how many bytes were read.
     #[test]
     fn bounded_scan_reads_few_bytes_of_huge_inputs() {
@@ -275,7 +275,7 @@ mod tests {
         );
         assert!(
             outcome.scanned < huge.len() / 1000,
-            "scan read {} of {} bytes — not bounded",
+            "scan read {} of {} bytes - not bounded",
             outcome.scanned,
             huge.len()
         );

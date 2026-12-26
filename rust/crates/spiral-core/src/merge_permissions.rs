@@ -1,12 +1,12 @@
-//! spiral_core::merge_permissions — the merge step's token-scope gate
+//! spiral_core::merge_permissions - the merge step's token-scope gate
 //! (issue #246).
 //!
 //! The builder's lifecycle ends in a merge, and the merge mutation is
 //! issued under the GitHub token the daemon authenticates with. GitHub
 //! App tokens enforce explicit permission scopes that go beyond what
-//! the App's installation settings page might imply — a scope like
+//! the App's installation settings page might imply - a scope like
 //! `actions:read` can be required by the merge path even when the App
-//! appears to carry sufficient permissions elsewhere — and a missing
+//! appears to carry sufficient permissions elsewhere - and a missing
 //! scope shows up as an opaque GraphQL field-access failure at merge
 //! time, leaving the work item stuck with no honest diagnostic.
 //!
@@ -16,7 +16,7 @@
 //! object is the permission-name → access-level map the token really
 //! carries), compared against the operator's required-scope manifest
 //! (the factory definition's `[merge]` table), and a run whose token
-//! misses a scope — or whose scopes cannot be proven at all — stops
+//! misses a scope - or whose scopes cannot be proven at all - stops
 //! before anything is attempted. The verdict rides a `permission_check`
 //! span, so a permission failure is a distinct class on the item's
 //! trail and the run scorecards, never readable as a code or test
@@ -24,11 +24,11 @@
 //!
 //! Four contracts the issue names live here by construction:
 //!
-//! - **fail before the mutation** — a denied run issues no GraphQL
+//! - **fail before the mutation** - a denied run issues no GraphQL
 //!   mutation, no raw-CLI workaround exists anywhere it is wired, and
 //!   the structured diagnostic names every missing scope with its
 //!   required access level;
-//! - **operator-declared manifest** — the required scope set comes
+//! - **operator-declared manifest** - the required scope set comes
 //!   from the factory definition's `[merge]` table, whose presence is
 //!   the gate's arming switch: absent, the gate runs nowhere and the
 //!   runs behave exactly as before (the `[permissions]` table's
@@ -37,16 +37,16 @@
 //!   `contents:write`, `pull_requests:write`), and an operator's list
 //!   replaces it whole (extend = list the default's members plus the
 //!   new ones);
-//! - **fail closed on the unprovable** — an introspection that
+//! - **fail closed on the unprovable** - an introspection that
 //!   cannot answer (a non-App token, a network failure) is an
 //!   `unverified` verdict and stops the run too: "the merge worked
 //!   before" is never a substitute for proof, and the pitfall of the
 //!   silent field-access failure at merge time stays closed;
-//! - **stable-channel code** — plain library code with no feature
+//! - **stable-channel code** - plain library code with no feature
 //!   flag: the gate compiles and is exercised wherever the runner
 //!   builds, and the regression tests run in the standard suite.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The span builder shares the runner's span shape
 //! (source, routed item and run); the runner/dispatch edge owns every
 //! append.
@@ -76,7 +76,7 @@ pub enum Level {
 impl Level {
     /// `read`/`write`/`admin` parse; `admin` carries write (the
     /// elevated spellings the GitHub API answers carry it). Anything
-    /// else — above all `none` — does not, so an absent or nulled
+    /// else - above all `none` - does not, so an absent or nulled
     /// permission is unreadable text, not a level.
     pub fn parse(text: &str) -> Option<Level> {
         match text.trim() {
@@ -99,7 +99,7 @@ impl Level {
 
 /// One required scope: the GitHub permission `permission` must be
 /// granted with at least `level` access. The manifest spells it the
-/// way the installation permissions do — `actions:read`,
+/// way the installation permissions do - `actions:read`,
 /// `contents:write`, `pull_requests:write`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequiredScope {
@@ -113,7 +113,7 @@ pub struct RequiredScope {
 impl RequiredScope {
     /// `actions:read` → [`RequiredScope`]. Whitespace is trimmed;
     /// an empty permission, a second `:` or an unreadable level is a
-    /// parse error naming the text — the configuration path (the
+    /// parse error naming the text - the configuration path (the
     /// factory check) shows it to the operator, the run never sees a
     /// half-parsed manifest.
     pub fn parse(text: &str) -> Result<RequiredScope, String> {
@@ -146,7 +146,7 @@ impl fmt::Display for RequiredScope {
 /// The required-scope manifest of the merge operation (issue #246):
 /// every permission the merge GraphQL mutation's path needs, in the
 /// factory's declared order. The manifest the runner holds is
-/// resolved — the texts already parsed; a definition whose scopes
+/// resolved - the texts already parsed; a definition whose scopes
 /// parse not is refused at the factory load (`validate`), never at a
 /// run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -157,7 +157,7 @@ pub struct MergeScopes {
 
 impl MergeScopes {
     /// The shipped default manifest (issue #246 step 2): the scopes
-    /// the merge mutation's path is known to need — CI statuses read
+    /// the merge mutation's path is known to need - CI statuses read
     /// (`actions:read`), the branch write (`contents:write`) and the
     /// merge itself (`pull_requests:write`).
     pub fn default_manifest() -> MergeScopes {
@@ -181,7 +181,7 @@ impl MergeScopes {
 
     /// Parse the manifest's texts (the factory's
     /// `merge.required_scopes`), in order. An empty list is a valid
-    /// manifest — the gate stays armed and requires nothing, but the
+    /// manifest - the gate stays armed and requires nothing, but the
     /// token still must prove itself. Duplicate permissions parse
     /// too: the first entry wins and later ones for another
     /// permission name are only ever different names (a duplicated
@@ -202,7 +202,7 @@ impl MergeScopes {
 
 /// The `[merge]` table of `factory.toml` (issue #246): the operator's
 /// declaration of what the GitHub App installation provides and what
-/// the merge step needs. Its presence is the gate's arming switch —
+/// the merge step needs. Its presence is the gate's arming switch -
 /// absent is the default, the gate runs nowhere and the runs behave
 /// exactly as before (the `[permissions]` table's posture, issue
 /// #157).
@@ -210,7 +210,7 @@ impl MergeScopes {
 #[serde(deny_unknown_fields)]
 pub struct MergeManifest {
     /// The required scope texts. Absent: the shipped default manifest
-    /// applies. Present: the operator's list replaces it whole — the
+    /// applies. Present: the operator's list replaces it whole - the
     /// extend spelling lists the default's members plus the new ones.
     /// An explicit empty list requires nothing, but the token still
     /// must be introspectable: "verified sufficient" is the only pass,
@@ -232,7 +232,7 @@ impl MergeManifest {
 
 /// The `[merge]` table's validation errors (wired from
 /// `crate::factory::validate`, issue #157's shape): the manifest, when
-/// present, must resolve — every scope text a `permission:level`
+/// present, must resolve - every scope text a `permission:level`
 /// token, no duplicated permission. The absent table has nothing to
 /// check. Pure.
 pub fn validation_errors(manifest: Option<&MergeManifest>) -> Vec<String> {
@@ -248,7 +248,7 @@ pub fn validation_errors(manifest: Option<&MergeManifest>) -> Vec<String> {
     for scope in &scopes.scopes {
         if !seen.insert(scope.permission.clone()) {
             errors.push(format!(
-                "factory.toml: merge.required_scopes carries {} twice — one entry per \
+                "factory.toml: merge.required_scopes carries {} twice - one entry per \
                  permission",
                 scope.permission
             ));
@@ -260,7 +260,7 @@ pub fn validation_errors(manifest: Option<&MergeManifest>) -> Vec<String> {
 // ------------------------------------------------------ the token side
 
 /// The token's effective permissions (issue #246): the map the
-/// GitHub App installation endpoint answers — permission name →
+/// GitHub App installation endpoint answers - permission name →
 /// access level. A permission the map does not name is one the token
 /// does not carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -271,7 +271,7 @@ pub struct TokenPermissions {
 
 impl TokenPermissions {
     /// Parse the introspection answer (issue #246 step 1): GitHub's
-    /// `GET /installation` shape — an object whose `permissions`
+    /// `GET /installation` shape - an object whose `permissions`
     /// member is the permission-name → access-level map (`{"id", …,
     /// "permissions": {"contents": "write", …}}`); a bare map
     /// answers too, so the test fakes and future callers can hand
@@ -355,7 +355,7 @@ impl fmt::Display for MissingScope {
 }
 
 /// The verdict of the merge step's token-scope check (issue #246):
-/// the mutation issues only on [`Check::Allow`] — every other verdict
+/// the mutation issues only on [`Check::Allow`] - every other verdict
 /// aborts before the mutation exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
@@ -367,13 +367,13 @@ pub enum Check {
         /// The missing scopes, in the manifest's order.
         missing: Vec<MissingScope>,
     },
-    /// The token's permissions could not be proven — the
+    /// The token's permissions could not be proven - the
     /// introspection failed or its answer read wrong (a non-App
     /// token, a network failure). Fail closed: the merge aborts, the
     /// reason rides the span.
     Unverified {
         /// The introspection failure's reason (gh's own message,
-        /// trimmed of nothing here — the caller never redacts an
+        /// trimmed of nothing here - the caller never redacts an
         /// error that names no secret).
         reason: String,
     },
@@ -396,7 +396,7 @@ impl Check {
         }
     }
 
-    /// The missing scopes' manifest texts, for the span attrs — each
+    /// The missing scopes' manifest texts, for the span attrs - each
     /// as the `permission:required-level` spelling the manifest
     /// declares; a non-deny check carries none.
     pub fn missing_texts(&self) -> Vec<String> {
@@ -416,7 +416,7 @@ impl Check {
     }
 
     /// The structured diagnostic (issue #246 step 3): names every
-    /// missing scope with its required access level — or, unverified,
+    /// missing scope with its required access level - or, unverified,
     /// why the token could not be proven. `None` for the allow verdict.
     pub fn diagnostic(&self) -> Option<String> {
         match self {
@@ -429,7 +429,7 @@ impl Check {
                     .collect();
                 Some(format!(
                     "Merge aborted before the GraphQL mutation (issue #246): the merge step's \
-                     required scopes are not granted to the GitHub token — {}. The run stopped \
+                     required scopes are not granted to the GitHub token - {}. The run stopped \
                      here: nothing was attempted, nothing was pushed, no merge was issued. Grant \
                      {} to the App installation, then requeue the item. The verdict rides the \
                      `permission_check` span on this item's trail.",
@@ -439,7 +439,7 @@ impl Check {
             }
             Check::Unverified { reason } => Some(format!(
                 "Merge aborted before the GraphQL mutation (issue #246): the merge step's \
-                 required scopes could not be verified — the token's effective permissions \
+                 required scopes could not be verified - the token's effective permissions \
                  (gh api /installation) answered no: {reason}. The run stopped here: nothing \
                  was attempted, nothing was pushed, no merge was issued. The verdict rides the \
                  `permission_check` span on this item's trail."
@@ -485,7 +485,7 @@ pub const PERMISSION_CHECK: &str = "permission_check";
 /// the item, `run` → the run) and stamped at the merge stage. `attrs`
 /// keep `verdict` (`allow`/`deny`/`unverified`), `required` (the
 /// manifest texts, as declared), `missing` (the missing permissions)
-/// and `reason` (the unverified reason) — the structured diagnostic
+/// and `reason` (the unverified reason) - the structured diagnostic
 /// the fold, the scorecards and the dashboard surface as the class.
 pub fn permission_check_span(
     item: &ItemRef,

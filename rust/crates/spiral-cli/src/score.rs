@@ -1,12 +1,12 @@
-//! `spiral score` — the scorecard command (ADR-0001 F7, issue #17).
+//! `spiral score` - the scorecard command (ADR-0001 F7, issue #17).
 //!
 //! `spiral score [--item owner/repo#n]` folds the trace store into
-//! scorecards and prints one JSON line per scorecard — for one item, or
+//! scorecards and prints one JSON line per scorecard - for one item, or
 //! for every item when `--item` is absent. After printing, every
 //! scorecard whose outcome is not `in_flight` is appended to the store as
 //! a `scorecard` span (kind `scorecard`, stage `improve`, source
 //! `spiral`, `attrs` set to the scorecard, `id` from
-//! `span_id("spiral", "scorecard:<item>:<run>:<finished_ts>")`) — so
+//! `span_id("spiral", "scorecard:<item>:<run>:<finished_ts>")`) - so
 //! running the command again appends nothing (the store drops the
 //! duplicate, ADR-0001 D4). In-flight runs score but leave no span.
 //!
@@ -70,7 +70,7 @@ pub fn run(flags: &[String]) -> i32 {
     };
 
     // The factory version of the checkout the command runs in (ADR-0001
-    // D9) — the stamp the appended `scorecard` spans carry.
+    // D9) - the stamp the appended `scorecard` spans carry.
     let factory_version = match load_factory(Path::new(".")) {
         Ok((_, _, version)) => version,
         Err(e) => {
@@ -84,7 +84,7 @@ pub fn run(flags: &[String]) -> i32 {
     };
 
     // The items to score with their spans: the one asked for (one read,
-    // unchanged), or the whole store in one bulk fetch (issue #179 — the
+    // unchanged), or the whole store in one bulk fetch (issue #179 - the
     // fleet listing never queries per item).
     let items: Vec<(ItemRef, Vec<Span>)> = match item {
         Some(item) => vec![(item.clone(), store.read_item(&item).spans)],
@@ -142,7 +142,7 @@ fn record_scorecard(store: &TraceStore, item: &ItemRef, card: &Scorecard, factor
         attrs,
     );
     match store.append(&span) {
-        Ok(_) => {} // appended, or already there — both are success
+        Ok(_) => {} // appended, or already there - both are success
         Err(e) => eprintln!("spiral score: could not record the scorecard span: {e}"),
     }
 }

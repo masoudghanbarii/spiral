@@ -1,4 +1,4 @@
-//! spiral_core::factory — the factory definition as data (ADR-0001 D9–D11,
+//! spiral_core::factory - the factory definition as data (ADR-0001 D9–D11,
 //! issue #15, F5).
 //!
 //! [`Factory`] mirrors `factory/factory.toml`, [`Invariants`] mirrors
@@ -6,7 +6,7 @@
 //! rejecting unknown keys, and [`validate`] collects every problem between
 //! the two in one report. [`factory_version`] is the FNV-1a 64-bit hash
 //! over the sorted `(path, content)` pairs of every file under `factory/`
-//! (ADR-0001 D9) — the version stamped on every span.
+//! (ADR-0001 D9) - the version stamped on every span.
 //!
 //! Pure: takes data and returns data. No file is read here; the file side
 //! lives in `spiral_store::factory_files` (ADR-0001 D2).
@@ -24,7 +24,7 @@ const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
 /// The schema version the current reader and writer carry (ADR-0001
 /// D9/D11). Readers accept every schema of the same line they can read
-/// — `1`..=[`SCHEMA_VERSION`] — and refuse anything newer, so an
+/// `1`..=[`SCHEMA_VERSION`] - and refuse anything newer, so an
 /// older file keeps loading until its operator chooses to bump.
 pub const SCHEMA_VERSION: u64 = 2;
 
@@ -72,7 +72,7 @@ pub enum RunContext {
 }
 
 impl RunContext {
-    /// The lowercase name of one context, or `None` — the same
+    /// The lowercase name of one context, or `None` - the same
     /// vocabulary [`parse_name`] speaks.
     pub fn name(&self) -> &'static str {
         match self {
@@ -83,7 +83,7 @@ impl RunContext {
     }
 
     /// A context from its lowercase name, or `None` for any other
-    /// spelling — the vocabulary the definition and the spans speak.
+    /// spelling - the vocabulary the definition and the spans speak.
     pub fn parse_name(text: &str) -> Option<RunContext> {
         match text {
             "worktree" => Some(RunContext::Worktree),
@@ -100,15 +100,15 @@ impl fmt::Display for RunContext {
     }
 }
 
-/// How a run's sandbox was allocated (issue #328): `warm` — a sandbox
-/// the pool already held and handed out without a provision, `cold` —
+/// How a run's sandbox was allocated (issue #328): `warm` - a sandbox
+/// the pool already held and handed out without a provision, `cold` -
 /// a sandbox provisioned for this run (a fresh create), or `unknown`
-/// — no allocation event was recorded (pre-#328 spans, a failed
+/// no allocation event was recorded (pre-#328 spans, a failed
 /// provision, or a run that never asked). Carried on the sandbox
 /// lifecycle spans as `attrs.sandbox_allocation`, so the mode is an
 /// explicit recorded value rather than inferred from timing or state.
 ///
-/// The span attribute name the vocabulary rides under (issue #328) —
+/// The span attribute name the vocabulary rides under (issue #328) -
 /// one constant so the writer, the fold and the dashboard all speak
 /// the same spelling.
 pub const ATTR_SANDBOX_ALLOCATION: &str = "sandbox_allocation";
@@ -116,18 +116,18 @@ pub const ATTR_SANDBOX_ALLOCATION: &str = "sandbox_allocation";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxAllocation {
-    /// A sandbox taken from the pool's warm inventory — no provision.
+    /// A sandbox taken from the pool's warm inventory - no provision.
     Warm,
-    /// A sandbox provisioned for this run — a cold create.
+    /// A sandbox provisioned for this run - a cold create.
     Cold,
-    /// No allocation event recorded — the default, so pre-#328 records
+    /// No allocation event recorded - the default, so pre-#328 records
     /// and unrecorded runs stay distinguishable from a real mode.
     #[default]
     Unknown,
 }
 
 impl SandboxAllocation {
-    /// The lowercase name of one allocation, or `None` — the same
+    /// The lowercase name of one allocation, or `None` - the same
     /// vocabulary [`parse_name`] speaks.
     pub fn name(&self) -> &'static str {
         match self {
@@ -138,7 +138,7 @@ impl SandboxAllocation {
     }
 
     /// An allocation from its lowercase name, or `None` for any other
-    /// spelling — the vocabulary the spans speak.
+    /// spelling - the vocabulary the spans speak.
     pub fn parse_name(text: &str) -> Option<SandboxAllocation> {
         match text {
             "warm" => Some(SandboxAllocation::Warm),
@@ -184,7 +184,7 @@ impl DurationSpec {
 
 impl fmt::Display for DurationSpec {
     /// One canonical spelling: whole hours when divisible, minutes
-    /// when divisible, seconds otherwise — `"10m"`, not `"600s"`.
+    /// when divisible, seconds otherwise - `"10m"`, not `"600s"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.seconds.is_multiple_of(3600) && self.seconds > 0 {
             write!(f, "{}h", self.seconds / 3600)
@@ -263,14 +263,14 @@ pub struct AgentSettings {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_instructions: Option<String>,
-    /// The requested thinking level — one of `minimal`/`low`/
+    /// The requested thinking level - one of `minimal`/`low`/
     /// `medium`/`high` (`validate` refuses any other name, the
     /// vocabulary [`crate::capabilities::EffortLevel::parse_name`]
     /// carries). Absent leaves the run level-free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
     /// The context runs execute in (issue #185). Absent is
-    /// [`RunContext::Worktree`] — the pre-#185 posture, the runner's
+    /// [`RunContext::Worktree`] - the pre-#185 posture, the runner's
     /// own worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_context: Option<RunContext>,
@@ -284,16 +284,16 @@ pub struct AgentSettings {
     pub skip_repository_checkout: Option<bool>,
     /// The credential binding the run names (issue #357): the
     /// identifier the run's `run_override` resolution candidate carries
-    /// — the credential the run's definition pins by name, never its
+    /// the credential the run's definition pins by name, never its
     /// value. `None` leaves the run to the remaining sources (the saved
     /// secret, the connected account, the environment default), the
     /// resolution contract's order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_binding: Option<String>,
     /// The agent's stored credential selections the runtime may attach
-    /// (the secret store's selections) — the runtime data the
+    /// (the secret store's selections) - the runtime data the
     /// definition never round-trips: `#[serde(skip)]` cannot parse from
-    /// a file — the import reports credential-shaped keys — and cannot
+    /// a file - the import reports credential-shaped keys - and cannot
     /// export, so `Factory::to_toml` and every other re-export path
     /// structurally carry no credentials (issue #185's pitfall 2).
     #[serde(skip)]
@@ -315,7 +315,7 @@ impl AgentSettings {
     }
 
     /// One resolved block: the override's named fields win, the base's
-    /// carry every field it leaves unset — the inherit-unless-overridden
+    /// carry every field it leaves unset - the inherit-unless-overridden
     /// rule behind the `[[target]]` `agent` block. The credential maps
     /// merge, the override winning on shared names.
     pub fn resolve(base: &AgentSettings, over: &AgentSettings) -> AgentSettings {
@@ -346,7 +346,7 @@ impl AgentSettings {
         }
     }
 
-    /// The compiled whole seconds of the block's timeout, or `None` —
+    /// The compiled whole seconds of the block's timeout, or `None` -
     /// the value the runner's existing second-based budget enforces
     /// when the definition carries one.
     pub fn timeout_seconds(&self) -> Option<u64> {
@@ -354,7 +354,7 @@ impl AgentSettings {
     }
 
     /// The context runs execute in: the named value, or
-    /// [`RunContext::Worktree`] — the posture a definition without
+    /// [`RunContext::Worktree`] - the posture a definition without
     /// agent settings keeps (issue #185).
     pub fn effective_run_context(&self) -> RunContext {
         self.run_context.unwrap_or_default()
@@ -406,8 +406,8 @@ pub struct Modes {
     /// delivers child results verbatim (today's leak), `shadow` folds
     /// and records the `result_digest_delivered` decision spans while
     /// the parent still receives the verbatim payload, `on` delivers
-    /// only the batched digest — summaries plus trace-store references,
-    /// never verbatim child payload — and parks the parent across the
+    /// only the batched digest - summaries plus trace-store references,
+    /// never verbatim child payload - and parks the parent across the
     /// wake window. Optional key; factories default to off, so a
     /// shipped definition needs no edit before it opts in.
     #[serde(default)]
@@ -471,7 +471,7 @@ pub struct Budgets {
     /// The fine-grained wall-clock deadline one shell command inside a
     /// run carries when the agent does not bound it itself (issue
     /// #285; default 300). The prompt contract names it, the builder
-    /// environment carries it, and the guard's rewrites impose it — a
+    /// environment carries it, and the guard's rewrites impose it - a
     /// hang one command long, never a hang to the attempt ceiling.
     #[serde(default = "default_command_deadline_seconds")]
     pub command_deadline_seconds: u64,
@@ -548,7 +548,7 @@ fn default_desktop_boot_seconds() -> u64 {
 /// The `[usage_windows]` table of `factory.toml` (issue #1866): the usage-window
 /// definitions that usage credits may be scoped to. Each window has an ID and a
 /// reset cadence (e.g., "daily", "weekly", "monthly"). Absent means no windows are
-/// declared — all credits are all-scope by default, so an existing factory needs
+/// declared - all credits are all-scope by default, so an existing factory needs
 /// no edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -561,7 +561,7 @@ pub struct UsageWindow {
 
 /// The `[usage_windows]` table of `factory.toml` (issue #1866): a list of
 /// usage-window definitions. Each window has an ID and a reset cadence.
-/// Absent means no windows are declared — all credits are all-scope by default,
+/// Absent means no windows are declared - all credits are all-scope by default,
 /// so an existing factory needs no edit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageWindows {
@@ -584,7 +584,7 @@ impl UsageWindows {
 
 /// The `[switch]` table of `factory.toml` (issue #199): the workspace
 /// model-source switch's manifest face. `enrolled` marks the workspace
-/// as eligible — validated alongside the targets and budgets below —
+/// as eligible - validated alongside the targets and budgets below -
 /// and the optional `source` declares the workspace's model source as
 /// the switch state seeds from it. Optional everywhere: a table absent
 /// is `enrolled = false`, no source, so an existing factory needs no
@@ -611,8 +611,8 @@ impl SwitchManifest {
 
 /// The `[models]` table of `factory.toml`: the model chain, first usable
 /// first (ADR-0001 D9), the requested reasoning effort per model
-/// (issue #105) — keyed by the chain-entry text (`provider/model`),
-/// the level's name as the value — the effort and advisor defaults the
+/// (issue #105) - keyed by the chain-entry text (`provider/model`),
+/// the level's name as the value - the effort and advisor defaults the
 /// whole pipeline runs at with their per-step overrides (issue #213),
 /// plus the funding routes (issue #254) and the legacy aliases. A level
 /// the catalog cannot prove for the model is never sent as named: the
@@ -626,7 +626,7 @@ pub struct Models {
     pub efforts: BTreeMap<String, String>,
     /// The pipeline-level default reasoning effort (issue #213): the
     /// level every agent step runs at when its chain entry names no
-    /// override in `efforts`. Absent means no default — the run falls
+    /// override in `efforts`. Absent means no default - the run falls
     /// through to the harness's own default. One of
     /// `minimal`/`low`/`medium`/`high` (checked by [`validate`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,7 +634,7 @@ pub struct Models {
     /// The pipeline-level default advisor model (issue #213): the model
     /// identifier every agent step's harness invocation carries as its
     /// advisor when the step names no override in `advisors`. Absent
-    /// means no advisor — the step runs without one. An open
+    /// means no advisor - the step runs without one. An open
     /// string identifier (never empty; checked by [`validate`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
@@ -667,7 +667,7 @@ impl Models {
     /// the step dispatches as (issue #213): the step-level override
     /// (`efforts[entry]`) wins, the pipeline default (`effort`) fills
     /// the gap, and neither naming one is the harness's own default.
-    /// The parse is strict — a name the vocabulary does not carry would
+    /// The parse is strict - a name the vocabulary does not carry would
     /// have failed [`validate`] already; this parses again belt and
     /// braces and answers `None` for an unparseable default, never a
     /// silently invented level.
@@ -698,14 +698,14 @@ impl Models {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbox {
-    /// The channel every owner notification goes through — `"feishu"` or
+    /// The channel every owner notification goes through - `"feishu"` or
     /// `"telegram"` today. This is the channel's *name*, not its secret:
     /// the webhook URL and the bot token live in the environment
     /// (`SPIRAL_FEISHU_WEBHOOK_URL` / `SPIRAL_TELEGRAM_BOT_TOKEN`), the
-    /// per-owner destination lives in the pairing record — never in this
+    /// per-owner destination lives in the pairing record - never in this
     /// file.
     pub channel: String,
-    /// A non-secret label for the endpoint the channel sends to — the
+    /// A non-secret label for the endpoint the channel sends to - the
     /// webhook's name in Feishu, the bot's username in Telegram. It is
     /// recorded for humans and audits; the dispatcher reads the secret
     /// from the environment and the destination from the pairing record,
@@ -769,7 +769,7 @@ pub struct Improve {
     #[serde(default = "default_improve_window_items")]
     pub window_items: u64,
     /// The pause between two analysis passes, in hours (issue #37;
-    /// default 24) — `spiral run` starts an analysis at most once per
+    /// default 24) - `spiral run` starts an analysis at most once per
     /// this much, read from the last `analysis_run` span.
     #[serde(default = "default_improve_every_hours")]
     pub every_hours: u64,
@@ -797,7 +797,7 @@ fn default_improve_guard_delta() -> f64 {
 /// The frozen paths of one file (ADR-0001 D11). `factory.toml` declares
 /// which paths the factory treats as frozen; `invariants.toml` holds the
 /// frozen list itself, and every path there must also be declared in
-/// `factory.toml` — the factory may not drop a frozen path.
+/// `factory.toml` - the factory may not drop a frozen path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frozen {
@@ -808,7 +808,7 @@ pub struct Frozen {
 /// path-matching rules, versioned and auditable with the rest of the
 /// definition (ADR-0001 D9). The classifier ([`crate::ci`]) reads these
 /// globs ([`crate::ci::glob_match`]): a path matching no list is
-/// unclassified, and an unclassified path folds its diff to `mixed` —
+/// unclassified, and an unclassified path folds its diff to `mixed` -
 /// full CI (fail closed). An absent `[ci]` table means every list
 /// empty, so every diff is full CI: the optimizer can never narrow what
 /// this file's rules do not name.
@@ -830,7 +830,7 @@ pub struct Ci {
     #[serde(default)]
     pub manifest_paths: Vec<String>,
     /// The security allowlist (issue #118 pitfall 1): globs of the
-    /// config paths a diff may not narrow CI around — the workflow
+    /// config paths a diff may not narrow CI around - the workflow
     /// files, gate scripts and compliance definitions full CI runs on.
     /// Any diff touching one classifies `mixed` and runs full CI. Not
     /// empty when the `[ci]` table is present (checked by
@@ -845,20 +845,20 @@ pub struct Ci {
 /// measure before it is refused publication; `exclude_paths` holds the
 /// glob paths whose churn (lock files, generated snapshots) never
 /// counts toward it. Absent is the default: 2000 counted lines and the
-/// module's lock/snapshot patterns (`spiral_core::diff_guard`) — an
+/// module's lock/snapshot patterns (`spiral_core::diff_guard`) - an
 /// existing factory needs no edit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiffGuard {
     /// The counted-lines ceiling. Absent (the default) is 2000; `0` is
-    /// the kill switch — every measured line fails, only an empty diff
+    /// the kill switch - every measured line fails, only an empty diff
     /// passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_diff_lines: Option<u64>,
     /// The glob paths (the `crate::ci::glob_match` semantics shared by
     /// every factory glob) a diff line never counts behind. Absent is
-    /// the module's default list; `Some(empty)` — the table's field
-    /// written as an empty list — turns every exclusion off.
+    /// the module's default list; `Some(empty)` - the table's field
+    /// written as an empty list - turns every exclusion off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude_paths: Option<Vec<String>>,
 }
@@ -878,7 +878,7 @@ impl DiffGuard {
 pub struct Target {
     pub repo: String,
     pub default_branch: String,
-    /// How releases are cut (`tag` today) — an open string.
+    /// How releases are cut (`tag` today) - an open string.
     pub release: String,
     pub cd: bool,
     /// The glob paths whose changes need a soak period before release
@@ -899,7 +899,7 @@ pub struct Target {
     #[serde(default)]
     pub rollback_input: Option<String>,
     /// The target's accountable owner (issue #126), written as an **email
-    /// address** — the portable spelling, never an opaque internal
+    /// address** - the portable spelling, never an opaque internal
     /// account id. Absent means the target names no owner (the default),
     /// so a pre-#126 factory needs no edit. A present owner is
     /// validated at load time (`validate`) and resolved against the
@@ -909,7 +909,7 @@ pub struct Target {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The runner fleet the target's runs dispatch to (issue #208):
-    /// the target's explicit selection — the resolved priority's step
+    /// the target's explicit selection - the resolved priority's step
     /// 1, ahead of the workspace's own configuration and the labeled
     /// fallback. Optional; absent means the workspace decides. A name
     /// must be one of the `[[runner_fleets]]` declarations (`validate`),
@@ -920,7 +920,7 @@ pub struct Target {
     /// The human review gate (issue #129): `true` holds every merge of
     /// this target between a passed verification and a live human
     /// approval (the item sits in the `ReviewPending` state). Optional;
-    /// absent means no gate — exactly the pre-#129 behavior — so an
+    /// absent means no gate - exactly the pre-#129 behavior - so an
     /// existing factory needs no edit.
     #[serde(default)]
     pub human_review: bool,
@@ -932,19 +932,19 @@ pub struct Target {
     pub reviewers: Vec<String>,
     /// The target's diff-size ceiling override (issue #243): different
     /// repositories carry different diff budgets. Absent means no
-    /// override — the `[diff_guard]` table's (or the default's)
+    /// override - the `[diff_guard]` table's (or the default's)
     /// ceiling decides this target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_diff_lines: Option<u64>,
     /// The target's confidence gate (issue #211): what "safe to merge"
-    /// means for this target — a minimum confidence score, required
+    /// means for this target - a minimum confidence score, required
     /// checks, a required verifier verdict, a risk ceiling, and the
-    /// reporting mode. Absent means no target override — the
+    /// reporting mode. Absent means no target override - the
     /// factory-wide `[confidence_gate]` table (or none) decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
     /// The line's automation identifier (issue #196): a **parameterized
-    /// template** — every `{{name}}` is resolved with the line's own
+    /// template** - every `{{name}}` is resolved with the line's own
     /// parameters at use time (at minimum `line`, the target's
     /// `owner/name`). Absent means the line stamps no automation id.
     /// A literal value (no placeholder at all) is rejected by
@@ -957,7 +957,7 @@ pub struct Target {
     /// The target's own agent-settings override (issue #185): every
     /// field the target names replaces the `[agent]` default's; every
     /// field it leaves unset is inherited ([`AgentSettings::resolve`]).
-    /// Absent means no override — the target runs exactly the
+    /// Absent means no override - the target runs exactly the
     /// definition-wide agent settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSettings>,
@@ -965,20 +965,20 @@ pub struct Target {
     /// fields fill the definition-wide `[identity]` table's (a
     /// repository's commits carry the target's pair where the target
     /// names one, the definition's otherwise). Absent means no
-    /// override — the definition-wide table (and then the settings
+    /// override - the definition-wide table (and then the settings
     /// store's entry) decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::git_identity::IdentityConfig>,
     /// The target's plugin and extension references (issue #293): the
     /// external code sources the target's runs depend on, each with its
     /// source identifier, an optional revision pin and an optional
-    /// secret reference. Absent (or empty) means none — every run of a
+    /// secret reference. Absent (or empty) means none - every run of a
     /// target before the feature, and one without external
     /// dependencies, dispatches exactly as before. The references are
     /// validated at definition load ([`validate`], grammar and schema;
     /// the catalog's resolvability at `spiral factory check` and the
     /// daemon's load), at job insertion and at the dispatch itself
-    /// ([`crate::plugins`]) — never lazily at execution.
+    /// ([`crate::plugins`]) - never lazily at execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<crate::plugins::PluginRef>,
 }
@@ -987,7 +987,7 @@ pub struct Target {
 /// review-gate thresholds the definition declares. Both fields are
 /// optional, either one names the table present, and `validate` refuses
 /// a table that names neither (an empty table is a mistake, not a
-/// wildcard). Declaring a field is what makes settings sync write it —
+/// wildcard). Declaring a field is what makes settings sync write it -
 /// a threshold the definition does not declare is never touched
 /// (issue #196's preserve rule).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,7 +1007,7 @@ pub struct ReviewThresholds {
 
 impl ReviewThresholds {
     /// Whether the table names anything at all: `false` when both
-    /// fields are absent — a present-but-empty table, the error
+    /// fields are absent - a present-but-empty table, the error
     /// [`validate`] reports.
     pub fn is_empty(&self) -> bool {
         self.merge_approvals.is_none() && self.park_rejections.is_none()
@@ -1016,21 +1016,21 @@ impl ReviewThresholds {
 
 /// The `[intake_routing]` table of `factory.toml` (issue #127): the
 /// event sources this pipeline definition is responsible for. The
-/// non-empty lists narrow conjunctively — a `repos` entry the event's
+/// non-empty lists narrow conjunctively - a `repos` entry the event's
 /// repository must carry, a `labels` entry the webhook body's
 /// `issue.labels` must carry (issues and the issue of a comment both),
 /// a `comment_patterns` entry the comment body must contain as a
 /// literal substring (the same contains-match the daemon marker gate
 /// uses). An empty list never narrows, so every list absent is the
 /// wildcard routing of the pre-routing factories: responsible for
-/// every event of every target. The cross-definition rules — the
-/// event identity and the registry, the overlap warnings — live in
+/// every event of every target. The cross-definition rules - the
+/// event identity and the registry, the overlap warnings - live in
 /// [`crate::intake_registry`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntakeRouting {
     /// The repositories (`owner/name`) the definition is responsible
-    /// for. Non-empty, they must all be `[[target]]` repos — routing
+    /// for. Non-empty, they must all be `[[target]]` repos - routing
     /// claims what the factory watches, never more.
     #[serde(default)]
     pub repos: Vec<String>,
@@ -1053,7 +1053,7 @@ pub struct IntakeRouting {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tracker {
-    /// The external system's name (`linear`, `jira`, …) — the span
+    /// The external system's name (`linear`, `jira`, …) - the span
     /// source and the built-in state map's key ([`crate::tracker
     /// ::default_state_map`]). `None` names no tracker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1076,8 +1076,8 @@ impl Tracker {
 /// backend's selection and its dispatch-level budget. `name` selects
 /// the backend (`single`, the wrapped one-shot path, or `resumable`,
 /// the session ledger); the two budget fields are the dispatch gate's
-/// word — `0`/absent is off. Absent (or every field unset) is the full
-/// pre-#284 shape: the single backend, no gate — zero configuration.
+/// word - `0`/absent is off. Absent (or every field unset) is the full
+/// pre-#284 shape: the single backend, no gate - zero configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
@@ -1088,13 +1088,13 @@ pub struct Backend {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The dispatch gate's slot cap: at most this many dispatches in
-    /// flight at once. `0` (the default) is off — unlimited.
+    /// flight at once. `0` (the default) is off - unlimited.
     #[serde(default, skip_serializing_if = "Backend::is_zero")]
     pub max_parallel_sessions: u64,
     /// The per-work-item usage ceiling, tokens: a dispatch on an item
     /// whose recorded usage already meets or passes the ceiling is
     /// refused (the item parks, never a deadlock's wait). `None` is
-    /// off — the pre-#284 shape. The ceiling is the resumable
+    /// off - the pre-#284 shape. The ceiling is the resumable
     /// backend's word: it reads the usage ledger the item's
     /// `session_usage` spans build; the single backend keeps no
     /// accumulator, so the factory validate refuses a ceiling on it
@@ -1127,7 +1127,7 @@ impl IntakeRouting {
 }
 
 /// The `[builder]` table (issue #136): the builder stage's context
-/// propagation — the optional override expression the runs' context
+/// propagation - the optional override expression the runs' context
 /// envelopes support. Absent (or empty fields) is the full default
 /// envelope: zero configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1154,18 +1154,18 @@ impl Builder {
 
 /// The `[loop_guard]` table of `factory.toml` (issue #139): the webhook
 /// anti-loop identities and the per-item run-count ceiling. The identity
-/// keys are the GitHub **account ids** — the numeric, rename-stable
-/// identity — never the display logins. Every field is optional, and the
+/// keys are the GitHub **account ids** - the numeric, rename-stable
+/// identity - never the display logins. Every field is optional, and the
 /// defaults are conservative: a `Bot`-typed sender rejects, and the
-/// ceiling allows three enqueues per item inside the count window —
+/// ceiling allows three enqueues per item inside the count window -
 /// beside the marker and the cooldown, the three legs of the anti-loop
 /// (the marker for a named comment, the identity for the author, the
 /// ceiling for everything else).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoopGuardConfig {
-    /// The agent's own GitHub account id (issue #139): its actions —
-    /// marked or not — never trigger another run. Absent: the
+    /// The agent's own GitHub account id (issue #139): its actions -
+    /// marked or not - never trigger another run. Absent: the
     /// self-identity gate is off (the daemon-marker gate still holds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_account_id: Option<u64>,
@@ -1179,7 +1179,7 @@ pub struct LoopGuardConfig {
     pub reject_bots: bool,
     /// The per-item run-count ceiling (issue #139): at most this many
     /// enqueues per issue or pull request inside the count window. `0`
-    /// is the kill switch — nothing enqueues through this intake, and
+    /// is the kill switch - nothing enqueues through this intake, and
     /// every event of a watched target is rejected on the count.
     #[serde(default = "default_max_runs_per_item")]
     pub max_runs_per_item: u64,
@@ -1190,8 +1190,8 @@ pub struct LoopGuardConfig {
 }
 
 impl Default for LoopGuardConfig {
-    /// The conservative default (issue #139): no identity named — both
-    /// identity keys empty — `Bot`-typed senders rejected, three
+    /// The conservative default (issue #139): no identity named - both
+    /// identity keys empty - `Bot`-typed senders rejected, three
     /// enqueues per item inside an hour.
     fn default() -> Self {
         Self {
@@ -1252,24 +1252,24 @@ pub struct ImageVariant {
 
 /// The `[contention]` policy (issue #224): what a rerun or reply event
 /// does when its item's run is already queued or in flight. The words
-/// are the issue's — `reject` drops the event, `defer` queues it
+/// are the issue's - `reject` drops the event, `defer` queues it
 /// behind the active one, `replace` retires the waiting run and takes
 /// the queue's head for the new event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentionPolicy {
-    /// The contending event never queues — the trace records the
+    /// The contending event never queues - the trace records the
     /// contention and the item's active run carries on.
     Reject,
     /// The contending event queues behind the active run, exactly the
-    /// pre-#224 behavior — the span is the only change (the default:
+    /// pre-#224 behavior - the span is the only change (the default:
     /// the least destructive resolution, so an unedited factory
     /// behaves as before, its contention just visible now).
     Defer,
     /// The newest event wins: a waiting run the item already holds is
     /// retired (its id dies, recorded in the span) and the new event
     /// takes the queue's head. An in-flight run is never torn down
-    /// mid-flight (the runner's no-preemption rule) — there, replace
+    /// mid-flight (the runner's no-preemption rule) - there, replace
     /// means the new run is elevated to start the moment the active
     /// one exits.
     Replace,
@@ -1300,7 +1300,7 @@ impl ContentionPolicy {
 
 /// The `[contention]` table of `factory.toml` (issue #224): the guard's
 /// resolution policy. The single key defaults to `defer`, so an
-/// unedited factory needs no edit — today's queueing behavior, its
+/// unedited factory needs no edit - today's queueing behavior, its
 /// contention now spanned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1346,14 +1346,14 @@ pub enum MergeGateMode {
 }
 
 /// One `[[merge_gate.rules]]` entry of `factory.toml` (issue #235): the
-/// declarative tripwire rule. A rule names at least one matcher —
-/// `path_globs`, `content_patterns` or a size threshold — a reason the
+/// declarative tripwire rule. A rule names at least one matcher -
+/// `path_globs`, `content_patterns` or a size threshold - a reason the
 /// gate posts verbatim, and an optional `exclude_paths` narrowing.
 ///
 /// Content patterns are deterministic **keyword literals**: matched
 /// case-insensitively as substrings of the added or modified diff lines.
 /// No regular-expression engine rides along (ADR-0001 D13), and the same
-/// keyword list reads back from the file exactly as it went in — the
+/// keyword list reads back from the file exactly as it went in - the
 /// auditability the tripwire is built for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1362,13 +1362,13 @@ pub struct MergeGateRule {
     /// [`validate`]) and the stable name comments, labels and the
     /// tripwire panel name it by.
     pub id: String,
-    /// The human reason, posted on the held pull request verbatim —
+    /// The human reason, posted on the held pull request verbatim -
     /// a label without a reason comment is pitfall 8, so `validate`
     /// refuses the empty reason.
     pub reason: String,
     /// The path globs the rule fires on. The [`crate::ci::glob_match`]
     /// semantics of `frozen.paths` and `[ci]` apply, and a path glob
-    /// reads the **renamed** path of a moved file — the diff parsing
+    /// reads the **renamed** path of a moved file - the diff parsing
     /// carries rename detection so a moved frozen path cannot hide
     /// behind its old name (issue #235 pitfall 5). Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1392,7 +1392,7 @@ pub struct MergeGateRule {
     pub exclude_paths: Vec<String>,
     /// Whether the content matcher tolerates comment lines: `true`
     /// (the default, spelled out so the definition stays auditable)
-    /// skips lines the file's language opens as comments — the
+    /// skips lines the file's language opens as comments - the
     /// keyword-in-a-comment false positive is pitfall 6. Content
     /// patterns only; a rule without content patterns ignores it.
     #[serde(
@@ -1416,13 +1416,13 @@ fn is_true(value: &bool) -> bool {
 }
 
 /// The `[merge_gate]` table of `factory.toml` (issue #235): the
-/// deterministic merge-gate tripwire — the declarative rules evaluated
+/// deterministic merge-gate tripwire - the declarative rules evaluated
 /// against every pull request's diff before any probabilistic judge sees
 /// it. Absent (the default) is `mode = "off"` with no rules: an existing
 /// factory needs no edit.
 ///
 /// The rules ride the definition file (ADR-0001 D9), so the gate the
-/// daemon runs is the one the repository's history records — never a
+/// daemon runs is the one the repository's history records - never a
 /// script beside it ([`crate::merge_gate`] evaluates, the executor and
 /// the ingest fold act).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1437,15 +1437,15 @@ pub struct MergeGate {
     /// The rules, evaluated in file order; every fired rule's `reason`
     /// is collected into the gate's verdict. Optional; empty with a
     /// non-off `mode` is a configured-but-empty tripwire ([`validate`]
-    /// warns nothing — it holds nothing, honestly).
+    /// warns nothing - it holds nothing, honestly).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<MergeGateRule>,
     /// The prefix of the outcome labels the gate applies (`gate-hold`,
-    /// …) and cleans up on a re-run — the stale-label rule (issue #235
+    /// …) and cleans up on a re-run - the stale-label rule (issue #235
     /// pitfall 4). Only labels the gate itself manages carry the prefix;
     /// `validate` requires the literal form `label-` shaped. Absent is
     /// the `gate-` default (the executor's `prefix_of` fills it in),
-    /// written only when the definition overrides it — so the export
+    /// written only when the definition overrides it - so the export
     /// round-trips (`parse(to_toml(f)) == f`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_prefix: Option<String>,
@@ -1463,9 +1463,9 @@ impl Default for MergeGate {
 
 /// The capability modes the `[merge_policy]` table (issue #229) can name
 /// in `allowed_capability_modes`: the four acting capabilities
-/// (ADR-0001 D10). A standing merge authorization rides one of these —
+/// (ADR-0001 D10). A standing merge authorization rides one of these -
 /// the mode whose evidence and effective mode the executor already
-/// resolves — and any other word in the list is a definition error, the
+/// resolves - and any other word in the list is a definition error, the
 /// same way a misspelled model in `[models]` cannot pass silently.
 pub const MERGE_POLICY_MODES: [&str; 4] = ["verify", "release", "rollback", "improve"];
 
@@ -1476,7 +1476,7 @@ fn default_merge_policy_require_pinned_commit() -> bool {
 /// The `[merge_policy]` table of `factory.toml` (issue #229): the
 /// standing merge authorization of the daemon's post-CI merge step. An
 /// enabled policy lets the daemon merge an interactive agent run's pull
-/// request when CI passed — the verification it rode — its capability
+/// request when CI passed - the verification it rode - its capability
 /// mode is in [`MergePolicy::allowed_capability_modes`], and the pull
 /// request's head is the pinned commit the merge gate reviewed; no
 /// separate human merge instruction is needed. Absent (the default) is
@@ -1485,7 +1485,7 @@ fn default_merge_policy_require_pinned_commit() -> bool {
 ///
 /// The pinned-commit requirement is the policy's safety floor (issue
 /// #146's merge confidence, made standing): `require_pinned_commit`
-/// defaults to true and [`validate`] refuses `enabled` with it false —
+/// defaults to true and [`validate`] refuses `enabled` with it false -
 /// an auto-merge that does not name the exact reviewed commit can merge
 /// unreviewed output, which is the one failure the policy must never
 /// have.
@@ -1539,7 +1539,7 @@ pub struct Factory {
     pub promotion: Promotion,
     pub budgets: Budgets,
     /// The `[[usage_windows]]` array (issue #1866): the usage-window definitions
-    /// that usage credits may be scoped to. Absent means no windows are declared —
+    /// that usage credits may be scoped to. Absent means no windows are declared -
     /// all credits are all-scope by default, so an existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_windows: Vec<UsageWindow>,
@@ -1549,7 +1549,7 @@ pub struct Factory {
     pub improve: Improve,
     pub frozen: Frozen,
     /// The `[ci]` table (issue #118): the CI optimizer's path rules.
-    /// Absent means all lists empty — full CI for every diff.
+    /// Absent means all lists empty - full CI for every diff.
     #[serde(default)]
     pub ci: Ci,
     /// The `[[target]]` tables, in file order; absent means no target.
@@ -1557,13 +1557,13 @@ pub struct Factory {
     pub target: Vec<Target>,
     /// The `[[runner_fleets]]` tables (issue #208): the named runner
     /// fleets the workspace's automations dispatch to, each with the
-    /// optional `members` access list — a fleet that names members
+    /// optional `members` access list - a fleet that names members
     /// admits only its members (the resolved owner email it is checked
     /// against), a fleet without members narrows nothing, and an
     /// undeclared name restricts nothing, so every fleet the automations
     /// already use keeps working: the check's blast radius is exactly
     /// the declarations someone added. Absent means no fleets are
-    /// declared — every existing factory stays valid, and every
+    /// declared - every existing factory stays valid, and every
     /// dispatch resolves through the same priority with no restriction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runner_fleets: Vec<RunnerFleet>,
@@ -1578,18 +1578,18 @@ pub struct Factory {
     pub builder: Builder,
     /// The `[loop_guard]` table (issue #139): the webhook anti-loop
     /// identities and the per-item run-count ceiling. Absent is the
-    /// conservative default — `Bot`-typed senders rejected, three
+    /// conservative default - `Bot`-typed senders rejected, three
     /// enqueues per item inside the count window.
     #[serde(default)]
     pub loop_guard: LoopGuardConfig,
     /// The `[contention]` table (issue #224): the rerun/reply
-    /// contention guard's resolution policy. Absent is `defer` — the
+    /// contention guard's resolution policy. Absent is `defer` - the
     /// pre-#224 queueing behavior, its contention now spanned.
     #[serde(default)]
     pub contention: ContentionConfig,
     /// The `[outbox]` table (issue #1594): the owner-notification
     /// channel and endpoint. Absent means no owner notification is
-    /// configured — every delivery is unresolved, nothing is queued.
+    /// configured - every delivery is unresolved, nothing is queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbox: Option<Outbox>,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
@@ -1610,18 +1610,18 @@ pub struct Factory {
     pub merge_gate: crate::factory::MergeGate,
     /// The `[merge_policy]` table (issue #229): the standing merge
     /// authorization of the daemon's post-CI merge step. Absent is the
-    /// default — the policy is off, every merge lands through its
+    /// default - the policy is off, every merge lands through its
     /// human reviewer exactly as before.
     #[serde(default)]
     pub merge_policy: MergePolicy,
     /// The `[flags]` table (issue #238): the feature-flag gate's
-    /// policy — user-facing path globs, the naming convention, the
+    /// policy - user-facing path globs, the naming convention, the
     /// flipped-on flags. Absent is the gate off: every merge records
     /// exactly as before, so an existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<crate::flags::FlagPolicy>,
     /// The `[quality_budget]` table (spiral #116): the ratcheting
-    /// baseline of static quality metrics — `capture` measures the
+    /// baseline of static quality metrics - `capture` measures the
     /// codebase into it, `factory check` (the CI gate) enforces it,
     /// `check`/`propose` compare and suggest the lowering. Optional;
     /// absent means no quality gate, so existing configurations stay
@@ -1635,7 +1635,7 @@ pub struct Factory {
     pub image_variants: Vec<ImageVariant>,
     /// The `[backend]` table (issue #284): the agent backend's selection
     /// and its dispatch-level budget. Absent is the plain single
-    /// backend with no gate — the pre-#284 shape.
+    /// backend with no gate - the pre-#284 shape.
     #[serde(default, skip_serializing_if = "Backend::is_absent")]
     pub backend: Backend,
     /// The `[tracker]` table (issue #284): the external work tracker
@@ -1643,7 +1643,7 @@ pub struct Factory {
     #[serde(default, skip_serializing_if = "Tracker::is_absent")]
     pub tracker: Tracker,
     /// The `[permissions]` table (issue #157): the capability-keyed
-    /// operator manifest of the elevated capabilities runs may ask for —
+    /// operator manifest of the elevated capabilities runs may ask for -
     /// the scopes each demands and the operator's explicit `opt_in`.
     /// Absent is the default: the permission layer is inert and every
     /// run behaves exactly as before a manifest existed.
@@ -1653,7 +1653,7 @@ pub struct Factory {
     )]
     pub permissions: crate::permissions::Permissions,
     /// The `[merge]` table (issue #246): the merge step's
-    /// required-scope manifest — the token permissions the merge
+    /// required-scope manifest - the token permissions the merge
     /// GraphQL mutation needs, as the operator's GitHub App
     /// installation provides them. Its presence is the gate's arming
     /// switch; absent is the default, the gate runs nowhere and every
@@ -1662,15 +1662,15 @@ pub struct Factory {
     pub merge: Option<crate::merge_permissions::MergeManifest>,
     /// The `[diff_guard]` table (issue #243): the diff-size guardrail's
     /// counted-lines ceiling and its churn exclusions. Absent is the
-    /// default — 2000 lines, the module's lock/snapshot patterns.
+    /// default - 2000 lines, the module's lock/snapshot patterns.
     #[serde(default, skip_serializing_if = "DiffGuard::is_absent")]
     pub diff_guard: DiffGuard,
     /// The `[delivery_limits]` table (issue #175): the worker
-    /// delivery's bounds — the serialized payload's ceiling the
+    /// delivery's bounds - the serialized payload's ceiling the
     /// intake's admission gate and the runner's context-delivery gate
     /// both read, and the consecutive delivery failures a run's item
     /// parks behind. Absent is the module default: 1 MiB and 3
-    /// (`spiral_core::delivery_limits`) — an existing factory needs
+    /// (`spiral_core::delivery_limits`) - an existing factory needs
     /// no edit.
     #[serde(
         default,
@@ -1689,19 +1689,19 @@ pub struct Factory {
     pub scheduling: crate::scheduler::SchedulingConfig,
     /// The `[runbook]` table (issue #231): the delivery playbook, the
     /// RSI runbook and the scheduled automation recipe. Absent means
-    /// none of them — the factory has no runbook gates, and the
+    /// none of them - the factory has no runbook gates, and the
     /// pipeline behaves exactly as a pre-#231 definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runbook: Option<crate::runbook::Runbook>,
     /// The `[confidence_gate]` table (issue #211): the factory-wide
     /// merge-confidence policy every target without its own
-    /// `confidence_gate` inherits. Absent is the capability off —
+    /// `confidence_gate` inherits. Absent is the capability off -
     /// no confidence reporting, no gate, every merge folds exactly
     /// as before, so an existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_gate: Option<crate::confidence_gate::ConfidenceGatePolicy>,
     /// The `[commit_attribution]` table (issue #203): the commit
-    /// authorship policy — who the worktree's commits carry as author
+    /// authorship policy - who the worktree's commits carry as author
     /// (`agent_identity` / `owner_author` / `owner_author_with_trailer`)
     /// and the approved authors it verifies after the run. Absent is the
     /// feature off: no identity env, no verification, no spans, every
@@ -1709,23 +1709,23 @@ pub struct Factory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<crate::commit_attribution::Policy>,
     /// The `[identity]` table (issue #291): the run's git commit
-    /// identity — the author and committer pairs the runner resolves
+    /// identity - the author and committer pairs the runner resolves
     /// and writes into the worktree's local git config before the
     /// agent spawns. A present table is the resolution's first source
     /// (the settings store's entry never substitutes under it); absent
     /// means the app settings store's `identity` entry and then the
-    /// ambient global config decide — an existing factory needs no
+    /// ambient global config decide - an existing factory needs no
     /// edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::git_identity::IdentityConfig>,
     /// The `[credential_scopes]` table (issue #288): scoped credential
-    /// isolation for agent runs — the run type → named credential set
+    /// isolation for agent runs - the run type → named credential set
     /// mapping and the set definitions (the closed credential
     /// vocabulary plus the host allowlist each set may travel to).
     /// Absent is the door closed: no run type holds any credential,
     /// and the runtime's sanitizer still strips every
     /// credential-bearing variable from every child environment it
-    /// would have run — an existing factory needs no edit.
+    /// would have run - an existing factory needs no edit.
     #[serde(
         default,
         skip_serializing_if = "crate::credential_scopes::CredentialScopes::is_absent"
@@ -1733,14 +1733,14 @@ pub struct Factory {
     pub credential_scopes: crate::credential_scopes::CredentialScopes,
     /// The `[governance_intake]` table (issue #180): the
     /// improvement-PR protocol's intake gate, the mode every capability
-    /// speaks — `off` is the gate nowhere (an absent table is exactly
+    /// speaks - `off` is the gate nowhere (an absent table is exactly
     /// the pre-wiring behavior: documented rules, no runtime reads),
     /// `shadow` decides and records the span and never rejects, `on`
     /// rejects at intake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub governance_intake: Option<crate::governance::IntakeConfig>,
     /// The `[pipeline]` table (issue #200): the line's user-defined
-    /// stage pipeline — the ordered `[[pipeline.stages]]` stages and
+    /// stage pipeline - the ordered `[[pipeline.stages]]` stages and
     /// the `stage_editing` feature flag. Absent is the flat queue with
     /// editing off: every existing factory keeps exactly the
     /// pre-#200 queue.
@@ -1750,14 +1750,14 @@ pub struct Factory {
     )]
     pub pipeline: crate::stage_pipeline::PipelineConfig,
     /// The `[switch]` table (issue #199): the workspace model-source
-    /// switch's enrollment and declared source. Absent is the default —
+    /// switch's enrollment and declared source. Absent is the default -
     /// not enrolled, no declared source, the switch inert, every run
     /// dispatches the chain exactly as before.
     #[serde(default, skip_serializing_if = "SwitchManifest::is_absent")]
     pub switch: SwitchManifest,
     /// The workspace's max simultaneous runs (issue #196): the
     /// concurrency the live runtime may hold at once. Absent means the
-    /// definition does not declare it — settings sync then leaves the
+    /// definition does not declare it - settings sync then leaves the
     /// live value exactly as it is, and the first load's seeding
     /// (`spiral_core::settings_sync::seed_definition_from_live`)
     /// materializes the live value here so nothing regresses. Zero is
@@ -1766,13 +1766,13 @@ pub struct Factory {
     pub max_simultaneous_runs: Option<u64>,
     /// The `[review_thresholds]` table (issue #196): the review-gate
     /// thresholds the definition declares for sync. Absent is the
-    /// pre-#196 posture — thresholds are declared nowhere, so sync
+    /// pre-#196 posture - thresholds are declared nowhere, so sync
     /// preserves the live ones untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_thresholds: Option<ReviewThresholds>,
     /// The `[agent]` table (issue #185): the definition-wide agent
     /// settings every target's runs inherit unless the target's own
-    /// `agent` block overrides a field. Absent is the default block —
+    /// `agent` block overrides a field. Absent is the default block -
     /// no timeout beyond the budgets', no instructions, level-free,
     /// `run_context = "worktree"`, both skips off: every existing
     /// factory needs no edit.
@@ -1780,7 +1780,7 @@ pub struct Factory {
     pub agent: AgentSettings,
     /// The `[[providers]]` table (issue #352): the model providers the
     /// discovery subsystem probes for live model listings. Absent is no
-    /// providers — discovery simply has nothing to discover, and every
+    /// providers - discovery simply has nothing to discover, and every
     /// existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<crate::model_discovery::Provider>,
@@ -1789,7 +1789,7 @@ pub struct Factory {
 impl Factory {
     /// The `[[target]]`'s resolved agent settings (issue #185): the
     /// definition-wide `[agent]` block, the target's own `agent`
-    /// override merged over it — the inherit-unless-overridden rule
+    /// override merged over it - the inherit-unless-overridden rule
     /// [`AgentSettings::resolve`] carries. A target that names no
     /// override resolves to the definition-wide block unchanged.
     pub fn agent_settings(&self, repo: &str) -> AgentSettings {
@@ -1805,7 +1805,7 @@ impl Factory {
         toml::from_str(text).map_err(|e| format!("factory.toml: {e}"))
     }
 
-    /// The target for `repo` (`owner/name`), in file order — first match
+    /// The target for `repo` (`owner/name`), in file order - first match
     /// wins, though [`validate`] already rejects duplicates.
     pub fn target(&self, repo: &str) -> Option<&Target> {
         self.target.iter().find(|t| t.repo == repo)
@@ -1813,7 +1813,7 @@ impl Factory {
 
     /// The declared runner fleets as a name-keyed map (issue #208): the
     /// resolver's lookup shape. First declaration wins over a duplicate
-    /// (never reachable — [`validate`] rejects the file before any
+    /// (never reachable - [`validate`] rejects the file before any
     /// dispatch reads this).
     pub fn fleet_map(&self) -> std::collections::BTreeMap<String, RunnerFleet> {
         self.runner_fleets
@@ -1833,7 +1833,7 @@ impl Factory {
     /// The definition serialized back to TOML text (issue #126), one
     /// export's whole content: every field the parse accepts, the
     /// round-trip the export's consumers rely on (`parse(to_toml(f))`
-    /// equals `f`). The `owner` of a target serialises as its email —
+    /// equals `f`). The `owner` of a target serialises as its email -
     /// the only spelling the factory carries; an opaque account id
     /// cannot appear here, because it never enters the definition.
     pub fn to_toml(&self) -> Result<String, String> {
@@ -1875,7 +1875,7 @@ impl Factory {
 /// `target[0].agent`); collected, never first-fail. The timeout must be
 /// a positive duration, the thinking level must name the run vocabulary
 /// the effort levels carry, the instructions must be non-empty, and the
-/// credential binding must be non-empty (issue #357) — an empty block
+/// credential binding must be non-empty (issue #357) - an empty block
 /// names nothing and reads as nothing, so it is a configuration error,
 /// never a silent no-op.
 pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
@@ -1883,7 +1883,7 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
     if let Some(timeout) = agent.timeout {
         if timeout.seconds() == 0 {
             errors.push(format!(
-                "factory.toml: {prefix}.timeout is 0s — declare a timeout greater than 0 \
+                "factory.toml: {prefix}.timeout is 0s - declare a timeout greater than 0 \
                  or drop the field"
             ));
         }
@@ -1891,7 +1891,7 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
     if let Some(level) = agent.thinking_level.as_deref() {
         if crate::capabilities::EffortLevel::parse_name(level).is_none() {
             errors.push(format!(
-                "factory.toml: {prefix}.thinking_level is {level:?} — one of \
+                "factory.toml: {prefix}.thinking_level is {level:?} - one of \
                  minimal/low/medium/high"
             ));
         }
@@ -1904,14 +1904,14 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
         == Some(true)
     {
         errors.push(format!(
-            "factory.toml: {prefix}.additional_instructions is empty — name the \
+            "factory.toml: {prefix}.additional_instructions is empty - name the \
              instructions or drop the field"
         ));
     }
     if let Some(binding) = agent.credential_binding.as_deref() {
         if binding.trim().is_empty() {
             errors.push(format!(
-                "factory.toml: {prefix}.credential_binding is empty — name the \
+                "factory.toml: {prefix}.credential_binding is empty - name the \
                  credential binding or drop the field"
             ));
         }
@@ -1921,7 +1921,7 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
 
 /// The `{{placeholder}}` markers of one template, in appearance order
 /// (issue #196): the inner text trimmed, empty and malformed ones kept
-/// — [`line_template_problem`] is the judgement, this is only the read.
+/// [`line_template_problem`] is the judgement, this is only the read.
 fn template_markers(template: &str) -> Vec<(&str, bool)> {
     let mut markers = Vec::new();
     let mut rest = template;
@@ -1946,7 +1946,7 @@ fn template_markers(template: &str) -> Vec<(&str, bool)> {
 /// Why a line-automation-id template is unusable, or `None` when it
 /// renders (issue #196): empty text, a `{{` never closed, or a
 /// placeholder whose name is empty or not a lowercase slug (the rule
-/// [`crate::stage_pipeline::valid_key`] carries — the rendered id names
+/// [`crate::stage_pipeline::valid_key`] carries - the rendered id names
 /// automations and rows, so the same alphabet governs). The parameter
 /// values never appear in the template, only names.
 pub fn line_template_problem(template: &str) -> Option<&'static str> {
@@ -1954,7 +1954,7 @@ pub fn line_template_problem(template: &str) -> Option<&'static str> {
         return Some("the line automation id is empty");
     }
     const EMPTY_LITERAL: &str = "must be parameterized (at least one {{placeholder}}), not a \
-         literal id — a literal id reused across lines misroutes them";
+         literal id - a literal id reused across lines misroutes them";
     if template_markers(template).is_empty() {
         return Some(EMPTY_LITERAL);
     }
@@ -1979,7 +1979,7 @@ pub fn line_template_problem(template: &str) -> Option<&'static str> {
 /// Resolve one `{{placeholder}}` template with the line's parameters
 /// (issue #196): every marker's name is looked up (trimmed; case
 /// sensitive), an unknown or malformed one is an `Err` with the
-/// reason — a misrendered id is refused, never half-rendered. This is
+/// reason - a misrendered id is refused, never half-rendered. This is
 /// the resolution the PR import and the automation ids share, so two
 /// lines carrying the same template render two distinct ids from their
 /// own parameters.
@@ -2086,7 +2086,7 @@ impl Invariants {
 pub struct RunnerFleet {
     /// The fleet name, as the selections spell it.
     pub name: String,
-    /// The fleet's principals (issue #126's spelling — owner emails,
+    /// The fleet's principals (issue #126's spelling - owner emails,
     /// never opaque account ids). A fleet that names members admits
     /// only its members; an empty list is the wildcard: no restriction,
     /// and every existing automation keeps dispatching. Repeated
@@ -2095,7 +2095,7 @@ pub struct RunnerFleet {
     pub members: Vec<String>,
     /// The fleet's concurrent-run ceiling (issue #184): the scheduler
     /// defers the jobs whose resolved fleet is at its in-flight count
-    /// instead of emitting them. Absent means no fleet cap — the
+    /// instead of emitting them. Absent means no fleet cap - the
     /// pre-#184 posture, the declared groups and the workspace ceiling
     /// stay the fleet's only limits. Zero is refused by [`validate`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2104,7 +2104,7 @@ pub struct RunnerFleet {
     /// (issue #162): the runner registry's subscription flag, carried
     /// on the declaration so the fleet-resolution seam can gate the
     /// subscription path on `SPIRAL_FLAG_SUBSCRIPTION_RUNNER` before a
-    /// job is ever queued. `false` is the pre-#162 posture — a
+    /// job is ever queued. `false` is the pre-#162 posture - a
     /// declaration written before the field shipped loads unchanged and
     /// behaves exactly as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2138,7 +2138,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // as a `provider/model` reference and name a `models.chain` entry
     // (a source the chain cannot run is a configuration error, the same
     // judgement the per-model effort and advisor keys pass), and the
-    // enrollment is a schema-2 feature — a schema-1 file that carries
+    // enrollment is a schema-2 feature - a schema-1 file that carries
     // the table is told to bump, so the version stamp always names what
     // the file really uses. A table absent stands untouched.
     if !SwitchManifest::is_absent(&factory.switch) {
@@ -2152,7 +2152,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         if let Some(source) = factory.switch.source.as_deref() {
             if source.trim().is_empty() {
                 errors.push(
-                    "factory.toml: switch.source is empty — name the model or drop the field"
+                    "factory.toml: switch.source is empty - name the model or drop the field"
                         .into(),
                 );
             } else if crate::capabilities::parse_model_ref(source).is_none() {
@@ -2168,7 +2168,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
-    // The [[target]] plugins (issue #293): the file's own rules — the
+    // The [[target]] plugins (issue #293): the file's own rules - the
     // schema gate (a schema-2 feature), each reference's grammar and
     // the duplicate-name check. The source resolvability rides the
     // catalog snapshot at `spiral factory check` and at the daemon's
@@ -2187,7 +2187,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The `[builder]` context override (issue #136): a mode always
-    // names an expression, and neither field is empty — an empty
+    // names an expression, and neither field is empty - an empty
     // expression is a configuration error, not a runtime fallback (the
     // fallback is for expressions that render empty).
     let builder_expression = factory.builder.context_expression.as_deref().map(str::trim);
@@ -2210,7 +2210,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The `[pipeline]` stages (issue #200): the hard stage maximum,
-    // key/step slugs, duplicates and capacities are the file's rules —
+    // key/step slugs, duplicates and capacities are the file's rules -
     // validated here, so the factory check refuses a definition the
     // queue would otherwise have to trust at admission time.
     for error in crate::stage_pipeline::validate_stage_defs(&factory.pipeline.stages) {
@@ -2258,7 +2258,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The script budgets (issue #201): positive, and each measured
-    // against its optional ceiling — a ceiling of 0 (unset) means the
+    // against its optional ceiling - a ceiling of 0 (unset) means the
     // ceiling applies not.
     let script_budgets = [
         (
@@ -2289,7 +2289,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The desktop budgets (issue #1561): positive, and each measured
-    // against its optional ceiling — a ceiling of 0 (unset) means the
+    // against its optional ceiling - a ceiling of 0 (unset) means the
     // ceiling applies not. The ceilings are optional because
     // `invariants.toml` is frozen, so a definition written before the
     // desktop provider keeps parsing.
@@ -2328,7 +2328,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The command deadline (issue #285): a deadline of zero is not a
-    // bound at all — it is a configuration error, not an "immediate"
+    // bound at all - it is a configuration error, not an "immediate"
     // kill. It carries no invariant ceiling: it always sits far below
     // the run's own `run_minutes` bound by construction, and the uses
     // clamp it to the attempt ceiling (`min(deadline, timeout)`).
@@ -2349,7 +2349,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The discovery providers (issue #352): unique names, non-empty
-    // URLs — a duplicate name would silently shadow another provider's
+    // URLs - a duplicate name would silently shadow another provider's
     // cache entry, and a blank URL could never be probed.
     let mut seen_providers: Vec<&str> = Vec::new();
     for provider in &factory.providers {
@@ -2361,7 +2361,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             );
         } else if seen_providers.contains(&provider.name.as_str()) {
             errors.push(format!(
-                "factory.toml: providers name {:?} is declared twice — names key the \
+                "factory.toml: providers name {:?} is declared twice - names key the \
                  discovery cache and must be unique",
                 provider.name
             ));
@@ -2370,7 +2370,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if provider.url.trim().is_empty() {
             errors.push(format!(
-                "factory.toml: providers[{}].url is empty — the probe endpoint must be a \
+                "factory.toml: providers[{}].url is empty - the probe endpoint must be a \
                  non-empty URL (e.g. url = \"http://127.0.0.1:8080\")",
                 provider.name
             ));
@@ -2390,7 +2390,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if crate::capabilities::EffortLevel::parse_name(effort).is_none() {
             errors.push(format!(
-                "factory.toml: models.efforts for {model:?} is {effort:?} — one of \
+                "factory.toml: models.efforts for {model:?} is {effort:?} - one of \
                  minimal/low/medium/high"
             ));
         }
@@ -2399,8 +2399,8 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // The pipeline-level effort and advisor defaults with the per-step
     // advisor overrides (issue #213), spelled the same way their
     // per-model cousins are: the default effort must be a level name
-    // the vocabulary carries, the advisor identifiers — pipeline
-    // default and per-step override alike — are never empty (an empty
+    // the vocabulary carries, the advisor identifiers - pipeline
+    // default and per-step override alike - are never empty (an empty
     // string is a config typo, not "no advisor"; omitting the field is
     // how a step says none), and an advisor override must name a chain
     // entry the way an effort override does. Fields absent stand: the
@@ -2409,13 +2409,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     if let Some(effort) = factory.models.effort.as_deref() {
         if crate::capabilities::EffortLevel::parse_name(effort).is_none() {
             errors.push(format!(
-                "factory.toml: models.effort is {effort:?} — one of minimal/low/medium/high"
+                "factory.toml: models.effort is {effort:?} - one of minimal/low/medium/high"
             ));
         }
     }
     if factory.models.advisor.as_deref().map(str::trim) == Some("") {
         errors.push(
-            "factory.toml: models.advisor is empty — name the model or drop the field".into(),
+            "factory.toml: models.advisor is empty - name the model or drop the field".into(),
         );
     }
     for (model, advisor) in &factory.models.advisors {
@@ -2426,7 +2426,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if advisor.trim().is_empty() {
             errors.push(format!(
-                "factory.toml: models.advisors for {model:?} is empty — name the model or \
+                "factory.toml: models.advisors for {model:?} is empty - name the model or \
                  drop the field"
             ));
         }
@@ -2434,7 +2434,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     // The [agent] block and every target's override (issue #185): one
     // report, with everything else. The base block is judged once, each
-    // override by the fields it names — the resolved values inherit any
+    // override by the fields it names - the resolved values inherit any
     // field the override leaves unset, so an inherited value is already
     // judged above.
     errors.extend(agent_block_errors("agent", &factory.agent));
@@ -2444,7 +2444,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
-    // The funding routes (issue #254): every key must name a provider a    // chain entry carries (the `provider/model` ref's provider part —
+    // The funding routes (issue #254): every key must name a provider a    // chain entry carries (the `provider/model` ref's provider part -
     // `""` and bare legacy names have none) and every value must be a
     // route name (`subscription`/`hosted`/`byok`, case-insensitive). A
     // table absent or empty stands: hosted is every provider's default.
@@ -2464,7 +2464,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if crate::model_fallback::Route::parse(route).is_none() {
             errors.push(format!(
-                "factory.toml: models.routes for {provider:?} is {route:?} — one of \
+                "factory.toml: models.routes for {provider:?} is {route:?} - one of \
                  subscription/hosted/byok"
             ));
         }
@@ -2472,7 +2472,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     // The legacy aliases (issue #254): a key is a bare model name (no
     // `/`, never empty) and a value is a `provider/model` ref, another
-    // alias or a chain-entry text — anything else resolves to nothing
+    // alias or a chain-entry text - anything else resolves to nothing
     // at dispatch time and is refused at the definition, where the
     // problem is a config typo, not a run.
     let model_texts: Vec<&str> = factory.models.chain.iter().map(String::as_str).collect();
@@ -2489,7 +2489,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         } else if value.contains('/') {
             if crate::capabilities::parse_model_ref(value).is_none() {
                 errors.push(format!(
-                    "factory.toml: models.aliases for {name:?} is {value:?} — not a usable \
+                    "factory.toml: models.aliases for {name:?} is {value:?} - not a usable \
                      provider/model ref"
                 ));
             }
@@ -2497,14 +2497,14 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             && !model_texts.contains(&value.as_str())
         {
             errors.push(format!(
-                "factory.toml: models.aliases for {name:?} is {value:?} — a bare name no \
+                "factory.toml: models.aliases for {name:?} is {value:?} - a bare name no \
                  alias or chain entry carries"
             ));
         }
     }
 
     // The dispatch resolution (issue #254): the declared chain must
-    // resolve into a dispatch plan — every route a route name, every
+    // resolve into a dispatch plan - every route a route name, every
     // alias resolvable, no cycles; the planner's error joins the
     // definition's problems (the empty-chain error above already names
     // the one the planner would repeat).
@@ -2516,7 +2516,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The quality budget (spiral #116): the known-metric, non-empty and
-    // duplicate-free rule of the section — the same messages the
+    // duplicate-free rule of the section - the same messages the
     // capture's load would raise.
     if let Some(budget) = &factory.quality_budget {
         errors.extend(crate::quality::quality_budget_errors(budget));
@@ -2524,7 +2524,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     // The agent backend (issue #284): the selection is one of the two
     // backends the layer ships, and the budget fields are either off or
-    // meaningful — a zero token ceiling is a configuration error, not a
+    // meaningful - a zero token ceiling is a configuration error, not a
     // silent unlimited (an explicit 0 would refuse every dispatch, and
     // a misspelling would silently fall back to `single`).
     if let Some(name) = &factory.backend.name {
@@ -2544,7 +2544,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     {
         // The usage ceiling needs a usage accumulator: the single
         // backend keeps none, so a ceiling on it would sit silently
-        // inert — a configuration error, not a silently dead row.
+        // inert - a configuration error, not a silently dead row.
         errors.push(
             "factory.toml: backend.max_item_tokens needs backend.name = \"resumable\" \
              (the single backend keeps no usage accumulator)"
@@ -2553,7 +2553,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The external tracker (issue #284): every explicit state map value
-    // must name an internal state — a mapping the fold cannot apply is
+    // must name an internal state - a mapping the fold cannot apply is
     // a configuration error, not a silently inert row.
     if let Some(problem) = crate::tracker::state_map_problem(&factory.tracker.states) {
         errors.push(format!("factory.toml: {problem}"));
@@ -2569,7 +2569,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The `[outbox]` table (issue #1594): the channel must be a name the
-    // connector set knows and the endpoint must not be empty — a
+    // connector set knows and the endpoint must not be empty - a
     // half-configured channel is a configuration error, not a silent
     // dead end. The secret (the webhook URL's token or the bot token)
     // is never in this file, so there is nothing else to check here.
@@ -2611,7 +2611,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         seen.push(target.repo.clone());
         // The owner field (issue #126): when present it must name a
-        // person as an email — never an opaque internal account id (the
+        // person as an email - never an opaque internal account id (the
         // ids of one system do not mean anything in another; the email
         // is the portable spelling). Collected with everything else, one
         // report.
@@ -2624,7 +2624,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             }
         }
         // The human review gate (issue #129): a gate with an empty
-        // reviewer pool would hold every merge forever — nobody could
+        // reviewer pool would hold every merge forever - nobody could
         // ever be assigned, so the configuration is an error up front,
         // never a silent dead end.
         if target.human_review && target.reviewers.is_empty() {
@@ -2634,7 +2634,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 i, target.repo
             ));
         }
-        // The line automation id (issue #196): present, it must render —
+        // The line automation id (issue #196): present, it must render -
         // a literal id (no {{placeholder}}) is refused, a literal id
         // carried across lines is exactly the misrouting pitfall, and a
         // malformed placeholder is a configuration error, never a
@@ -2651,36 +2651,36 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The workspace concurrency (issue #196): a declared ceiling of
-    // zero would hold nothing — every run would be refused at
+    // zero would hold nothing - every run would be refused at
     // admission. One run is the floor.
     if factory.max_simultaneous_runs == Some(0) {
         errors.push(
-            "factory.toml: max_simultaneous_runs is 0 — declare at least 1 or drop the field"
+            "factory.toml: max_simultaneous_runs is 0 - declare at least 1 or drop the field"
                 .into(),
         );
     }
     // The review thresholds (issue #196): a table naming nothing is a
     // mistake (the declare-nothing posture is dropping the table), and
-    // a threshold of zero would pass the gate every time — refused, so
+    // a threshold of zero would pass the gate every time - refused, so
     // the file cannot promise a gate it never keeps.
     if let Some(thresholds) = &factory.review_thresholds {
         if thresholds.is_empty() {
             errors.push(
-                "factory.toml: [review_thresholds] declares nothing — name at least one of \
+                "factory.toml: [review_thresholds] declares nothing - name at least one of \
                  merge_approvals/park_rejections or drop the table"
                     .into(),
             );
         }
         if thresholds.merge_approvals == Some(0) {
             errors.push(
-                "factory.toml: review_thresholds.merge_approvals is 0 — declare at \
+                "factory.toml: review_thresholds.merge_approvals is 0 - declare at \
                        least 1 or drop the field"
                     .into(),
             );
         }
         if thresholds.park_rejections == Some(0) {
             errors.push(
-                "factory.toml: review_thresholds.park_rejections is 0 — declare at \
+                "factory.toml: review_thresholds.park_rejections is 0 - declare at \
                        least 1 or drop the field"
                     .into(),
             );
@@ -2690,7 +2690,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // The runner fleet declarations (issue #208): names are the
     // selections' vocabulary, so an empty or repeated name is an error;
     // a member is an email-shaped principal (the resolved owner's
-    // spelling), never an opaque account id — the ids of one system do
+    // spelling), never an opaque account id - the ids of one system do
     // not mean anything in another.
     let mut seen_fleets: Vec<&String> = Vec::new();
     for (i, fleet) in factory.runner_fleets.iter().enumerate() {
@@ -2718,12 +2718,12 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             }
         }
         // The fleet's concurrent-run ceiling (issue #184): a cap of zero
-        // can never run — an honest configuration error, not a silent
+        // can never run - an honest configuration error, not a silent
         // dead fleet.
         if let Some(cap) = fleet.max_concurrent {
             if cap < 1 {
                 errors.push(format!(
-                    "factory.toml: runner_fleets[{i}].max_concurrent is {cap} — a \
+                    "factory.toml: runner_fleets[{i}].max_concurrent is {cap} - a \
                      fleet that can never run caps nothing, use 1 or more"
                 ));
             }
@@ -2733,7 +2733,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // The targets' explicit runner selections (issue #208): a name must
     // be a declared fleet (a typo is a configuration error, never a
     // silent reassignment at dispatch), and a restricted selection
-    // needs its target's own owner at compile time — the resolution's
+    // needs its target's own owner at compile time - the resolution's
     // dispatch-time principal is the resolved owner, so a fleet that
     // names members is unresolvable for a target without one.
     for (i, target) in factory.target.iter().enumerate() {
@@ -2776,7 +2776,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [ci] table (issue #118): glob hygiene, and the security
-    // allowlist may not be empty when the table is present — full CI
+    // allowlist may not be empty when the table is present - full CI
     // must stay forceable (pitfall 1). Absent table: all lists empty,
     // every diff full CI, nothing to check.
     if factory.ci != Ci::default() {
@@ -2807,7 +2807,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
-    // The [merge_gate] table (issue #235): rule hygiene — unique ids,
+    // The [merge_gate] table (issue #235): rule hygiene - unique ids,
     // non-empty reasons, at least one matcher per rule, no empty glob or
     // pattern, a label prefix of the `name-` shape, and a mode spelled
     // in the ladder's vocabulary (the parse already rejects other
@@ -2831,7 +2831,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             if rule.reason.trim().is_empty() {
                 errors.push(format!(
                     "factory.toml: merge_gate.rules[{}].id {:?} carries an empty \
-                     reason — a label without a posted reason is a held nobody \
+                     reason - a label without a posted reason is a held nobody \
                      can audit (issue #235 pitfall 8)",
                     i, rule.id
                 ));
@@ -2842,7 +2842,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 || rule.max_removed.is_some();
             if !matchers {
                 errors.push(format!(
-                    "factory.toml: merge_gate.rules[{}] {:?} names no matcher — \
+                    "factory.toml: merge_gate.rules[{}] {:?} names no matcher - \
                      give it path_globs, content_patterns or a size threshold",
                     i, rule.id
                 ));
@@ -2881,7 +2881,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             if let Some(max) = rule.max_added {
                 if max == 0 {
                     errors.push(format!(
-                        "factory.toml: merge_gate.rules[{}] {}.max_added is 0 — \
+                        "factory.toml: merge_gate.rules[{}] {}.max_added is 0 - \
                          drop the size matcher instead of a rule that never fires",
                         i, rule.id
                     ));
@@ -2890,7 +2890,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             if let Some(max) = rule.max_removed {
                 if max == 0 {
                     errors.push(format!(
-                        "factory.toml: merge_gate.rules[{}] {}.max_removed is 0 — \
+                        "factory.toml: merge_gate.rules[{}] {}.max_removed is 0 - \
                          drop the size matcher instead of a rule that never fires",
                         i, rule.id
                     ));
@@ -2901,13 +2901,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             if !prefix.ends_with('-') || prefix.len() < 2 {
                 errors.push(format!(
                     "factory.toml: merge_gate.label_prefix {prefix:?} must end in \
-                     '-' — it prefixes the outcome labels the gate manages"
+                     '-' - it prefixes the outcome labels the gate manages"
                 ));
             }
         }
     }
 
-    // The [flags] table (issue #238): the feature-flag gate's hygiene —
+    // The [flags] table (issue #238): the feature-flag gate's hygiene -
     // a policy that requires gating names at least one user-facing
     // glob, the flipped-on names satisfy the policy's own convention,
     // and the enabled list never repeats. The absent table has nothing
@@ -2915,7 +2915,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     if let Some(flags) = &factory.flags {
         if flags.require && flags.user_paths.is_empty() {
             errors.push(
-                "factory.toml: flags.require is true while flags.user_paths is empty — \
+                "factory.toml: flags.require is true while flags.user_paths is empty - \
                  a gate that can never name a user-facing change is a misconfiguration"
                     .into(),
             );
@@ -2927,7 +2927,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             }
             if !crate::flags::name_matches_convention(flags, name) {
                 errors.push(format!(
-                    "factory.toml: flags.enabled names {name:?} — it does not satisfy \
+                    "factory.toml: flags.enabled names {name:?} - it does not satisfy \
                      the [flags].naming convention the same table declares"
                 ));
             }
@@ -2940,7 +2940,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
-    // The [diff_guard] table (issue #243): glob hygiene — the exclusions
+    // The [diff_guard] table (issue #243): glob hygiene - the exclusions
     // may never be empty nor repeat, the same messages the ci hygiene
     // carries. An absent table has nothing to check here.
     if !factory.diff_guard.is_absent() {
@@ -2962,7 +2962,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [intake_routing] section (issue #127): the routing can only
-    // narrow what the factory already watches — a `repos` entry must be
+    // narrow what the factory already watches - a `repos` entry must be
     // a target, a list never repeats an entry, and no entry is empty.
     // The absent section (the wildcard) has nothing to check here.
     if !factory.intake_routing.is_absent() {
@@ -2973,13 +2973,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [permissions] table (issue #157): each declared capability
-    // needs a non-empty scopes list of `action:resource` tokens — an
+    // needs a non-empty scopes list of `action:resource` tokens - an
     // entry that authorizes nothing is a configuration error, not a
     // silent gap. The absent table has nothing to check here.
     errors.extend(crate::permissions::validation_errors(&factory.permissions));
 
     // The [merge] table (issue #246): the manifest, when present, must
-    // resolve — every scope a `permission:level` token, no duplicated
+    // resolve - every scope a `permission:level` token, no duplicated
     // permission. The absent table has nothing to check here.
     errors.extend(crate::merge_permissions::validation_errors(
         factory.merge.as_ref(),
@@ -2987,8 +2987,8 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     // The [merge_policy] table (issue #229): the standing merge
     // authorization's own gate. An armed policy must keep the pinned
-    // commit — the whole point of the policy is merging exactly what the
-    // reviewer covered — and must name the capability modes it rides;
+    // commit - the whole point of the policy is merging exactly what the
+    // reviewer covered - and must name the capability modes it rides;
     // the names themselves come from the capability vocabulary, never
     // free text.
     if factory.merge_policy.enabled {
@@ -3002,7 +3002,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
         if factory.merge_policy.allowed_capability_modes.is_empty() {
             errors.push(
-                "factory.toml: merge_policy.enabled lists no allowed_capability_modes — an \
+                "factory.toml: merge_policy.enabled lists no allowed_capability_modes - an \
                  armed policy must name the capability modes it rides"
                     .into(),
             );
@@ -3012,14 +3012,14 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         if !MERGE_POLICY_MODES.contains(&mode.as_str()) {
             errors.push(format!(
                 "factory.toml: merge_policy.allowed_capability_modes {mode:?} is not a \
-                 capability mode — one of {}",
+                 capability mode - one of {}",
                 MERGE_POLICY_MODES.join("/")
             ));
         }
     }
 
     // The [scheduling] table (issue #242): the scheduler's own hygiene
-    // — reference shapes, no self-dependency, group caps and retry
+    // - reference shapes, no self-dependency, group caps and retry
     // limits inside the invariants ceiling. The absent table has
     // nothing to check here.
     if !factory.scheduling.is_absent() {
@@ -3032,7 +3032,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 
     // The [commit_attribution] table (issue #203): the policy's
     // allowlist entries are author identities the factory spells the
-    // one way every surface does — email addresses. A non-email entry
+    // one way every surface does - email addresses. A non-email entry
     // is a config error, not a runtime surprise.
     if let Some(policy) = &factory.commit_attribution {
         for author in &policy.allowlist {
@@ -3046,7 +3046,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [identity] table (issue #291): the run's git commit
-    // identity — the definition-wide table and every target's own
+    // identity - the definition-wide table and every target's own
     // override are checked alike: fields non-empty, emails in email
     // form, the committer pair named together, and a `fallback =
     // "error"` table complete (the demand the run-time refusal is
@@ -3063,7 +3063,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     }
 
     // The [credential_scopes] table (issue #288): the door's config
-    // hygiene — every `runs` value names a defined set, every set
+    // hygiene - every `runs` value names a defined set, every set
     // holds at least one credential from the closed vocabulary, and
     // the host lists are non-empty and deduplicated. The absent (or
     // present-but-empty) table has nothing to check here.
@@ -3077,12 +3077,12 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         for (idx, window) in factory.usage_windows.iter().enumerate() {
             if window.id.trim().is_empty() {
                 errors.push(format!(
-                    "factory.toml: usage_windows[{idx}].id is empty — window ids must be \
+                    "factory.toml: usage_windows[{idx}].id is empty - window ids must be \
                      non-empty strings"
                 ));
             } else if !seen_ids.insert(&window.id) {
                 errors.push(format!(
-                    "factory.toml: usage_windows[{idx}].id {:?} is duplicated — window ids \
+                    "factory.toml: usage_windows[{idx}].id {:?} is duplicated - window ids \
                      must be unique",
                     window.id
                 ));
@@ -3093,7 +3093,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
                 "daily" | "weekly" | "monthly" | "never"
             ) {
                 errors.push(format!(
-                    "factory.toml: usage_windows[{idx}].reset_cadence {:?} is not recognized — \
+                    "factory.toml: usage_windows[{idx}].reset_cadence {:?} is not recognized - \
                      must be one of: daily, weekly, monthly, never",
                     window.reset_cadence
                 ));
@@ -3162,7 +3162,7 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
 }
 
 /// The cross-field diagnostics (issue #155): a sub-table set while the
-/// capability that would ever read it sits off — a partial section, dead
+/// capability that would ever read it sits off - a partial section, dead
 /// configuration a hot-reload cycle would happily keep. Diagnostics,
 /// never errors: an operator whose factory works today keeps it working;
 /// the daemon, `spiral factory check` and the reload log say the dead
@@ -3173,28 +3173,28 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
     let mut warnings = Vec::new();
     if factory.ci != Ci::default() && factory.modes.optimize == Mode::Off {
         warnings.push(
-            "factory.toml: the [ci] table is set while modes.optimize is off — the CI rules are \
+            "factory.toml: the [ci] table is set while modes.optimize is off - the CI rules are \
              never consulted (e.g. set modes.optimize = \"shadow\" to classify, or drop the table)"
                 .into(),
         );
     }
     if !factory.intake_routing.is_absent() && factory.modes.intake != Mode::On {
         warnings.push(format!(
-            "factory.toml: the [intake_routing] table is set while modes.intake is {} — the \
+            "factory.toml: the [intake_routing] table is set while modes.intake is {} - the \
              routing is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
             factory.modes.intake
         ));
     }
     if factory.quality_budget.is_some() && factory.modes.delivery == Mode::Off {
         warnings.push(
-            "factory.toml: the [quality_budget] table is set while modes.delivery is off — the \
+            "factory.toml: the [quality_budget] table is set while modes.delivery is off - the \
              budget is never enforced (e.g. set modes.delivery = \"shadow\", or drop the table)"
                 .into(),
         );
     }
     if !factory.scheduling.is_absent() && factory.modes.intake != Mode::On {
         warnings.push(format!(
-            "factory.toml: the [scheduling] table is set while modes.intake is {} — the \
+            "factory.toml: the [scheduling] table is set while modes.intake is {} - the \
              scheduler is never consulted (e.g. set modes.intake = \"on\", or drop the table)",
             factory.modes.intake
         ));
@@ -3205,7 +3205,7 @@ pub fn warnings(factory: &Factory) -> Vec<String> {
         {
             warnings.push(
                 "factory.toml: the [commit_attribution] table is set with mode \
-                 agent_identity and an empty allowlist — the policy is inert (e.g. set \
+                 agent_identity and an empty allowlist - the policy is inert (e.g. set \
                  mode = \"owner_author\", or name the agents whose commits it approves)"
                     .into(),
             );

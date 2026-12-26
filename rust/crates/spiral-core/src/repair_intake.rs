@@ -1,9 +1,9 @@
-//! spiral_core::repair_intake — the main-branch CI-failure repair
+//! spiral_core::repair_intake - the main-branch CI-failure repair
 //! intake (issue #202).
 //!
 //! `ci_feedback` (issue #212) follows one pull request's failing checks:
 //! a PR has a chain of rounds, an in-flight lock per SHA, an exhausted
-//! ceiling. A red run on the *default branch* has no PR to retry — the
+//! ceiling. A red run on the *default branch* has no PR to retry - the
 //! evidence stopped at the `ci_completed` fact and the failure was
 //! invisible to the pipeline. This module closes that gap as one pure
 //! decision:
@@ -12,13 +12,13 @@
 //!   - a failure on anything but the configured default branch is not
 //!     main-branch work ([`RepairDecision::WrongBranch`]);
 //!   - a failure already tracked is skipped ([`RepairDecision::AlreadyTracked`]):
-//!     the origin-based dedup keys on (branch, head) — the same failing
+//!     the origin-based dedup keys on (branch, head) - the same failing
 //!     commit answered once, and two concurrent intakes see the same
 //!     key;
 //!   - a repository at its open-repair ceiling reports
 //!     [`RepairDecision::RepoLimit`] (`DEFAULT_MAX_OPEN_REPAIRS`), the
 //!     anti-task-storm bound;
-//!   - otherwise [`RepairDecision::Created`] — the intake record the
+//!   - otherwise [`RepairDecision::Created`] - the intake record the
 //!     edges append ([`created_span`], or the once-per-head
 //!     [`capped_span`]).
 //!
@@ -27,10 +27,10 @@
 //! detail, when the edge passes one, is bounded by `ci_feedback`'s
 //! proven tail cut. Span ids are the same FNV-1a dedup identity every
 //! other span rides: an intake computed twice from the same store state
-//! has one id, and the store's dedup drops the second append — the
+//! has one id, and the store's dedup drops the second append - the
 //! per-head lock, no lock file, no lost update (ADR-0001 D4).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The GitHub run read and the store append live at the
 //! edges (`spiral ci repair`).
 
@@ -41,19 +41,19 @@ use serde_json::{json, Map};
 /// The per-repository open-repair ceiling (issue #202): distinct open
 /// (branch, head) intakes a repo can carry before new failures on other
 /// heads report `repo_limit`. One repair per failing head is the dedup;
-/// two concurrent open heads is the cap — a repo whose whole tree breaks
+/// two concurrent open heads is the cap - a repo whose whole tree breaks
 /// per-commit does not become an intake factory.
 pub const DEFAULT_MAX_OPEN_REPAIRS: usize = 2;
 
 /// How many failing runs one intake carries into the span, newest
-/// first; the rest are dropped (boundedness over completeness — the
+/// first; the rest are dropped (boundedness over completeness - the
 /// names that fit are the summary, the runs list stays readable).
 pub const MAX_FAILED_RUNS: usize = 5;
 
 /// How long an intake stays open (issue #202), in seconds (the default:
 /// one week): a created intake is the repair's record, and a branch
 /// whose repair is past the window failed again long enough
-/// afterwards to count new — the ceiling counts live intakes only, so
+/// afterwards to count new - the ceiling counts live intakes only, so
 /// two old repairs never fill the cap forever. `0` on an intake reads
 /// live (no timestamp to age out; over-dedup is the safe side).
 pub const DEFAULT_OPEN_WINDOW_S: usize = 7 * 24 * 3600;
@@ -63,16 +63,16 @@ pub const DEFAULT_OPEN_WINDOW_S: usize = 7 * 24 * 3600;
 pub const MAX_RUN_NAME_CHARS: usize = 120;
 
 /// The span kind a recorded intake carries (issue #202): one per
-/// (repo, branch, head) — the id-dedup serializes concurrent intakes.
+/// (repo, branch, head) - the id-dedup serializes concurrent intakes.
 pub const KIND_CREATED: &str = "repair_intake_created";
 /// The span kind the edge appends once a repo's open-repair ceiling is
-/// spent for a head: the audit line the operator reads — this failure
+/// spent for a head: the audit line the operator reads - this failure
 /// was seen and capped, not lost.
 pub const KIND_CAPPED: &str = "repair_intake_capped";
 
 /// One failing run's summary (issue #202): the check name and the
 /// optional bounded detail (a log tail the edge cut before handing it
-/// in — [`crate::ci_feedback`]`::tail_lines`/`join_tail` bound it).
+/// in - [`crate::ci_feedback`]`::tail_lines`/`join_tail` bound it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedRun {
     /// The check / job name.
@@ -85,7 +85,7 @@ pub struct FailedRun {
 /// One already-open repair intake (issue #202): the branch and head
 /// the earlier intake recorded, read back from the store's spans, and
 /// when the intake was created (`at_s`, epoch seconds; `0` is a
-/// timestamp-less record and counts live — the safe side of the dedup).
+/// timestamp-less record and counts live - the safe side of the dedup).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenRepair {
     /// The branch the repair tracks.
@@ -106,7 +106,7 @@ pub struct IntakeInput {
     pub repo: String,
     /// The branch the failure rode.
     pub branch: String,
-    /// The repository's default branch — the origin gate.
+    /// The repository's default branch - the origin gate.
     pub default_branch: String,
     /// The failing head (a sha, the origin's identity).
     pub head: String,
@@ -178,7 +178,7 @@ pub enum RepairDecision {
         /// The open repairs that filled it.
         open: usize,
     },
-    /// The failure rode a non-default branch — CI feedback's PR path
+    /// The failure rode a non-default branch - CI feedback's PR path
     /// governs those; main-branch intake stays in scope.
     WrongBranch,
     /// Nothing failed: nothing to do.
@@ -229,7 +229,7 @@ pub fn evaluate(input: &IntakeInput) -> RepairDecision {
 
 /// The failing runs' names as the span carries them: capped to
 /// [`MAX_FAILED_RUNS`] entries, each name truncated to
-/// [`MAX_RUN_NAME_CHARS`] characters (the newest first — the caller
+/// [`MAX_RUN_NAME_CHARS`] characters (the newest first - the caller
 /// orders its list).
 pub fn run_names(failed: &[FailedRun]) -> Vec<String> {
     failed
@@ -245,7 +245,7 @@ pub fn run_names(failed: &[FailedRun]) -> Vec<String> {
 }
 
 /// The created intake's span (issue #202): one per
-/// (repo, branch, head) — the span id is the FNV-1a of those three, so
+/// (repo, branch, head) - the span id is the FNV-1a of those three, so
 /// two concurrent intakes of the same failing origin compute the same
 /// id and the store's dedup keeps one append. Item-less (fleet-level):
 /// a default-branch failure belongs to no work item.
@@ -273,7 +273,7 @@ pub fn created_span(input: &IntakeInput, ts: &str, factory_version: &str) -> Spa
 }
 
 /// The capped head's span (issue #202): the failure was seen and the
-/// ceiling refused it. One per head, like the created span — the dedup
+/// ceiling refused it. One per head, like the created span - the dedup
 /// keeps the first, later repeats of the same failing origin append
 /// nothing.
 pub fn capped_span(input: &IntakeInput, ts: &str, factory_version: &str) -> Span {
@@ -287,7 +287,7 @@ pub fn capped_span(input: &IntakeInput, ts: &str, factory_version: &str) -> Span
     Span::new(
         // The origin key with the kind's own suffix: the created and
         // the capped record for one failing origin stay two identities
-        // — a capped head never eats a later created span's slot (the
+        // - a capped head never eats a later created span's slot (the
         // CLI reads created spans only for the dedup; the capped line
         // is the separate audit record, still once per head).
         span_id(
@@ -370,7 +370,7 @@ mod tests {
             }
         );
         // Two concurrent intakes of one failure report the same
-        // already-tracked answer — the origin-based dedup keys on
+        // already-tracked answer - the origin-based dedup keys on
         // (branch, head), never the arrival time.
         assert_eq!(decision, evaluate(&tracked.clone()));
 
@@ -467,7 +467,7 @@ mod tests {
             &json!(["build"]),
             "the span carries the failing runs' names, not their logs"
         );
-        // The capped span for the same head is its own kind — and the
+        // The capped span for the same head is its own kind - and the
         // same id prefix means the dedup key stays per-origin.
         let capped = capped_span(&input(vec![failure_from_log("build")]), "ts", "v");
         assert_eq!(capped.kind, KIND_CAPPED);

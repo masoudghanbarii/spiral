@@ -1,15 +1,15 @@
-//! spiral_core::redact — the secret-redaction layer (issue #304).
+//! spiral_core::redact - the secret-redaction layer (issue #304).
 //!
 //! One pure pass over any string replaces every credential-shaped token
 //! with the deterministic [`REDACTED`] placeholder, so a secret that
 //! reaches a log line, an error message or any other user-facing
-//! surface renders as unmistakable redacted content — never the secret
+//! surface renders as unmistakable redacted content - never the secret
 //! itself. The shapes live in [`redact_patterns`] (one registry, never
 //! a redaction call site) and the engine applies each as a whole-token,
 //! word-boundary-anchored match:
 //!
 //! * a match may start only after a non-word character (or at the
-//!   text's start) — `mysk-…` and `a_ghp_…` never match;
+//!   text's start) - `mysk-…` and `a_ghp_…` never match;
 //! * a match always consumes the candidate's maximal body run, never a
 //!   cut mid-token, and a body longer than the shape allows is spared
 //!   whole;
@@ -20,7 +20,7 @@
 //!
 //! Matching walks ASCII bytes: every replaced range is an ASCII-only
 //! run, so non-ASCII input (em-dashes, accented prose) is preserved
-//! byte-for-byte and can never corrupt a pattern — the definitions are
+//! byte-for-byte and can never corrupt a pattern - the definitions are
 //! token trees in a dedicated source file, not string literals (issue
 //! #304's encoding-corruption pitfall).
 //!
@@ -103,8 +103,8 @@ pub fn patterns() -> &'static [Pattern] {
 }
 
 /// Redact one string: every whole-token match of every registered
-/// shape becomes [`REDACTED`]; everything else — all non-ASCII content
-/// included — is preserved byte-for-byte. Idempotent.
+/// shape becomes [`REDACTED`]; everything else - all non-ASCII content
+/// included - is preserved byte-for-byte. Idempotent.
 pub fn redact(input: &str) -> String {
     let mut current: Option<String> = None;
     for pattern in patterns() {
@@ -151,7 +151,7 @@ fn matches_of(text: &str, pattern: &Pattern) -> Vec<(usize, usize)> {
         };
         match claimed {
             Some(end) => at = end,
-            // No match here: step one byte — except under the generic
+            // No match here: step one byte - except under the generic
             // run shape, whose sub-runs can never qualify where the
             // run's start did not (a sub-run is shorter, and its
             // classes are a subset of the run's), so the run is
@@ -194,7 +194,7 @@ fn prefixed_at(
         .max_by_key(|prefix| prefix.len())?;
     let body_start = at + best.len();
     // Over-long bodies can never qualify, so the walk is capped one
-    // past the shape's maximum — the scan is bounded by the shape, not
+    // past the shape's maximum - the scan is bounded by the shape, not
     // by the payload, and a body longer than `max_body` is spared
     // whole (never cut mid-token).
     let body_end = bounded_body_run_end(bytes, body_start, charset, max_body + 1);
@@ -291,7 +291,7 @@ fn jwt_at(bytes: &[u8], at: usize, ranges: &mut Vec<(usize, usize)>) -> Option<u
 /// Try one generic high-entropy match at `at`: the maximal slug run
 /// from `at` (never empty there), ≥ `min_len` chars, all three
 /// character classes. The three-class rule is what spares the
-/// ordinary near-misses — hex commit hashes and ids carry two.
+/// ordinary near-misses - hex commit hashes and ids carry two.
 fn entropic_at(
     bytes: &[u8],
     at: usize,
@@ -352,7 +352,7 @@ fn prefix_at(bytes: &[u8], at: usize, prefix: &str) -> bool {
 
 /// The regex `\b` on a candidate's left edge: the previous byte is
 /// missing (the text's start) or a non-word character. Multi-byte
-/// characters — an em-dash, accented prose — are non-word bytes, so
+/// characters - an em-dash, accented prose - are non-word bytes, so
 /// the boundary holds around them (issue #304's encoding pitfall).
 fn word_boundary_left(bytes: &[u8], at: usize) -> bool {
     at == 0 || !is_word(bytes[at - 1])
@@ -367,7 +367,7 @@ fn is_slug_byte(byte: u8) -> bool {
 }
 
 /// How many of the three classes (lowercase, uppercase, digit) `body`
-/// carries — the false-positive shield: plain prose and hex ids carry
+/// carries - the false-positive shield: plain prose and hex ids carry
 /// one or two classes, real random secrets carry all three (or their
 /// prefix carries the specificity).
 fn class_count(body: &[u8]) -> u8 {
@@ -404,8 +404,8 @@ pub fn redact_json(value: &Value) -> Value {
 
 /// One span with every free-form string field redacted (issue #304):
 /// `kind`, the optional attribution labels and the whole `attrs` tree.
-/// The schema-validated identity fields — `id`, `ts`, `item`, `run`,
-/// `stage`, `source`, `factory`, the counts — pass through untouched,
+/// The schema-validated identity fields - `id`, `ts`, `item`, `run`,
+/// `stage`, `source`, `factory`, the counts - pass through untouched,
 /// so a redacted span re-validates and keeps the id the store's dedup
 /// and the ingest's idempotence rely on.
 pub fn redact_span(span: &Span) -> Span {
@@ -516,7 +516,7 @@ mod tests {
     }
 
     /// Folded over the registry: each shape matches its sample inside a
-    /// full pass and — the false-positive test — its negative prose
+    /// full pass and - the false-positive test - its negative prose
     /// survives byte-identical.
     #[test]
     fn every_pattern_matches_its_sample_and_spares_its_negative() {
@@ -541,8 +541,8 @@ mod tests {
         }
     }
 
-    /// One pass over a string carrying every covered secret kind —
-    /// provider keys, the bearer scheme, JWTs and the generic shape —
+    /// One pass over a string carrying every covered secret kind -
+    /// provider keys, the bearer scheme, JWTs and the generic shape -
     /// redacts all of them at once.
     #[test]
     fn one_pass_redacts_every_covered_secret_kind() {
@@ -561,9 +561,9 @@ mod tests {
         }
     }
 
-    /// A string with no secrets — the registry's near-miss negatives,
+    /// A string with no secrets - the registry's near-miss negatives,
     /// boundary-glued lookalikes, lowercase commit hashes, span ids and
-    /// timestamps — round-trips byte-identical.
+    /// timestamps - round-trips byte-identical.
     #[test]
     fn prose_and_near_misses_round_trip_unchanged() {
         let negatives: Vec<String> = patterns()
@@ -580,34 +580,37 @@ mod tests {
     }
 
     /// Em-dashes, accents and CJK around a secret never corrupt the
-    /// matching — the boundary holds on non-ASCII bytes and the Unicode
+    /// matching - the boundary holds on non-ASCII bytes and the Unicode
     /// prose is preserved byte-for-byte.
     #[test]
     fn non_ascii_prose_keeps_its_unicode_and_redacts_its_secret() {
-        let input = "café — naïve résumé; 错误: sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6 — done";
+        // The separators are en dashes: non-ASCII, non-word bytes that keep
+        // this test about Unicode prose rather than about a token-body
+        // character (a hyphen is in the token body).
+        let input = "café – naïve résumé; 错误: sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6 – done";
         let redacted = redact(input);
         assert!(redacted.contains(REDACTED));
         assert!(!redacted.contains("Q1w2E3r4T5y6"));
-        for kept in ["café", "naïve", "résumé", "错误:", "— done"] {
+        for kept in ["café", "naïve", "résumé", "错误:", "– done"] {
             assert!(
                 redacted.contains(kept),
                 "{kept:?} must survive in {redacted:?}"
             );
         }
-        // The token glued straight to em-dashes: the run stops on the
+        // The token glued straight to en-dashes: the run stops on the
         // non-word lead byte and the left boundary still holds.
-        let redacted = redact("café—sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6—après");
+        let redacted = redact("café–sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6–après");
         assert!(
             redacted.contains(REDACTED),
             "the glued token must be redacted"
         );
         assert!(!redacted.contains("Q1w2E3r4T5y6"));
-        assert!(redacted.starts_with("café—") && redacted.ends_with("—après"));
+        assert!(redacted.starts_with("café–") && redacted.ends_with("–après"));
     }
 
     /// Redaction is idempotent: the placeholder matches nothing, so the
     /// layered calls (ingest, store, API) are the identity on already
-    /// redacted text — including inside a JSON tree.
+    /// redacted text - including inside a JSON tree.
     #[test]
     fn redaction_is_idempotent() {
         let once = redact("Bearer qL3wZe7kN2mS9pT5vR8xU4cJ6gH1fYaBo");
@@ -638,14 +641,14 @@ mod tests {
     }
 
     /// Redacting a span scrubs the free-form fields and leaves the
-    /// schema and identity fields byte-identical — a redacted span
+    /// schema and identity fields byte-identical - a redacted span
     /// still validates and dedups on the same id.
     #[test]
     fn span_redaction_scrubs_free_form_fields_only() {
         let mut attrs = Map::new();
         attrs.insert(
             String::from("error"),
-            Value::String(String::from("401 — sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6")),
+            Value::String(String::from("401 - sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6")),
         );
         let span = Span {
             kind: String::from("failed_run"),

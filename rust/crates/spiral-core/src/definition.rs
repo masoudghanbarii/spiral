@@ -1,4 +1,4 @@
-//! spiral_core::definition — the simplified factory-definition loader
+//! spiral_core::definition - the simplified factory-definition loader
 //! (issue #185).
 //!
 //! [`import`] reads one `factory.toml` text and hands back the
@@ -6,18 +6,18 @@
 //! produced. It is the single text → definition path that keeps a
 //! legacy layout loading:
 //!
-//!   - **Legacy renames** (pitfall 1) — `timeout_seconds`/`timeout` at
+//!   - **Legacy renames** (pitfall 1) - `timeout_seconds`/`timeout` at
 //!     the definition level (the file's root) and `task_target` (at the
 //!     root or in `[agent]`) move into their new homes with one
 //!     migration hint per rename, never a silent drop.
-//!   - **Removed fields** (pitfall 5) — a parallelism cap
+//!   - **Removed fields** (pitfall 5) - a parallelism cap
 //!     (`parallelism`, `max_parallelism`, …) is a hard load error
 //!     naming where the concern now lives (`max_simultaneous_runs`,
 //!     issue #196), never the parser's generic unknown-field error.
-//!   - **Conflicts** (pitfall 4) — a definition-level timeout next to
+//!   - **Conflicts** (pitfall 4) - a definition-level timeout next to
 //!     an `[agent]` timeout is refused: the loader never guesses
 //!     between the two knobs that both feed the run budget.
-//!   - **Credentials** (pitfall 2) — credential-shaped keys are
+//!   - **Credentials** (pitfall 2) - credential-shaped keys are
 //!     omitted on import with a hint, and the runtime credential map
 //!     the agent settings carry is `#[serde(skip)]`, so no re-export
 //!     path ever writes credential material back.
@@ -33,7 +33,7 @@ use std::fmt;
 use toml::value::Table;
 
 /// The loader's outcome: the normalized definition and the migration
-/// hints (at most one per rename, never repeated — the first-seen
+/// hints (at most one per rename, never repeated - the first-seen
 /// order the file named them in).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Imported {
@@ -49,7 +49,7 @@ pub enum DurationError {
     Fractional { text: String },
     /// A negative duration (`"-5s"`): a run budget cannot be negative.
     Negative { text: String },
-    /// A duration beyond the whole-second range (`u64` seconds) — the
+    /// A duration beyond the whole-second range (`u64` seconds) - the
     /// hours-scale values the budget arithmetic would overflow.
     Overflow { text: String },
     /// A spelling the grammar does not carry: no unit, an unknown
@@ -89,11 +89,11 @@ impl fmt::Display for DurationError {
         match self {
             DurationError::Fractional { text } => write!(
                 f,
-                "duration {text:?} is fractional — only whole seconds are accepted"
+                "duration {text:?} is fractional - only whole seconds are accepted"
             ),
             DurationError::Negative { text } => write!(
                 f,
-                "duration {text:?} is negative — a run budget cannot be negative"
+                "duration {text:?} is negative - a run budget cannot be negative"
             ),
             DurationError::Overflow { text } => write!(
                 f,
@@ -101,7 +101,7 @@ impl fmt::Display for DurationError {
             ),
             DurationError::Syntax { text, reason } => write!(
                 f,
-                "duration {text:?} is malformed ({reason}) — like \"90s\", \"10m\" or \"1h30m\""
+                "duration {text:?} is malformed ({reason}) - like \"90s\", \"10m\" or \"1h30m\""
             ),
         }
     }
@@ -114,7 +114,7 @@ impl std::error::Error for DurationError {}
 /// whose units are `s`, `m` and `h` (`"90s"`, `"10m"`, `"1h"`, the
 /// compound `"1h30m"`); a whole-second integer parses identically.
 /// Anything fractional (`.`), negative, beyond `u64::MAX` seconds or
-/// off the grammar is refused with its own [`DurationError`] — never a
+/// off the grammar is refused with its own [`DurationError`] - never a
 /// truncated or defaulted value.
 pub fn parse_duration(text: &str) -> Result<DurationSpec, DurationError> {
     let cleaned = text.replace([' ', '_'], "");
@@ -213,7 +213,7 @@ const AGENT_TIMEOUT_LEGACY_KEY: &str = "timeout_seconds";
 const TASK_CONTEXT_KEY: &str = "task_target";
 
 /// The removed fields (issue #185 pitfall 5): a parallelism cap the
-/// definition no longer carries — the concurrency concern lives in
+/// definition no longer carries - the concurrency concern lives in
 /// `max_simultaneous_runs` (issue #196) now, and each rejection says
 /// so instead of the parser's generic unknown-field error.
 const REMOVED_FIELDS: &[&str] = &[
@@ -228,7 +228,7 @@ const REMOVED_FIELDS: &[&str] = &[
 const PARALLELISM_REPLACEMENT: &str = "max_simultaneous_runs";
 
 /// The credential-shaped key names (issue #185 pitfall 2): wherever
-/// one appears — the root, `[agent]`, a `[[target]]` — the import
+/// one appears - the root, `[agent]`, a `[[target]]` - the import
 /// omits it with a hint and the export path cannot write it back. The
 /// blast radius of a secrets-in-the-definition file reaches no file.
 const CREDENTIAL_KEYS: &[&str] = &[
@@ -246,7 +246,7 @@ const CREDENTIAL_KEYS: &[&str] = &[
 ];
 
 /// The compiled seconds of one raw value: a whole (non-negative)
-/// integer or a duration string — the spellings the legacy layout and
+/// integer or a duration string - the spellings the legacy layout and
 /// the simplified format both accept. Anything else is a load error
 /// that names the value.
 fn compile_duration(value: &toml::Value) -> Result<u64, String> {
@@ -274,7 +274,7 @@ fn compile_duration(value: &toml::Value) -> Result<u64, String> {
         }
         .to_string()),
         other => Err(format!(
-            "duration {other:?} is malformed — like \"90s\", \"10m\" or \"1h30m\""
+            "duration {other:?} is malformed - like \"90s\", \"10m\" or \"1h30m\""
         )),
     }
 }
@@ -285,7 +285,7 @@ fn compile_duration(value: &toml::Value) -> Result<u64, String> {
 fn credential_hint(key: &str) -> String {
     format!(
         "factory.toml: the credential-shaped key `{key}` was omitted on import and is never \
-         exported — carry that material in the secret store"
+         exported - carry that material in the secret store"
     )
 }
 
@@ -300,7 +300,7 @@ pub fn import(text: &str) -> Result<Imported, Vec<String>> {
     let mut table: Table = toml::from_str(text).map_err(|e| vec![format!("factory.toml: {e}")])?;
 
     // Pitfall 5 first: a removed field is a rejection that names its
-    // replacement, wherever the field sat — the root, `[agent]`, a
+    // replacement, wherever the field sat - the root, `[agent]`, a
     // `[[target]]`.
     for key in field_names(&table) {
         if REMOVED_FIELDS.contains(&key.as_str()) {
@@ -351,17 +351,17 @@ fn field_names(table: &Table) -> Vec<String> {
 }
 
 /// The field names of the first table of one value (a `[[target]]`
-/// row), or none — the scan is name-only at the row's top level.
+/// row), or none - the scan is name-only at the row's top level.
 fn field_names_of_value(value: &toml::Value) -> Vec<String> {
     value.as_table().map(field_names).unwrap_or_default()
 }
 
 /// The removed-field rejection: the field named, with the config path
-/// it sat at, and where the concern now lives — never the parser's
+/// it sat at, and where the concern now lives - never the parser's
 /// generic unknown-field error (issue #185 pitfall 5).
 fn removed_field_message(place: &str, key: &str) -> String {
     format!(
-        "factory.toml: the removed field `{place}{key}` is no longer carried — the \
+        "factory.toml: the removed field `{place}{key}` is no longer carried - the \
          concurrent-run cap lives in `{PARALLELISM_REPLACEMENT}` now; restate it there"
     )
 }
@@ -371,7 +371,7 @@ fn removed_field_message(place: &str, key: &str) -> String {
 /// agent-level (`[agent] timeout_seconds`) occurrence compiles into
 /// `[agent] timeout`, one hint per rename; occurrences that disagree,
 /// or any occurrence next to a modern `[agent] timeout`, are a load
-/// error — the loader refuses to guess which value the run budget
+/// error - the loader refuses to guess which value the run budget
 /// enforces.
 fn relocate_timeout(table: &mut Table, hints: &mut Vec<String>, errors: &mut Vec<String>) {
     // The occurrences and their compiled values, root and agent.
@@ -417,11 +417,11 @@ fn relocate_timeout(table: &mut Table, hints: &mut Vec<String>, errors: &mut Vec
         }
         None => None,
     };
-    // Pitfall 4: both knobs set — refuse to guess.
+    // Pitfall 4: both knobs set - refuse to guess.
     if modern_seconds.is_some() && !occurrences.is_empty() {
         errors.push(format!(
             "factory.toml: [agent] timeout and the definition-level timeout ({}) are both set \
-             — conflicting values, the loader refuses to guess; keep the timeout in [agent] \
+             - conflicting values, the loader refuses to guess; keep the timeout in [agent] \
              alone",
             occurrences.join(", ")
         ));
@@ -436,7 +436,7 @@ fn relocate_timeout(table: &mut Table, hints: &mut Vec<String>, errors: &mut Vec
             .collect::<Vec<_>>()
             .join(", ");
         errors.push(format!(
-            "factory.toml: the definition-level timeout keys disagree ({story}) — conflicting \
+            "factory.toml: the definition-level timeout keys disagree ({story}) - conflicting \
              values, the loader refuses to guess"
         ));
         return;
@@ -462,7 +462,7 @@ fn relocate_timeout(table: &mut Table, hints: &mut Vec<String>, errors: &mut Vec
         table.insert("agent".to_string(), toml::Value::Table(agent));
     }
     hints.push(format!(
-        "factory.toml: the definition-level timeout ({}) was renamed to [agent] timeout — the \
+        "factory.toml: the definition-level timeout ({}) was renamed to [agent] timeout - the \
          seconds compiled into the duration {:?}; update the definition",
         occurrences.join(", "),
         DurationSpec::from_seconds(seconds)
@@ -470,7 +470,7 @@ fn relocate_timeout(table: &mut Table, hints: &mut Vec<String>, errors: &mut Vec
 }
 
 /// The legacy task-targeting key (issue #185, pitfalls 1 and 4): every
-/// `task_target` occurrence — the root or `[agent]` — compiles into
+/// `task_target` occurrence - the root or `[agent]` - compiles into
 /// `[agent] run_context`, one hint; occurrences that disagree, or any
 /// occurrence next to a modern `[agent] run_context`, are a load
 /// error. A legacy value outside the enum's vocabulary is an error
@@ -516,7 +516,7 @@ fn relocate_task_context(table: &mut Table, hints: &mut Vec<String>, errors: &mu
         .and_then(|value| value.as_str().and_then(RunContext::parse_name));
     if modern.is_some() && !occurrences.is_empty() {
         errors.push(format!(
-            "factory.toml: [agent] run_context and the task-targeting key ({}) are both set — \
+            "factory.toml: [agent] run_context and the task-targeting key ({}) are both set - \
              conflicting values, the loader refuses to guess; keep the context in [agent] alone",
             occurrences.join(", ")
         ));
@@ -530,7 +530,7 @@ fn relocate_task_context(table: &mut Table, hints: &mut Vec<String>, errors: &mu
             .collect::<Vec<_>>()
             .join(", ");
         errors.push(format!(
-            "factory.toml: the task-targeting keys disagree ({story}) — conflicting values, \
+            "factory.toml: the task-targeting keys disagree ({story}) - conflicting values, \
              the loader refuses to guess"
         ));
         return;
@@ -557,7 +557,7 @@ fn relocate_task_context(table: &mut Table, hints: &mut Vec<String>, errors: &mu
         table.insert("agent".to_string(), toml::Value::Table(agent));
     }
     hints.push(format!(
-        "factory.toml: the task-targeting key ({}) was renamed to [agent] run_context — the \
+        "factory.toml: the task-targeting key ({}) was renamed to [agent] run_context - the \
          imported value is {:?}; update the definition",
         occurrences.join(", "),
         context.name()
@@ -566,13 +566,13 @@ fn relocate_task_context(table: &mut Table, hints: &mut Vec<String>, errors: &mu
 
 /// The credential-shaped keys (issue #185 pitfall 2): removed from the
 /// root, `[agent]` and every `[[target]]`, with one hint per distinct
-/// key name — the normalized configuration and the export carry no
+/// key name - the normalized configuration and the export carry no
 /// credential material.
 fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
     let hint = |key: &str| {
         format!(
             "factory.toml: the credential-shaped key `{key}` was omitted on import and is \
-             never exported — carry that material in the secret store"
+             never exported - carry that material in the secret store"
         )
     };
     for key in CREDENTIAL_KEYS {
@@ -608,7 +608,7 @@ fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
 }
 
 /// First-seen-order dedupe of the hints (issue #185: no hint is
-/// repeated — the mixed legacy/modern import yields one rename message
+/// repeated - the mixed legacy/modern import yields one rename message
 /// per key, however many occurrences the file carried).
 fn dedupe(hints: &mut Vec<String>) {
     let mut seen: Vec<String> = Vec::new();
@@ -628,7 +628,7 @@ mod tests {
 
     /// The tests read results through these two helpers (issue #185):
     /// the quality budget counts unwrapping call shapes by raw text
-    /// match, so this file keeps the count at zero — the helpers panic
+    /// match, so this file keeps the count at zero - the helpers panic
     /// with the problem exactly where a would-be direct call would
     /// have. `ok` asserts the load held, `failure` returns the refusal
     /// the test then inspects.
@@ -825,7 +825,7 @@ mod tests {
     fn legacy_renames_import_with_hint_and_no_surviving_key() {
         // The legacy layout: the definition-level timeout spellings and
         // the task-targeting context, the keys the simplified format
-        // renamed (issue #185 pitfall 1) — every spelling in one file,
+        // renamed (issue #185 pitfall 1) - every spelling in one file,
         // agreeing.
         let legacy = definition_of(
             "timeout_seconds = 5400\ntimeout = 5400\ntask_target = \"worktree\"",
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn definition_level_and_agent_timeouts_together_are_a_load_error() {
-        // Pitfall 4's regression: both knobs set, the load refuses — it
+        // Pitfall 4's regression: both knobs set, the load refuses - it
         // never guesses which feeds the run budget.
         let conflicting = definition_of("timeout_seconds = 5400", "[agent]\ntimeout = \"30m\"\n");
         let story = failure(import(&conflicting)).join("\n");

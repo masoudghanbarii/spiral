@@ -7,7 +7,7 @@
 //! terminated" and "run status transitions" the operator watches a
 //! false-positive "working" signal. In a fleet of autonomous coding
 //! agents that erodes trust in the dashboard and delays incident
-//! response — a stuck run looks like a working one.
+//! response - a stuck run looks like a working one.
 //!
 //! The fix is scope. Activity is decided **per turn**, from the spans
 //! inside that turn, never from the run's aggregate status:
@@ -15,7 +15,7 @@
 //! - [`TurnBoundary`] partitions a run's spans into turns.
 //! - [`classify`] resolves one turn to an [`Activity`].
 //! - [`resolve`] walks a whole run and answers the activity of its
-//!   latest turn — the answer the live run view paints.
+//!   latest turn - the answer the live run view paints.
 //!
 //! ## Turn boundary model
 //!
@@ -29,8 +29,8 @@
 //!    authoritative path: when a producer stamps turn markers the
 //!    partition follows them exactly.
 //! 2. **Fallback: one span, one turn.** When a run carries no turn
-//!    markers at all — every span this build sees today, since no
-//!    producer stamps them yet — each span is its own turn. That is the
+//!    markers at all - every span this build sees today, since no
+//!    producer stamps them yet - each span is its own turn. That is the
 //!    conservative reading: it never merges an error into a neighbouring
 //!    turn's indicator, which is the failure mode the issue is about.
 //!    A run with no markers therefore resolves its activity from the
@@ -47,7 +47,7 @@
 //! Observations from a later turn can reuse a `tool_call` identifier
 //! that appeared in an earlier turn. [`ActionState`] therefore keeps
 //! only the **last** observation per action id *within a turn*, and
-//! resolution never reads across turn boundaries — a stale observation
+//! resolution never reads across turn boundaries - a stale observation
 //! from turn N cannot settle turn N+1's indicator, and vice versa.
 //!
 //! This module is pure: spans in, activity out. It owns no store, no
@@ -90,7 +90,7 @@ const SUCCESS_KINDS: &[&str] = &[
     "action_done",
 ];
 
-/// The resolved activity of one turn — what the live run view paints.
+/// The resolved activity of one turn - what the live run view paints.
 ///
 /// The distinction that matters: [`Activity::Active`] means *evidence of
 /// ongoing progress inside this turn*, never "the run has not finished".
@@ -111,7 +111,7 @@ impl Activity {
     ///
     /// Only [`Activity::Active`] spins; every settled variant paints a
     /// terminal indicator. This is the single predicate the view must
-    /// use — it is what makes the indicator turn-scoped rather than
+    /// use - it is what makes the indicator turn-scoped rather than
     /// run-scoped.
     pub fn spinning(&self) -> bool {
         matches!(self, Activity::Active)
@@ -245,7 +245,7 @@ fn continue_turn(mut turn: Turn, span: &Span) -> Turn {
 ///
 /// Rejection beats error beats success; any settle found wins over
 /// [`Activity::Active`]. Tool call reuse is handled here by reading only
-/// this turn's spans — never the run's.
+/// this turn's spans - never the run's.
 pub fn classify(spans: &[Span]) -> Activity {
     let mut activity = Activity::Active;
     let mut success = false;
@@ -310,7 +310,7 @@ pub fn actions(spans: &[Span]) -> BTreeMap<String, ActionState> {
     out
 }
 
-/// The activity of a run's **latest** turn — what the live run view
+/// The activity of a run's **latest** turn - what the live run view
 /// paints, regardless of the run's own status.
 pub fn resolve(spans: &[Span]) -> Activity {
     let turns = partition(spans);

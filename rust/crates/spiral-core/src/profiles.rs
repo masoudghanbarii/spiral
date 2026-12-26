@@ -1,9 +1,9 @@
-//! spiral-core::profiles — collision-safe LLM profile names and the
+//! spiral-core::profiles - collision-safe LLM profile names and the
 //! fallback-chain mapping over them (issue #308).
 //!
 //! A profile carries a model identifier, a base URL and an API key
 //! reference under a name. Names are derived from model identifiers, and
-//! two derivations can land on the same name — onboarding a second model
+//! two derivations can land on the same name - onboarding a second model
 //! whose derived name matches an existing profile must never silently
 //! overwrite the first one: the new profile resolves to a unique
 //! suffixed name instead.
@@ -18,7 +18,7 @@ pub const NAME_LIMIT: usize = 64;
 /// Resolve a desired profile name against the names already taken.
 ///
 /// `existing` are the names in the store; `exclude`, when given, is the
-/// name of the profile currently being edited — a re-edit never
+/// name of the profile currently being edited - a re-edit never
 /// suffixes against itself, so a profile keeps its own name. When the
 /// desired name collides, a numeric suffix (`-2`, `-3`, …) makes it
 /// unique; the base is trimmed as needed so the resolved name never
@@ -69,7 +69,7 @@ pub fn chain_entry(model: &str) -> Option<String> {
 /// This is the daemon's integration with the profile store (issue #308):
 /// the chain names profiles by their resolved names, and the run walks
 /// the entries the profiles resolve to. A name the chain references
-/// without a matching profile keeps the chain text as its own entry —
+/// without a matching profile keeps the chain text as its own entry -
 /// the fallback chain stays exactly as configured when no profile
 /// matches. An empty model identifier contributes no entry.
 #[must_use]
@@ -89,7 +89,7 @@ pub fn chain_for(chain: &[String], profiles: &[Profile]) -> Vec<String> {
 /// lives. Persistence lives in `spiral_store::profile_store`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
-    /// The profile's resolved name — unique in the store.
+    /// The profile's resolved name - unique in the store.
     pub name: String,
     /// The model identifier (`provider/model`), the chain-entry shape.
     pub model: String,
@@ -150,7 +150,7 @@ mod tests {
     fn the_regression_two_profiles_one_derived_name() {
         // Issue #308's pitfall, end to end at the pure layer: onboarding
         // a second model whose derived name collides with the first
-        // profile must not touch the first — it resolves to its own
+        // profile must not touch the first - it resolves to its own
         // suffixed name, and the first's base URL and API key reference
         // are exactly what they were.
         let first = Profile::new(
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn the_regression_exactly_64_chars_stays_within_the_limit_when_suffixed() {
         // The issue's pitfall: a derived name at the ceiling, suffixed,
-        // would exceed 64 characters — the base is trimmed first.
+        // would exceed 64 characters - the base is trimmed first.
         let desired = "z".repeat(NAME_LIMIT);
         assert_eq!(desired.chars().count(), NAME_LIMIT);
         let taken = names(&[desired.as_str()]);
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn exclusion_matches_the_name_not_the_position() {
         // The exclude is a name: when the desired name *is* the excluded
-        // one, it is free again — a re-edit keeps its own name. Another
+        // one, it is free again - a re-edit keeps its own name. Another
         // profile holding the desired name still forces a suffix.
         let taken = names(&["glm", "glm-2"]);
         assert_eq!(resolve_name("glm", &taken, Some("glm")), "glm");

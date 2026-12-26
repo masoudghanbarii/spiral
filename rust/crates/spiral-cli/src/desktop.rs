@@ -1,7 +1,7 @@
 //! Isolated Linux desktop providers (issue #1561): the daemon-side
 //! manager that turns a [`DesktopProvider`] into a run-lifecycle
-//! resource with the same shape the sandbox manager gives the runner —
-//! boot budgets, spans, fail-soft persistence — so a run that asks for
+//! resource with the same shape the sandbox manager gives the runner -
+//! boot budgets, spans, fail-soft persistence - so a run that asks for
 //! a desktop gets one, and every desktop a run started is torn down.
 //!
 //! The manager owns the whole lifecycle the issue lays down:
@@ -11,13 +11,13 @@
 //!   its result is persisted; a request never re-probes the host.
 //! * **Budgets from the factory.** [`DesktopBudgets`] (disk ceiling,
 //!   boot deadline, concurrency cap) arrive from the factory definition
-//!   and are enforced here — the scheduler's existing budget machinery
+//!   and are enforced here - the scheduler's existing budget machinery
 //!   refuses an over-ceiling request, and the concurrency cap holds
 //!   the running-desktop disk total under the ceiling (pitfall a).
 //! * **Persistence and reaping.** Every handle the manager hands out
 //!   is written to the store home's `desktop.json`; on the next start
 //!   the manager re-reads it and tears down every handle the provider
-//!   still knows — a daemon killed mid-provision leaves no VM behind
+//!   still knows - a daemon killed mid-provision leaves no VM behind
 //!   (pitfall d).
 //! * **Spans.** `desktop_provisioned`, `desktop_ready`,
 //!   `desktop_torn_down` and `desktop_error` land in the trace store
@@ -27,7 +27,7 @@
 //! The concrete backend (KVM today, more later) is a feature of the
 //! binary: the default build carries no backend and every call reports
 //! a structured [`UnsupportedReason`]. No code path outside this module
-//! names a concrete backend type — the manager deals only in the
+//! names a concrete backend type - the manager deals only in the
 //! [`DesktopProvider`] trait object and its domain types.
 
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ const STATE_SCHEMA: u64 = 1;
 
 /// The provider the daemon runs (issue #1561): the feature-off build
 /// carries `NoneBackend`, the `desktop-kvm` build swaps in the KVM
-/// provider. No call site outside this module names either — the
+/// provider. No call site outside this module names either - the
 /// feature-off build reports unsupported, never panics (pitfall b).
 fn backend() -> Option<Box<dyn DesktopProvider + Send + Sync>> {
     #[cfg(feature = "desktop-kvm")]
@@ -115,13 +115,13 @@ impl DesktopProvider for NoneBackend {
 
 // ------------------------------------------------------- kvm backend
 
-/// The `desktop-kvm` backend (issue #1561): detection is real — the
+/// The `desktop-kvm` backend (issue #1561): detection is real - the
 /// `/dev/kvm` device's existence and the daemon's write permission
 /// are measured here, once, and the result is the `HostCapabilities`
 /// the daemon carries verbatim. Boot stays unimplemented: this crate
 /// pins no VMM dependency (ADR-0001 D13), so a request past detection
 /// answers with the structured `UnsupportedReason::MissingImage`
-/// naming the real gap — never a panic (pitfall b).
+/// naming the real gap - never a panic (pitfall b).
 #[cfg(feature = "desktop-kvm")]
 struct KvmBackend;
 
@@ -136,7 +136,7 @@ impl KvmBackend {
     }
 
     /// The measurement behind `host_support`: the device exists and
-    /// the daemon may write to it. `false` when either fails — the
+    /// the daemon may write to it. `false` when either fails - the
     /// daemon reads this once at startup and never guesses.
     fn kvm_usable(&self) -> bool {
         use std::os::unix::fs::PermissionsExt;
@@ -187,7 +187,7 @@ impl DesktopProvider for KvmBackend {
 }
 
 /// The bytes free on the store's filesystem (issue #1561): best
-/// effort — `0` when the query fails, which reads as "no disk".
+/// effort - `0` when the query fails, which reads as "no disk".
 #[cfg(feature = "desktop-kvm")]
 fn free_disk_bytes() -> u64 {
     let home = spiral_store::trace::spiral_home();
@@ -308,7 +308,7 @@ impl DesktopManager {
     /// A manager over the compiled-in backend, budgets and factory
     /// version included, persisting under `home` and routing spans
     /// through `store`. The startup detection runs lazily on first
-    /// use — the daemon calls `detect` itself at construction.
+    /// use - the daemon calls `detect` itself at construction.
     pub fn new(
         budgets: DesktopBudgets,
         home: PathBuf,
@@ -477,8 +477,8 @@ impl DesktopManager {
     }
 
     /// The shadow-mode validation (issue #1561): the startup
-    /// detection, the orphan reaping and the budget checks — every
-    /// refusal the real provision would hit — with no VM started.
+    /// detection, the orphan reaping and the budget checks - every
+    /// refusal the real provision would hit - with no VM started.
     /// Shadow mode must exercise exactly what `on` would refuse on,
     /// so a factory misconfiguration or an unsupported host is
     /// visible in the shadow telemetry before the flip.
@@ -496,7 +496,7 @@ impl DesktopManager {
     }
 
     /// Tear a desktop down (issue #1561): idempotent, and always
-    /// recorded — a teardown that fails is still an error span, never
+    /// recorded - a teardown that fails is still an error span, never
     /// a silent hole.
     pub fn teardown(&self, handle: &DesktopHandle) -> Result<(), DesktopError> {
         let started = Instant::now();
@@ -620,7 +620,7 @@ impl DesktopManager {
     }
 
     /// Persist the live set and the detection (issue #1561): the
-    /// reaper's trail. Fail-soft — a home that will not write degrades
+    /// reaper's trail. Fail-soft - a home that will not write degrades
     /// to no persistence, never a panic (the manager keeps working).
     fn persist(&self) {
         let handles: Vec<PersistedHandle> = self
@@ -729,7 +729,7 @@ impl DesktopManager {
         );
     }
 
-    /// One span to the store (issue #122's shape): fail-soft — a span
+    /// One span to the store (issue #122's shape): fail-soft - a span
     /// that will not write is printed, never fatal (the manager's
     /// lifecycle outlives any one store write).
     fn record(
@@ -804,7 +804,7 @@ fn write_state(home: &Path, state: &DesktopStateFile) -> std::io::Result<()> {
 // --------------------------------------------------------------- clock
 
 /// The span clock: the wall clock, RFC 3339 UTC, the same shape
-/// `run::now_utc` stamps its spans with — empty only on a broken
+/// `run::now_utc` stamps its spans with - empty only on a broken
 /// clock, which the store rejects as any other malformed span.
 fn iso_now() -> String {
     iso(SystemTime::now()
@@ -816,7 +816,7 @@ fn iso_now() -> String {
 
 /// The item a spec routes its spans to: the workspace parses to an
 /// `ItemRef` when it is one (`owner/repo#12`), else the span rides
-/// without an item — the workspace id is still on the attrs.
+/// without an item - the workspace id is still on the attrs.
 fn item_of(spec: &DesktopSpec) -> Option<ItemRef> {
     ItemRef::parse(&spec.workspace_id).ok()
 }
@@ -843,7 +843,7 @@ mod tests {
     use spiral_core::desktop::{DesktopState, DesktopStatus, HostCapabilities};
 
     /// A temporary store home, unique per construction (process id +
-    /// counter), removed on drop — even when the test body panics.
+    /// counter), removed on drop - even when the test body panics.
     struct TempHome {
         path: PathBuf,
     }
@@ -995,7 +995,7 @@ mod tests {
     /// Pitfall (a): the concurrency cap holds. With `max_desktops = 2`
     /// a third provision is refused while two run, the running count
     /// never passes the cap, and the disk total stays under the
-    /// ceiling — every refused request adds nothing.
+    /// ceiling - every refused request adds nothing.
     #[test]
     fn concurrency_cap_holds_under_the_ceiling() {
         let (manager, _home) = manager(
@@ -1022,7 +1022,7 @@ mod tests {
         );
         assert!(matches!(third, Err(DesktopRefusal::Budget(_))));
         assert_eq!(manager.running(), 2);
-        // The disk total: two desktops at 10 GiB, the 30 GiB ceiling —
+        // The disk total: two desktops at 10 GiB, the 30 GiB ceiling -
         // under it, and the refused third added nothing.
         assert_eq!(manager.used_disk(), 20 * 1024 * 1024 * 1024);
         // The cap is a cap, not a floor: a teardown frees a slot.
@@ -1073,7 +1073,7 @@ mod tests {
 
     /// Pitfall (b): an artificial host with no backend answers the
     /// detection with the structured `UnsupportedReason`, and the
-    /// manager surfaces it verbatim — no panic, and the reason is the
+    /// manager surfaces it verbatim - no panic, and the reason is the
     /// one the daemon log and the JSON API carry.
     #[test]
     fn unsupported_host_reports_the_structured_reason() {
@@ -1138,7 +1138,7 @@ mod tests {
 
     /// Pitfall (d): a run killed mid-provision leaves its handle in
     /// `desktop.json`; the next daemon start reads it back and reaps
-    /// the VM — the handle is gone from the state, the disk total is
+    /// the VM - the handle is gone from the state, the disk total is
     /// back to zero, and a second reap finds nothing.
     #[test]
     fn restart_reaps_a_mid_provision_handle() {
@@ -1146,7 +1146,7 @@ mod tests {
         let store = spiral_store::trace::TraceStore::open(home.path()).expect("a fresh store");
         let budgets = budgets(2, 20 * 1024 * 1024 * 1024);
         // The first "daemon": provisions two desktops, then dies
-        // without tearing them down — the handles are persisted.
+        // without tearing them down - the handles are persisted.
         {
             let provider = FakeProvider::supported();
             let manager = DesktopManager::with_provider(
@@ -1191,7 +1191,7 @@ mod tests {
         assert_eq!(manager.running(), 0);
         assert_eq!(manager.used_disk(), 0);
         assert!(manager.handles().is_empty());
-        // The reaped state is persisted too — a second reap finds
+        // The reaped state is persisted too - a second reap finds
         // nothing.
         let state = read_state(home.path()).expect("the persisted state");
         assert!(state.handles.is_empty());
@@ -1199,7 +1199,7 @@ mod tests {
     }
 
     /// A provider whose boot fails answers the structured error, and
-    /// the manager records it — the failure is a span, never a panic.
+    /// the manager records it - the failure is a span, never a panic.
     #[test]
     fn a_boot_failure_is_a_structured_error() {
         let (manager, _home) = manager(
@@ -1242,8 +1242,8 @@ mod tests {
 
     /// The default build's backend (issue #1561's default-off rule):
     /// with the feature off, the compiled-in backend answers
-    /// `Unsupported(NoKvm)` through the trait — a structured refusal,
-    /// never a panic — and its name is `"none"`.
+    /// `Unsupported(NoKvm)` through the trait - a structured refusal,
+    /// never a panic - and its name is `"none"`.
     #[test]
     #[cfg(not(feature = "desktop-kvm"))]
     fn the_default_backend_is_none_and_unsupported() {
@@ -1258,14 +1258,14 @@ mod tests {
     }
 
     /// The feature-on build's backend (issue #1561): the KVM backend
-    /// answers with its own name and a structured host report — the
+    /// answers with its own name and a structured host report - the
     /// trait seam is the same, the backend differs.
     #[test]
     #[cfg(feature = "desktop-kvm")]
     fn the_kvm_backend_reports_through_the_trait() {
         let provider = backend().expect("a backend is always compiled in");
         assert_eq!(provider.name(), "kvm");
-        // Whatever the host is, the report is structured — no panic.
+        // Whatever the host is, the report is structured - no panic.
         match provider.host_support() {
             HostSupport::Supported(capabilities) => {
                 assert!(capabilities.kvm_available);

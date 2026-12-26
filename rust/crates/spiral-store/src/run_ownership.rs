@@ -1,12 +1,12 @@
-//! spiral-store::run_ownership — the durable ownership epochs of a work
+//! spiral-store::run_ownership - the durable ownership epochs of a work
 //! item's runs (issue #2030). A record is persisted BEFORE an
 //! execution starts (the claim) and is advanced by every takeover
 //! (forced recovery / a new run over a live record); the write of the
 //! takeover and the read a callback consults are the same file, so the
 //! fence's authority is the durable state, never a cached flag.
 //!
-//! Storage: `ownership/items.json` under the store home — a map of
-//! work item → current record plus the bounded takeover history —
+//! Storage: `ownership/items.json` under the store home - a map of
+//! work item → current record plus the bounded takeover history -
 //! written by atomic temporary-file + rename with mode 0600 (the
 //! run-log conventions). The quarantine of rejected payloads rides
 //! `ownership/quarantined.json`, per item, capped by the core policy.
@@ -119,7 +119,7 @@ impl OwnershipStore {
     /// Claim the work item's ownership for `run` (the pre-execution
     /// persist). A first claim starts the epoch at 1; the same run's
     /// re-claim is idempotent; a different run over a live claim is the
-    /// takeover — the epoch advances and the superseded run is recorded
+    /// takeover - the epoch advances and the superseded run is recorded
     /// in the history. Returns the record the execution owns and the
     /// takeover event, when one happened.
     pub fn claim(
@@ -192,7 +192,7 @@ impl OwnershipStore {
 }
 
 /// The span the store appends when a takeover happens (the fence's
-/// event trail — the ledger is the authority; this is the visible
+/// event trail - the ledger is the authority; this is the visible
 /// trail). The caller appends it best-effort.
 pub fn takeover_span(
     item: &ItemRef,

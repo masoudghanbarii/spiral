@@ -18,7 +18,7 @@ description: Every acting capability runs off, shadow or on, promoted only by gr
 | `rollback` | Automated rollback decisions |
 | `improve` | Opening factory improvement issues |
 | `intake` | The Rust webhook intake replacing the Python daemon |
-| `delivery` | The delivery-quality sweep — per-issue Delivery Quality Score (DQS) |
+| `delivery` | The delivery-quality sweep - per-issue Delivery Quality Score (DQS) |
 
 ## Promotion
 
