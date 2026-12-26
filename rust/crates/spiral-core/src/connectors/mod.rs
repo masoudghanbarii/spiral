@@ -7,6 +7,7 @@
 //!     factory line: the canvas's palette, the checks and the published
 //!     schema take them from here. It holds no secret and no way to one.
 //!   - [`grants`]: whether a step may use a connector, and what it lacks.
+//!   - [`sheet`]: what the Connect sheet says at each step.
 //!   - [`page`]: the Connectors page, as the rows it shows.
 //!
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
@@ -20,6 +21,13 @@ use crate::factory_line::blocks::Group as Shelf;
 
 pub mod grants;
 pub mod page;
+pub mod sheet;
+
+/// The catalog's entry of this name.
+pub fn entry(name: &str) -> Option<&'static Entry> {
+    let entries = catalog().iter().flat_map(|group| &group.entries);
+    entries.into_iter().find(|entry| entry.name == name)
+}
 
 /// What a scope lets Spiral do. Seeing a message is not touching the code:
 /// the two are granted apart.

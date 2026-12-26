@@ -1,0 +1,267 @@
+//! The Connect sheet: what it says and offers at each step of connecting one
+//! service, as the Kite frame "Connect GitHub sheet" words it.
+
+use super::{Connection, Manifest, Reach};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Step {
+    #[default]
+    Ready,
+    /// No sign-in is possible: the person makes a key.
+    Key,
+    /// Signing in; with the code to type, where the service wants one.
+    Waiting(Option<String>),
+    Failed(String),
+    Connected(Connection),
+}
+
+/// What a button or link of the sheet does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    Close,
+    Authorize,
+    /// Go to the page where a key is made.
+    MakeKey,
+    CopyCommand,
+    Disconnect,
+    /// Change which projects may use it.
+    Reach,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sheet {
+    pub manifest: &'static Manifest,
+    pub step: Step,
+    pub reach: Reach,
+    /// The project the person is in, if any.
+    pub project: Option<String>,
+}
+
+/// A paragraph with one part to press.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Words {
+    pub before: String,
+    pub link: &'static str,
+    pub after: &'static str,
+}
+
+impl Sheet {
+    fn name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    pub fn title(&self) -> String {
+        match self.step {
+            Step::Connected(_) => format!("{} is connected", self.name()),
+            _ => format!("Connect {}", self.name()),
+        }
+    }
+
+    fn here(&self) -> bool {
+        let Reach::Projects(projects) = &self.reach else {
+            return false;
+        };
+        let project = self.project.as_ref();
+        project.is_some_and(|project| projects.contains(project))
+    }
+
+    /// The paragraph under the title.
+    pub fn words(&self) -> Words {
+        let name = self.name();
+        let connected = match &self.step {
+            Step::Connected(one) => Some(&one.account),
+            _ => None,
+        };
+        let start = match (&self.step, connected) {
+            (_, Some(account)) => format!("Connected as {account}"),
+            (Step::Key, _) => {
+                format!(
+                    "{name} takes a key you make yourself. Spiral uses it for only these scopes"
+                )
+            }
+            _ => format!("One click, no tokens to paste. Spiral asks {name} for only these scopes"),
+        };
+        let (before, link, after) = match &self.reach {
+            _ if self.project.is_none() => (format!("{start}."), "", ""),
+            Reach::Shared => (
+                format!("{start}, shared across projects unless you "),
+                "limit it to this project",
+                ".",
+            ),
+            Reach::Projects(_) if self.here() => (
+                format!("{start}, for this project only. "),
+                "Share it across projects",
+                ".",
+            ),
+            Reach::Projects(_) => (
+                format!("{start}, for other projects. "),
+                "Allow it in this project",
+                ".",
+            ),
+        };
+        Words {
+            before,
+            link,
+            after,
+        }
+    }
+
+    /// The reach after a press on the link.
+    pub fn turned(&self) -> Reach {
+        let Some(project) = &self.project else {
+            return self.reach.clone();
+        };
+        match &self.reach {
+            Reach::Shared => Reach::Projects(vec![project.clone()]),
+            Reach::Projects(_) if self.here() => Reach::Shared,
+            Reach::Projects(others) => {
+                let others = others.iter().chain([project]);
+                Reach::Projects(others.cloned().collect())
+            }
+        }
+    }
+
+    /// Whether a scope is given, or will be.
+    pub fn has(&self, scope: &str) -> bool {
+        match &self.step {
+            Step::Connected(one) => one.scopes.iter().any(|other| other == scope),
+            _ => true,
+        }
+    }
+
+    /// The small print; `true` when it says something went wrong.
+    pub fn foot(&self) -> (String, bool) {
+        let name = self.name();
+        match &self.step {
+            Step::Failed(why) => (why.clone(), true),
+            Step::Connected(one) if one.expired => {
+                let words = format!("{name} no longer accepts the key. Reconnect to go on.");
+                (words, true)
+            }
+            Step::Waiting(Some(code)) => {
+                let words = format!(
+                    "Type {code} on the page that opened. It is on your clipboard. Spiral goes on by itself."
+                );
+                (words, false)
+            }
+            Step::Waiting(None) => {
+                let words = "Finish in your browser. Spiral goes on by itself.";
+                (words.to_string(), false)
+            }
+            _ => {
+                let words = format!(
+                    "Secrets are references and scopes, never values. Disconnect any time; factory blocks using {name} will show Needs attention."
+                );
+                (words, false)
+            }
+        }
+    }
+
+    /// The buttons, left to right; the last one is gold.
+    pub fn buttons(&self) -> Vec<(String, Does)> {
+        let cancel = || ("Cancel".to_string(), Does::Close);
+        let name = self.name();
+        match &self.step {
+            Step::Ready | Step::Failed(_) => {
+                vec![cancel(), (format!("Authorize {name}"), Does::Authorize)]
+            }
+            Step::Waiting(_) => vec![cancel()],
+            Step::Key => vec![
+                cancel(),
+                ("Make a key".into(), Does::MakeKey),
+                ("Copy command".into(), Does::CopyCommand),
+            ],
+            Step::Connected(one) => {
+                let mut all = vec![("Disconnect".into(), Does::Disconnect)];
+                if one.expired {
+                    all.push(("Close".into(), Does::Close));
+                    all.push((format!("Reconnect {name}"), Does::Authorize));
+                } else {
+                    all.push(("Reconnect".into(), Does::Authorize));
+                    all.push(("Done".into(), Does::Close));
+                }
+                all
+            }
+        }
+    }
+
+    /// The command that takes a key in a terminal.
+    pub fn command(&self) -> String {
+        let auth = self.manifest.auth();
+        let id = &self.manifest.id;
+        let mut out = format!("spiral connect {id}");
+        if auth.is_some_and(|auth| auth.header == super::Header::Basic) {
+            out.push_str(" --host SITE.atlassian.net --account EMAIL");
+        }
+        let projects = match &self.reach {
+            Reach::Shared => &[],
+            Reach::Projects(projects) => projects.as_slice(),
+        };
+        for project in projects {
+            out.push_str(&format!(" --project '{}'", project.replace('\'', "'\\''")));
+        }
+        out + " --key-stdin"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connectors::manifests;
+
+    fn sheet(step: Step, reach: Reach) -> Vec<Sheet> {
+        let github = manifests().iter().filter(|one| one.id == "github");
+        let sheets = github.map(|manifest| Sheet {
+            manifest,
+            step: step.clone(),
+            reach: reach.clone(),
+            project: Some("/it's".into()),
+        });
+        sheets.collect()
+    }
+
+    #[test]
+    fn the_sheet_says_what_the_frame_says() {
+        for sheet in sheet(Step::Ready, Reach::Shared) {
+            let Words {
+                before,
+                link,
+                after,
+            } = sheet.words();
+            assert_eq!(
+                format!("{before}{link}{after}"),
+                "One click, no tokens to paste. Spiral asks GitHub for only these scopes, shared across projects unless you limit it to this project."
+            );
+            assert_eq!(sheet.title(), "Connect GitHub");
+            let labels: Vec<String> = sheet.buttons().into_iter().map(|one| one.0).collect();
+            assert_eq!(labels, ["Cancel", "Authorize GitHub"]);
+        }
+    }
+
+    #[test]
+    fn a_connection_is_limited_shared_and_allowed_here() {
+        let mut reach = Reach::Projects(vec!["/other".into()]);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for sheet in sheet(Step::Key, reach.clone()) {
+                seen.push(sheet.words().link);
+                reach = sheet.turned();
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "Allow it in this project",
+                "Share it across projects",
+                "limit it to this project"
+            ]
+        );
+        assert_eq!(reach, Reach::Projects(vec!["/it's".into()]));
+        for sheet in sheet(Step::Key, reach) {
+            assert_eq!(
+                sheet.command(),
+                r"spiral connect github --project '/it'\''s' --key-stdin"
+            );
+        }
+    }
+}

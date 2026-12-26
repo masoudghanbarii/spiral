@@ -192,6 +192,12 @@ impl Connector {
         (!id.is_empty()).then(|| id.to_string())
     }
 
+    /// Whether a sign-in in the browser can begin.
+    pub fn signs_in(&self, id: &str) -> bool {
+        let flow = known(id).map(|(_, auth)| auth.flow);
+        flow.is_ok_and(|flow| flow != Flow::None) && self.app(id, None).is_some()
+    }
+
     /// Begin a sign-in in the browser.
     pub fn begin(&self, wish: &Wish) -> Result<Trip, String> {
         let (one, auth) = known(&wish.id)?;

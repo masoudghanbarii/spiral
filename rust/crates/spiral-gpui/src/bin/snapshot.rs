@@ -27,7 +27,8 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 20] = [
+const PIECES: [&str; 21] = [
+    "settings-connect-github",
     "settings-connectors",
     "factory-yaml",
     "factory-yaml-wrong",
@@ -104,6 +105,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "factory-yaml" => open(cx, factory_yaml::Preview { wrong: false }),
         "factory-yaml-wrong" => open(cx, factory_yaml::Preview { wrong: true }),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
+        "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),
         _ => {
             if subject == "settings-about" {

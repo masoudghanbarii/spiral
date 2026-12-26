@@ -1,14 +1,21 @@
 //! The Settings window: a window of its own beside the main one, as the Kite
 //! frame "Settings - Pop-up window" draws it. It never blocks the main window.
 
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, Pixels,
     SharedString, Size, Task, Window, WindowHandle, WindowOptions,
 };
+use spiral_core::connectors::sheet::{self, Does, Sheet};
+use spiral_core::connectors::{Connection, Reach};
 use spiral_core::settings_tabs::{self, SettingsTab};
+use spiral_exec::connect::{self, Connector, Wish};
+use spiral_store::connections;
 
 use crate::caret::{Blink, Typing};
 use crate::fields::{Edit, Step};
@@ -26,6 +33,29 @@ pub const SIZE: Size<Pixels> = Size {
 
 /// Runs a command that is not this window's own, such as "Open Terminal".
 pub type Forward = Rc<dyn Fn(Command, &mut App)>;
+
+/// The folder the main window works in.
+pub type Folder = Rc<dyn Fn(&mut App) -> Option<PathBuf>>;
+
+/// What the window needs from outside it.
+#[derive(Clone)]
+pub struct Outside {
+    pub forward: Forward,
+    pub folder: Folder,
+    pub connector: Connector,
+}
+
+/// The connecting under way. Dropping it stops the wait.
+struct Trip {
+    stop: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for Trip {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
 
 /// The window's search fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,13 +95,14 @@ pub struct SettingsWindow {
     wanted: Line,
     toast: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
-    forward: Forward,
+    outside: Outside,
+    trip: Option<Trip>,
 }
 
 /// Open the window, at the tab `tab` names once it is up.
 pub fn open(
     tab: impl FnOnce(&mut App) -> SettingsTab + 'static,
-    forward: Forward,
+    outside: Outside,
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<SettingsWindow>>> {
     let options = WindowOptions {
@@ -80,15 +111,15 @@ pub fn open(
     };
     cx.open_window(options, move |window, cx| {
         let tab = tab(cx);
-        let view = cx.new(|cx| SettingsWindow::new(tab, forward, cx));
+        let view = cx.new(|cx| SettingsWindow::new(tab, outside, cx));
         window.focus(&view.read(cx).focus.clone(), cx);
         view
     })
 }
 
 impl SettingsWindow {
-    fn new(tab: SettingsTab, forward: Forward, cx: &mut Context<Self>) -> Self {
-        Self {
+    fn new(tab: SettingsTab, outside: Outside, cx: &mut Context<Self>) -> Self {
+        let mut window = Self {
             tab,
             query: Line::default(),
             typing: None,
@@ -97,8 +128,169 @@ impl SettingsWindow {
             wanted: Line::default(),
             toast: None,
             focus: cx.focus_handle(),
-            forward,
+            outside,
+            trip: None,
+        };
+        window.read_connections();
+        window
+    }
+
+    /// Take the connections as they are on disk: a terminal can change them.
+    fn read_connections(&mut self) {
+        match connections::read(self.outside.connector.home()) {
+            Ok(all) => self.connectors.connections = all,
+            Err(error) => {
+                let why = error.to_string().into();
+                self.toast = Some(("The connections do not read".into(), why));
+            }
         }
+    }
+
+    fn close_sheet(&mut self) {
+        self.trip = None;
+        self.connectors.sheet = None;
+    }
+
+    fn open_sheet(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        self.read_connections();
+        let entry = spiral_core::connectors::entry(name);
+        let Some(manifest) = entry.and_then(|entry| entry.manifest()) else {
+            let (title, body) = crate::shell::not_built(name);
+            return self.say(title, body, cx);
+        };
+        let connection = self.connectors.connections.get(&manifest.id).cloned();
+        let folder = (self.outside.folder)(cx);
+        self.connectors.sheet = Some(Sheet {
+            manifest,
+            reach: connection
+                .as_ref()
+                .map_or(Reach::Shared, |one| one.reach.clone()),
+            step: match connection {
+                Some(connection) => sheet::Step::Connected(connection),
+                None if self.outside.connector.signs_in(&manifest.id) => sheet::Step::Ready,
+                None => sheet::Step::Key,
+            },
+            project: folder.and_then(|dir| connect::project_of(&dir).ok()),
+        });
+    }
+
+    fn act_on_sheet(&mut self, does: Does, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        let id = sheet.manifest.id.clone();
+        match does {
+            Does::Close => self.close_sheet(),
+            Does::Reach => {
+                // A sign-in on its way was begun with the reach it had.
+                if matches!(sheet.step, sheet::Step::Waiting(_)) {
+                    return;
+                }
+                let reach = sheet.turned();
+                if let sheet::Step::Connected(one) = &mut sheet.step {
+                    if let Err(why) = self.outside.connector.grant(&id, reach.clone()) {
+                        return self.say("Nothing was changed", why, cx);
+                    }
+                    one.reach = reach.clone();
+                }
+                sheet.reach = reach;
+                self.read_connections();
+            }
+            Does::Disconnect => {
+                if let Err(why) = self.outside.connector.disconnect(&id) {
+                    return self.say("Still connected", why, cx);
+                }
+                self.close_sheet();
+                self.read_connections();
+            }
+            Does::CopyCommand => {
+                let command = sheet.command();
+                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                self.say("Copied. Run it in a terminal", command, cx);
+            }
+            Does::MakeKey => {
+                let page = sheet.manifest.auth().map(|auth| auth.at(&auth.page, None));
+                if let Err(why) = connect::open(&page.unwrap_or_default()) {
+                    self.say("The page did not open", why, cx);
+                }
+            }
+            Does::Authorize if self.outside.connector.signs_in(&id) => self.sign_in(cx),
+            Does::Authorize => sheet.step = sheet::Step::Key,
+        }
+    }
+
+    /// Sign in through the browser, off this window's thread.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        let host = match &sheet.step {
+            sheet::Step::Connected(one) => one.host.clone(),
+            _ => None,
+        };
+        let wish = Wish {
+            id: sheet.manifest.id.clone(),
+            scopes: sheet
+                .manifest
+                .scopes
+                .iter()
+                .map(|one| one.id.clone())
+                .collect(),
+            reach: sheet.reach.clone(),
+            host,
+            account: String::new(),
+        };
+        sheet.step = sheet::Step::Waiting(None);
+        let connector = self.outside.connector.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let begun = {
+                let (connector, wish) = (connector.clone(), wish.clone());
+                let work = cx.background_executor();
+                work.spawn(async move { connector.begin(&wish) }).await
+            };
+            let trip = match begun {
+                Ok(trip) => trip,
+                Err(why) => {
+                    let _ = this.update(cx, |this, cx| this.signed_in(Err(why), cx));
+                    return;
+                }
+            };
+            let code = trip.code().map(str::to_string);
+            let opened = connect::open(trip.page());
+            let _ = this.update(cx, |this, cx| {
+                if let Some(code) = &code {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                }
+                if let Some(sheet) = &mut this.connectors.sheet {
+                    sheet.step = sheet::Step::Waiting(code);
+                }
+                if opened.is_err() {
+                    this.say("The browser did not open", trip.page().to_string(), cx);
+                }
+                cx.notify();
+            });
+            let work = cx.background_executor();
+            let made =
+                work.spawn(async move {
+                    connector.finish(&wish, trip, &|| stopped.load(Ordering::Relaxed))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.signed_in(made, cx));
+        });
+        self.trip = Some(Trip { stop, _task: task });
+    }
+
+    fn signed_in(&mut self, made: Result<Connection, String>, cx: &mut Context<Self>) {
+        self.read_connections();
+        if let Some(sheet) = &mut self.connectors.sheet {
+            sheet.step = match made {
+                Ok(connection) => sheet::Step::Connected(connection),
+                Err(why) => sheet::Step::Failed(why),
+            };
+        }
+        cx.notify();
     }
 
     pub fn tab(&self) -> SettingsTab {
@@ -111,7 +303,9 @@ impl SettingsWindow {
         // The page's own search is gone with it.
         self.wanted = Line::default();
         self.stop_search();
+        self.close_sheet();
         self.toast = None;
+        self.read_connections();
         cx.notify();
     }
 
@@ -149,10 +343,8 @@ impl SettingsWindow {
             Act::Fold(title, fold) => {
                 self.connectors.folds.insert(title, fold);
             }
-            Act::Connect(name) => {
-                let (title, body) = crate::shell::not_built(name);
-                self.say(title, body, cx);
-            }
+            Act::Connect(name) => self.open_sheet(name, cx),
+            Act::Sheet(does) => self.act_on_sheet(does, cx),
         }
     }
 
@@ -205,7 +397,7 @@ impl SettingsWindow {
                 cx.notify();
             }
             _ => {
-                let forward = self.forward.clone();
+                let forward = self.outside.forward.clone();
                 // This window is at work until the command has left it.
                 cx.defer(move |cx| forward(command, cx));
             }
@@ -220,6 +412,9 @@ impl SettingsWindow {
         cx.notify();
         match keys.key.as_str() {
             "escape" if had_toast => {}
+            "escape" if self.connectors.sheet.is_some() => self.close_sheet(),
+            // The sheet lies over the page and its searches.
+            _ if self.connectors.sheet.is_some() => return false,
             "escape" if self.typing == Some(Search::Connectors) => {
                 self.typing = None;
                 self.wanted = Line::default();
@@ -321,6 +516,17 @@ mod tests {
 
     use super::*;
 
+    use spiral_exec::connect::http::{Http, Request, Response};
+    use spiral_exec::connect::vault::Memory;
+
+    struct Silent;
+
+    impl Http for Silent {
+        fn send(&self, _: &Request) -> Result<Response, String> {
+            Err("nobody there".into())
+        }
+    }
+
     type Sent = Rc<RefCell<Vec<Command>>>;
 
     fn window(
@@ -333,8 +539,14 @@ mod tests {
             let sent = sent.clone();
             Rc::new(move |command, _| sent.borrow_mut().push(command))
         };
+        let home = std::env::temp_dir().join(format!("spiral-no-home-{}", std::process::id()));
+        let outside = Outside {
+            forward,
+            folder: Rc::new(|_| None),
+            connector: Connector::new(home, Arc::new(Memory::default()), Arc::new(Silent)),
+        };
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let view = SettingsWindow::new(SettingsTab::Account, forward, cx);
+            let view = SettingsWindow::new(SettingsTab::Account, outside, cx);
             window.focus(&view.focus, cx);
             view
         });
@@ -431,8 +643,36 @@ mod tests {
             view.act(act(Act::Show(Filter::Connected)), window, cx);
             assert_eq!(view.connectors.filter, Filter::Connected);
             view.act(act(Act::Connect("GitHub")), window, cx);
-            assert!(view.toast.is_some());
+            let step = |view: &SettingsWindow| {
+                let sheet = view.connectors.sheet.as_ref();
+                sheet.map(|sheet| sheet.step.clone())
+            };
+            // No registration here: a key is the way in.
+            assert_eq!(step(view), Some(sheet::Step::Key));
+            view.act(act(Act::Sheet(Does::CopyCommand)), window, cx);
+            let held = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(held.as_deref(), Some("spiral connect github --key-stdin"));
         });
+        cx.run_until_parked();
+        // First what was said goes, then the sheet; the window stays.
+        cx.simulate_keystrokes("escape x");
+        view.read_with(cx, |view, _| {
+            assert!(view.connectors.sheet.is_some() && view.wanted.text.is_empty());
+        });
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, _| assert!(view.connectors.sheet.is_none()));
+        assert_eq!(cx.windows().len(), 1);
+        // A click beside the sheet closes it, one on it does not.
+        for (x, open) in [(300.0, true), (100.0, false)] {
+            view.update_in(cx, |view, window, cx| {
+                view.act(act(Act::Connect("GitHub")), window, cx)
+            });
+            cx.run_until_parked();
+            cx.simulate_click(gpui::point(px(x), px(100.0)), Modifiers::default());
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.connectors.sheet.is_some(), open)
+            });
+        }
         cx.run_until_parked();
     }
 }

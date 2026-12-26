@@ -3,7 +3,7 @@
 //! from stdin into the system's keychain; it is never printed, and never an
 //! argument, where a process list would show it.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use spiral_core::connectors::{manifest, manifests, Connection, Manifest, Reach, Use};
@@ -197,12 +197,7 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
         println!("  {}: {}", scope.name, scope.about);
     }
     let made = if asked.key {
-        let mut key = String::new();
-        std::io::stdin()
-            .take(16 * 1024)
-            .read_to_string(&mut key)
-            .map_err(|error| format!("stdin does not read: {error}"))?;
-        connector.with_key(&wish, &key)?
+        connector.with_key(&wish, &key()?)?
     } else {
         let trip = connector.begin(&wish)?;
         if let Some(code) = trip.code() {
@@ -216,6 +211,31 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
     };
     println!("{} is connected as {}.", one.name, made.account);
     Ok(())
+}
+
+/// The key from stdin. Typed in a terminal it does not show.
+fn key() -> Result<String, String> {
+    let failed = |error: std::io::Error| format!("stdin does not read: {error}");
+    let stdin = std::io::stdin();
+    let mut key = String::new();
+    if !stdin.is_terminal() {
+        stdin
+            .take(16 * 1024)
+            .read_to_string(&mut key)
+            .map_err(failed)?;
+        return Ok(key);
+    }
+    let echo = |word: &str| {
+        let done = std::process::Command::new("stty").arg(word).status();
+        done.is_ok_and(|status| status.success())
+    };
+    println!("Paste the key and press Return. It does not show.");
+    if !echo("-echo") {
+        return Err("This terminal would show the key. Pipe it in instead.".into());
+    }
+    let read = stdin.read_line(&mut key).map_err(failed);
+    echo("echo");
+    read.map(|_| key)
 }
 
 #[cfg(test)]

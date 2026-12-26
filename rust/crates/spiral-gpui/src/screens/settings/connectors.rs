@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{div, px, rgb, AnyElement};
 use spiral_core::connectors::page::{counts, sections, standing, Filter, Fold, Folds};
 use spiral_core::connectors::page::{Row, Section, State};
+use spiral_core::connectors::sheet::{Does, Sheet};
 use spiral_core::connectors::Connections;
 
 use crate::kit::letters::Letters;
@@ -30,6 +31,8 @@ pub enum Act {
     Fold(&'static str, Fold),
     /// Connect this one, or connect it again.
     Connect(&'static str),
+    /// A button of the Connect sheet.
+    Sheet(Does),
 }
 
 /// What the page shows.
@@ -39,6 +42,7 @@ pub struct View {
     pub filter: Filter,
     pub folds: Folds,
     pub search: SearchText,
+    pub sheet: Option<Sheet>,
 }
 
 pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
@@ -339,6 +343,20 @@ fn row(row: Row, on: &OnAction) -> impl IntoElement {
                 .flex_shrink_0()
                 .child(state),
         )
+}
+
+/// The sheet the frame shows over the page.
+pub(super) fn drawn_sheet() -> View {
+    use spiral_core::connectors::{manifest, sheet::Step, Reach};
+    View {
+        sheet: manifest("github").map(|manifest| Sheet {
+            manifest,
+            step: Step::Ready,
+            reach: Reach::Shared,
+            project: Some("/spiral".into()),
+        }),
+        ..drawn()
+    }
 }
 
 /// The connections the frame shows.
