@@ -11,7 +11,7 @@ use spiral_core::factory_line::engine::Outcome;
 use spiral_core::factory_line::work;
 use spiral_core::harness::{Agent, May, Program};
 
-use super::guard::Mark;
+use super::guard::{ended, Mark};
 use super::hands::Desk;
 use super::tree::{git, inner, is_git, remove, Tree};
 use super::Trouble;
@@ -88,6 +88,8 @@ impl Desk<'_> {
         let folder = self.work.folder;
         self.once(|| {
             let failed = |why: String| (false, Trouble::for_good(why));
+            // One that does not answer now would not free the folder later.
+            ended(docker, &name).map_err(failed)?;
             mark.write(folder)
                 .map_err(|error| failed(error.to_string()))?;
             let done = self.command(&words, Some(&mark));

@@ -11,12 +11,22 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::hands::Desk;
-use super::tree::{git, remove, strip};
+use super::tree::{git, read, remove, strip, LEFT};
 use super::Trouble;
 use crate::harness::{find, Group};
 
 /// How long the program that runs containers may take to end one.
-const ENDS: Duration = Duration::from_secs(60);
+const ENDS: Duration = Duration::from_secs(20);
+/// Blocks that only ask a service, some for hours: the folder is not theirs.
+const AWAY: [&str; 7] = [
+    "gate.ci",
+    "integration.slack",
+    "integration.jira",
+    "integration.linear",
+    "integration.rest",
+    "notify.slack",
+    "notify.webhook",
+];
 
 /// How many steps work in each folder; `None` is a container, alone.
 #[derive(Default)]
@@ -74,7 +84,10 @@ impl Mark {
     }
 
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
-        std::fs::write(Mark::path(folder), serde_json::to_string(self)?)
+        // Whole or not at all: half a mark could never be cleaned.
+        let new = folder.join("tree.container.new");
+        std::fs::write(&new, serde_json::to_string(self)?)?;
+        std::fs::rename(new, Mark::path(folder))
     }
 
     /// End the container, then take out what git could run. Nothing calls git
@@ -112,8 +125,7 @@ impl Desk<'_> {
     /// The run's folder for as long as the step works. Until it is free the
     /// step waits, and a person can read why.
     pub(super) fn hold(&self) -> Result<Option<Hold<'_>>, Trouble> {
-        // It only asks a server, and for hours.
-        if self.work.step.block == "gate.ci" {
+        if AWAY.contains(&self.work.step.block.as_str()) {
             return Ok(None);
         }
         let folder = self.work.folder;
@@ -138,13 +150,14 @@ impl Desk<'_> {
 }
 
 /// End a container, whether it is there or not.
-fn ended(docker: &str, name: &str) -> Result<(), String> {
+pub fn ended(docker: &str, name: &str) -> Result<(), String> {
     let mut end = Command::new(find(docker).unwrap_or_else(|| docker.into()));
     end.args(["rm", "--force", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let mut group = Group::start(&mut end).map_err(|error| format!("{docker}: {error}"))?;
+    let said = read(group.0.stderr.take());
     let until = Instant::now() + ENDS;
     let status = loop {
         match group.0.try_wait().map_err(|error| error.to_string())? {
@@ -155,12 +168,7 @@ fn ended(docker: &str, name: &str) -> Result<(), String> {
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    let mut said = String::new();
-    if let Some(errors) = group.0.stderr.take() {
-        // Its answer is short; a program that never ends it is not waited for.
-        use std::io::Read;
-        let _ = errors.take(4096).read_to_string(&mut said);
-    }
+    let said = said.text(Instant::now() + LEFT);
     let gone = said.to_lowercase().contains("no such container");
     match status.success() || gone {
         true => Ok(()),
