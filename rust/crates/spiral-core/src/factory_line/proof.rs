@@ -115,7 +115,7 @@ impl Proof {
         let clean = |text: &str| {
             let mut text = redact(text);
             for (path, word) in of.paths {
-                text = text.replace(path, word);
+                text = put(&text, path, word);
             }
             text
         };
@@ -202,6 +202,21 @@ impl Proof {
             ..self.clone()
         };
         sha256_hex(serde_json::to_string(&bare).unwrap_or_default().as_bytes())
+    }
+
+    /// Whether two proofs tell the same run. How much of the trace could be
+    /// read is about the computer, not about the run.
+    pub fn agrees(&self, other: &Proof) -> bool {
+        self.bare() == other.bare()
+    }
+
+    fn bare(&self) -> Proof {
+        Proof {
+            unread: 0,
+            digest: String::new(),
+            parts: self.parts.iter().map(Proof::bare).collect(),
+            ..self.clone()
+        }
     }
 
     /// Whether `text`, which this was read from, is as Spiral wrote it. What
@@ -306,6 +321,20 @@ impl Proof {
     }
 }
 
+/// Put `word` in the place of `path`, but not in that of a longer name.
+fn put(text: &str, path: &str, word: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(path) {
+        let longer = |c: char| c.is_alphanumeric() || "-_".contains(c);
+        let whole = !after.starts_with(longer);
+        out.push_str(before);
+        out.push_str(if whole { word } else { path });
+        rest = after;
+    }
+    out + rest
+}
+
 /// Words that stay in their cell, whatever an agent wrote.
 fn cell(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -384,6 +413,12 @@ mod tests {
         assert!(words.contains("| open a \\| pull request # not a title |"));
         assert_eq!(Proof::read(&json)?, proof);
         assert!(proof.whole(&json) && !json.contains("ada") && json.contains("~/x"));
+        assert_eq!(put("/x/ph/a /x/phm /x/ph", "/x/ph", "~"), "~/a /x/phm ~");
+        let mut half = proof.clone();
+        half.unread = 3;
+        assert!(half.agrees(&proof) && half != proof);
+        half.steps.clear();
+        assert!(!half.agrees(&proof));
         // A changed word, a word nobody reads, and one that is read twice.
         for (from, to) in [
             ("\"claude\"", "\"ada\""),

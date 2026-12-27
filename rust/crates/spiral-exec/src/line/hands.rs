@@ -21,6 +21,7 @@ use spiral_store::connections;
 use spiral_store::line_runs::About;
 
 use super::code::{Code, For, Pull};
+use super::guard::{Holds, Mark};
 use super::tree::{put_away, Tree};
 use super::{Hands, How, Trouble, Work};
 use crate::connect::http::{Request, Response};
@@ -49,6 +50,7 @@ pub struct Real {
     pub(super) second: Duration,
     /// The programs that run containers; the first one there is taken.
     pub(super) docker: Vec<String>,
+    pub(super) holds: Holds,
 }
 
 impl Real {
@@ -59,6 +61,7 @@ impl Real {
             green: Mutex::default(),
             second: Duration::from_secs(1),
             docker: ["docker", "podman"].map(String::from).into(),
+            holds: Holds::default(),
         }
     }
 }
@@ -67,6 +70,7 @@ impl Hands for Real {
     fn work(&self, work: &Work) -> Result<Outcome, Trouble> {
         let desk = Desk { hands: self, work };
         desk.allowed()?;
+        let _hold = desk.hold()?;
         match work.step.block.as_str() {
             "agent.coding" => desk.write_code(),
             "agent.review" => desk.review(),
@@ -135,7 +139,8 @@ impl Hands for Real {
 
     fn over(&self, about: &About, folder: &Path, how: How) {
         // A run that failed keeps its files, for the person who looks.
-        if how == How::Done {
+        // Nor is git asked about a folder that nobody could clean.
+        if how == How::Done && !Mark::there(folder) {
             put_away(folder, Path::new(&about.project));
         }
     }
@@ -299,15 +304,6 @@ impl Desk<'_> {
             }
             std::thread::sleep(left.min(Duration::from_millis(200)));
         }
-    }
-
-    /// Whether this step, now or in an earlier try, was cut off in `once`.
-    pub(super) fn began(&self) -> bool {
-        let dir = self.work.folder.join("sent");
-        (1..=self.work.round).any(|round| {
-            let mark = dir.join(format!("{}-{round}", self.work.step.id));
-            std::fs::read_to_string(mark).is_ok_and(|text| text.is_empty())
-        })
     }
 
     /// Do what cannot be looked up later. A mark goes first, so a run that

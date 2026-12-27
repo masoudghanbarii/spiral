@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use spiral_core::connectors::grants::{reach, Reached};
+use spiral_core::credential_session::format_rfc3339_utc_secs;
 use spiral_core::factory_line::engine::Run;
 use spiral_core::factory_line::proof::{Action, Of, Proof};
 use spiral_core::factory_line::triggers::Trigger;
@@ -126,7 +127,7 @@ fn triggers(home: &Path, project: &str, line: &Line) -> Vec<Heard> {
 
 /// The spans a run's own are among. A trace that cannot be read is an error:
 /// a proof must not say that nothing was done.
-fn traced(home: &Path, item: Option<ItemRef>) -> std::io::Result<ItemTrace> {
+fn traced(home: &Path, item: Option<ItemRef>, since: u64) -> std::io::Result<ItemTrace> {
     let store = TraceStore::open(home)?;
     if let Some(item) = item {
         return store.read_item_strict(&item);
@@ -136,7 +137,9 @@ fn traced(home: &Path, item: Option<ItemRef>) -> std::io::Result<ItemTrace> {
         return Err(error);
     }
     let mut all = ItemTrace::default();
-    for date in store.fleet_dates() {
+    let first = format_rfc3339_utc_secs(since);
+    let days = store.fleet_dates().into_iter();
+    for date in days.filter(|date| first.get(..10).is_none_or(|first| date.as_str() >= first)) {
         let day = store.read_fleet_strict(&date)?;
         all.spans.extend(day.spans);
         all.parse_errors += day.parse_errors;
@@ -172,7 +175,8 @@ pub fn proof(home: &Path, id: &str) -> Result<Proof, String> {
     // A run for a work item is traced with the item.
     let item = about.item.as_deref();
     let item_ref = item.and_then(|item| ItemRef::parse(item).ok());
-    let trace = traced(home, item_ref).map_err(|error| format!("The trace: {error}"))?;
+    let trace =
+        traced(home, item_ref, about.started).map_err(|error| format!("The trace: {error}"))?;
     let actions = trace.spans.iter().filter(|span| {
         span.kind == "line.action" && span.attrs.get("run").and_then(|run| run.as_str()) == Some(id)
     });
