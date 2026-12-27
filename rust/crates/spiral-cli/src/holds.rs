@@ -89,11 +89,16 @@ pub fn list(home: &Path) -> Result<serde_json::Value, String> {
     let rows: Vec<serde_json::Value> = waits
         .iter()
         .map(|record| {
-            let view = record
+            let mut view = record
                 .item
                 .parse::<ItemRef>()
                 .map(|item| spiral_core::state::fold(&reader.read_item(&item).spans))
                 .unwrap_or_default();
+            // The record has the times a request moved since the pause.
+            if let Some(pause) = view.quota_pause.as_mut() {
+                pause.next_attempt_at = record.reset_at.clone();
+                pause.deadline = record.deadline.clone();
+            }
             serde_json::json!({
                 "token": record.token,
                 "item": record.item,

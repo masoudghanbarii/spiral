@@ -146,6 +146,8 @@ fn the_holds_command_lists_waits_and_records_requests() {
     );
     holds::request(&home, "resume", TOKEN, 100.0).expect("resumed");
     assert_eq!(read().reset_at_epoch, 100.0, "resume makes the wait due");
+    let pause = holds::list(&home).unwrap_or_default()["holds"][0]["pause"].clone();
+    assert_eq!(pause["next_attempt_at"], json!(read().reset_at));
     holds::request(&home, "cancel", TOKEN, 100.0).expect("cancelled");
     assert!(read().cancel_requested_at.is_some());
 
@@ -168,6 +170,7 @@ fn the_holds_command_lists_waits_and_records_requests() {
 #[test]
 fn the_dashboard_script_parses() {
     let page = spiral_cli::page::PAGE;
+    assert!(page.trim_start().starts_with("<!doctype html>"));
     let script = page
         .split_once("<script>")
         .and_then(|(_, rest)| rest.split_once("</script>"))

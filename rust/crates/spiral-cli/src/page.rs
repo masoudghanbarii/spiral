@@ -8,7 +8,7 @@
 //! the pill is always mounted (pitfall 3) - `…` until the first fold
 //! lands, never removed.
 
-pub const PAGE: &str = r#"""
+pub const PAGE: &str = r#"
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>issue-agent · lifecycle</title>
@@ -792,4 +792,4 @@ pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
-"""#;
+"#;

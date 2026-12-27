@@ -5599,8 +5599,11 @@ pub fn serve(
                 // The quota wait's sweep (issue #158): the same idle
                 // window - a wait the deadline passed expires, a wait
                 // whose window passed unheld requeues, even when
-                // nothing else wakes the line.
-                sweep_quota_retries(queue, github, store, config, tick);
+                // nothing else wakes the line. Not while a throttled
+                // pull is parked: the queue does not show its job.
+                if pull_parked.is_empty() {
+                    sweep_quota_retries(queue, github, store, config, tick);
+                }
             }
             if park_idle {
                 if scheduling_on && !queue.is_empty() {
