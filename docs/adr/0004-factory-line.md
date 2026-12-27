@@ -95,7 +95,9 @@ Others add a person's word to its events, and the driver takes it up.
 - **A command's changes are dropped** unless the step says `changes: keep`. A container sees the
   run's folder only, and no network unless the step says so. It has the folder alone:
   other steps wait. A repository it makes in there is removed and its work dropped, as git would run
-  what that names. Until that went well no step gets the folder, and a person can read why. What git ignores stays, so a
+  what that names. Until that went well no step gets the folder, and a person can read why;
+  on Linux, files that a container made as root can need that person's hand. A store without a
+  `.git`, such as cargo's `git/db`, counts as a repository, too. What git ignores stays, so a
   build's store lives on: a later command may run what a container left there. A container keeps
   an honest command tidy; it does not make an image you do not trust safe.
 - **`gate.tests` proves `tests-green`**, as Spiral runs the tests on the commit that goes out.

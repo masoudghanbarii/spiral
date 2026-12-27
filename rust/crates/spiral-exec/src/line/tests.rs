@@ -1035,6 +1035,15 @@ fn a_container_has_the_folder_alone() -> Try {
     );
     assert!(!pwned.exists());
 
+    // Docker is there, but does not run: the step fails at once and `on-error` runs.
+    let (shop, _, _) = shop_with()?;
+    write(&shop.at.path().join("home/docker.stuck"), "")?;
+    let (id, how, why) = shop.end(&format!("steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, block: local.docker, image: alpine, run: date, on-error: a}}\n  - {{id: a, {keep}}}\n"))?;
+    assert!(how == How::Failed && why.contains("it hangs"), "{why}");
+    let events = shop.runner.runs().events(&id).map_err(words)?;
+    let told = |event: &spiral_core::factory_line::engine::Event| matches!(&event.what, What::Done { step, .. } if step == "a");
+    assert!(events.iter().any(told));
+
     let (shop, pwned, run) = shop_with()?;
     let stuck = shop.at.path().join("home/docker.stuck");
     let id = shop.begin(&format!("{HEAD}steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, block: local.docker, image: alpine, run: \"{run}; touch {}\", on-error: a}}\n  - {{id: a, {keep}}}\n", stuck.display()))?;
