@@ -19,10 +19,13 @@ static N: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-models-plan-{label}-{}-{id}",
         std::process::id() as u64 + (id as u64) * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The committed checkout: three levels above this crate.

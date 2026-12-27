@@ -641,7 +641,7 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   iconutil -c icns "$iset" -o "$out/AppIcon.icns"
 
   # the icns must reopen and hold every member again (iconutil roundtrip)
-  rt="$(dirname "$masters")/roundtrip.iconset"
+  rt="$masters/roundtrip.iconset"
   rm -rf "$rt"
   iconutil -c iconset "$out/AppIcon.icns" -o "$rt"
   for e in "${entries[@]}"; do

@@ -29,10 +29,13 @@ const ITEM: &str = "masoudghanbarii/spiral#253";
 fn temp_dir(label: &str) -> std::path::PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-checkrun-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 fn store(label: &str) -> TraceStore {
