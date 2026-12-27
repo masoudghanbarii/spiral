@@ -338,8 +338,14 @@ fn check(path: &str) -> Result<i32, String> {
         "✓ It matches its own digest. Anyone can make a new one, so this does not say who made it."
     );
     let home = spiral_home();
-    let here = LineRuns::open(&home).folder(&given.run);
-    if !here.is_ok_and(|folder| folder.exists()) {
+    // What is no run's name is no run here, either.
+    let here = match LineRuns::open(&home).folder(&given.run) {
+        Ok(folder) => folder
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", folder.display()))?,
+        Err(_) => false,
+    };
+    if !here {
         println!("· The run is not on this computer, so only the file was checked.");
         return Ok(0);
     }
@@ -350,6 +356,12 @@ fn check(path: &str) -> Result<i32, String> {
         return Ok(1);
     }
     println!("✓ The run on this computer says the same.");
+    if own.unread != given.unread {
+        println!(
+            "! Trace lines that could not be read: {} here, {} in the file.",
+            own.unread, given.unread
+        );
+    }
     Ok(0)
 }
 
