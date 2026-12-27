@@ -163,6 +163,7 @@ pub mod scorecard;
 pub mod settings_fetch;
 pub mod settings_sync;
 pub mod settings_tabs;
+pub mod shortcuts;
 pub mod sidebar_scope;
 pub mod signatures;
 pub mod skills;

@@ -11,10 +11,10 @@ use crate::kit::sidebar::{
     SessionRow, Trail,
 };
 use crate::kit::{
-    badge, block_card, button, compact_button, composer_chip, loader, logo, menu_item, menu_panel,
-    mono_chip, nav_item, panel, section_label, select, settings_row, slider, stat_card,
+    badge, block_card, button, compact_button, composer_chip, keycap, loader, logo, menu_item,
+    menu_panel, mono_chip, nav_item, panel, section_label, select, settings_row, slider, stat_card,
     state_badge, switch, tab_card, text_box, toggle, work_item_child_row, work_item_row, BlockCard,
-    BlockLine, ButtonKind, NavItem,
+    BlockLine, ButtonKind, NavItem, Tip,
 };
 use crate::shell::assign_button;
 use crate::theme::{
@@ -229,7 +229,7 @@ impl Render for Gallery {
 pub struct FrameParts;
 
 impl Render for FrameParts {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let left = stack()
             .child(
                 section("Compact buttons · chips").child(
@@ -255,6 +255,15 @@ impl Render for FrameParts {
                         .child(mono_chip("All stages ⌄".into()))
                         .child(mono_chip("queued".into()))
                         .child(badge("Free".into())),
+                ),
+            )
+            .child(
+                section("Key caps · tooltip").child(
+                    line()
+                        .child(keycap("⌘".into()))
+                        .child(keycap("⇧".into()))
+                        .child(keycap("↑".into()))
+                        .child(cx.new(|_| Tip("What the row does.".into()))),
                 ),
             )
             .child(

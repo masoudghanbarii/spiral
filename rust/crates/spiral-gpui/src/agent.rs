@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use spiral_core::agent_conversation::Ask;
-use spiral_core::harness::{May, Program};
+use spiral_core::harness::{with_variant, May, Program};
 use spiral_core::redact::redact;
 use spiral_core::serde_json::{self, Value};
 use spiral_core::terminal_blocks;
@@ -68,11 +68,57 @@ pub fn program(daemon: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| "opencode".into())
 }
 
+/// The model the person set for OpenCode, in the folder or for the machine.
+/// A file with comments does not read here, and counts as none.
+fn model_set(dir: &Path) -> Option<String> {
+    let user = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let folders = [
+        Some(dir.join(".opencode")),
+        Some(dir.to_path_buf()),
+        user.map(|config| config.join("opencode")),
+    ];
+    folders
+        .into_iter()
+        .flatten()
+        .find_map(|folder| model_in(&folder))
+}
+
+/// The `model` that `folder`'s OpenCode config names.
+fn model_in(folder: &Path) -> Option<String> {
+    ["opencode.json", "opencode.jsonc"].iter().find_map(|file| {
+        let text = std::fs::read(folder.join(file)).ok()?;
+        let config = serde_json::from_slice::<Value>(&text).ok()?;
+        let model = config.get("model")?.as_str()?;
+        (!model.is_empty()).then(|| model.to_string())
+    })
+}
+
+/// Whether the agent called `name` in `dir`, or the Spiral Agent with none,
+/// can be asked for a thinking level: OpenCode needs a model to hang it on.
+pub fn can_think(home: &Path, name: Option<&str>, dir: &Path) -> bool {
+    let Some(name) = name else {
+        return model_set(dir).is_some();
+    };
+    let found = harness::roster(home)
+        .ok()
+        .zip(project_of(dir).ok())
+        .and_then(|(roster, project)| roster.agent(Some(name), &project, &[]).ok());
+    found.is_some_and(|(_, agent)| {
+        agent.program != Program::OpenCode || agent.model.is_some() || model_set(dir).is_some()
+    })
+}
+
 /// Start the agent on `ask` in `dir`.
 pub fn start(program: &Path, dir: &Path, ask: &Ask) -> Result<Reply, String> {
     let mut command = Command::new(program);
     // Its own server, so that stopping the process stops the work.
     command.args(["run", "--standalone", "--format", "json"]);
+    // OpenCode spells a thinking level as a variant of a named model.
+    if let (Some(level), Some(model)) = (ask.effort, model_set(dir)) {
+        command.args(["--model", &with_variant(&model, level)]);
+    }
     if let Some(session) = &ask.session {
         command.args(["--session", session]);
     }
@@ -108,7 +154,11 @@ pub fn start_chosen(
     if !known.iter().any(|one| one == name) {
         return Err(format!("There is no agent `{name}` on this Mac any more."));
     }
-    let (name, agent) = roster.agent(Some(name), &project_of(dir)?, &[])?;
+    let (name, mut agent) = roster.agent(Some(name), &project_of(dir)?, &[])?;
+    agent.effort = ask.effort;
+    if agent.program == Program::OpenCode && agent.effort.is_some() && agent.model.is_none() {
+        agent.model = model_set(dir);
+    }
     let key = harness::key_of(vault, &name)?;
     let command = harness::command(&agent, May::Talk, ask.session.as_deref(), key.as_deref())?;
     spawn(command, dir, Some(ask.prompt.clone()), key, true)
@@ -306,6 +356,7 @@ mod tests {
             turn: 1,
             prompt: "--auto is not a flag here".into(),
             session: session.map(str::to_string),
+            effort: None,
         }
     }
 
@@ -319,6 +370,21 @@ mod tests {
             }
         }
         heard
+    }
+
+    #[test]
+    fn a_thinking_level_rides_the_model_the_folder_names() -> Tested {
+        let (dir, program) = agent("effort", r#"for a in "$@"; do echo "$a"; done"#)?;
+        std::fs::write(dir.join("opencode.json"), r#"{"model":"local/qwen#low"}"#)?;
+        let mut asked = ask(None);
+        asked.effort = Some(spiral_core::capabilities::EffortLevel::High);
+        let heard = all(&start(&program, &dir, &asked)?);
+        assert!(
+            heard.contains(&Heard::Line("local/qwen#high".into())),
+            "{heard:?}"
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

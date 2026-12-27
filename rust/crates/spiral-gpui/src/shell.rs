@@ -2,6 +2,7 @@
 //! stream-health slot), the logo's menu, the work items and Inspector zones,
 //! and the command palette.
 
+use crate::shortcuts::Hints;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
@@ -88,6 +89,8 @@ pub enum ShellAction {
     Factory(crate::screens::factory::Act),
     /// Something on the Connectors tab.
     Connectors(crate::screens::settings::connectors::Act),
+    /// Something on the Shortcuts tab.
+    Shortcuts(crate::screens::settings::shortcuts::Act),
     StopCommand,
     OpenChangelog,
     CloseNotice,
@@ -1154,6 +1157,7 @@ pub struct WorkItems<'a> {
     pub agent: Option<&'a str>,
     /// Stands in place of the rows while there are none.
     pub blank: Blank,
+    pub hints: Hints,
     /// The assign button's action is on its way.
     pub assigning: bool,
     /// Holds one entry per row; [`items_list`] and [`keep_place`] make it so.
@@ -1301,8 +1305,9 @@ pub fn work_items_panel(
             .line_height(px(14.0))
             .text_color(rgb(TEXT_MUTED))
             .child(format!(
-                "{count} {} · queue → building → verifying → review → merged → released · ⌘P command palette",
-                if count == 1 { "item" } else { "items" }
+                "{count} {} · queue → building → verifying → review → merged → released · {}",
+                if count == 1 { "item" } else { "items" },
+                view.hints.palette
             )),
     )
 }
@@ -1833,6 +1838,7 @@ impl Render for ThreeZonePreview {
                 .h_full()
                 .child(work_items_panel(
                     WorkItems {
+                        hints: Default::default(),
                         scroll: &items_list(rows.len()),
                         rows: Rc::new(rows),
                         selected: Some(if self.detail {

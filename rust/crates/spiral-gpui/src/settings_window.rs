@@ -9,11 +9,13 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent,
-    PathPromptOptions, Pixels, SharedString, Size, Task, Window, WindowHandle, WindowOptions,
+    PathPromptOptions, Pixels, ScrollHandle, SharedString, Size, Subscription, Task, Window,
+    WindowHandle, WindowOptions,
 };
 use spiral_core::connectors::sheet::{self, Does, Sheet};
 use spiral_core::connectors::{Connection, Reach};
 use spiral_core::settings_tabs::{self, SettingsTab};
+use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
 use spiral_exec::connect::{self, Connector, Wish};
 use spiral_store::connections;
 
@@ -21,8 +23,10 @@ use crate::caret::{Blink, Typing};
 use crate::fields::{Edit, Step};
 use crate::menus::{Command, MenuCommand};
 use crate::screens::settings::connectors::{self, Act};
+use crate::screens::settings::shortcuts;
 use crate::screens::settings::{settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
+use crate::shortcuts::{self as keys_in_force, Trouble};
 use crate::theme::{GROUND, TEXT};
 
 /// As large as the frame draws it.
@@ -62,6 +66,7 @@ impl Drop for Trip {
 enum Search {
     Tabs,
     Connectors,
+    Shortcuts,
 }
 
 /// A search's words, with their caret.
@@ -93,6 +98,15 @@ pub struct SettingsWindow {
     connectors: connectors::View,
     /// The Connectors tab's search.
     wanted: Line,
+    /// The Shortcuts tab's search.
+    find: Line,
+    /// The shortcut waiting for its new keys, and the watch on every press
+    /// that brings them, the menu bar's included.
+    recording: Option<(Id, Subscription)>,
+    cursor: Option<shortcuts::Target>,
+    /// Why the last change to the bindings was refused.
+    warning: Option<(String, String)>,
+    scroll: ScrollHandle,
     toast: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     outside: Outside,
@@ -126,13 +140,26 @@ impl SettingsWindow {
             blink: Blink::default(),
             connectors: Default::default(),
             wanted: Line::default(),
+            find: Line::default(),
+            recording: None,
+            cursor: None,
+            warning: None,
+            scroll: ScrollHandle::new(),
             toast: None,
             focus: cx.focus_handle(),
             outside,
             trip: None,
         };
         window.read_connections();
+        window.read_shortcuts(cx);
         window
+    }
+
+    /// Take the bindings as they are on disk.
+    fn read_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = keys_in_force::load(self.outside.connector.home(), cx) {
+            self.toast = Some(("The shortcuts file does not read".into(), why.into()));
+        }
     }
 
     /// Take the connections as they are on disk: a terminal can change them.
@@ -340,8 +367,10 @@ impl SettingsWindow {
         self.wanted = Line::default();
         self.stop_search();
         self.close_sheet();
+        self.leave_shortcuts();
         self.toast = None;
         self.read_connections();
+        self.read_shortcuts(cx);
         cx.notify();
     }
 
@@ -356,6 +385,178 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    /// The Shortcuts tab is left as it was found.
+    fn leave_shortcuts(&mut self) {
+        self.recording = None;
+        self.cursor = None;
+        self.warning = None;
+        self.find = Line::default();
+    }
+
+    fn shortcuts_view(&self, cx: &App) -> shortcuts::View {
+        let active = self.typing == Some(Search::Shortcuts);
+        shortcuts::View {
+            keymap: keys_in_force::keymap(cx),
+            search: self.find.shown(active, self.blink.dark()),
+            recording: self.recording.as_ref().map(|one| one.0),
+            cursor: self.cursor,
+            warning: self.warning.clone(),
+        }
+    }
+
+    /// Wait for the keys that are to run `id`.
+    fn record(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.typing = None;
+        self.warning = None;
+        self.cursor = Some(shortcuts::Target::Row(id));
+        let this = cx.weak_entity();
+        let here = window.window_handle();
+        // Before any menu or field sees the press.
+        let watch = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != here {
+                return;
+            }
+            cx.stop_propagation();
+            let chord = keys_in_force::chord(&event.keystroke);
+            let _ = this.update(cx, |this, cx| this.recorded(chord, cx));
+        });
+        self.recording = Some((id, watch));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The press that was waited for. A plain esc keeps the old keys.
+    fn recorded(&mut self, chord: Chord, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.recording else {
+            return;
+        };
+        cx.notify();
+        if chord
+            == (Chord {
+                key: "escape".into(),
+                ..Chord::default()
+            })
+        {
+            self.recording = None;
+            self.warning = None;
+            return;
+        }
+        // A refusal keeps waiting: the next press may do.
+        if self.apply(false, cx, |keys| keys.rebind(id, chord)) {
+            self.recording = None;
+        }
+    }
+
+    /// Change the bindings, or say why not.
+    fn apply(
+        &mut self,
+        over_broken: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Keymap) -> Result<(), Refusal>,
+    ) -> bool {
+        let home = self.outside.connector.home().to_path_buf();
+        cx.notify();
+        match keys_in_force::change(&home, over_broken, cx, change) {
+            Ok(()) => {
+                self.warning = None;
+                true
+            }
+            Err(Trouble::Refused(why)) => {
+                self.warning = Some(why.said());
+                false
+            }
+            Err(Trouble::File(why)) => {
+                self.recording = None;
+                self.warning = Some(("Not saved:".into(), why));
+                false
+            }
+        }
+    }
+
+    fn act_on_shortcuts(
+        &mut self,
+        act: shortcuts::Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recording = None;
+        match act {
+            shortcuts::Act::Search => {
+                self.typing = Some(Search::Shortcuts);
+                self.cursor = None;
+                window.focus(&self.focus, cx);
+            }
+            shortcuts::Act::Record(id) => self.record(id, window, cx),
+            shortcuts::Act::Reset(id) => {
+                self.apply(false, cx, |keys| keys.reset(id));
+            }
+            shortcuts::Act::ResetAll => {
+                // This may replace a file that does not read.
+                self.apply(true, cx, |keys| {
+                    keys.reset_all();
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    /// Move the keyboard to the next row, or the one before.
+    fn step_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
+        let view = self.shortcuts_view(cx);
+        let targets = view.targets();
+        let at = self
+            .cursor
+            .and_then(|cursor| targets.iter().position(|one| *one == cursor));
+        let len = targets.len() as isize;
+        let next = match at {
+            Some(at) => (at as isize + by).rem_euclid(len),
+            None if by < 0 => len - 1,
+            None => 0,
+        };
+        self.typing = None;
+        self.cursor = targets.get(next as usize).copied();
+        // Keep the row in the window.
+        let depth = match self.cursor {
+            Some(shortcuts::Target::Row(id)) => view.depth(id),
+            _ => 0.0,
+        };
+        let seen = f32::from(self.scroll.bounds().size.height);
+        let top = -f32::from(self.scroll.offset().y);
+        let to = if depth < top + 40.0 {
+            (depth - 60.0).max(0.0)
+        } else if depth + 70.0 > top + seen {
+            depth + 70.0 - seen
+        } else {
+            top
+        };
+        self.scroll.set_offset(gpui::point(px(0.0), px(-to)));
+        cx.notify();
+    }
+
+    /// The Shortcuts tab's own keys.
+    fn shortcuts_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use shortcuts::{Act, Target};
+        match (key, self.cursor) {
+            ("tab", _) => self.step_cursor(if shift { -1 } else { 1 }, cx),
+            ("down", Some(_)) => self.step_cursor(1, cx),
+            ("up", Some(_)) => self.step_cursor(-1, cx),
+            ("escape", Some(_)) => self.cursor = None,
+            ("enter", Some(Target::Row(id))) => self.act_on_shortcuts(Act::Record(id), window, cx),
+            ("enter", Some(Target::ResetAll)) => self.act_on_shortcuts(Act::ResetAll, window, cx),
+            ("backspace", Some(Target::Row(id))) => {
+                self.act_on_shortcuts(Act::Reset(id), window, cx)
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn stop_search(&mut self) {
         self.typing = None;
         self.query = Line::default();
@@ -366,6 +567,7 @@ impl SettingsWindow {
         match self.typing? {
             Search::Tabs => Some(&mut self.query),
             Search::Connectors => Some(&mut self.wanted),
+            Search::Shortcuts => Some(&mut self.find),
         }
     }
 
@@ -394,6 +596,7 @@ impl SettingsWindow {
                 window.focus(&self.focus, cx);
             }
             ShellAction::Connectors(act) => self.act_on_connectors(act, window, cx),
+            ShellAction::Shortcuts(act) => self.act_on_shortcuts(act, window, cx),
             ShellAction::Copy(words) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
                 self.say("Copied", words, cx);
@@ -455,20 +658,30 @@ impl SettingsWindow {
                 self.typing = None;
                 self.wanted = Line::default();
             }
+            "escape" if self.typing == Some(Search::Shortcuts) => {
+                self.typing = None;
+                self.find = Line::default();
+            }
             "escape" if self.typing.is_some() => self.stop_search(),
+            key if self.tab == SettingsTab::Shortcuts
+                && !command
+                && (self.typing.is_none() || key == "tab")
+                && self.shortcuts_key(key, keys.modifiers.shift, window, cx) => {}
             "escape" => window.remove_window(),
             // The window is up: ⌘, has nothing left to open.
             "," if command => {}
             "f" if command => {
                 self.typing = Some(match self.tab {
                     SettingsTab::Connectors => Search::Connectors,
+                    SettingsTab::Shortcuts => Search::Shortcuts,
                     _ => Search::Tabs,
                 });
             }
-            "up" | "down" if self.typing != Some(Search::Connectors) => {
+            "up" | "down" if matches!(self.typing, None | Some(Search::Tabs)) => {
                 let step = if keys.key == "up" { -1 } else { 1 };
                 if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
+                    self.leave_shortcuts();
                 }
             }
             "enter" => self.typing = None,
@@ -533,6 +746,8 @@ impl Render for SettingsWindow {
                             .shown(self.typing == Some(Search::Connectors), self.blink.dark()),
                         ..self.connectors.clone()
                     },
+                    shortcuts: self.shortcuts_view(cx),
+                    scroll: self.scroll.clone(),
                 },
                 &on,
             ))
@@ -575,7 +790,13 @@ mod tests {
             let sent = sent.clone();
             Rc::new(move |command, _| sent.borrow_mut().push(command))
         };
-        let home = std::env::temp_dir().join(format!("spiral-no-home-{}", std::process::id()));
+        // Each test has a home of its own: the bindings are written there.
+        let home = std::env::temp_dir().join(format!(
+            "spiral-no-home-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
         let outside = Outside {
             forward,
             folder: Rc::new(|_| None),
@@ -592,6 +813,118 @@ mod tests {
 
     fn tab(view: &gpui::Entity<SettingsWindow>, cx: &VisualTestContext) -> SettingsTab {
         view.read_with(cx, |view, _| view.tab())
+    }
+
+    fn warning(view: &gpui::Entity<SettingsWindow>, cx: &VisualTestContext) -> String {
+        view.read_with(cx, |view, _| {
+            let said = view.warning.clone().unwrap_or_default();
+            format!("{} {}", said.0, said.1)
+        })
+    }
+
+    #[gpui::test]
+    fn a_binding_is_recorded_kept_and_reset(cx: &mut TestAppContext) {
+        let (view, sent, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let bound = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::shortcuts::keymap(cx).chord(Id::Palette).spelled())
+        };
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Shortcuts, cx);
+            view.act_on_shortcuts(shortcuts::Act::Record(Id::Palette), window, cx);
+        });
+        // A taken key warns, names who has it, and writes nothing.
+        cx.simulate_keystrokes("cmd-,");
+        assert!(warning(&view, cx).contains("Open Settings and Command palette"));
+        assert_eq!(bound(cx), "cmd-p");
+        // So does a menu bar key, which must not run while keys are waited for.
+        cx.simulate_keystrokes("cmd-w");
+        assert!(warning(&view, cx).contains("Close window"));
+        assert!(sent.borrow().is_empty());
+        cx.simulate_keystrokes("cmd-shift-p");
+        assert_eq!(bound(cx), "cmd-shift-p");
+        assert_eq!(warning(&view, cx), " ");
+        assert_eq!(
+            spiral_store::shortcuts::read(&home)
+                .ok()
+                .and_then(|all| all.get("palette").cloned()),
+            Some("cmd-shift-p".to_string())
+        );
+        // It is still there after a restart.
+        cx.update(|_, cx| {
+            assert_eq!(crate::shortcuts::load(&home, cx), None);
+        });
+        assert_eq!(bound(cx), "cmd-shift-p");
+        view.update_in(cx, |view, window, cx| {
+            view.act_on_shortcuts(shortcuts::Act::Reset(Id::Palette), window, cx);
+        });
+        assert_eq!(bound(cx), "cmd-p");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_every_row_and_searches(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        view.update(cx, |view, cx| view.show(SettingsTab::Shortcuts, cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_keystrokes("s h i f t space u p");
+        view.read_with(cx, |view, cx| {
+            let shown = view.shortcuts_view(cx);
+            assert_eq!(shown.targets().len(), 2);
+        });
+        // Tab takes the row, Enter waits for keys, esc keeps the old ones.
+        cx.simulate_keystrokes("tab enter");
+        view.read_with(cx, |view, _| assert!(view.recording.is_some()));
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, _| assert!(view.recording.is_none()));
+        cx.simulate_keystrokes("tab enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.cursor, Some(shortcuts::Target::ResetAll));
+        });
+        assert_eq!(tab(&view, cx), SettingsTab::Shortcuts);
+    }
+
+    #[gpui::test]
+    fn a_file_that_does_not_read_is_not_written_over(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let file = home.join("shortcuts.json");
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        assert!(std::fs::write(&file, "{").is_ok());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Shortcuts, cx);
+            assert!(view.toast.is_some());
+            view.act_on_shortcuts(shortcuts::Act::Record(Id::Palette), window, cx);
+        });
+        cx.simulate_keystrokes("cmd-shift-p");
+        assert!(warning(&view, cx).starts_with("Not saved:"));
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some("{"));
+        // "Reset defaults" says to start over.
+        view.update_in(cx, |view, window, cx| {
+            view.act_on_shortcuts(shortcuts::Act::ResetAll, window, cx);
+        });
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some("{}"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn every_menu_key_is_a_listed_shortcut_nobody_can_take() {
+        for key in crate::menus::keys() {
+            let stroke = &key.keystrokes()[0];
+            let chord = Chord {
+                cmd: stroke.modifiers().platform,
+                shift: stroke.modifiers().shift,
+                alt: stroke.modifiers().alt,
+                ctrl: stroke.modifiers().control,
+                key: stroke.key().to_string(),
+            };
+            let mut keys = Keymap::default();
+            assert!(
+                keys.rebind(Id::Palette, chord.clone()).is_err(),
+                "{}",
+                chord.spelled()
+            );
+        }
     }
 
     #[gpui::test]

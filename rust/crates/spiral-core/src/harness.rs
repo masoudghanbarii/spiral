@@ -24,6 +24,7 @@
 //! program = "claude"
 //! ```
 
+use crate::capabilities::EffortLevel;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,19 @@ impl Program {
         }
     }
 
+    /// The thinking levels the program can be asked for, low to high.
+    pub fn efforts(self) -> &'static [EffortLevel] {
+        match self {
+            // OpenCode refuses a variant the model lacks; these three are
+            // the ones its reasoning models share.
+            Program::Claude | Program::OpenCode => {
+                &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High]
+            }
+            Program::Codex => &EffortLevel::ALL,
+            Program::Custom => &[],
+        }
+    }
+
     /// The variable the program reads a brought key from.
     fn key_env(self) -> Option<&'static str> {
         match self {
@@ -71,6 +85,12 @@ impl Program {
             Program::OpenCode | Program::Custom => None,
         }
     }
+}
+
+/// `model` at `level`, in OpenCode's `provider/model#variant` spelling.
+pub fn with_variant(model: &str, level: EffortLevel) -> String {
+    let base = model.split('#').next().unwrap_or(model);
+    format!("{base}#{level}")
 }
 
 /// One agent: a program and how this machine runs it.
@@ -89,6 +109,10 @@ pub struct Agent {
     /// hold a strange command to it, so without this it reviews nothing.
     #[serde(default)]
     pub read_only: bool,
+    /// How hard it thinks, as the person set it for a talk; `None` leaves
+    /// the program its own.
+    #[serde(skip)]
+    pub effort: Option<EffortLevel>,
 }
 
 impl Agent {
@@ -99,6 +123,7 @@ impl Agent {
             command: Vec::new(),
             key_env: None,
             read_only: false,
+            effort: None,
         }
     }
 
@@ -340,9 +365,26 @@ impl Agent {
             }
             Program::Custom => out.extend(self.command.iter().cloned()),
         }
+        let effort = self
+            .effort
+            .filter(|level| self.program.efforts().contains(level));
         let model = self.model.as_deref();
         if let Some(model) = model.filter(|_| self.program != Program::Custom) {
-            out.extend(["--model".to_string(), model.to_string()]);
+            // OpenCode spells the level as the model's variant.
+            let model = match effort.filter(|_| self.program == Program::OpenCode) {
+                Some(level) => with_variant(model, level),
+                None => model.to_string(),
+            };
+            out.extend(["--model".to_string(), model]);
+        }
+        if let Some(level) = effort {
+            match self.program {
+                Program::Claude => out.extend(["--effort".to_string(), level.to_string()]),
+                Program::Codex => {
+                    out.extend(["-c".to_string(), format!("model_reasoning_effort={level}")])
+                }
+                Program::OpenCode | Program::Custom => {}
+            }
         }
         if self.program == Program::Codex {
             if let Some(session) = session {
@@ -464,6 +506,34 @@ mod tests {
         let mut said = Said::default();
         lines.iter().for_each(|line| said.hear(program, line));
         said
+    }
+
+    #[test]
+    fn a_thinking_level_is_spelled_as_each_program_reads_it() {
+        let at = |program, model: Option<&str>| {
+            let agent = Agent {
+                model: model.map(str::to_string),
+                effort: Some(EffortLevel::High),
+                ..Agent::of(program)
+            };
+            agent.argv(May::Talk, Some("s")).join(" ")
+        };
+        assert!(at(Program::Claude, None).ends_with("--resume s --effort high"));
+        let codex = at(Program::Codex, None);
+        assert!(
+            codex.ends_with("-c model_reasoning_effort=high resume s -"),
+            "{codex}"
+        );
+        assert!(at(Program::OpenCode, Some("a/b#low")).ends_with("--model a/b#high"));
+        // With no model there is no variant to name.
+        assert!(!at(Program::OpenCode, None).contains("high"));
+        let minimal = Agent {
+            effort: Some(EffortLevel::Minimal),
+            ..Agent::of(Program::Claude)
+        };
+        assert!(!minimal
+            .argv(May::Talk, None)
+            .contains(&"--effort".to_string()));
     }
 
     #[test]
