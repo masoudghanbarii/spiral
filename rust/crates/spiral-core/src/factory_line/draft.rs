@@ -76,11 +76,12 @@ impl Draft {
         &self.problems
     }
 
-    /// Whether the text differs from the file.
+    /// Whether the text differs from the file. Without a file, a template that
+    /// the person chose counts: it is not written yet.
     pub fn unsaved(&self) -> bool {
         match &self.disk {
             Some(disk) => *disk != self.text,
-            None => !self.shared(),
+            None => !self.past.is_empty() || !self.shared(),
         }
     }
 
@@ -250,14 +251,21 @@ impl Draft {
     }
 
     /// The file was read again. Unsaved changes stay; without any the text
-    /// follows the file. True when something else shows now.
+    /// follows the file, and what the person made before can be brought back.
+    /// True when something else shows now.
     pub fn found(&mut self, disk: Option<String>) -> bool {
         if self.disk == disk || self.unsaved() {
             return false;
         }
         let picked = self.picked.take();
+        let mut past = std::mem::take(&mut self.past);
+        if !past.is_empty() {
+            past.push(self.text.clone());
+        }
         *self = Draft {
             picked,
+            past,
+            own: self.own.take(),
             caret: self.caret,
             ..Draft::open(disk)
         };
@@ -399,6 +407,21 @@ mod tests {
             let line = read(&own).map_err(|problems| problems[0].clone())?;
             assert_eq!(line.template(), None);
         }
+        // The person's line, then a template, then a file from elsewhere.
+        let mine = TEMPLATES[0].1.replace("id: release", "id: publish");
+        let file = "version: 1\nname: theirs\n".to_string();
+        let mut draft = Draft::open(None);
+        assert!(!draft.unsaved());
+        draft.change(mine.clone());
+        draft.change(TEMPLATES[2].1.into());
+        assert!(draft.unsaved() && !draft.found(Some(file.clone())));
+        let mut draft = Draft::open(Some(TEMPLATES[2].1.into()));
+        draft.change(mine.clone());
+        draft.change(TEMPLATES[2].1.into());
+        assert!(!draft.unsaved() && draft.found(Some(file.clone())));
+        assert_eq!(draft.text(), file);
+        assert!(draft.undo() && draft.undo());
+        assert_eq!(draft.text(), mine);
         let broken = Draft::open(Some("name: x\n".into()));
         assert!(broken.to_keep().is_err());
         Ok(())
