@@ -11,13 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiral_core::factory_line::engine::{Act, Event, How, Run, State, What};
+use spiral_core::factory_line::proof::Proof;
 use spiral_core::factory_line::triggers::Trigger;
 use spiral_core::factory_line::{Line, FILE_NAME};
 use spiral_core::redact::redact;
 use spiral_exec::connect::{now, project_of, Connector};
+use spiral_exec::line::shown::{proof, shown};
 use spiral_exec::line::watch::{self, Watcher};
 use spiral_exec::line::{hands::Real, read, Runner, Start};
 use spiral_store::line_runs::Blocked;
+use spiral_store::line_runs::LineRuns;
 use spiral_store::trace::spiral_home;
 use spiral_store::watches;
 
@@ -28,6 +31,9 @@ pub const USAGE: &str = "       spiral factory line run [--file spiral.factory.y
        spiral factory line answer <run> <step> yes|no [--as <name>]
        spiral factory line waive <run> <criterion> --why <words> [--as <name>]
        spiral factory line hear <run> <event>
+       spiral factory line scopes [--file spiral.factory.yaml] [--project <dir>]
+       spiral factory line proof <run> [--out <file>]
+       spiral factory line proof --check <file>
        spiral factory line watch [list | on [<dir>] | off [<dir>] | hook [<dir>]]
 
 `run` starts the project's line and stays until it ends; without --prompt it
@@ -35,7 +41,9 @@ reads the prompt from stdin. The same --delivery twice is one run. A run that
 was cut off goes on with `go`. `watch on` lets a project's line start by
 itself; `watch` stays, looks for issues, keeps the schedules, hears webhooks
 and sees the runs through; `hook` shows a project's webhook address on this
-computer, and the secret that signs its messages. Exits 0 when the run is done, 1 when it failed
+computer, and the secret that signs its messages. `scopes` shows what each
+step may touch. `proof` writes what a run can show for itself, as JSON or, to
+a file that ends in .md, to read; `--check` says whether one was changed. Exits 0 when the run is done, 1 when it failed
 or something is wrong, 2 on usage";
 
 /// Which program holds the one that does the work. An agent of the run hands
@@ -141,6 +149,8 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
         "run" => &["file", "project", "item", "delivery", "prompt"],
         "answer" => &["as"],
         "waive" => &["as", "why"],
+        "scopes" => &["file", "project"],
+        "proof" => &["out", "check"],
         "go" | "runs" | "show" | "hear" | "watch" => &[],
         _ => return None,
     };
@@ -185,6 +195,11 @@ pub fn run(verb: &str, args: &[String]) -> Option<i32> {
             Some(done) => done,
             None => return usage("that is not how it goes"),
         },
+        ("scopes", []) => scopes(&asked),
+        ("proof", [id]) => prove(id, asked.flag("out")),
+        ("proof", []) if asked.flag("check").is_some() => {
+            check(asked.flag("check").unwrap_or_default())
+        }
         ("hear", [id, event]) => {
             let event = event.to_string();
             runner.say(id, |_| Ok(What::Heard { event })).map(|()| 0)
@@ -264,6 +279,89 @@ fn webhook(home: &Path, dir: &str) -> Result<i32, String> {
     );
     println!("secret   {secret}");
     println!("Only this computer reaches the address; a service needs a tunnel or a relay to it.");
+    Ok(0)
+}
+
+/// What each step may touch in the project.
+fn scopes(asked: &Asked) -> Result<i32, String> {
+    let project = Path::new(asked.flag("project").unwrap_or("."));
+    let file = match asked.flag("file") {
+        Some(file) => file.into(),
+        None => project.join(FILE_NAME),
+    };
+    let yaml =
+        std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let shown = shown(&spiral_home(), project, &read(&yaml)?);
+    if shown.scopes.is_empty() {
+        println!("No step of this line touches a service.");
+    }
+    let mut free = true;
+    for row in &shown.scopes {
+        println!("{} · {}", row.step, row.title);
+        for need in &row.needs {
+            match row.blocked.iter().find(|lack| lack.need == *need) {
+                Some(lack) => println!("  ■ {lack}"),
+                None => println!("  ✓ {need}"),
+            }
+        }
+        free &= row.blocked.is_empty();
+    }
+    Ok(if free { 0 } else { 1 })
+}
+
+fn prove(id: &str, out: Option<&str>) -> Result<i32, String> {
+    let proof = proof(&spiral_home(), id)?;
+    match out {
+        None => print!("{}", proof.json()),
+        Some(path) => {
+            let text = match path.ends_with(".md") {
+                true => proof.markdown(),
+                false => proof.json(),
+            };
+            std::fs::write(path, text).map_err(|error| format!("{path}: {error}"))?;
+            println!("{path}");
+        }
+    }
+    Ok(0)
+}
+
+/// Whether a proof is as it was made, and is that of the run here, if the run
+/// is here.
+fn check(path: &str) -> Result<i32, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let given = Proof::read(&text)?;
+    if !given.whole(&text) {
+        println!("✕ It was changed after it was made.");
+        return Ok(1);
+    }
+    println!(
+        "✓ It matches its own digest. Anyone can make a new one, so this does not say who made it."
+    );
+    let home = spiral_home();
+    // What is no run's name is no run here, either.
+    let here = match LineRuns::open(&home).folder(&given.run) {
+        Ok(folder) => folder
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", folder.display()))?,
+        Err(_) => false,
+    };
+    if !here {
+        println!("· The run is not on this computer, so only the file was checked.");
+        return Ok(0);
+    }
+    // The run is here, so one that cannot be read settles nothing.
+    let own = proof(&home, &given.run)?;
+    if !own.agrees(&given) {
+        println!("✕ The run on this computer says otherwise, or went on since.");
+        return Ok(1);
+    }
+    println!("✓ The run on this computer says the same.");
+    if own.unread != given.unread {
+        println!(
+            "! Trace lines that could not be read: {} here, {} in the file.",
+            own.unread, given.unread
+        );
+    }
     Ok(0)
 }
 

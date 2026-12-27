@@ -199,6 +199,23 @@ impl LineRuns {
         }
     }
 
+    /// Whether a program drives the run now.
+    pub fn driven(&self, id: &str) -> bool {
+        let file = self
+            .folder(id)
+            .and_then(|folder| File::open(folder.join("driver.lock")));
+        // Held for no longer than the question; who wants to drive tries for
+        // a second.
+        file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    }
+
+    /// The newest run a project's line was started for.
+    pub fn newest(&self, project: &str, line: &str) -> Option<About> {
+        let all = self.all().into_iter();
+        let mut own = all.filter(|one| one.parent.is_none() && one.project == project);
+        own.find(|one| one.line == line)
+    }
+
     /// Every run, newest first. One that does not read is left out.
     pub fn all(&self) -> Vec<About> {
         let folders = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();

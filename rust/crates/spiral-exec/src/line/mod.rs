@@ -34,6 +34,7 @@ mod generic;
 mod guard;
 pub mod hands;
 mod local;
+pub mod shown;
 mod tree;
 pub mod watch;
 

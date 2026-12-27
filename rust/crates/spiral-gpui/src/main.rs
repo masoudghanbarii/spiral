@@ -22,6 +22,7 @@ use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::connect::vault::Keychain;
 use spiral_exec::github::{GhCli, GitHub};
+use std::collections::BTreeMap;
 
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::caret::{Blink, Typing};
@@ -47,6 +48,7 @@ use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
+use spiral_exec::line::shown::{proof, shown, Shown};
 use spiral_gpui::notify::{self, NotificationPayload, Route};
 use spiral_store::trace::spiral_home;
 
@@ -177,6 +179,49 @@ struct Factory {
     page: gpui::ScrollHandle,
     /// The file as the last commit has it.
     committed: Option<String>,
+    /// How its newest run and its triggers stand, and what its steps may
+    /// touch.
+    shown: Shown,
+    scopes: bool,
+}
+
+fn worded(all: &BTreeMap<String, String>) -> BTreeMap<String, SharedString> {
+    let all = all.iter();
+    all.map(|(step, words)| (step.clone(), words.clone().into()))
+        .collect()
+}
+
+/// Ask where a run's proof goes, and write it there: for a person to read
+/// when the name ends in `.md`, else as JSON.
+fn save_proof(run: String, dir: &std::path::Path, cx: &mut Context<Shell>) {
+    let short: String = run.chars().take(8).collect();
+    let asked = cx.prompt_for_new_path(dir, Some(&format!("proof-{short}.json")));
+    cx.spawn(async move |this, cx| {
+        let Some(path) = asked.await.ok().and_then(Result::ok).flatten() else {
+            return;
+        };
+        let write = move || {
+            let proof = proof(&spiral_home(), &run)?;
+            let text = match path.extension().is_some_and(|kind| kind == "md") {
+                true => proof.markdown(),
+                false => proof.json(),
+            };
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+            Ok::<_, String>(path)
+        };
+        let wrote = cx.background_executor().spawn(async move { write() }).await;
+        let _ = this.update(cx, |this, cx| {
+            this.toast = Some(match wrote {
+                Ok(path) => (
+                    format!("Proof saved: {}", path.display()),
+                    "Its steps, who proved what, and each action at a service. Keys are taken out.",
+                ),
+                Err(why) => (why, "No proof was saved."),
+            });
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// A project's own sessions while the window is in another project.
@@ -791,6 +836,8 @@ impl Shell {
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
+                    shown: Shown::default(),
+                    scopes: false,
                 };
                 self.factories.insert(place, new);
             }
@@ -801,24 +848,32 @@ impl Shell {
             let dir = this.update(cx, |this, _| {
                 let shown = this.screen.is_factory();
                 let line = this.factory().filter(|_| shown);
-                line.map(|line| (line.dir.clone(), line.draft.disk().map(str::to_string)))
+                line.map(|line| {
+                    let disk = line.draft.disk().map(str::to_string);
+                    (line.dir.clone(), disk, line.draft.line().clone())
+                })
             });
-            let Ok(Some((dir, before))) = dir else {
+            let Ok(Some((dir, before, own))) = dir else {
                 return;
             };
             let from = dir.clone();
             let read = cx
                 .background_executor()
-                .spawn(async move { (factory_file::read(&from), factory_file::committed(&from)) })
+                .spawn(async move {
+                    let shown = shown(&spiral_home(), &from, &own);
+                    let committed = factory_file::committed(&from);
+                    (factory_file::read(&from), committed, shown)
+                })
                 .await;
             let taken = this.update(cx, |this, cx| {
                 let line = this.factory().filter(|line| line.dir == dir);
                 let Some(line) = line else {
                     return;
                 };
-                let (disk, committed) = read;
-                let mut news = line.committed != committed;
+                let (disk, committed, shown) = read;
+                let mut news = line.committed != committed || line.shown != shown;
                 line.committed = committed;
+                line.shown = shown;
                 // A read that a save overtook tells the time before it.
                 let current = line.draft.disk() == before.as_deref();
                 if let (Ok(disk), true) = (disk, current) {
@@ -884,6 +939,17 @@ impl Shell {
                 line.draft.take(at, whole);
                 self.field = None;
                 cx.notify();
+                return;
+            }
+            Act::Scopes => {
+                line.scopes = !line.scopes;
+                cx.notify();
+                return;
+            }
+            Act::SaveProof => {
+                if let Some(run) = line.shown.run.clone() {
+                    save_proof(run, &line.dir, cx);
+                }
                 return;
             }
             Act::FoldPanel => {
@@ -1117,7 +1183,17 @@ impl Shell {
             branch: self.tree.as_ref().and_then(|tree| tree.branch.clone()),
             changed: committed.map(|old| writing::changed(old, draft.text())),
             unsaved: draft.unsaved(),
-            ..Default::default()
+            live_lines: line
+                .shown
+                .live
+                .keys()
+                .filter_map(|id| draft.step_lines(id))
+                .collect(),
+            live: worded(&line.shown.live),
+            held: worded(&line.shown.held),
+            ran: line.shown.run.is_some(),
+            scopes: factory_yaml::scopes_of(&line.shown.scopes),
+            scopes_shown: line.scopes,
         };
         Some((view, line.page.clone()))
     }
@@ -1152,7 +1228,15 @@ impl Shell {
             problem,
             problems: draft.problems().len(),
             folded: line.folded,
-            ..Default::default()
+            live: worded(&line.shown.live),
+            held: worded(&line.shown.held),
+            heard: line
+                .shown
+                .triggers
+                .iter()
+                .map(|one| (one.works, one.words.clone().into()))
+                .collect(),
+            proven: line.shown.proven.clone(),
         };
         Some((view, line.flow.clone(), line.file.clone()))
     }

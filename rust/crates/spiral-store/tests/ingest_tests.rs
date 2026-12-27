@@ -26,6 +26,8 @@ impl TempHome {
             "spiral-ingest-test-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&path);
         TempHome { path }
     }
 
@@ -55,6 +57,8 @@ impl TempDaemonDir {
             "spiral-ingest-daemon-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&path);
         fs::create_dir_all(path.join("logs")).expect("logs dir");
         fs::create_dir_all(path.join("state")).expect("state dir");
         TempDaemonDir { path }

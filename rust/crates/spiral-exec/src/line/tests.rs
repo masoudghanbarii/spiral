@@ -434,6 +434,17 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("sesame-key"), "{}", path.display());
     }
+    let home = shop.at.path().join("home");
+    let proof = shown::proof(&home, &id)?;
+    assert!(proof.whole(&proof.json()) && proof.outcome == "done" && proof.project == "o/r");
+    assert!(proof.criteria.iter().all(|one| one.stands == "met"));
+    let acted = |scope: &str| proof.actions.iter().any(|one| one.scope == scope);
+    assert!(acted("github-release") && acted("slack-post"));
+    let folder = shop.at.path().display().to_string();
+    assert!(!proof.json().contains(&folder), "no path of this computer");
+    let shown = shown::shown(&home, &shop.project, &read(SHIP)?);
+    assert_eq!((shown.proven.len(), shown.live.len()), (5, 0));
+    assert!(shown.scopes.iter().all(|row| row.blocked.is_empty()));
     // The same delivery again is the same run, and it is over.
     assert_eq!(shop.begin(SHIP)?, id);
     let again = shop.runner.drive(&id, &patience())?;
@@ -460,6 +471,13 @@ fn a_step_without_its_grant_waits_for_it() -> Try {
     let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(seen, ["Connect Slack: Messages · write"]);
     assert_eq!(shop.services.asked("chat"), 0);
+    // Nobody drives it now; what it lacks still shows.
+    let home = shop.at.path().join("home");
+    let line = read(&shop.runner.runs().yaml(&id).map_err(words)?)?;
+    let shown = shown::shown(&home, &shop.project, &line);
+    let held = shown.held.get("tell").map(String::as_str);
+    assert_eq!(held, Some("Connect Slack: Messages · write"));
+    assert!(shown.live.is_empty() && !shown.scopes[0].blocked.is_empty());
     shop.connect("slack", &["slack-post"])?;
     let ended = shop.runner.drive(&id, &patience())?;
     assert_eq!(ended.map(|(how, _)| how), Some(How::Done));
@@ -842,6 +860,15 @@ fn a_line_runs_another_for_each_item() -> Try {
         ]
     );
     assert_eq!(runner.runs().all().len(), 3);
+    let proof = shown::proof(&runner.home, &id)?;
+    let parts: Vec<&str> = proof.parts.iter().map(|one| one.outcome.as_str()).collect();
+    assert_eq!(parts, ["done", "done"], "the proof has their work, too");
+    // A trace that cannot be read is no trace without actions.
+    let days = runner.home.join("traces/_fleet");
+    let _ = std::fs::remove_dir_all(&days);
+    write(&days, "")?;
+    assert!(shown::proof(&runner.home, &id).is_err());
+    std::fs::remove_file(&days).map_err(words)?;
 
     let circle = part.replace("block: agent.docs", "block: flow.sub-line, line: fix-one");
     write(&at.path().join(".spiral/lines/fix-one.yaml"), &circle)?;
@@ -1167,6 +1194,11 @@ fn a_run_says_what_nothing_can_prove() -> Try {
         "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: look, block: agent.review, agent: review-agent}\n  - {id: again, block: flow.condition, when: look.verdict == approved, yes: words, no: build}\n  - {id: words, block: agent.docs, agent: claude}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge, requires: [review-approved]}\nlimits: {rounds: 3, minutes: 60}\n",
     )?;
     assert_eq!(why, "`look` read an older version of the code.");
+    let runs = shop.runner.runs();
+    let id = runs.all().remove(0).id;
+    let line = read(&runs.yaml(&id).map_err(words)?)?;
+    let shown = shown::shown(&shop.at.path().join("home"), &shop.project, &line);
+    assert_eq!(shown.held.get("ship"), Some(&why), "the canvas says so");
     let shop = self::shop()?;
     git(&shop.project, &["remote", "remove", "origin"])?;
     let why = blocks(
