@@ -142,6 +142,12 @@ impl Cron {
         }
     }
 
+    /// It comes every hour, so it goes by the time that passes: an hour that
+    /// the clock shows twice is two hours.
+    pub fn hourly(&self) -> bool {
+        self.hour == (1 << 24) - 1
+    }
+
     /// Whether the minute of `local` is one of its times. `local` is in
     /// seconds, moved by the zone's offset.
     pub fn hits(&self, local: u64) -> bool {
@@ -368,17 +374,18 @@ const ANYONE: [&str; 22] = [
     "Job Hook",
 ];
 
-/// Why a webhook trigger may not name this event.
+/// Why a webhook trigger, or a step that waits, may not name this event.
 pub fn open_to_anyone(event: &str) -> Option<String> {
     ANYONE.contains(&event).then(|| {
         format!(
-            "Anyone can cause the event `{event}`, and only people of the project start work. \
+            "Anyone can cause the event `{event}`, and only people of the project start work \
+             or let it go on. \
              For issues use a trigger of `type: issue`: it looks at who wrote them."
         )
     })
 }
 
-/// Whether an event that a code home sent may start a run.
+/// Whether an event that a code home sent may start a run, or end a wait.
 pub fn by_members(event: &str) -> bool {
     MEMBERS.contains(&event)
 }

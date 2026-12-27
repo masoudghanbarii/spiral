@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
@@ -286,6 +286,52 @@ impl Shop {
         });
         found.ok_or_else(|| format!("{step} was not done"))
     }
+}
+
+/// Blocked at first, and then at work until it is stopped.
+struct Late(AtomicU32);
+
+impl Hands for Late {
+    fn work(&self, work: &Work) -> Result<Outcome, Trouble> {
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(Trouble::Blocked(vec!["Connect GitHub".into()]));
+        }
+        while !(work.stop)() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(Trouble::Stopped)
+    }
+
+    fn prove(&self, _: &Work, _: &str) -> Result<Option<(bool, String)>, Trouble> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn a_step_that_works_again_is_not_blocked() -> Try {
+    let shop = shop()?;
+    let home = shop.at.path().join("late");
+    let runner = Runner::new(home, Arc::new(Late(AtomicU32::new(0))));
+    let start = Start {
+        trigger: "prompt".into(),
+        delivery: "one".into(),
+        ..Start::default()
+    };
+    let yaml =
+        "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: a, block: agent.coding}\n";
+    let (id, _) = runner.begin(&shop.project, yaml, start)?;
+    let was = AtomicBool::new(false);
+    let free = AtomicBool::new(false);
+    let patience = patience();
+    let stop = || {
+        let now = !runner.runs().blocked(&id).is_empty();
+        let before = was.fetch_or(now, Ordering::Relaxed);
+        free.fetch_or(before && !now, Ordering::Relaxed);
+        free.load(Ordering::Relaxed) || patience()
+    };
+    assert_eq!(runner.drive(&id, &stop)?, None);
+    assert!(free.into_inner(), "it still says blocked");
+    Ok(())
 }
 
 /// Stops a run that hangs, so a test fails and does not wait for ever.
