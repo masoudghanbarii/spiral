@@ -250,10 +250,51 @@ impl Tree {
     /// Commit what an agent left lying, as the person git is set to.
     pub fn keep(&self, message: &str) -> Result<(), String> {
         git(&self.dir, &["add", "-A"])?;
+        // `160000` is a repository of its own: only its name would be kept.
+        let staged = git(&self.dir, &["diff", "--cached", "--raw", "--no-renames"])?;
+        let new = |line: &&str| line.contains(" 160000 ") && !line.starts_with(":160000");
+        if let Some(line) = staged.lines().find(new) {
+            let name = line.split('\t').next_back().unwrap_or_default();
+            git(&self.dir, &["reset", "-q"])?;
+            return Err(format!(
+                "`{name}` is a repository of its own, so its files cannot be kept."
+            ));
+        }
         if git(&self.dir, &["diff", "--cached", "--quiet"]).is_ok() {
             return Ok(());
         }
         git(&self.dir, &["commit", "-q", "-m", message]).map(|_| ())
+    }
+
+    /// Every `.git` below the folder's own, also where git ignores it.
+    pub fn inner(&self) -> Result<Vec<PathBuf>, String> {
+        let mut found = Vec::new();
+        let mut open = vec![self.dir.clone()];
+        while let Some(dir) = open.pop() {
+            let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
+            for entry in std::fs::read_dir(&dir).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                let own = dir == self.dir && entry.file_name() == ".git";
+                if own {
+                    continue;
+                }
+                if is_git(&entry.file_name()) {
+                    found.push(entry.path());
+                } else if entry.file_type().map_err(failed)?.is_dir() {
+                    open.push(entry.path());
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Remove them. Says whether there were any.
+    pub fn strip(&self) -> Result<bool, String> {
+        let found = self.inner()?;
+        for path in &found {
+            remove(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Ok(!found.is_empty())
     }
 
     /// Take back what is not committed. What git ignores stays, such as a
@@ -300,6 +341,26 @@ impl Tree {
         let range = format!("{}..HEAD", self.base);
         let log = git(&self.dir, &["log", "--reverse", "--format=%s", &range])?;
         Ok(log.lines().map(str::to_string).collect())
+    }
+}
+
+/// Whether some disk takes this name for `.git`: they may not tell capital
+/// letters apart, or leave out signs that nobody sees.
+pub(super) fn is_git(name: &std::ffi::OsStr) -> bool {
+    let hidden = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let name: String = name
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !hidden(c))
+        .collect();
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
+}
+
+/// Remove a file, a link or a folder.
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata()?.is_dir() {
+        true => std::fs::remove_dir_all(path),
+        false => std::fs::remove_file(path),
     }
 }
 

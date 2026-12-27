@@ -93,7 +93,10 @@ Others add a person's word to its events, and the driver takes it up.
 - **A command runs as the file writes it.** What other steps recorded never goes into a command, an
   image or a path. Into JSON it goes after the JSON was read, so words stay words.
 - **A command's changes are dropped** unless the step says `changes: keep`. A container sees the
-  run's folder only, and no network unless the step says so.
+  run's folder only, and no network unless the step says so. A repository it makes in there is
+  removed and its work dropped, as git would run what that names. What git ignores stays, so a
+  build's store lives on: a later command may run what a container left there. A container keeps
+  an honest command tidy; it does not make an image you do not trust safe.
 - **`gate.tests` proves `tests-green`**, as Spiral runs the tests on the commit that goes out.
 - **A line works without a remote**: `local.git` merges the reviewed commit into the project's own
   checkout when that is clean and on the right branch, and tags it.
@@ -114,7 +117,8 @@ Others add a person's word to its events, and the driver takes it up.
   can give; on GitHub one without a label counts when its author is an owner, member or
   collaborator. Another source without a `label` is refused, and its health says so.
 - **A webhook of GitHub or GitLab starts a run only for events its members cause**, such as a push or
-  a release. Issue, comment and pull request events can be anyone's, so a line may not name them.
+  a release, and only those end a `flow.wait`. Issue, comment and pull request events can be
+  anyone's, so a line may not name them.
   Its id is not signed, so the message itself tells two apart.
 - **Four runs work at once.** Those that wait for a person, a time or a proof do not count.
 - **Looks are rare while nothing changes.** From every minute to every five, with the service's

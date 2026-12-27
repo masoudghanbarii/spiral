@@ -41,8 +41,14 @@ pub fn keep(home: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(folder(home))?;
     let path = folder(home).join(format!("{name}.yaml"));
     let mut file = std::fs::File::create_new(&path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    let wrote = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = wrote {
+        // Half a template would hold the name.
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
     Ok(path)
 }
 

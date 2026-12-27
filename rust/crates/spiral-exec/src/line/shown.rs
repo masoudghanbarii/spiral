@@ -3,6 +3,7 @@
 //! the proof of a run, put together from the run and the trace.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use spiral_core::connectors::grants::{reach, Reached};
@@ -12,7 +13,7 @@ use spiral_core::factory_line::triggers::Trigger;
 use spiral_core::factory_line::Line;
 use spiral_core::span::ItemRef;
 use spiral_store::line_runs::LineRuns;
-use spiral_store::trace::TraceStore;
+use spiral_store::trace::{ItemTrace, TraceStore};
 use spiral_store::{connections, watches};
 
 use super::{read, tree};
@@ -123,6 +124,43 @@ fn triggers(home: &Path, project: &str, line: &Line) -> Vec<Heard> {
     each.collect()
 }
 
+/// The spans a run's own are among. A trace that cannot be read is an error:
+/// a proof must not say that nothing was done.
+fn traced(home: &Path, item: Option<ItemRef>) -> std::io::Result<ItemTrace> {
+    let store = TraceStore::open(home)?;
+    if let Some(item) = item {
+        return store.read_item_strict(&item);
+    }
+    let days = std::fs::read_dir(home.join("traces/_fleet"));
+    if let Some(error) = days.err().filter(|one| one.kind() != ErrorKind::NotFound) {
+        return Err(error);
+    }
+    let mut all = ItemTrace::default();
+    for date in store.fleet_dates() {
+        let day = store.read_fleet_strict(&date)?;
+        all.spans.extend(day.spans);
+        all.parse_errors += day.parse_errors;
+    }
+    Ok(all)
+}
+
+/// Each place as it is written and as the disk knows it, the longest first.
+fn places(all: &[(&Path, &str)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (path, word) in all {
+        let real = path.canonicalize().ok();
+        for one in [Some(path.to_path_buf()), real].into_iter().flatten() {
+            let text = one.display().to_string();
+            // `/` or nothing would be in every text.
+            if text.len() > 1 {
+                out.push((text, word.to_string()));
+            }
+        }
+    }
+    out.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    out
+}
+
 /// The proof of a run, open or over.
 pub fn proof(home: &Path, id: &str) -> Result<Proof, String> {
     let words = |error: std::io::Error| error.to_string();
@@ -131,14 +169,11 @@ pub fn proof(home: &Path, id: &str) -> Result<Proof, String> {
     let yaml = runs.yaml(id).map_err(words)?;
     let events = runs.events(id).map_err(words)?;
     let line = read(&yaml)?;
-    let store = TraceStore::open(home).map_err(words)?;
     // A run for a work item is traced with the item.
     let item = about.item.as_deref();
-    let spans = match item.and_then(|item| ItemRef::parse(item).ok()) {
-        Some(item) => store.read_item(&item).spans,
-        None => store.fleet_spans(),
-    };
-    let actions = spans.iter().filter(|span| {
+    let item_ref = item.and_then(|item| ItemRef::parse(item).ok());
+    let trace = traced(home, item_ref).map_err(|error| format!("The trace: {error}"))?;
+    let actions = trace.spans.iter().filter(|span| {
         span.kind == "line.action" && span.attrs.get("run").and_then(|run| run.as_str()) == Some(id)
     });
     let actions = actions.map(|span| {
@@ -156,6 +191,12 @@ pub fn proof(home: &Path, id: &str) -> Result<Proof, String> {
     });
     let folder = Path::new(&about.project).file_name();
     let folder = folder.map_or("", |name| name.to_str().unwrap_or(""));
+    let mut parts = runs.all();
+    parts.retain(|one| one.parent.as_deref() == Some(id));
+    parts.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
+    let parts: Result<Vec<Proof>, String> = parts.iter().map(|one| proof(home, &one.id)).collect();
+    let own = runs.folder(id).map_err(words)?;
+    let person = std::env::var("HOME").unwrap_or_default();
     let of = Of {
         run: id,
         project: match about.repo.is_empty() {
@@ -168,6 +209,14 @@ pub fn proof(home: &Path, id: &str) -> Result<Proof, String> {
         started: about.started,
         yaml: &yaml,
         actions: actions.collect(),
+        unread: trace.parse_errors,
+        parts: parts?,
+        paths: &places(&[
+            (&own, "<run>"),
+            (Path::new(&about.project), "<project>"),
+            (home, "<spiral>"),
+            (Path::new(&person), "~"),
+        ]),
     };
     Ok(Proof::of(of, &line, &events))
 }
