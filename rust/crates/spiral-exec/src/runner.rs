@@ -1984,23 +1984,39 @@ pub fn run_one(
     // retried run asks for is this one's +1.
     let mut held_section = String::new();
     if let Some(record) = &quota_resume {
-        let resume_ts = iso(Some(now())).unwrap_or_default();
-        append(
-            store,
-            &spiral_core::quota::resumed_span(
-                item,
-                run,
-                &record.token,
-                record.attempt,
-                &resume_ts,
-                &config.factory_version,
-            ),
-        );
+        let t_resume = now();
+        let resume_ts = iso(Some(t_resume)).unwrap_or_default();
         // The settlement (issue #4686): the record closes and every
-        // child result it held is this run's, all in its one prompt.
-        if let Some((settled, results)) = holds.deliver(item, &record.token, run, &resume_ts) {
-            held_section = spiral_core::quota_hold::prompt_section(&settled, &results, &resume_ts);
-        }
+        // child result it held is this run's, all in its one prompt. A
+        // cancel that arrived while the run was being provisioned wins:
+        // nothing started yet, so what was leased goes back.
+        let Some((settled, results)) = holds.deliver(item, &record.token, run, &resume_ts) else {
+            finish_run_teardown(
+                sandbox,
+                &mut sandbox_lease,
+                github,
+                item,
+                &repo_full,
+                config,
+                queue,
+                &mut lease,
+                rotation.as_ref(),
+                "failed",
+                t_resume,
+            );
+            if holds.cancel_requested(&record.token) {
+                cancel_quota_wait(&holds, item, &record.token, run, &resume_ts);
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: format!("quota_cancelled:{}", record.token),
+                };
+            }
+            return RunOutcome::Denied {
+                repo: repo_full,
+                reason: format!("quota_wait_not_open:{}", record.token),
+            };
+        };
+        held_section = spiral_core::quota_hold::prompt_section(&settled, &results);
     }
     // A run that starts replaces whatever run an armed wait points at
     // (issue #4686): that resume is ended here, with its reason, never
@@ -2410,6 +2426,8 @@ pub fn run_one(
                 diagnostic,
                 issue = item.issue
             );
+            let denied_ts = iso(Some(t_end)).unwrap_or_default();
+            holds.intercept(item, run, "permission_denied", &denied_ts);
             return RunOutcome::PermissionDenied {
                 repo: repo_full,
                 run,
@@ -2546,6 +2564,8 @@ pub fn run_one(
                 diagnostic,
                 issue = item.issue
             );
+            let denied_ts = iso(Some(t_end)).unwrap_or_default();
+            holds.intercept(item, run, "merge_permission_denied", &denied_ts);
             return RunOutcome::MergePermissionDenied {
                 repo: repo_full,
                 run,
@@ -3202,6 +3222,7 @@ pub fn run_one(
         // wait whose undelivered results it inherits.
         record.hold_resume = config.hold_resume;
         record.resumed_from = quota_resume.as_ref().map(|from| from.token.clone());
+        record.job = spiral_core::quota::JobPins::of(job);
         record
     });
     // The empty-run gate (issue #177): a run whose agent exited zero
@@ -4123,14 +4144,18 @@ pub fn run_one(
     if let Some(record) = &quota_resume {
         let end = if quota_pause.is_some() {
             ResumeEnd::PausedAgain
-        } else if matches!(status.as_str(), "failed" | "interrupted" | "timeout") {
+        } else if budget_refused.is_some()
+            || matches!(status.as_str(), "failed" | "interrupted" | "timeout")
+        {
             ResumeEnd::Lost(spiral_core::quota_hold::REASON_FAILED)
         } else {
             ResumeEnd::Consumed
         };
         holds.finish_resume(item, &record.token, end, &ts);
     }
-    if budget_refused.is_none() && status != STATUS_CHECKPOINT {
+    if budget_refused.is_some() {
+        holds.intercept(item, run, "budget_refused", &ts);
+    } else if status != STATUS_CHECKPOINT {
         holds.intercept(item, run, &status, &ts);
     }
 
@@ -5130,6 +5155,8 @@ pub fn sweep_quota_retries(
             if due_to_requeue(queue, &item) {
                 let end = ResumeEnd::Lost(spiral_core::quota_hold::REASON_INTERRUPTED);
                 holds.finish_resume(&item, &record.token, end, &ts);
+                let reason = spiral_core::quota_hold::REASON_INTERRUPTED;
+                holds.intercept(&item, record.run, reason, &ts);
                 moved += 1;
             }
             continue;
@@ -5182,7 +5209,9 @@ pub fn sweep_quota_retries(
             continue;
         }
         if let Some(job) = spiral_core::quota::requeue_job(&record, now) {
-            let (run, position) = queue.push(job);
+            // At the head, like the side line's own resume: its wait is
+            // already served.
+            let (run, position) = queue.push_elevated(job);
             eprintln!(
                 "spiral runner: quota sweep requeued wait `{}` for {item} \
                  (run {run}, position {position})",
@@ -5195,6 +5224,19 @@ pub fn sweep_quota_retries(
         eprintln!("spiral runner: quota sweep moved {moved} wait(s)");
     }
     moved
+}
+
+/// Whether an open quota wait carries a request of `spiral holds`.
+fn operator_request_waits(store: &TraceStore) -> bool {
+    spiral_store::retry_store::RetryStore::open(store.home())
+        .ok()
+        .and_then(|retries| retries.list().ok())
+        .is_some_and(|records| {
+            records.iter().any(|record| {
+                record.status == spiral_core::quota::RetryStatus::Open
+                    && (record.cancel_requested_at.is_some() || record.confirmed_at.is_some())
+            })
+        })
 }
 
 /// Ends a quota wait as cancelled (issues #158, #4686) and says so on
@@ -5499,6 +5541,13 @@ pub fn serve(
                 }
             }
         }
+        // An operator's request on a wait (issue #4686) is acted on
+        // between any two runs: a line that never goes idle would
+        // otherwise leave it unread.
+        if operator_request_waits(store) {
+            let tick = now();
+            sweep_quota_retries(queue, github, store, config, tick);
+        }
         // The scheduling pass (issue #242): before the pop, when the
         // configuration arms it. A push re-plans at once; the interval
         // re-plans so resolved blockers and spent group caps reach the
@@ -5553,7 +5602,10 @@ pub fn serve(
                     // interval's re-plan wakes the line.
                     queue.wait_for_push(std::time::Duration::from_millis(ALL_DEFERRED_PARK_MS));
                 } else {
-                    let _ = queue.pop_wait(std::time::Duration::from_secs(30));
+                    // A wait that pops nothing (issue #4686): the job a
+                    // reconcile just queued, or a push that ends the
+                    // wait, is the next pass's to take.
+                    queue.wait_for_push(std::time::Duration::from_secs(30));
                 }
             }
             continue;

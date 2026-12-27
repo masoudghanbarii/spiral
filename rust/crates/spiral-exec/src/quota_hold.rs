@@ -117,8 +117,13 @@ impl Holds<'_> {
         let retries = self.retries()?;
         let (parent, token) = self.paused_parent(&retries, item, creator, created)?;
         // Read before the lock: the network never holds up a writer.
-        let summary = self.report_of(item, run).unwrap_or_else(|| {
-            format!("run {run} finished `{status}` and posted no summary comment")
+        let started = spans
+            .iter()
+            .rev()
+            .find(|span| span.kind == "run_started" && span.run == Some(run))
+            .map_or(ts, |span| span.ts.as_str());
+        let summary = self.report_of(item, run, started).unwrap_or_else(|| {
+            format!("run {run} ended `{status}`; no summary comment of it was found")
         });
         let child = FinishedChild {
             item: item.clone(),
@@ -178,8 +183,12 @@ impl Holds<'_> {
             })
     }
 
-    /// The child's own summary comment for this run, bounded.
-    fn report_of(&self, item: &ItemRef, run: u64) -> Option<String> {
+    /// The child's own summary comment for this run, bounded. Read from
+    /// the run's start: run ids restart with the process, so an older
+    /// comment can name the same one.
+    fn report_of(&self, item: &ItemRef, run: u64, started: &str) -> Option<String> {
+        let since = spiral_core::lifecycle::iso(spiral_core::stage_action::ts_epoch_s(started))?
+            .replace("+00:00", "Z");
         let repo = format!("{}/{}", item.owner, item.repo);
         // One line names both: the runner's own closing note mentions the
         // summary comment too, and is not one.
@@ -187,7 +196,7 @@ impl Holds<'_> {
         let heading = |line: &str| line.contains(&needle) && line.contains("· summary");
         let body = self
             .github
-            .issue_comments(&repo, item.issue)
+            .trusted_comments_since(&repo, item.issue, &since)
             .ok()?
             .into_iter()
             .rev()
@@ -274,9 +283,18 @@ impl Holds<'_> {
         !waits
     }
 
+    /// Whether an operator asked for the end of this open wait.
+    pub fn cancel_requested(&self, token: &str) -> bool {
+        self.retries()
+            .and_then(|retries| open_record(&retries, token))
+            .is_some_and(|open| open.cancel_requested_at.is_some())
+    }
+
     /// The resume's settlement: the wait closes and every result it holds
     /// is delivered to `run` by one digest span. Answers what the run's
-    /// one prompt must carry.
+    /// one prompt must carry, or `None` when the wait is not this run's to
+    /// resume: it ended, or an operator's cancel reached it since the
+    /// caller looked. Nothing is written then, and the run must not start.
     pub fn deliver(
         &self,
         item: &ItemRef,
@@ -286,7 +304,16 @@ impl Holds<'_> {
     ) -> Option<(RetryCheckpoint, Vec<HeldResult>)> {
         let retries = self.retries()?;
         let _lock = self.lock(&retries)?;
-        let mut record = open_record(&retries, token)?;
+        let mut record =
+            open_record(&retries, token).filter(|open| open.cancel_requested_at.is_none())?;
+        self.append(&quota::resumed_span(
+            item,
+            run,
+            token,
+            record.attempt,
+            ts,
+            self.factory_version,
+        ));
         let holds = hold::outstanding(&self.store.read_item(item).spans, token);
         // The record first: a crash before the digest leaves it in
         // flight, and the sweep hands the results to their owner.

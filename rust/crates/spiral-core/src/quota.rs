@@ -257,6 +257,39 @@ pub enum Handover {
     Settled,
 }
 
+/// The decisions a job was queued with (issue #4686): a resume from the
+/// record keeps its owner, fleet, model and stage.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobPins {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stage: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub step: String,
+}
+
+impl JobPins {
+    pub fn of(job: &crate::intake::IntakeJob) -> Self {
+        JobPins {
+            owner: job.owner.clone(),
+            runner: job.runner.clone(),
+            model: job.model.clone(),
+            stage: job.stage.clone(),
+            step: job.step.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == JobPins::default()
+    }
+}
+
 /// `serde(default)` for [`RetryCheckpoint::reset_known`]: a record
 /// written before the field named its reset like any other.
 fn known() -> bool {
@@ -349,6 +382,10 @@ pub struct RetryCheckpoint {
     /// The runner ends it, so the comment and the release happen once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    /// What the paused job was queued with, for a resume the record alone
+    /// requeues.
+    #[serde(default, skip_serializing_if = "JobPins::is_empty")]
+    pub job: JobPins,
     /// Where the results this wait's resume delivered stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<Handover>,
@@ -401,6 +438,7 @@ impl RetryCheckpoint {
             awaiting_confirmation: false,
             confirmed_at: None,
             cancel_requested_at: None,
+            job: JobPins::default(),
             handover: None,
         }
     }
@@ -578,12 +616,12 @@ pub fn requeue_job(record: &RetryCheckpoint, epoch: f64) -> Option<crate::intake
         delivery: record.token.clone(),
         queued_epoch: epoch,
         payload: Some(payload),
-        owner: None,
-        runner: None,
-        model: None,
+        owner: record.job.owner.clone(),
+        runner: record.job.runner.clone(),
+        model: record.job.model.clone(),
         force_start: false,
-        stage: String::new(),
-        step: String::new(),
+        stage: record.job.stage.clone(),
+        step: record.job.step.clone(),
     })
 }
 

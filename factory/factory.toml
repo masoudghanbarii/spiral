@@ -1147,12 +1147,12 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#3943, merged tree): the merge with master's #3946 tests counts
 # 6695, so the limit follows that measurement; every other limit is
 # untouched.
-# Ratchet (#4686): panicking_calls 6695 -> 6727 for the held child
+# Ratchet (#4686): panicking_calls 6695 -> 6729 for the held child
 # results' tests (the parent and children driver, the projection and
 # command contracts); no product code panics; every other limit is
 # untouched.
 name = "panicking_calls"
-limit = 6727
+limit = 6729
 since = "2026-12-27T22:28:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

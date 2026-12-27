@@ -17,6 +17,7 @@
 
 use spiral_core::lifecycle::iso;
 use spiral_core::quota::{RetryCheckpoint, RetryStatus};
+use spiral_core::quota_hold::CONFIRM_WINDOW_SECONDS;
 use spiral_core::span::ItemRef;
 use spiral_store::retry_store::RetryStore;
 use spiral_store::trace::{spiral_home, TraceStoreReader};
@@ -132,6 +133,13 @@ pub fn request(
             "cancel" => record.cancel_requested_at = Some(stamp.clone()),
             _ => {
                 record.confirmed_at = Some(stamp.clone());
+                // An answered wait must not expire while the runner is
+                // busy: it gets a fresh window, bounded like the first.
+                let until = now + CONFIRM_WINDOW_SECONDS as f64;
+                if record.deadline_epoch < until {
+                    record.deadline_epoch = until;
+                    record.deadline = iso(Some(until)).unwrap_or_default();
+                }
                 if verb == "resume" && record.reset_at_epoch > now {
                     record.reset_at_epoch = now;
                     record.reset_at = stamp.clone();

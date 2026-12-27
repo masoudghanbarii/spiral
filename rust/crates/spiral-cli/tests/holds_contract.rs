@@ -138,6 +138,7 @@ fn the_holds_command_lists_waits_and_records_requests() {
     };
     holds::request(&home, "confirm", TOKEN, 100.0).expect("confirmed");
     assert!(read().confirmed_at.is_some());
+    assert_eq!(read().deadline_epoch, 9_000_001_800.0, "never shortened");
     assert_eq!(
         read().reset_at_epoch,
         9_000_000_000.0,
@@ -148,6 +149,11 @@ fn the_holds_command_lists_waits_and_records_requests() {
     holds::request(&home, "cancel", TOKEN, 100.0).expect("cancelled");
     assert!(read().cancel_requested_at.is_some());
 
+    // An answer near the deadline outlives a busy runner.
+    let late = 9_000_001_700.0;
+    holds::request(&home, "confirm", TOKEN, late).expect("confirmed");
+    assert_eq!(read().deadline_epoch, late + 86_400.0);
+
     for stranger in ["qr-ffff", "../retry/qr-0123456789abcdef", ""] {
         assert!(holds::request(&home, "confirm", stranger, 100.0).is_err());
     }
@@ -155,4 +161,36 @@ fn the_holds_command_lists_waits_and_records_requests() {
     assert_eq!(run(&["confirm"]), 2);
     assert_eq!(run(&["list", "--home"]), 2);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The dashboard's script parses: one bad quote and no pill, table or
+/// button of the page works. Checked by node where the machine has it.
+#[test]
+fn the_dashboard_script_parses() {
+    let page = spiral_cli::page::PAGE;
+    let script = page
+        .split_once("<script>")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map(|(script, _)| script)
+        .unwrap_or_default();
+    assert!(script.contains("function holdPill(it)"));
+    assert!(
+        script.contains(r#""'":'&#39;'}[c]"#),
+        "the escape map is closed"
+    );
+    let file = std::env::temp_dir().join(format!("spiral-page-{}.js", std::process::id()));
+    std::fs::write(&file, script).expect("the script");
+    match std::process::Command::new("node")
+        .arg("--check")
+        .arg(&file)
+        .output()
+    {
+        Ok(out) => assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(_) => eprintln!("node is not installed: the syntax check was skipped"),
+    }
+    let _ = std::fs::remove_file(&file);
 }

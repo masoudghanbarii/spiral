@@ -7740,7 +7740,10 @@ fn three_held_children_reach_a_paused_parent_in_exactly_one_turn() {
     family.gh = FakeGitHub::new().with_comments(
         REPO,
         52,
-        vec!["· run 902 · · summary\nThe parser now accepts tabs.".into()],
+        vec![format!(
+            "· run 902 · · summary\nThe parser now accepts tabs.\n{}\nLast line.",
+            "Detail. ".repeat(100)
+        )],
     );
     let runs_before = family.view(41).runs.clone();
     for (number, run) in [(51, 901), (52, 902), (53, 903)] {
@@ -7779,6 +7782,7 @@ fn three_held_children_reach_a_paused_parent_in_exactly_one_turn() {
         assert!(prompt.contains(&format!("`{REPO}#{number}`")), "{prompt}");
     }
     assert!(prompt.contains("The parser now accepts tabs."), "{prompt}");
+    assert!(prompt.contains("Last line."), "the whole report: {prompt}");
     assert_eq!(family.count("result_digest_delivered"), 1);
     assert_eq!(family.states(), [HoldState::Delivered; 3]);
     assert_eq!(family.view(41).quota_pause, None);
@@ -7966,6 +7970,102 @@ fn a_hold_with_no_reset_time_is_visible_and_bounded() {
     assert_eq!(family.sweep(&queue), 1);
     assert_eq!(family.record(&token).status, RetryStatus::Expired);
     family.assert_released("quota_expired", 1);
+}
+
+/// The real loop, parked on an empty queue: a due wait whose only trace is
+/// its record (a restart) is queued by the sweep and run once, with its
+/// held result and the job's own owner and model.
+#[test]
+fn the_idle_serve_loop_runs_a_due_wait_it_found_in_the_store() {
+    let mut family = Family::new("hold-serve");
+    let agent = family.limited("insufficient_quota: try again in 30m");
+    let mut parent = job(1.0);
+    parent.owner = Some("ops@example.test".into());
+    parent.model = Some("alpha".into());
+    let RunOutcome::QuotaPaused { token, .. } = family.run(&agent, &parent, 990) else {
+        panic!("expected the pause");
+    };
+    family.create_child(51, 990);
+    family.finish_child(51, 991);
+    assert_eq!(family.record(&token).job.owner, parent.owner);
+    assert_eq!(family.record(&token).job.model, parent.model);
+
+    let queue = JobQueue::new();
+    let agent = working();
+    let clock = RefCell::new(family.record(&token).reset_at_epoch);
+    let mut now = || {
+        *clock.borrow_mut() += 1.0;
+        *clock.borrow()
+    };
+    let mut looks = 0;
+    let mut stop = || {
+        looks += 1;
+        looks > 200 || agent.build_calls() > 0
+    };
+    let served = serve(
+        &queue,
+        &family.gh,
+        &agent,
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        true,
+    );
+    assert_eq!(served, 1);
+    assert_eq!(agent.build_calls(), 1);
+    assert!(agent.builder_calls()[0]
+        .prompt
+        .contains("held while you were paused (1)"));
+    assert_eq!(family.states(), [HoldState::Delivered]);
+}
+
+/// A line that never goes idle still acts on an operator's cancel, and a
+/// cancel that lands after the resume was let through still wins.
+#[test]
+fn an_operators_cancel_is_never_overtaken() {
+    let mut family = Family::new("hold-busy-cancel");
+    let token = family.pause(992);
+    family.create_child(51, 992);
+    family.finish_child(51, 993);
+    family.change(&token, |open| {
+        open.cancel_requested_at = Some("asked".into())
+    });
+    let holds = spiral_exec::quota_hold::Holds {
+        github: &family.gh,
+        store: &family.store,
+        marker: "",
+        factory_version: "test-factory",
+    };
+    assert!(holds
+        .deliver(&item(), &token, 994, "2026-12-27T00:00:00Z")
+        .is_none());
+    assert_eq!(family.count("quota_resumed"), 0, "nothing was started");
+
+    // One other job waits, and the loop stops after it: never idle.
+    let queue = JobQueue::new();
+    queue.push(job_for(70, family.now));
+    let agent = working();
+    let mut stop = || agent.build_calls() > 0;
+    let clock = RefCell::new(family.now);
+    let mut now = || {
+        *clock.borrow_mut() += 1.0;
+        *clock.borrow()
+    };
+    serve(
+        &queue,
+        &family.gh,
+        &agent,
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+    assert_eq!(family.record(&token).status, RetryStatus::Cancelled);
+    family.assert_released("quota_cancelled", 1);
 }
 
 /// `[holds] resume` moved between the arm and the settlement, both ways:

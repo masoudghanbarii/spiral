@@ -84,7 +84,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
-const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
+const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
 const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
@@ -170,12 +170,12 @@ const d=await res.json();render(d);
 // read returns to the fast cadence so a transient fault cannot hide a
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
-document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);
 // The running-agents poll rides the lifecycle poll's cadence (issue
 // #1709): one fetch of /api/running_agents per poll tick drives the
 // header count pill, so the pill and the in-flight table always read
 // the same snapshot revision (pitfall 1).
-pollRunning();
+pollRunning();}
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
