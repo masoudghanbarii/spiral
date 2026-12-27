@@ -8068,6 +8068,71 @@ fn an_operators_cancel_is_never_overtaken() {
     family.assert_released("quota_cancelled", 1);
 }
 
+/// A confirmed resume the runner refuses (here: no checkout) is tried once
+/// per interval; the jobs behind it get their turn.
+#[test]
+fn a_refused_resume_does_not_starve_the_line() {
+    let mut family = Family::new("hold-starve");
+    let token = family.pause(995);
+    let now_s = family.now;
+    family.change(&token, |open| {
+        open.confirmed_at = Some("yes".into());
+        open.reset_at_epoch = now_s;
+    });
+    family.cfg.home.repos.clear();
+    let queue = JobQueue::new();
+    queue.push(job_for(70, now_s));
+    let mut looks = 0;
+    let mut stop = || {
+        looks += 1;
+        looks > 10 || !queue.contains_item(&job_for(70, 0.0).item)
+    };
+    let mut now = || now_s + 1.0;
+    serve(
+        &queue,
+        &family.gh,
+        &working(),
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+    assert!(looks <= 10, "the other job was served");
+}
+
+/// A child made before the parent paused on a question belongs to the
+/// same item's later pause on a limit.
+#[test]
+fn a_child_of_an_earlier_pause_on_a_question_is_held_too() {
+    let mut family = Family::new("hold-question");
+    let stamp = |at: f64| iso(Some(at)).unwrap_or_default();
+    let started = span_at("run_started", "996", Some(&stamp(family.now)), json!({}));
+    let asked = spiral_core::runner::checkpoint_span(
+        &item(),
+        996,
+        "cp-1",
+        &spiral_core::checkpoint::CheckpointRequest {
+            question: "Which one?".into(),
+            position: "step 2".into(),
+            timeout_s: None,
+        },
+        None,
+        None,
+        &stamp(family.now + 5.0),
+        "test-factory",
+    );
+    for span in [&started, &asked] {
+        assert!(family.store.append(span).is_ok());
+    }
+    family.create_child(51, 996);
+    family.now += 600.0;
+    family.pause(997);
+    family.finish_child(51, 998);
+    assert_eq!(family.states(), [HoldState::Held]);
+}
+
 /// `[holds] resume` moved between the arm and the settlement, both ways:
 /// the hold is decided again under the current value and never dropped.
 #[test]

@@ -5377,6 +5377,7 @@ pub fn serve(
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
+    let mut last_request_sweep = f64::NEG_INFINITY;
     // The loud park's dedupe (issue #210): (item, run, reason) pairs
     // the loop already named on stderr - a spinning park stays silent
     // after its first line, a new park (or a new reason) shouts again.
@@ -5542,11 +5543,17 @@ pub fn serve(
             }
         }
         // An operator's request on a wait (issue #4686) is acted on
-        // between any two runs: a line that never goes idle would
-        // otherwise leave it unread.
-        if operator_request_waits(store) {
+        // between two runs: a line that never goes idle would otherwise
+        // leave it unread. Once per interval, so a resume that is refused
+        // (no lease, no checkout) cannot hold the line's head; and never
+        // while a throttled pull is parked, whose job the queue does not
+        // show.
+        if pull_parked.is_empty() && operator_request_waits(store) {
             let tick = now();
-            sweep_quota_retries(queue, github, store, config, tick);
+            if tick >= last_request_sweep + FORCE_START_RECONCILE_INTERVAL_S {
+                last_request_sweep = tick;
+                sweep_quota_retries(queue, github, store, config, tick);
+            }
         }
         // The scheduling pass (issue #242): before the pop, when the
         // configuration arms it. A push re-plans at once; the interval
@@ -5842,6 +5849,14 @@ pub fn serve(
                  ({refused_bytes} > {refused_limit} bytes), {n} consecutive \
                  refusal(s)"
             );
+            // Parked for good: a paused parent hears it (issue #4686).
+            Holds {
+                github,
+                store,
+                marker: &config.home.marker,
+                factory_version: &config.factory_version,
+            }
+            .intercept(&job.item, *refused_run, "delivery_refused", &ts);
             continue;
         }
         // A finished run says something about the item's delivery

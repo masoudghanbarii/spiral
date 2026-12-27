@@ -502,12 +502,9 @@ pub fn owns_run(spans: &[Span], run: u64, created: &str) -> bool {
     let Some(created) = ts_epoch_s(created) else {
         return false;
     };
-    // Every pause finishes its run as `checkpoint`, the human one too.
-    let is_pause = |span: &Span| {
-        span.kind == crate::quota::WAIT_KIND
-            || (span.kind == "run_finished"
-                && text(span, "status") == crate::runner::STATUS_CHECKPOINT)
-    };
+    // `checkpoint` is the pause on a question (issue #160).
+    let is_pause =
+        |span: &Span| matches!(span.kind.as_str(), crate::quota::WAIT_KIND | "checkpoint");
     let of_run = || spans.iter().filter(|span| span.run == Some(run));
     of_run()
         .filter(|span| span.kind == "run_started")
