@@ -67,8 +67,12 @@ impl Program {
     /// The thinking levels the program can be asked for, low to high.
     pub fn efforts(self) -> &'static [EffortLevel] {
         match self {
-            Program::Claude => &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            Program::Codex | Program::OpenCode => &EffortLevel::ALL,
+            // OpenCode refuses a variant the model lacks; these three are
+            // the ones its reasoning models share.
+            Program::Claude | Program::OpenCode => {
+                &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High]
+            }
+            Program::Codex => &EffortLevel::ALL,
             Program::Custom => &[],
         }
     }

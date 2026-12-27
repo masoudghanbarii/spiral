@@ -297,6 +297,12 @@ static SECTIONS: [Section; 7] = [
                 "Toggle sidebar",
                 "Show or hide the Projects sidebar.",
             ),
+            fixed(
+                &["/", "?"],
+                context::CONVERSATION | context::TERMINAL,
+                "Palette from an empty line",
+                "Open the command palette while the prompt or command line is empty.",
+            ),
         ],
     },
     Section {
@@ -616,7 +622,7 @@ impl Refusal {
         match self {
             Refusal::Typing(chord) => (
                 format!("{} not saved:", chord.printed()),
-                "it types or moves the caret. Hold ⌘ or ⌃ with it.".into(),
+                "it types, edits or moves the caret. Try other keys.".into(),
             ),
             Refusal::Taken {
                 chord,
@@ -861,9 +867,16 @@ impl Keymap {
 
 /// Whether `id` may answer `chord` without taking a key a person types with.
 fn fits(id: Id, chord: &Chord) -> bool {
-    // ⌘ or ⌃ makes any key a command.
+    // With any modifier, these erase, move the caret or select in the
+    // fields and the factory file, which the bindings would run ahead of.
+    let edits = matches!(
+        chord.key.as_str(),
+        "backspace" | "delete" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup"
+            | "pagedown"
+    );
+    // ⌘ or ⌃ makes any other key a command.
     if chord.cmd || chord.ctrl {
-        return true;
+        return !edits;
     }
     match chord.key.as_str() {
         // The canvas has no field, so its delete may be bare.
@@ -1010,6 +1023,44 @@ mod tests {
             Some(Id::Settings)
         );
         assert!(keys.overrides().contains_key("from-the-future"));
+    }
+
+    #[test]
+    fn the_editing_chords_cannot_be_taken() {
+        let mut keys = Keymap::default();
+        for text in [
+            "cmd-left",
+            "cmd-right",
+            "cmd-up",
+            "cmd-down",
+            "cmd-backspace",
+            "cmd-shift-left",
+            "ctrl-delete",
+            "cmd-home",
+        ] {
+            assert_eq!(
+                keys.rebind(Id::Palette, chord(text)),
+                Err(Refusal::Typing(chord(text))),
+                "{text}"
+            );
+        }
+        // A file edited by hand cannot take them either.
+        let saved = [("palette".to_string(), "cmd-left".to_string())];
+        let keys = Keymap::new(saved.into_iter().collect());
+        assert_eq!(keys.chord(Id::Palette), chord("cmd-p"));
+    }
+
+    #[test]
+    fn the_empty_line_keys_are_listed() {
+        let groups = Keymap::default().groups("empty line");
+        let rows: Vec<_> = groups.iter().flat_map(|group| &group.rows).collect();
+        assert!(matches!(
+            rows.as_slice(),
+            [Row {
+                what: What::Fixed { caps },
+                ..
+            }] if caps == &["/", "?"]
+        ));
     }
 
     #[test]

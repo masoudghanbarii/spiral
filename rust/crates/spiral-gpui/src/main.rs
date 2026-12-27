@@ -1511,7 +1511,7 @@ impl Shell {
             if self.blocks.running() {
                 self.toast = Some((
                     "A command is still running".into(),
-                    "Run this when it is done, or stop it with ⌘. first.",
+                    "Run this when it is done, or stop it first.",
                 ));
                 cx.notify();
             }
@@ -1683,7 +1683,7 @@ impl Shell {
         let Some(ask) = self.talk.ask(&self.prompt, fresh, self.now_secs()) else {
             self.say(
                 "The agent is still replying",
-                "Send this when it is done, or stop it with ⌘. first.",
+                "Send this when it is done, or stop it first.",
                 cx,
             );
             return;
@@ -1757,7 +1757,7 @@ impl Shell {
         if !self.talk.choose(next) {
             return self.say(
                 "The agent is still replying",
-                "Choose another when it is done, or stop it with ⌘. first.",
+                "Choose another when it is done, or stop it first.",
                 cx,
             );
         }
@@ -1833,7 +1833,7 @@ impl Shell {
         } else {
             self.say(
                 "The agent is still replying",
-                "Stop it with ⌘. before you start a new conversation.",
+                "Stop it before you start a new conversation.",
                 cx,
             );
         }
@@ -2129,6 +2129,21 @@ impl Shell {
         if taking {
             self.send_prompt(false, cx);
         }
+    }
+
+    /// The level the chip says, and whether it can reach the agent: with no
+    /// model to hang it on, OpenCode is sent none.
+    fn thinking(&self) -> Option<SharedString> {
+        let level = self.talk.effort()?.as_str();
+        let heard = self.talk.program() != Program::OpenCode
+            || self
+                .work_dir()
+                .is_some_and(|dir| agent::can_think(&spiral_home(), self.talk.agent(), &dir));
+        Some(if heard {
+            level.into()
+        } else {
+            format!("{level} · not applied, no model set").into()
+        })
     }
 
     /// Ask the conversation's agent for more or less thought.
@@ -2813,7 +2828,8 @@ impl Render for Shell {
             talk: self.talk_view.clone(),
             agent: self.talk.agent().map(|name| name.to_string().into()),
             replying: self.talk.replying(),
-            thinking: self.talk.effort().map(|level| level.as_str().into()),
+            thinking: self.thinking(),
+            hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
             notice: self
                 .conversation_notice
                 .map(|(title, body)| (title.into(), body.into())),
@@ -2993,6 +3009,7 @@ impl Render for Shell {
                     }
                     Screen::Terminal => terminal(
                         &terminal::View {
+                            hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
                             tree: self.terminal_tree().cloned(),
                             prompt: search(Field::Command),
                             healthy: self.healthy,
@@ -3055,6 +3072,7 @@ impl Render for Shell {
                                             .into_any_element(),
                                             None => work_items_panel(
                                                 WorkItems {
+                                                    hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
                                                     rows: self.rows.clone(),
                                                     selected: self.state.selected.as_ref(),
                                                     stage: self.state.desk.stage.label(),
@@ -3838,6 +3856,36 @@ mod tests {
         cx.simulate_keystrokes("cmd-shift-2");
         assert_eq!(screen(&shell, cx), Screen::Terminal);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn a_level_with_no_model_to_carry_it_says_so(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            assert_eq!(shell.thinking(), None);
+            let claude = ("claude".into(), super::Program::Claude);
+            assert!(shell.talk.choose(Some(claude)));
+            shell.step_thinking(true, cx);
+            assert_eq!(shell.thinking().as_deref(), Some("high"));
+            // No work folder here, so OpenCode has no model to name.
+            shell.state.desk.place = Some("no-such-project".into());
+            assert!(shell.talk.choose(None));
+            assert_eq!(
+                shell.thinking().as_deref(),
+                Some("high · not applied, no model set")
+            );
+        });
+    }
+
+    #[test]
+    fn the_hints_print_the_keys_in_force() {
+        let mut keys = spiral_core::shortcuts::Keymap::default();
+        assert_eq!(super::keys_in_force::Hints::of(&keys).stop, "Stop ⌘.");
+        let chord = spiral_core::shortcuts::Chord::parse("cmd-shift-p");
+        let done = keys.rebind(super::Id::Palette, chord.unwrap_or_default());
+        assert_eq!(done, Ok(()));
+        let hints = super::keys_in_force::Hints::of(&keys);
+        assert_eq!(hints.palette, "⌘⇧P command palette");
     }
 
     /// The Settings window's tab, if it is open.

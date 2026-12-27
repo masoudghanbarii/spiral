@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use gpui::{App, BorrowAppContext as _, Global, Keystroke};
-use spiral_core::shortcuts::{Chord, Keymap, Refusal};
+use gpui::{App, BorrowAppContext as _, Global, Keystroke, SharedString};
+use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
 use spiral_store::shortcuts as store;
 
 /// The keys in force.
@@ -75,6 +75,33 @@ pub fn change(
     // The other window prints the keys too.
     cx.refresh_windows();
     done
+}
+
+/// The lines on the screens that print a key, as the keys are bound.
+#[derive(Debug, Clone)]
+pub struct Hints {
+    pub palette: SharedString,
+    pub details: SharedString,
+    pub send_fresh: SharedString,
+    pub stop: SharedString,
+}
+
+impl Hints {
+    pub fn of(keys: &Keymap) -> Self {
+        let print = |id| keys.chord(id).printed();
+        Self {
+            palette: format!("{} command palette", print(Id::Palette)).into(),
+            details: format!("{} open conversation", print(Id::ConversationDetails)).into(),
+            send_fresh: format!("{} start a new agent conversation", print(Id::SendFresh)).into(),
+            stop: format!("Stop {}", print(Id::StopSession)).into(),
+        }
+    }
+}
+
+impl Default for Hints {
+    fn default() -> Self {
+        Self::of(&Keymap::default())
+    }
 }
 
 /// A key press as the bindings spell it.

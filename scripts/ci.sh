@@ -139,7 +139,7 @@ check_snapshot() {
   # check holds in step; a few of them stand here for how they are painted.
   local dir names name rc=0
   names="gallery frame-parts loaders answers title-bar title-bar-stream projects-sidebar logo-menu
-    three-zone inspector-detail command-palette new-agent-conversation
+    three-zone inspector-detail command-palette new-agent-conversation new-agent-conversation-thinking
     main-terminal-blocks fleet factory-blueprint factory-busy factory-yaml
     factory-yaml-wrong factory-yaml-scopes factory-live factory-templates settings-about settings-connectors settings-shortcuts settings-connect-github settings-account settings-appearance-tabs
     settings-billing-and-usage settings-profiles menu-view"

@@ -195,13 +195,27 @@ impl AgentConversation {
 
     fn take(&mut self, lines: &[String]) {
         for line in lines {
+            let mut no_level = false;
             if let Some(event) = run_log::event(line) {
                 if let Some(session) = event.get("sessionID").and_then(|id| id.as_str()) {
                     self.session = Some(session.to_string());
                 }
                 self.failed |= event.get("type").and_then(|kind| kind.as_str()) == Some("error");
+                // OpenCode, asked for a level the model does not have.
+                no_level = event
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(|message| message.as_str())
+                    .is_some_and(|message| message.starts_with("Variant unavailable"));
             }
             self.log.push(line);
+            // Else every later prompt would be refused the same way.
+            if no_level && self.effort.take().is_some() {
+                self.log.push_note(
+                    "thinking level cleared",
+                    "The model has no such level. Send your prompt again.",
+                );
+            }
         }
     }
 
@@ -277,12 +291,27 @@ mod tests {
     }
 
     #[test]
+    fn a_level_the_model_lacks_is_dropped_and_said() {
+        let mut talk = AgentConversation::default();
+        talk.step_effort(true);
+        let turn = talk.ask("hi", false, 1).map_or(0, |ask| ask.turn);
+        let refused = r#"{"type":"error","sessionID":"ses_1","error":{"type":"provider.no-route","message":"Variant unavailable for a/b: high"}}"#;
+        talk.hear(turn, &[format!("{refused}\n")]);
+        talk.end(turn, Ok(()));
+        assert_eq!(talk.effort(), None);
+        assert!(titles(&talk).iter().any(|title| title == "thinking level cleared"));
+    }
+
+    #[test]
     fn the_thinking_level_steps_and_stays_within_the_agents_own() {
         let mut talk = AgentConversation::default();
         assert_eq!(talk.effort(), None);
         assert!(talk.step_effort(false));
         assert_eq!(talk.effort(), Some(EffortLevel::Low));
+        // OpenCode's floor is low: it refuses levels the model lacks.
         talk.step_effort(false);
+        assert_eq!(talk.effort(), Some(EffortLevel::Low));
+        talk.choose(Some(("codex".into(), Program::Codex)));
         talk.step_effort(false);
         assert_eq!(talk.effort(), Some(EffortLevel::Minimal));
         let asked = talk.ask("hi", false, 1).and_then(|ask| ask.effort);
