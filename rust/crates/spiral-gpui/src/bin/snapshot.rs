@@ -29,7 +29,8 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 24] = [
+const PIECES: [&str; 25] = [
+    "settings-shortcuts",
     "settings-connect-github",
     "settings-connectors",
     "factory-yaml",
@@ -131,6 +132,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
             },
         ),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
+        "settings-shortcuts" => open(cx, settings::TabPreview(SettingsTab::Shortcuts)),
         "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),
         _ => {

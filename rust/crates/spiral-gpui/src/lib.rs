@@ -18,5 +18,6 @@ pub mod notify;
 pub mod screens;
 pub mod settings_window;
 pub mod shell;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod theme;

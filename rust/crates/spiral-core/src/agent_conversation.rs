@@ -5,6 +5,7 @@
 //! Pure: the shell starts the agent and hands its output lines back.
 
 use crate::agent_words::Words;
+use crate::capabilities::EffortLevel;
 use crate::harness::Program;
 use crate::run_log::{self, Card, RunLog, Tone};
 
@@ -28,6 +29,8 @@ pub struct AgentConversation {
     /// The talk has said that the agent does not know what stands above.
     told: bool,
     words: Words,
+    /// How hard the agent is asked to think; `None` leaves it its own.
+    effort: Option<EffortLevel>,
 }
 
 /// What the shell must start.
@@ -37,6 +40,7 @@ pub struct Ask {
     pub prompt: String,
     /// The agent session to go on with; `None` starts one.
     pub session: Option<String>,
+    pub effort: Option<EffortLevel>,
 }
 
 impl Default for AgentConversation {
@@ -51,6 +55,7 @@ impl Default for AgentConversation {
             agent: None,
             told: false,
             words: Words::of(Program::OpenCode),
+            effort: None,
         }
     }
 }
@@ -69,7 +74,7 @@ impl AgentConversation {
         self.turn += 1;
         self.since = Some(now);
         self.failed = false;
-        let program = self.agent.as_ref().map_or(Program::OpenCode, |one| one.1);
+        let program = self.program();
         self.words = Words::of(program);
         // One of the person's own has no session to go on with.
         let told = std::mem::take(&mut self.told);
@@ -83,6 +88,7 @@ impl AgentConversation {
             turn: self.turn,
             prompt: prompt.to_string(),
             session: self.session.clone(),
+            effort: self.effort,
         })
     }
 
@@ -95,6 +101,7 @@ impl AgentConversation {
         *self = Self {
             turn: self.turn,
             agent: self.agent.take(),
+            effort: self.effort,
             ..Self::default()
         };
         true
@@ -108,6 +115,9 @@ impl AgentConversation {
         }
         if agent != self.agent {
             self.agent = agent;
+            // The new one may not have the level.
+            let efforts = self.program().efforts();
+            self.effort = self.effort.filter(|level| efforts.contains(level));
             if self.session.take().is_some() || !self.is_empty() {
                 let name = self.agent().unwrap_or("Spiral Agent").to_string();
                 self.log.push_note(&format!("now with {name}"), UNREAD);
@@ -125,6 +135,43 @@ impl AgentConversation {
         };
         let at = all.iter().position(|(name, _)| name == now)?;
         all.get(at + 1).cloned()
+    }
+
+    /// The program that answers: the Spiral Agent is OpenCode.
+    pub fn program(&self) -> Program {
+        self.agent.as_ref().map_or(Program::OpenCode, |one| one.1)
+    }
+
+    /// The thinking level asked for.
+    pub fn effort(&self) -> Option<EffortLevel> {
+        self.effort
+    }
+
+    /// Ask for one step more or less thought. The agent's own level counts
+    /// as the middle: up from it is high, down is low. `false` when the
+    /// agent has no levels.
+    pub fn step_effort(&mut self, up: bool) -> bool {
+        let levels = self.program().efforts();
+        let Some(last) = levels.len().checked_sub(1) else {
+            return false;
+        };
+        let next = match self
+            .effort
+            .and_then(|now| levels.iter().position(|one| *one == now))
+        {
+            Some(at) if up => levels.get((at + 1).min(last)),
+            Some(at) => levels.get(at.saturating_sub(1)),
+            None => {
+                let start = if up {
+                    EffortLevel::High
+                } else {
+                    EffortLevel::Low
+                };
+                levels.iter().find(|one| **one == start)
+            }
+        };
+        self.effort = next.copied();
+        true
     }
 
     /// The chosen agent's name; `None` is the Spiral Agent.
@@ -227,6 +274,31 @@ mod tests {
 
     fn titles(talk: &AgentConversation) -> Vec<String> {
         talk.cards(0).into_iter().map(|card| card.title).collect()
+    }
+
+    #[test]
+    fn the_thinking_level_steps_and_stays_within_the_agents_own() {
+        let mut talk = AgentConversation::default();
+        assert_eq!(talk.effort(), None);
+        assert!(talk.step_effort(false));
+        assert_eq!(talk.effort(), Some(EffortLevel::Low));
+        talk.step_effort(false);
+        talk.step_effort(false);
+        assert_eq!(talk.effort(), Some(EffortLevel::Minimal));
+        let asked = talk.ask("hi", false, 1).and_then(|ask| ask.effort);
+        assert_eq!(asked, Some(EffortLevel::Minimal));
+        talk.stop();
+        assert!(talk.clear());
+        assert_eq!(talk.effort(), Some(EffortLevel::Minimal));
+        // Claude has no minimal level.
+        talk.choose(Some(("claude".into(), Program::Claude)));
+        assert_eq!(talk.effort(), None);
+        talk.step_effort(true);
+        talk.step_effort(true);
+        assert_eq!(talk.effort(), Some(EffortLevel::High));
+        talk.choose(Some(("mine".into(), Program::Custom)));
+        assert!(!talk.step_effort(true));
+        assert_eq!(talk.effort(), None);
     }
 
     #[test]

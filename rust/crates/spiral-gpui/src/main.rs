@@ -18,10 +18,12 @@ use spiral_core::factory_line::{
     draft::{Draft, TEMPLATES},
     writing, Problem,
 };
+use spiral_core::harness::Program;
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::SettingsTab;
+use spiral_core::shortcuts::{context, Id};
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::connect::vault::Keychain;
@@ -49,6 +51,7 @@ use spiral_gpui::shell::{
     Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
     PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
+use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
@@ -813,6 +816,8 @@ impl Shell {
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
+            // The Settings window's own.
+            ShellAction::Shortcuts(_) => {}
             ShellAction::CloseInspector => {
                 // A pane shows the selected item; without one it has nothing.
                 self.open_pane = None;
@@ -1147,12 +1152,7 @@ impl Shell {
             "z" if command => {
                 line.draft.undo();
             }
-            "s" if command => self.save_factory(cx),
             "escape" if writes => self.screen = Screen::Factory,
-            "backspace" | "delete" if !command && !writes => {
-                let done = line.draft.remove().map(|_| ());
-                self.say_problem(done, "The line is as it was.");
-            }
             "escape" => {
                 if line.draft.picked.take().is_none() {
                     self.show(back, window, cx);
@@ -1620,31 +1620,12 @@ impl Shell {
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
-            // Ask the agent what stands on the command line. A command
-            // line with nothing on it must keep the draft (issue #3948):
-            // the conversation opens on it, and nothing is sent.
-            "enter" if command => {
-                let line = std::mem::take(&mut self.command_line);
-                let taking = !line.trim().is_empty();
-                if taking {
-                    self.prompt = line;
-                } else {
-                    self.command_line = line;
-                }
-                self.show(Screen::NewConversation, window, cx);
-                if taking {
-                    self.send_prompt(false, cx);
-                }
-            }
-            "enter" => self.run_command(cx),
+            "enter" if !command => self.run_command(cx),
             "escape" => {
                 self.command_line.clear();
                 self.history_at = None;
                 cx.notify();
             }
-            "." if command => self.stop_command(cx),
-            "c" if keys.modifiers.control => self.stop_command(cx),
-            "k" if command => self.run_menu(Command::ClearBlocks, window, cx),
             // ↑ and ↓ walk the commands while one is recalled (issue
             // #3955); with nothing recalled they leave the key to the
             // caller, whose arrows keep the output where it is.
@@ -1881,17 +1862,9 @@ impl Shell {
                     "Nothing was sent. Your prompt is still here.",
                     cx,
                 ),
-            "enter" => self.send_prompt(command, cx),
-            "." if command => self.stop_reply(cx),
-            "n" if command => self.new_conversation(window, cx),
+            "enter" if !command => self.send_prompt(false, cx),
             "up" if !command => self.talk_scroll.scroll_by(-SCROLL_STEP),
             "down" if !command => self.talk_scroll.scroll_by(SCROLL_STEP),
-            "y" if command => {
-                self.show(Screen::Fleet, window, cx);
-                if self.open_pane != Some(Pane::Conversation) {
-                    self.toggle_pane(Pane::Conversation, cx);
-                }
-            }
             _ if self.prompt.is_empty()
                 && !command
                 && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
@@ -2062,6 +2035,124 @@ impl Shell {
         (field == Field::Projects)
             .then(|| self.own_field())
             .flatten()
+    }
+
+    /// Run what the person's bindings give this press (issue #4692).
+    /// `false` leaves the press to the screen and its fields.
+    fn shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let place = match self.screen {
+            Screen::NewConversation => context::CONVERSATION,
+            Screen::Terminal => context::TERMINAL,
+            Screen::Factory | Screen::FactoryFile => context::FACTORY,
+            Screen::Fleet => context::WORK,
+            Screen::Overview | Screen::Templates => context::OTHER,
+        };
+        let chord = keys_in_force::chord(&event.keystroke);
+        let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
+            return false;
+        };
+        // A screen's own shortcuts wait while another field is typed in.
+        let prompting = matches!(self.field, None | Some(Field::Prompt));
+        let commanding = matches!(self.field, None | Some(Field::Command));
+        match id {
+            Id::Palette => self.open_palette(window, cx),
+            Id::Settings => open_settings(None, cx),
+            Id::SearchItems => self.act(ShellAction::Edit(Field::Items), window, cx),
+            Id::ToggleSidebar => self.toggle_panel(window, cx),
+            Id::NewConversation => self.new_conversation(window, cx),
+            Id::SwitchSession => self.run_menu(Command::NextTab, window, cx),
+            Id::ClearTerminal if commanding => self.run_menu(Command::ClearBlocks, window, cx),
+            Id::InterruptCommand if commanding => self.stop_command(cx),
+            Id::StopSession if self.screen == Screen::Terminal && commanding => {
+                self.stop_command(cx)
+            }
+            Id::StopSession if self.screen == Screen::NewConversation && prompting => {
+                self.stop_reply(cx)
+            }
+            Id::AskFromTerminal if commanding => self.ask_from_terminal(window, cx),
+            Id::ThinkingUp if prompting => self.step_thinking(true, cx),
+            Id::ThinkingDown if prompting => self.step_thinking(false, cx),
+            Id::SwitchAgent if prompting => self.next_agent(cx),
+            // `&` and ⇧ ask for a cloud agent; the screen says there is none.
+            Id::SendFresh if prompting && !self.prompt.starts_with('&') => {
+                self.send_prompt(true, cx)
+            }
+            Id::ConversationDetails if prompting => {
+                self.show(Screen::Fleet, window, cx);
+                if self.open_pane != Some(Pane::Conversation) {
+                    self.toggle_pane(Pane::Conversation, cx);
+                }
+            }
+            // The canvas and the file are two faces of one line.
+            Id::ToggleYaml if self.field.is_none() => {
+                let act = match self.screen {
+                    Screen::FactoryFile => factory::Act::ShowCanvas,
+                    _ => factory::Act::ShowFile,
+                };
+                self.act_on_factory(act, cx);
+            }
+            Id::DeleteBlock if self.screen == Screen::Factory && self.field.is_none() => {
+                let Some(line) = self.factory() else {
+                    return false;
+                };
+                let done = line.draft.remove().map(|_| ());
+                self.say_problem(done, "The line is as it was.");
+                cx.notify();
+            }
+            Id::SaveLine if self.field.is_none() => self.save_factory(cx),
+            Id::OpenDashboard => self.show(Screen::Overview, window, cx),
+            Id::GoToConversation => self.show(Screen::NewConversation, window, cx),
+            Id::GoToTerminal => self.show(Screen::Terminal, window, cx),
+            Id::GoToFactory => self.open_factory(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Ask the agent what stands on the command line. A command line with
+    /// nothing on it must keep the draft (issue #3948): the conversation
+    /// opens on it, and nothing is sent.
+    fn ask_from_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = std::mem::take(&mut self.command_line);
+        let taking = !line.trim().is_empty();
+        if taking {
+            self.prompt = line;
+        } else {
+            self.command_line = line;
+        }
+        self.show(Screen::NewConversation, window, cx);
+        if taking {
+            self.send_prompt(false, cx);
+        }
+    }
+
+    /// Ask the conversation's agent for more or less thought.
+    fn step_thinking(&mut self, up: bool, cx: &mut Context<Self>) {
+        // With no model to hang a level on, OpenCode would not hear it.
+        let able = self
+            .work_dir()
+            .is_some_and(|dir| agent::can_think(&spiral_home(), self.talk.agent(), &dir));
+        if !able && self.talk.program() == Program::OpenCode {
+            return self.say(
+                "No thinking level here",
+                "Set `model` in OpenCode's config to choose how hard it thinks.",
+                cx,
+            );
+        }
+        if !self.talk.step_effort(up) {
+            return self.say(
+                "No thinking level here",
+                "This agent has no levels to choose from.",
+                cx,
+            );
+        }
+        self.conversation_notice = None;
+        cx.notify();
     }
 
     /// One key while a text field is open, as the field means it
@@ -2722,6 +2813,7 @@ impl Render for Shell {
             talk: self.talk_view.clone(),
             agent: self.talk.agent().map(|name| name.to_string().into()),
             replying: self.talk.replying(),
+            thinking: self.talk.effort().map(|level| level.as_str().into()),
             notice: self
                 .conversation_notice
                 .map(|(title, body)| (title.into(), body.into())),
@@ -3074,10 +3166,8 @@ impl Render for Shell {
                                 this.palette_pick(action, window, cx);
                             }
                         }
-                        "p" if event.keystroke.modifiers.platform
-                            && !event.keystroke.modifiers.shift
-                            && !event.keystroke.modifiers.alt
-                            && !event.keystroke.modifiers.control =>
+                        _ if keys_in_force::keymap(cx).chord(Id::Palette)
+                            == keys_in_force::chord(&event.keystroke) =>
                         {
                             this.close_palette()
                         }
@@ -3104,29 +3194,12 @@ impl Render for Shell {
                         return;
                     }
                 }
-                let command = event.keystroke.modifiers.platform;
+                // The person's bindings go first (issue #4692).
+                if this.shortcut(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let taken = match (key, this.screen) {
-                    (",", _) if command => {
-                        open_settings(None, cx);
-                        true
-                    }
-                    ("\\", _) if command => {
-                        this.toggle_panel(window, cx);
-                        true
-                    }
-                    // In the work items, these move between its zones.
-                    ("1", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::NewConversation, window, cx);
-                        true
-                    }
-                    ("2", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::Terminal, window, cx);
-                        true
-                    }
-                    ("3", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::Overview, window, cx);
-                        true
-                    }
                     (_, Screen::NewConversation) => {
                         this.field == Some(Field::Prompt)
                             && this.conversation_key(event, window, cx)
@@ -3187,23 +3260,8 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
-                if key == "n" {
-                    this.show(Screen::NewConversation, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "f" {
-                    this.act(ShellAction::Edit(Field::Items), window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "p"
-                    && !event.keystroke.modifiers.shift
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.control
-                {
-                    this.open_palette(window, cx);
-                    cx.stop_propagation();
+                // The zones are the work items' own.
+                if this.screen != Screen::Fleet {
                     return;
                 }
                 let handle = match key {
@@ -3224,7 +3282,20 @@ impl Render for Shell {
                 let entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
                         .into_iter()
-                        .map(|(label, shortcut, action)| (label.into(), shortcut.into(), action))
+                        .map(|(label, shortcut, action)| {
+                            // The keys as they are bound now.
+                            let id = match action {
+                                PaletteAction::NewConversation => Some(Id::NewConversation),
+                                PaletteAction::Settings => Some(Id::Settings),
+                                PaletteAction::Search => Some(Id::SearchItems),
+                                _ => None,
+                            };
+                            let shortcut = match id {
+                                Some(id) => keys_in_force::keymap(cx).chord(id).printed().into(),
+                                None => shortcut.into(),
+                            };
+                            (label.into(), shortcut, action)
+                        })
                         .collect();
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
@@ -3490,6 +3561,8 @@ fn main() {
         // one menu of commands, bound once, and the same `MenuCommand` a
         // keystroke and the bar's line both carry.
         native::bind(cx);
+        // Settings says so when the file does not read.
+        let _ = keys_in_force::load(&spiral_home(), cx);
         cx.set_menus(native::bar());
 
         spiral_gpui::fonts::load(cx);
@@ -3725,6 +3798,46 @@ mod tests {
                 assert!(!shell.blank().reading(), "healthy: {healthy}");
             }
         });
+    }
+
+    #[gpui::test]
+    fn the_shortcuts_run_as_they_are_bound(cx: &mut TestAppContext) {
+        // Issue #4692.
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(screen(&shell, cx), Screen::Fleet, "⌘1 is a zone here");
+        shell.update(cx, |shell, _| shell.screen = Screen::Terminal);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        // Shift with an arrow sets how hard the agent thinks.
+        shell.update(cx, |shell, _| {
+            shell.field = Some(Field::Prompt);
+            let claude = ("claude".into(), super::Program::Claude);
+            assert!(shell.talk.choose(Some(claude)));
+        });
+        let level = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                shell.talk.effort().map(|level| level.as_str())
+            })
+        };
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(level(&shell, cx), Some("high"));
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(level(&shell, cx), Some("medium"));
+        // A rebound key answers, and the old one no longer does.
+        let home = std::env::temp_dir().join(format!("spiral-keys-{}", std::process::id()));
+        cx.update(|_, cx| {
+            let keys = spiral_core::shortcuts::Chord::parse("cmd-shift-2");
+            let changed = super::keys_in_force::change(&home, false, cx, |map| {
+                map.rebind(super::Id::GoToTerminal, keys.unwrap_or_default())
+            });
+            assert_eq!(changed, Ok(()));
+        });
+        cx.simulate_keystrokes("cmd-2");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        cx.simulate_keystrokes("cmd-shift-2");
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     /// The Settings window's tab, if it is open.

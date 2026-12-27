@@ -88,6 +88,8 @@ pub enum ShellAction {
     Factory(crate::screens::factory::Act),
     /// Something on the Connectors tab.
     Connectors(crate::screens::settings::connectors::Act),
+    /// Something on the Shortcuts tab.
+    Shortcuts(crate::screens::settings::shortcuts::Act),
     StopCommand,
     OpenChangelog,
     CloseNotice,

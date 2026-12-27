@@ -88,7 +88,7 @@ impl SettingsTab {
             Self::Teams => "Teams",
             Self::Appearance => "Appearance",
             Self::Features => "Features",
-            Self::Shortcuts => "Keyboard shortcuts",
+            Self::Shortcuts => "Shortcuts",
             Self::ShellIntegration => "Shell integration",
             Self::Referrals => "Referrals",
             Self::SharedBlocks => "Shared blocks",
@@ -118,7 +118,11 @@ pub fn matching(query: &str) -> Vec<SettingsTab> {
     let holds = |words: &str| words.to_lowercase().contains(&needle);
     SettingsTab::ALL
         .into_iter()
-        .filter(|tab| holds(tab.label()) || tab.group().is_some_and(holds))
+        .filter(|tab| {
+            // The menu and the Mac call them keyboard shortcuts.
+            let other = *tab == SettingsTab::Shortcuts && holds("Keyboard shortcuts");
+            other || holds(tab.label()) || tab.group().is_some_and(holds)
+        })
         .collect()
 }
 

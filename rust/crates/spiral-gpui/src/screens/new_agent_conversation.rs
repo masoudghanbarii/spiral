@@ -44,6 +44,8 @@ pub struct View {
     pub talk: Option<Rc<PaneView>>,
     /// The agent the person chose; `None` is the Spiral Agent.
     pub agent: Option<SharedString>,
+    /// The thinking level asked of it; `None` is its own.
+    pub thinking: Option<SharedString>,
     /// A reply is on its way.
     pub replying: bool,
 }
@@ -284,6 +286,10 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
                 None => "A⌃".into(),
             }),
         ))
+        // How hard it thinks, once the person has said.
+        .when_some(view.thinking.clone(), |chips, level| {
+            chips.child(mono_chip(format!("Thinking: {level}").into()))
+        })
         .when(view.replying, |chips| {
             chips.child(stop_button("stop-reply", ShellAction::StopReply, on))
         })
