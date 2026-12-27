@@ -436,7 +436,7 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
     }
     let home = shop.at.path().join("home");
     let proof = shown::proof(&home, &id)?;
-    assert!(proof.whole() && proof.outcome == "done" && proof.project == "o/r");
+    assert!(proof.whole(&proof.json()) && proof.outcome == "done" && proof.project == "o/r");
     assert!(proof.criteria.iter().all(|one| one.stands == "met"));
     let acted = |scope: &str| proof.actions.iter().any(|one| one.scope == scope);
     assert!(acted("github-release") && acted("slack-post"));
@@ -860,6 +860,15 @@ fn a_line_runs_another_for_each_item() -> Try {
         ]
     );
     assert_eq!(runner.runs().all().len(), 3);
+    let proof = shown::proof(&runner.home, &id)?;
+    let parts: Vec<&str> = proof.parts.iter().map(|one| one.outcome.as_str()).collect();
+    assert_eq!(parts, ["done", "done"], "the proof has their work, too");
+    // A trace that cannot be read is no trace without actions.
+    let days = runner.home.join("traces/_fleet");
+    let _ = std::fs::remove_dir_all(&days);
+    write(&days, "")?;
+    assert!(shown::proof(&runner.home, &id).is_err());
+    std::fs::remove_file(&days).map_err(words)?;
 
     let circle = part.replace("block: agent.docs", "block: flow.sub-line, line: fix-one");
     write(&at.path().join(".spiral/lines/fix-one.yaml"), &circle)?;
