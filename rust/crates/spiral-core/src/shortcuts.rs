@@ -889,7 +889,11 @@ fn fits(id: Id, chord: &Chord) -> bool {
     match chord.key.as_str() {
         // The canvas has no field, so its delete may be bare.
         "backspace" | "delete" => id == Id::DeleteBlock,
-        "up" | "down" => chord.shift || chord.alt,
+        // The factory file selects and moves with these.
+        "up" | "down" => {
+            (chord.shift || chord.alt)
+                && spec_of(id).is_some_and(|(spec, _)| spec.context & context::FACTORY == 0)
+        }
         "escape" | "enter" | "tab" | "space" | "left" | "right" | "home" | "end" => false,
         // Function keys type nothing.
         key => key.len() > 1 && key.starts_with('f'),
@@ -1056,6 +1060,22 @@ mod tests {
         let saved = [("palette".to_string(), "cmd-left".to_string())];
         let keys = Keymap::new(saved.into_iter().collect());
         assert_eq!(keys.chord(Id::Palette), chord("cmd-p"));
+    }
+
+    #[test]
+    fn the_factory_files_selection_keys_stay_with_it() {
+        let mut keys = Keymap::default();
+        for text in ["shift-up", "shift-down", "alt-up", "alt-shift-down"] {
+            for id in [Id::Palette, Id::SaveLine, Id::ToggleYaml] {
+                assert_eq!(
+                    keys.rebind(id, chord(text)),
+                    Err(Refusal::Typing(chord(text))),
+                    "{text}"
+                );
+            }
+        }
+        // Where there is no editor they are free.
+        assert_eq!(keys.rebind(Id::ClearTerminal, chord("alt-up")), Ok(()));
     }
 
     #[test]

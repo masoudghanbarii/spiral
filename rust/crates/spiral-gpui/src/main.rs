@@ -88,6 +88,9 @@ const REVIEW_EVERY_SECONDS: u64 = 20;
 /// away once its time has passed.
 const NOTICE_SECONDS: u64 = 15;
 
+/// The agent, the level and the folder the thinking chip speaks of.
+type Thought = (Option<String>, &'static str, Option<std::path::PathBuf>);
+
 /// The commands ↑ walks back through, before the oldest one is left.
 const HISTORY_LINES: usize = 100;
 
@@ -299,6 +302,8 @@ struct Shell {
     _reply_task: Option<Task<()>>,
     _tree_task: Option<Task<()>>,
     healthy: Option<bool>,
+    /// The thinking chip's words, and what they were worked out for.
+    thought: Option<(Thought, SharedString)>,
     last_ingest: Option<String>,
     /// The core's state: the ingested items, the filters, the searches, the
     /// open drill-downs and the one selection. The Inspector, every desk
@@ -657,6 +662,7 @@ impl Shell {
             _reply_task: None,
             _tree_task: None,
             healthy: None,
+            thought: None,
             last_ingest: None,
             state: AppState::default(),
             rows: std::rc::Rc::default(),
@@ -1657,6 +1663,8 @@ impl Shell {
     /// Send the prompt to the agent; `fresh` starts a new conversation with
     /// it. A prompt that cannot be sent keeps its words.
     fn send_prompt(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        // The config may have changed since the chip was worked out.
+        self.thought = None;
         if self.prompt.trim().is_empty() {
             return;
         }
@@ -2132,18 +2140,30 @@ impl Shell {
     }
 
     /// The level the chip says, and whether it can reach the agent: with no
-    /// model to hang it on, OpenCode is sent none.
-    fn thinking(&self) -> Option<SharedString> {
+    /// model to hang it on, OpenCode is sent none. Drawing asks, and the
+    /// answer reads files and may start `git`, so it is kept until the
+    /// agent, the level or the folder changes, or a prompt is sent.
+    fn thinking(&mut self) -> Option<SharedString> {
         let level = self.talk.effort()?.as_str();
-        let heard = self.talk.program() != Program::OpenCode
-            || self
-                .work_dir()
-                .is_some_and(|dir| agent::can_think(&spiral_home(), self.talk.agent(), &dir));
-        Some(if heard {
+        if self.talk.program() != Program::OpenCode {
+            return Some(level.into());
+        }
+        let dir = self.work_dir();
+        let key = (self.talk.agent().map(str::to_string), level, dir);
+        if let Some((_, said)) = self.thought.as_ref().filter(|kept| kept.0 == key) {
+            return Some(said.clone());
+        }
+        let heard = key
+            .2
+            .as_ref()
+            .is_some_and(|dir| agent::can_think(&spiral_home(), key.0.as_deref(), dir));
+        let said: SharedString = if heard {
             level.into()
         } else {
             format!("{level} · not applied, no model set").into()
-        })
+        };
+        self.thought = Some((key, said.clone()));
+        Some(said)
     }
 
     /// Ask the conversation's agent for more or less thought.
@@ -2807,6 +2827,7 @@ impl Render for Shell {
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
         self.state.desk.own = self.own_sessions();
+        let thinking = self.thinking();
         let search = |field| {
             let text = self.field_text(field).to_string();
             let length = text.chars().count();
@@ -2828,7 +2849,7 @@ impl Render for Shell {
             talk: self.talk_view.clone(),
             agent: self.talk.agent().map(|name| name.to_string().into()),
             replying: self.talk.replying(),
-            thinking: self.thinking(),
+            thinking,
             hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
             notice: self
                 .conversation_notice
@@ -3876,6 +3897,31 @@ mod tests {
                 shell.thinking().as_deref(),
                 Some("high · not applied, no model set")
             );
+        });
+    }
+
+    #[gpui::test]
+    fn the_chip_is_worked_out_once_until_something_changes(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.desk.place = Some("no-such-project".into());
+            assert!(shell.talk.step_effort(true));
+            assert!(shell.thinking().is_some());
+            let kept = |shell: &mut Shell| {
+                if let Some(kept) = &mut shell.thought {
+                    kept.1 = "kept".into();
+                }
+                shell.thinking()
+            };
+            // Drawn again: nothing is read.
+            assert_eq!(kept(shell).as_deref(), Some("kept"));
+            // A new level, then a sent prompt, has it worked out afresh.
+            assert!(shell.talk.step_effort(false));
+            assert_ne!(shell.thinking().as_deref(), Some("kept"));
+            assert_eq!(kept(shell).as_deref(), Some("kept"));
+            // An empty prompt: nothing is started.
+            shell.send_prompt(false, cx);
+            assert_ne!(shell.thinking().as_deref(), Some("kept"));
         });
     }
 
