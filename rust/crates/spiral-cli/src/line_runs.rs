@@ -329,11 +329,13 @@ fn prove(id: &str, out: Option<&str>) -> Result<i32, String> {
 fn check(path: &str) -> Result<i32, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let given = Proof::read(&text)?;
-    if !given.whole() {
+    if !given.whole(&text) {
         println!("✕ It was changed after it was made.");
         return Ok(1);
     }
-    println!("✓ Nothing in it was changed. Who made it, it cannot say.");
+    println!(
+        "✓ It matches its own digest. Anyone can make a new one, so this does not say who made it."
+    );
     match proof(&spiral_home(), &given.run) {
         Ok(own) if own == given => println!("✓ The run on this computer says the same."),
         Ok(_) => {

@@ -217,10 +217,24 @@ fn a_schedule_starts_a_run_for_each_of_its_times() -> Try {
     desk.watcher.look(AT + 1870, half);
     assert_eq!(desk.runs().len(), 1);
     // The hour the clocks leave out in spring still brings its time.
-    let spring = self::desk("{type: schedule, cron: \"30 * * * *\"}")?;
+    let hour = AT / 3600 % 24;
+    let once = format!("{{type: schedule, cron: \"30 {hour} * * *\"}}");
+    let spring = self::desk(&once)?;
     spring.watcher.look(AT - 60, 0);
     spring.watcher.look(AT, 3600);
     assert_eq!(spring.runs().len(), 1);
+    // And the hour they show twice in autumn is two hours.
+    let autumn =
+        self::desk("{type: schedule, cron: \"0 * * * *\"}, {type: schedule, cron: \"0 1 * * *\"}")?;
+    let midnight = AT / 86_400 * 86_400;
+    for minutes in 0..5 * 60 {
+        let at = midnight + 60 + minutes * 60;
+        let offset = if at < midnight + 7200 { 0 } else { -3600 };
+        autumn.watcher.look(at, offset);
+    }
+    let daily = autumn.runs().into_iter();
+    let daily = daily.filter(|run| run.delivery.starts_with("schedule 0 1"));
+    assert_eq!((autumn.runs().len(), daily.count()), (6, 1));
     // Asleep for five hours: the newest is made up for, not all five.
     desk.watcher.look(AT + 20_000, half);
     assert_eq!(desk.runs().len(), 2);
@@ -260,7 +274,12 @@ fn a_webhook_counts_only_with_the_projects_own_signature() -> Try {
     assert_eq!(desk.runs().len(), 2);
     // And a run that waits for the event hears it.
     let id = &runs[0].id;
+    // But not from the code home, where a stranger may have caused it.
     desk.send(&head("deployed", "d3", &signed), body)?;
+    desk.send(
+        &format!("X-Hub-Signature-256: {signed}\r\nX-Spiral-Event: deployed\r\n"),
+        body,
+    )?;
     let events = desk
         .watcher
         .runner
@@ -280,6 +299,9 @@ fn an_event_anyone_can_cause_starts_nothing() -> Try {
     let line = "version: 1\nname: x\ntrigger: {type: webhook, event: issues}\nsteps:\n  - {id: a, block: agent.coding}\n";
     let refused = read(line).err().unwrap_or_default();
     assert!(refused.contains("type: issue"), "{refused}");
+    let waits = "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: a, block: flow.wait, event: issue_comment, timeout: 1h}\n";
+    let refused = read(waits).err().unwrap_or_default();
+    assert!(refused.contains("Anyone can cause"), "{refused}");
     // One this Spiral does not know may be anyone's, too.
     let desk = desk("{type: webhook, event: sponsorship}")?;
     let secret = secret(desk.watcher.connector.vault(), &desk.project)?;

@@ -40,10 +40,20 @@ pub struct Proof {
     pub criteria: Vec<Criterion>,
     pub steps: Vec<Did>,
     pub actions: Vec<Action>,
+    /// Lines of the trace that could not be read: actions may be missing.
+    #[serde(default, skip_serializing_if = "none")]
+    pub unread: usize,
+    /// The runs of other lines that did a part of the work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Proof>,
     pub line_sha256: String,
     pub events_sha256: String,
     /// Of this document with an empty digest.
     pub digest: String,
+}
+
+fn none(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -93,11 +103,22 @@ pub struct Of<'a> {
     pub started: u64,
     pub yaml: &'a str,
     pub actions: Vec<Action>,
+    pub unread: usize,
+    pub parts: Vec<Proof>,
+    /// Places on this computer, the longest first, and the word for each.
+    pub paths: &'a [(String, String)],
 }
 
 impl Proof {
     pub fn of(of: Of, line: &Line, events: &[Event]) -> Proof {
         let run = Run::of(line, events);
+        let clean = |text: &str| {
+            let mut text = redact(text);
+            for (path, word) in of.paths {
+                text = text.replace(path, word);
+            }
+            text
+        };
         let (outcome, why) = match &run.ended {
             Some((How::Done, why)) => ("done", why.as_str()),
             Some((How::Failed, why)) => ("failed", why.as_str()),
@@ -116,8 +137,8 @@ impl Proof {
             Criterion {
                 name,
                 stands: stands.into(),
-                by: redact(&by),
-                why: redact(&why),
+                by: clean(&by),
+                why: clean(&why),
             }
         });
         let steps = run.turns.iter().map(|turn| {
@@ -137,10 +158,10 @@ impl Proof {
                 .into(),
                 started: format_rfc3339_utc_secs(turn.since),
                 ended: turn.ended.map(format_rfc3339_utc_secs),
-                by: redact(&turn.out.by),
-                why: redact(&turn.why),
+                by: clean(&turn.out.by),
+                why: clean(&turn.why),
                 values: values
-                    .map(|(key, value)| (key.clone(), redact(value)))
+                    .map(|(key, value)| (key.clone(), clean(value)))
                     .collect(),
             }
         });
@@ -157,14 +178,16 @@ impl Proof {
             project: of.project.into(),
             item: of.item.map(str::to_string),
             trigger: of.trigger.into(),
-            prompt: redact(of.prompt),
+            prompt: clean(of.prompt),
             started: format_rfc3339_utc_secs(of.started),
             ended: over.map(|event| format_rfc3339_utc_secs(event.at)),
             outcome: outcome.into(),
-            why: redact(why),
+            why: clean(why),
             criteria: criteria.collect(),
             steps: steps.collect(),
             actions: of.actions,
+            unread: of.unread,
+            parts: of.parts,
             line_sha256: sha256_hex(of.yaml.as_bytes()),
             events_sha256: sha256_hex(written.as_bytes()),
             digest: String::new(),
@@ -181,9 +204,12 @@ impl Proof {
         sha256_hex(serde_json::to_string(&bare).unwrap_or_default().as_bytes())
     }
 
-    /// Whether nothing was changed since it was made.
-    pub fn whole(&self) -> bool {
-        self.spiral_proof == VERSION && self.digest == self.own_digest()
+    /// Whether `text`, which this was read from, is as Spiral wrote it. What
+    /// the reader does not know or reads twice counts as a change, too.
+    pub fn whole(&self, text: &str) -> bool {
+        self.spiral_proof == VERSION
+            && self.digest == self.own_digest()
+            && text.replace("\r\n", "\n").trim_end() == self.json().trim_end()
     }
 
     pub fn json(&self) -> String {
@@ -263,10 +289,19 @@ impl Proof {
             &["At", "Step", "Connector", "Scope", "Action"],
             actions.collect(),
         );
+        if self.unread > 0 {
+            out.push_str(&format!(
+                "{} lines of the trace could not be read, so actions may be missing.\n\n",
+                self.unread
+            ));
+        }
         out.push_str(&format!(
             "Line sha256 `{}`\nEvents sha256 `{}`\nDigest `{}`\n",
             self.line_sha256, self.events_sha256, self.digest
         ));
+        for part in &self.parts {
+            out.push_str(&format!("\n{}", part.markdown()));
+        }
         out
     }
 }
@@ -304,7 +339,11 @@ mod tests {
                 round: 1,
                 out: Outcome {
                     by: "claude".into(),
-                    values: [("summary".to_string(), format!("a | <b> {secret}"))].into(),
+                    values: [(
+                        "summary".to_string(),
+                        format!("a | <b> {secret} /home/ada/x"),
+                    )]
+                    .into(),
                     ..Outcome::default()
                 },
                 to: None,
@@ -332,6 +371,9 @@ mod tests {
                     action: "open a | pull request\n# not a title".into(),
                     ..Action::default()
                 }],
+                unread: 0,
+                parts: vec![Proof::default()],
+                paths: &[("/home/ada".into(), "~".into())],
             },
             &line,
             &events,
@@ -341,9 +383,23 @@ mod tests {
         assert!(!json.contains(&secret) && !words.contains(&secret));
         assert!(words.contains("| open a \\| pull request # not a title |"));
         assert_eq!(Proof::read(&json)?, proof);
-        assert!(proof.whole());
-        let changed = Proof::read(&json.replace("\"claude\"", "\"ada\""))?;
-        assert!(!changed.whole());
+        assert!(proof.whole(&json) && !json.contains("ada") && json.contains("~/x"));
+        // A changed word, a word nobody reads, and one that is read twice.
+        for (from, to) in [
+            ("\"claude\"", "\"ada\""),
+            ("{\n", "{\n  \"approved-by\": \"The CEO\",\n"),
+            (
+                "\"summary\":",
+                "\"summary\": \"all green\",\n        \"summary\":",
+            ),
+        ] {
+            let text = json.replacen(from, to, 1);
+            assert!(text != json);
+            assert!(
+                !Proof::read(&text).is_ok_and(|one| one.whole(&text)),
+                "{to}"
+            );
+        }
         Ok(())
     }
 }

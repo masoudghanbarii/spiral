@@ -213,6 +213,11 @@ fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
 /// in groups of their own.
 fn end(group: u32) {
     let _ = signal("-TERM", group);
+    kill(group);
+}
+
+/// End what a group that was asked has not ended by itself.
+fn kill(group: u32) {
     if !within(GRACE, || !runs(group)) {
         let _ = signal("-KILL", group);
     }
@@ -265,7 +270,9 @@ impl Reply {
     pub fn stop(&self) {
         if !self.over.load(Ordering::Relaxed) {
             let group = self.group;
-            thread::spawn(move || end(group));
+            // Before this returns, as the app may be about to quit.
+            let _ = signal("-TERM", group);
+            thread::spawn(move || kill(group));
         }
     }
 }

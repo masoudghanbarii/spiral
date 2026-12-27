@@ -416,9 +416,14 @@ impl Watcher {
                 health.why = found.as_ref().err().cloned();
                 // The first look only learns the time.
                 let from = if before == 0 { at } else { before };
-                let time = found
-                    .ok()
-                    .and_then(|cron| cron.last(local(from, then), local(at, offset)));
+                let time = found.ok().and_then(|cron| {
+                    let (then, back) = match cron.hourly() {
+                        true => (offset, offset),
+                        false => (then, 0),
+                    };
+                    let time = cron.last(local(from, then), local(at, offset))?;
+                    Some(local(time, -back))
+                });
                 let start = time.map(|time| Start {
                     prompt: format!("The schedule `{cron}` came."),
                     item: None,
@@ -703,6 +708,10 @@ impl Watcher {
                 }
                 _ => {}
             }
+        }
+        // What a stranger can cause ends no wait either.
+        if message.code && !by_members(&message.event) {
+            return Ok(());
         }
         let own = self.runner.runs().all().into_iter();
         for run in own.filter(|run| run.project == project) {
