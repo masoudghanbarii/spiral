@@ -299,7 +299,9 @@ mod tests {
         talk.hear(turn, &[format!("{refused}\n")]);
         talk.end(turn, Ok(()));
         assert_eq!(talk.effort(), None);
-        assert!(titles(&talk).iter().any(|title| title == "thinking level cleared"));
+        assert!(titles(&talk)
+            .iter()
+            .any(|title| title == "thinking level cleared"));
     }
 
     #[test]

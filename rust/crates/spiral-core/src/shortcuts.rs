@@ -871,7 +871,15 @@ fn fits(id: Id, chord: &Chord) -> bool {
     // fields and the factory file, which the bindings would run ahead of.
     let edits = matches!(
         chord.key.as_str(),
-        "backspace" | "delete" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup"
+        "backspace"
+            | "delete"
+            | "left"
+            | "right"
+            | "up"
+            | "down"
+            | "home"
+            | "end"
+            | "pageup"
             | "pagedown"
     );
     // ⌘ or ⌃ makes any other key a command.

@@ -3072,7 +3072,9 @@ impl Render for Shell {
                                             .into_any_element(),
                                             None => work_items_panel(
                                                 WorkItems {
-                                                    hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
+                                                    hints: keys_in_force::Hints::of(
+                                                        &keys_in_force::keymap(cx),
+                                                    ),
                                                     rows: self.rows.clone(),
                                                     selected: self.state.selected.as_ref(),
                                                     stage: self.state.desk.stage.label(),

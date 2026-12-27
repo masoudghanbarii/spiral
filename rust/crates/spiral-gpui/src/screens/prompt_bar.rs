@@ -1,8 +1,8 @@
 //! The bar at the foot of the Terminal and the conversation: a line of
 //! hints, the prompt, and chips that tell where it runs.
 
-use gpui::SharedString;
 use gpui::prelude::*;
+use gpui::SharedString;
 use gpui::{div, px, rgb};
 
 use crate::kit::press::Feel;
