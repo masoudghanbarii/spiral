@@ -23,10 +23,15 @@ impl TempStore {
     fn new(label: &str) -> TempStore {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             "spiral-credential-lifecycle-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&dir);
+        // `drop` removes the folder of the file, so the file has its own.
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("store");
         TempStore { path }
     }
 
