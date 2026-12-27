@@ -93,8 +93,9 @@ Others add a person's word to its events, and the driver takes it up.
 - **A command runs as the file writes it.** What other steps recorded never goes into a command, an
   image or a path. Into JSON it goes after the JSON was read, so words stay words.
 - **A command's changes are dropped** unless the step says `changes: keep`. A container sees the
-  run's folder only, and no network unless the step says so. A repository it makes in there is
-  removed and its work dropped, as git would run what that names. What git ignores stays, so a
+  run's folder only, and no network unless the step says so. It has the folder alone:
+  other steps wait. A repository it makes in there is removed and its work dropped, as git would run
+  what that names. Until that went well no step gets the folder, and a person can read why. What git ignores stays, so a
   build's store lives on: a later command may run what a container left there. A container keeps
   an honest command tidy; it does not make an image you do not trust safe.
 - **`gate.tests` proves `tests-green`**, as Spiral runs the tests on the commit that goes out.
