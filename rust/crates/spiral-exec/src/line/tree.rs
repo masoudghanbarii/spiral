@@ -266,37 +266,6 @@ impl Tree {
         git(&self.dir, &["commit", "-q", "-m", message]).map(|_| ())
     }
 
-    /// Every `.git` below the folder's own, also where git ignores it.
-    pub fn inner(&self) -> Result<Vec<PathBuf>, String> {
-        let mut found = Vec::new();
-        let mut open = vec![self.dir.clone()];
-        while let Some(dir) = open.pop() {
-            let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
-            for entry in std::fs::read_dir(&dir).map_err(failed)? {
-                let entry = entry.map_err(failed)?;
-                let own = dir == self.dir && entry.file_name() == ".git";
-                if own {
-                    continue;
-                }
-                if is_git(&entry.file_name()) {
-                    found.push(entry.path());
-                } else if entry.file_type().map_err(failed)?.is_dir() {
-                    open.push(entry.path());
-                }
-            }
-        }
-        Ok(found)
-    }
-
-    /// Remove them. Says whether there were any.
-    pub fn strip(&self) -> Result<bool, String> {
-        let found = self.inner()?;
-        for path in &found {
-            remove(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-        Ok(!found.is_empty())
-    }
-
     /// Take back what is not committed. What git ignores stays, such as a
     /// build's own store.
     pub fn drop_changes(&self) -> Result<(), String> {
@@ -354,6 +323,74 @@ pub(super) fn is_git(name: &std::ffi::OsStr) -> bool {
         .filter(|c| !hidden(c))
         .collect();
     name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
+}
+
+/// Every repository below `top`, also where git ignores it: its `.git`, or the
+/// `HEAD` of one that has none.
+pub fn inner(top: &Path) -> Result<Vec<PathBuf>, String> {
+    let (found, trouble) = search(top, false);
+    trouble.map_or(Ok(found), Err)
+}
+
+/// Make them plain folders. Says whether there were any. What was found goes
+/// also when a part of the folder cannot be read.
+pub fn strip(top: &Path) -> Result<bool, String> {
+    let (found, mut trouble) = search(top, true);
+    for path in &found {
+        if let Err(error) = remove(path) {
+            trouble.get_or_insert(format!("{}: {error}", path.display()));
+        }
+    }
+    trouble.map_or(Ok(!found.is_empty()), Err)
+}
+
+/// With `open`, folders that their owner closed are opened to look inside.
+fn search(top: &Path, open: bool) -> (Vec<PathBuf>, Option<String>) {
+    let (mut found, mut trouble) = (Vec::new(), None);
+    let mut left = vec![top.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        #[cfg(unix)]
+        if open && dir != top {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = dir.symlink_metadata().map(|one| one.permissions().mode());
+            if let Some(mode) = mode.ok().filter(|mode| mode & 0o700 != 0o700) {
+                let more = PermissionsExt::from_mode(mode | 0o700);
+                let _ = std::fs::set_permissions(&dir, more);
+            }
+        }
+        let entries: std::io::Result<Vec<_>> =
+            std::fs::read_dir(&dir).and_then(|entries| entries.collect());
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) => {
+                trouble.get_or_insert(format!("{}: {error}", dir.display()));
+                continue;
+            }
+        };
+        let named = |name: &str| {
+            let mut all = entries.iter();
+            let one = all.find(|one| one.file_name().eq_ignore_ascii_case(name));
+            one.map(|one| one.path())
+        };
+        if let Some(head) = named("HEAD") {
+            let whole = named("objects").is_some() && named("refs").is_some();
+            if whole || named("commondir").is_some() {
+                found.push(head);
+            }
+        }
+        for entry in entries {
+            let own = dir == top && entry.file_name() == ".git";
+            if own {
+                continue;
+            }
+            if is_git(&entry.file_name()) {
+                found.push(entry.path());
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                left.push(entry.path());
+            }
+        }
+    }
+    (found, trouble)
 }
 
 /// Remove a file, a link or a folder.
