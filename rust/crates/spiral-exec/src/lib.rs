@@ -12,6 +12,7 @@ pub mod agent;
 pub mod artifact_guard;
 pub mod audit;
 pub mod backend;
+pub mod branch_status;
 pub mod checkrun;
 /// Signing in to a service, keeping its key, and asking it things (issue #3997).
 pub mod connect;

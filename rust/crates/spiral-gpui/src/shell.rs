@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
@@ -1377,8 +1378,13 @@ pub struct InspectorActions {
 }
 
 /// The core's Details rows with what was last read of the item's change
-/// (issue #3787) put in their places.
-fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'static str, String)> {
+/// (issue #3787) put in their places. `branch` is the live read of the run's
+/// worktree; without one, only a pull request's branch is shown, as such.
+fn inspector_details(
+    view: &InspectorView,
+    change: Option<&Change>,
+    branch: Option<&Result<BranchStatus, String>>,
+) -> Vec<(&'static str, String)> {
     let mut details = view.details.clone();
     let mut put = |name: &'static str, value: Option<String>| {
         if value.is_none() {
@@ -1389,7 +1395,17 @@ fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'st
             None => details.push((name, value)),
         }
     };
-    put("Branch", change.and_then(|change| change.branch.clone()));
+    put(
+        "Branch",
+        match branch {
+            Some(Ok(status)) => Some(status.label()),
+            Some(Err(_)) => Some("unknown (Git failed)".into()),
+            None => change
+                .filter(|change| change.pull.is_some())
+                .and_then(|change| change.branch.as_ref())
+                .map(|branch| format!("{branch} (pull request)")),
+        },
+    );
     put("Diff", change.map(Change::summary));
     put(
         "Pull request",
@@ -1406,12 +1422,14 @@ fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'st
 /// Inspector zone (340px): the selected item's lifecycle and real details.
 /// It is only composed while an item is selected.
 /// `log_block` is the followed log's newest card, shown in place of the
-/// recorded `block`; `change` is what was last read of the item's change.
+/// recorded `block`; `change` is what was last read of the item's change and
+/// `branch` the live branch of its run's worktree.
 pub fn inspector(
     view: &InspectorView,
     block: Option<&LatestBlock>,
     log_block: Option<&Card>,
     change: Option<&Change>,
+    branch: Option<&Result<BranchStatus, String>>,
     actions: InspectorActions,
     on: &OnAction,
 ) -> impl IntoElement {
@@ -1422,7 +1440,7 @@ pub fn inspector(
     } = actions;
     let (glyph, label, color) = state_parts(view.state);
     let item = &view.item;
-    let details = inspector_details(view, change);
+    let details = inspector_details(view, change, branch);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -1861,6 +1879,7 @@ impl Render for ThreeZonePreview {
                     Some(&block),
                     None,
                     None,
+                    None,
                     InspectorActions::default(),
                     &inert(),
                 )),
@@ -2255,6 +2274,7 @@ mod tests {
 
     #[test]
     fn a_read_change_fills_the_inspectors_dashes() -> Result<(), Box<dyn std::error::Error>> {
+        use spiral_core::branch_status::BranchStatus;
         use spiral_core::desk::InspectorView;
         use spiral_core::run_diff::Change;
         let view = InspectorView {
@@ -2266,16 +2286,29 @@ mod tests {
             agent: None,
             details: vec![("Branch", None), ("Pull request", Some("#7".into()))],
         };
-        let dashes = super::inspector_details(&view, None);
+        let dashes = super::inspector_details(&view, None, None);
         assert_eq!(dashes[0], ("Branch", "-".to_string()));
         let change = Change {
             branch: Some("fix/gate".into()),
             ..Default::default()
         };
-        let filled = super::inspector_details(&view, Some(&change));
-        assert_eq!(filled[0], ("Branch", "fix/gate".to_string()));
-        // The change names no pull request, so the trace's one stays.
-        assert_eq!(filled[1], ("Pull request", "#7".to_string()));
+        let filled = super::inspector_details(&view, Some(&change), None);
+        // A worktree's branch comes from the live read alone.
+        assert_eq!(filled[0], ("Branch", "-".to_string()));
+        let detached = Ok(BranchStatus::Detached);
+        let live = super::inspector_details(&view, Some(&change), Some(&detached));
+        assert_eq!(live[0], ("Branch", "unknown (detached HEAD)".to_string()));
+        let failed = Err("bad config".to_string());
+        let live = super::inspector_details(&view, None, Some(&failed));
+        assert_eq!(live[0], ("Branch", "unknown (Git failed)".to_string()));
+        let pulled = Change {
+            pull: Some(Default::default()),
+            ..change
+        };
+        let filled = super::inspector_details(&view, Some(&pulled), None);
+        assert_eq!(filled[0], ("Branch", "fix/gate (pull request)".to_string()));
+        // The read change names no pull request here, so the trace's one stays.
+        assert_eq!(live[1], ("Pull request", "#7".to_string()));
         Ok(())
     }
 

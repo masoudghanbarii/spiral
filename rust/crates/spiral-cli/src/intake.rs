@@ -1014,7 +1014,7 @@ fn base_branch_watch(
 
 /// One tick of the base-branch watch (issue #224): every repo a queued
 /// or in-flight run works from gets its checkout's current branch read
-/// (`git -C ... rev-parse --abbrev-ref HEAD`, the run-start path's own
+/// (`git -C ... symbolic-ref HEAD`, the run-start path's own
 /// read) and compared against the last-known one -
 ///
 ///   - first sight is the baseline: remembered, never spanned,

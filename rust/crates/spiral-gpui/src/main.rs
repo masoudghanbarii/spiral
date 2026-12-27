@@ -12,6 +12,7 @@ use gpui::{
 use gpui_platform::application;
 use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::factory_line::{
     canvas,
@@ -117,6 +118,9 @@ struct Review {
     read: Option<u64>,
     /// What was last read; a failed read keeps it.
     change: Option<Change>,
+    /// The live branch of the run's worktree as the last read found it
+    /// (issue #4687); `None` when no worktree was asked about.
+    branch: Option<Result<BranchStatus, String>>,
     /// Counts the reads that changed something: a new list to paint.
     revision: u64,
 }
@@ -2426,6 +2430,10 @@ impl Shell {
             .live_run(&item)
             .and(self.follow.log.worktree.clone())
             .filter(|_| self.follow.item.as_ref() == Some(&item));
+        // No run's worktree any more, so no live branch of one either.
+        if worktree.is_none() && self.review.branch.take().is_some() {
+            cx.notify();
+        }
         let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
         let now = self.now_secs();
         let due = self
@@ -2439,7 +2447,7 @@ impl Shell {
         self.review.reading = true;
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
+            let reading = cx
                 .background_executor()
                 .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
                 .await;
@@ -2447,7 +2455,9 @@ impl Shell {
                 if this.review.item.as_ref() == Some(&item) {
                     this.review.reading = false;
                     this.review.read = Some(this.now_secs());
-                    match result {
+                    // A failed read keeps the old cards, never the old branch.
+                    this.review.branch = reading.branch;
+                    match reading.change {
                         Ok(change) => {
                             if this.review.change != change {
                                 this.review.change = change;
@@ -2940,6 +2950,11 @@ impl Render for Shell {
             .change
             .as_ref()
             .filter(|_| self.review.item == desk_target);
+        let branch = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|_| self.review.item == desk_target);
         let log_block: Option<spiral_core::run_log::Card> = self
             .state
             .selected
@@ -3131,6 +3146,7 @@ impl Render for Shell {
                                                 None,
                                                 log_block.as_ref(),
                                                 change,
+                                                branch,
                                                 InspectorActions {
                                                     conversation: run_conversation,
                                                     diff,

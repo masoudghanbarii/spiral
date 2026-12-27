@@ -21,6 +21,7 @@ pub mod automation;
 pub mod automation_yaml;
 pub mod backend;
 pub mod batch;
+pub mod branch_status;
 pub mod capabilities;
 pub mod chat;
 pub mod checkpoint;

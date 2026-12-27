@@ -1134,15 +1134,15 @@ pub fn fast_path_ack_comment(intent: spiral_core::intent::TaskIntent, marker: &s
 
 // ------------------------------------------------------------ the loop
 
-/// The checkout's current branch (issue #224): `git -C <dir> rev-parse
-/// --abbrev-ref HEAD`, trimmed. `None` on any failure - a missing
-/// checkout, a git that reads not, a detached oddity that answers
-/// nothing - so the run's start span and the branch watch both degrade
-/// to branchless rather than to noise. Fail-soft, never a run blocker:
-/// the branch is reported context, not the run's requirement.
+/// The checkout's current branch (issue #224): `git -C <dir> symbolic-ref
+/// -q --short HEAD`, trimmed. `None` when HEAD names no branch (detached,
+/// or mid-rebase - issue #4687) and on any failure, so the run's start span
+/// and the branch watch both degrade to branchless rather than to noise.
+/// Fail-soft, never a run blocker: the branch is reported context, not the
+/// run's requirement.
 pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
     let output = std::process::Command::new("git")
-        .args(["-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"])
+        .args(["-C", repo_dir, "symbolic-ref", "-q", "--short", "HEAD"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -1150,11 +1150,7 @@ pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
     }
     let text = String::from_utf8(output.stdout).ok()?;
     let branch = text.trim();
-    if branch.is_empty() {
-        None
-    } else {
-        Some(branch.to_string())
-    }
+    (!branch.is_empty()).then(|| branch.to_string())
 }
 
 /// Run one queued job end to end (issue #41): the run-started span, the

@@ -1016,10 +1016,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
                 // The run's base branch (issue #224): the checkout's
                 // branch at dispatch - what a rerun builds on, until a
-                // later change span moves it.
-                if let Some(branch) = attr_str(&span.attrs, "base_branch") {
-                    view.base_branch = Some(branch);
-                }
+                // later change span moves it. A run dispatched on no
+                // branch records none: an earlier run's is not its own.
+                // Older traces spell that `HEAD` (issue #4687).
+                view.base_branch =
+                    attr_str(&span.attrs, "base_branch").filter(|branch| branch != "HEAD");
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
             }
@@ -1037,7 +1038,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // is what the context works from now.
                 view.branch_changes += 1;
                 if let Some(branch) = attr_str(&span.attrs, "new") {
-                    view.base_branch = Some(branch);
+                    view.base_branch = Some(branch).filter(|branch| branch != "HEAD");
                 }
             }
             "ci_completed" => {

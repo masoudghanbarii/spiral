@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::run_diff::{Change, CheckState, PullFacts};
 use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
@@ -12,14 +13,35 @@ use spiral_core::span::ItemRef;
 /// New files shown beside the tracked changes.
 const MAX_NEW_FILES: usize = 50;
 
-pub fn read(
-    item: &ItemRef,
-    worktree: Option<&str>,
-    pull: Option<u64>,
-) -> Result<Option<Change>, String> {
-    if let Some(dir) = worktree.map(Path::new).filter(|dir| dir.is_dir()) {
-        return worktree_change(dir).map(Some);
-    }
+/// One read of an item's change.
+pub struct Reading {
+    /// The live branch of the run's worktree (issue #4687); `None` when no
+    /// run's worktree was asked about.
+    pub branch: Option<Result<BranchStatus, String>>,
+    /// `None` when the item has neither a worktree nor a pull request.
+    pub change: Result<Option<Change>, String>,
+}
+
+pub fn read(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Reading {
+    let dir = worktree.map(Path::new);
+    let branch = dir.map(spiral_exec::branch_status::read);
+    let change = match (dir, &branch) {
+        (Some(_), Some(Err(e))) => Err(e.clone()),
+        // A folder that is no worktree would show the checkout around it.
+        (Some(dir), Some(Ok(status)))
+            if !matches!(
+                status,
+                BranchStatus::MissingPath | BranchStatus::NotRepository
+            ) =>
+        {
+            worktree_change(dir, status.branch()).map(Some)
+        }
+        _ => pulled_change(item, pull),
+    };
+    Reading { branch, change }
+}
+
+fn pulled_change(item: &ItemRef, pull: Option<u64>) -> Result<Option<Change>, String> {
     let repo = format!("{}/{}", item.owner, item.repo);
     let number = match pull {
         Some(number) => Some(number),
@@ -63,7 +85,7 @@ const PLAIN: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"
 
 /// Everything in the worktree since it left the default branch, committed
 /// or not.
-fn worktree_change(dir: &Path) -> Result<Change, String> {
+fn worktree_change(dir: &Path, branch: Option<&str>) -> Result<Change, String> {
     let default = text(git(
         dir,
         &["rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"],
@@ -85,14 +107,7 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
         // Exit code 1 only says that the two differ.
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
-    let branch = text(git(dir, &["branch", "--show-current"]))?;
-    let branch = branch.trim();
-    let branch = if branch.is_empty() {
-        "detached"
-    } else {
-        branch
-    };
-    Ok(Change::new(Some(branch.to_string()), None, &diff))
+    Ok(Change::new(branch.map(str::to_string), None, &diff))
 }
 
 fn gh(args: &[&str]) -> Command {
@@ -220,7 +235,7 @@ mod tests {
         run(&["commit", "-qm", "more"])?;
         std::fs::write(dir.join("a.txt"), "uno\n")?;
         std::fs::write(dir.join("c.txt"), "three\n")?;
-        let change = worktree_change(&dir)?;
+        let change = worktree_change(&dir, Some("work"))?;
         assert_eq!(change.branch.as_deref(), Some("work"));
         assert_eq!(change.summary(), "+3 -1 · 3 files");
         let titles: Vec<&str> = change

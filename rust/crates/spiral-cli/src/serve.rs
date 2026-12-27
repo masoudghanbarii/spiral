@@ -38,6 +38,7 @@ use spiral_core::authz::{
     collect_resources, collect_scopes, scopes_allow, strip_provenance, websocket_accept,
     ws_parse_frame, ws_text_frame, Credential, FIELD_SCOPE,
 };
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::credential_session::{
     format_rfc3339_utc_secs, parse_bearer, parse_rfc3339_utc_secs, seal_digest, session_cookie_set,
     session_token_eq, BearerForm, CredentialStore, SessionManager, SessionToken, TokenRejection,
@@ -6051,6 +6052,63 @@ fn api_item_graph(options: &Options, item_text: &str) -> Vec<u8> {
             serde_json::json!({"error": "git_read", "message": e.to_string()}),
         ),
     }
+}
+
+/// GET /api/items/{item}/branch (issue #4687) - the branch the item's
+/// newest worktree is on now. `branch` is `null` whenever that is not
+/// certain, and `state` says why; a failing Git is a `502`, never an
+/// earlier answer. The branch the trace recorded at dispatch (the
+/// checkout's, not the worktree's) rides apart under `recorded`.
+fn api_item_branch(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let failed = |error: &str, message: String| {
+        json(502, serde_json::json!({"error": error, "message": message}))
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_repo",
+                "message": format!("{item_text}: no checkout in {} [repos]", home.join(LOCAL_TOML).display())}),
+        );
+    };
+    let live = spiral_exec::branch_status::find_worktree(&repo, item.issue).and_then(|found| {
+        let status = match &found {
+            Some(path) => spiral_exec::branch_status::read(path)?,
+            None => BranchStatus::MissingPath,
+        };
+        Ok((found, status))
+    });
+    let (worktree, status) = match live {
+        Ok(live) => live,
+        Err(e) => return failed("git_read", e),
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => return failed("trace_store", e.to_string()),
+    };
+    let recorded = spiral_core::state::fold(&store.read_item(&item).spans).base_branch;
+    let mut body = status.to_json();
+    body["capability"] = "branch.v1".into();
+    body["item"] = item_text.into();
+    body["worktree"] = worktree.map(|path| path.display().to_string()).into();
+    body["recorded"] = serde_json::json!({"base_branch": recorded, "historical": true});
+    json(200, body)
 }
 
 /// The checkout path the home's local.toml `[repos]` names for the item's
@@ -12360,7 +12418,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 54] = [
+pub const DASHBOARD_SCOPES: [&str; 55] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -12456,6 +12514,8 @@ pub const DASHBOARD_SCOPES: [&str; 54] = [
     // map's evaluation records and fallback decisions of one work item,
     // read-only - the trace's eligibility half, served as JSON.
     "read:eligibility",
+    // The live branch of a work item's worktree (issue #4687).
+    "read:branch",
     // The desktop-control channel (issue #1695): the dashboard console
     // hosts the registry and the open-folder requests; the poll reads
     // the queued commands.
@@ -13107,6 +13167,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                 return Some(RoutePermission {
                     action: "read",
                     resource: "diff",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
+            // The live branch of one work item's worktree (issue #4687):
+            // `read:branch`, item-scoped like the other reads.
+            if let Some(item) = item_segment(path, "/api/items/", "/branch") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "branch",
                     item: Some(item),
                     stream: false,
                     field_scope: false,
@@ -14802,6 +14873,8 @@ fn handle_conn(
         api_item_graph(options, &item) // issue #1775
     } else if let Some(item) = item_segment(&path, "/api/items/", "/diff") {
         api_item_diff(options, &item) // issue #1567
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/branch") {
+        api_item_branch(options, &item) // issue #4687
     } else if let Some(item) = item_segment(&path, "/api/items/", "/eligibility") {
         api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
