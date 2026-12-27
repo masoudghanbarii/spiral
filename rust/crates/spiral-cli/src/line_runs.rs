@@ -20,6 +20,7 @@ use spiral_exec::line::shown::{proof, shown};
 use spiral_exec::line::watch::{self, Watcher};
 use spiral_exec::line::{hands::Real, read, Runner, Start};
 use spiral_store::line_runs::Blocked;
+use spiral_store::line_runs::LineRuns;
 use spiral_store::trace::spiral_home;
 use spiral_store::watches;
 
@@ -336,14 +337,19 @@ fn check(path: &str) -> Result<i32, String> {
     println!(
         "✓ It matches its own digest. Anyone can make a new one, so this does not say who made it."
     );
-    match proof(&spiral_home(), &given.run) {
-        Ok(own) if own == given => println!("✓ The run on this computer says the same."),
-        Ok(_) => {
-            println!("✕ The run on this computer says otherwise, or went on since.");
-            return Ok(1);
-        }
-        Err(_) => println!("· The run is not on this computer, so only the file was checked."),
+    let home = spiral_home();
+    let here = LineRuns::open(&home).folder(&given.run);
+    if !here.is_ok_and(|folder| folder.exists()) {
+        println!("· The run is not on this computer, so only the file was checked.");
+        return Ok(0);
     }
+    // The run is here, so one that cannot be read settles nothing.
+    let own = proof(&home, &given.run)?;
+    if !own.agrees(&given) {
+        println!("✕ The run on this computer says otherwise, or went on since.");
+        return Ok(1);
+    }
+    println!("✓ The run on this computer says the same.");
     Ok(0)
 }
 
