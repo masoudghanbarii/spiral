@@ -145,7 +145,7 @@ fn a_git_that_fails_is_an_error() -> Tested {
     std::fs::write(dir.join(".git/config"), "[\n")?;
     let said = read(&dir).err().unwrap_or_default();
     assert!(said.contains("config"), "{said}");
-    assert!(find_worktree(&dir, 1, None).is_err());
+    assert!(find_worktree(&dir, 1, &[]).is_err());
     Ok(())
 }
 
@@ -163,8 +163,8 @@ fn the_newest_worktree_of_an_issue_is_found_whatever_its_branch() -> Tested {
     let scratch = Scratch::new("find")?;
     let dir = scratch.0.join("r");
     repo(&dir)?;
-    let find = |issue, recorded| find_worktree(&dir, issue, recorded);
-    assert_eq!(find(7, None)?, None);
+    let find = |issue, recorded: &[&str]| find_worktree(&dir, issue, recorded);
+    assert_eq!(find(7, &[])?, None);
     let old = scratch.0.join("trees/issue-7-260101000000");
     let new = scratch.0.join("trees/issue-7-260102000000");
     add(&dir, &old)?;
@@ -174,19 +174,20 @@ fn the_newest_worktree_of_an_issue_is_found_whatever_its_branch() -> Tested {
         std::fs::create_dir_all(dir.join("wt").join(other))?;
     }
     git(&new, &["switch", "-qc", "moved"])?;
-    assert_eq!(find(7, None)?, Some(new.clone()));
+    assert_eq!(find(7, &[])?, Some(new.clone()));
     assert_eq!(read(&new)?, on("moved"));
-    assert_eq!(find(70, None)?, None);
-    let recorded = Some("issue-7-260101000000");
-    assert_eq!(find(7, recorded)?, Some(old.clone()), "the run's own");
+    assert_eq!(find(70, &[])?, None);
+    // An older recorded name does not beat a newer folder.
+    let recorded = ["issue-7-260101000000"];
+    assert_eq!(find(7, &recorded)?, Some(new.clone()));
     // Removed from disk, still listed by Git.
     std::fs::remove_dir_all(&new)?;
-    assert_eq!(find(7, None)?, Some(new.clone()));
+    assert_eq!(find(7, &[])?, Some(new.clone()));
     assert_eq!(read(&new)?, BranchStatus::MissingPath);
     // Gone from Git too: the older run's worktree does not stand in.
     git(&dir, &["worktree", "prune"])?;
-    assert_eq!(find(7, None)?, None, "its branch is still there");
-    assert_eq!(find(7, Some("issue-7-260102000000"))?, None);
+    assert_eq!(find(7, &[])?, None, "its branch is still there");
+    assert_eq!(find(7, &["issue-7-260102000000"])?, None);
     Ok(())
 }
 
@@ -197,16 +198,19 @@ fn a_collision_variant_answers_for_the_recorded_name() -> Tested {
     repo(&dir)?;
     let variant = scratch.0.join("trees/issue-7-260101000000-b1af3e");
     add(&dir, &variant)?;
-    let recorded = Some("issue-7-260101000000");
-    assert_eq!(find_worktree(&dir, 7, recorded)?, Some(variant.clone()));
-    assert_eq!(find_worktree(&dir, 7, None)?, Some(variant));
+    let recorded = ["issue-7-260101000000"];
+    assert_eq!(find_worktree(&dir, 7, &recorded)?, Some(variant.clone()));
+    assert_eq!(find_worktree(&dir, 7, &[])?, Some(variant));
+    // A newer recorded name with no folder and no branch.
+    let newer = ["issue-7-260101000000", "issue-7-260102000000"];
+    assert_eq!(find_worktree(&dir, 7, &newer)?, None);
     Ok(())
 }
 
 #[test]
 fn a_checkout_that_is_gone_has_no_worktree() -> Tested {
     let scratch = Scratch::new("nocheckout")?;
-    assert_eq!(find_worktree(&scratch.0.join("gone"), 1, None)?, None);
+    assert_eq!(find_worktree(&scratch.0.join("gone"), 1, &[])?, None);
     Ok(())
 }
 
@@ -221,6 +225,22 @@ fn a_call_that_hangs_is_an_error_after_its_limit() -> Tested {
     // A helper that outlives the call keeps the pipes open.
     let held = output_within(Command::new("sh").args(["-c", "sleep 30 &"]), limit);
     assert!(held.is_err(), "{held:?}");
+    // The helper ends with its group.
+    let scratch = Scratch::new("group")?;
+    let pid = scratch.0.join("pid");
+    let script = format!("sleep 30 & echo $! > {}", pid.display());
+    assert!(output_within(Command::new("sh").args(["-c", &script]), limit).is_err());
+    let helper = std::fs::read_to_string(&pid)?;
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", helper.trim()])
+            .output()
+            .is_ok_and(|done| done.status.success())
+    };
+    while alive() && started.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "the helper outlived the call");
     assert!(started.elapsed() < Duration::from_secs(10));
     let said = output_within(Command::new("echo").arg("hi"), Duration::from_secs(10))?;
     assert_eq!(said.stdout, b"hi\n");

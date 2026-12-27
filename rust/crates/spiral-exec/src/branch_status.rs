@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use spiral_core::branch_status::BranchStatus;
 
+use crate::harness::Group;
+
 /// How long one plumbing call may take.
 const LIMIT: Duration = Duration::from_secs(10);
 
-/// `command`'s output, or an error once `limit` has passed: the process is
-/// killed, so a hung one holds no thread of the caller's. A helper that keeps
-/// its pipes open past it is not waited for.
+/// `command`'s output, or an error once `limit` has passed: the process and
+/// its group are ended, so neither a hung one nor its helpers stay behind.
 pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
     fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
         let (send, receive) = mpsc::channel();
@@ -31,6 +32,8 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output, S
         receive
     }
     let program = command.get_program().to_string_lossy().into_owned();
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -60,9 +63,8 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output, S
             }
         }
     }
-    // Already gone is as good as killed; the reap must not block either.
-    let _ = child.kill();
-    std::thread::spawn(move || child.wait());
+    // Ending the group takes a moment the caller does not wait for.
+    std::thread::spawn(move || drop(Group(child)));
     Err(format!(
         "{program} did not finish within {} seconds",
         limit.as_secs()
@@ -177,15 +179,16 @@ fn stamp(name: &str, issue: u64) -> Option<&str> {
 }
 
 /// The worktree of the newest run of `issue` under the checkout at `repo`,
-/// among those Git lists and the folders in `wt/`. `recorded` is the name the
-/// newest run recorded; without one, the newest name wins, and an
-/// `opencode/` branch newer than every folder means that run's worktree is
-/// gone. `None` when it is gone: an older run's never stands in. Its folder
-/// may be gone, or no longer a worktree; [`read`] says so.
+/// among those Git lists and the folders in `wt/`. The newest run is the one
+/// with the newest name stamp, wherever that name is found: on a folder, on
+/// an `opencode/` branch, or among the `recorded` names of the trace. Run
+/// numbers do not order runs: they start over with each daemon process.
+/// `None` when the newest run's worktree is gone: an older one never stands
+/// in. Its folder may be gone, or no longer a worktree; [`read`] says so.
 pub fn find_worktree(
     repo: &Path,
     issue: u64,
-    recorded: Option<&str>,
+    recorded: &[&str],
 ) -> Result<Option<PathBuf>, String> {
     if real_dir(repo)?.is_none() {
         return Ok(None);
@@ -210,28 +213,34 @@ pub fn find_worktree(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(unread(e)),
     }
-    let found = paths.into_iter().filter_map(|path| {
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        stamp(&name, issue).is_some().then_some((name, path))
-    });
-    if let Some(recorded) = recorded {
-        let variant = format!("{recorded}-");
-        return Ok(found
-            .filter(|(name, _)| name == recorded || name.starts_with(&variant))
-            .max_by_key(|(name, _)| (name == recorded, name.clone()))
-            .map(|(_, path)| path));
-    }
-    let Some((name, path)) = found.max() else {
-        return Ok(None);
-    };
+    let found: Vec<(String, PathBuf)> = paths
+        .into_iter()
+        .filter_map(|path| Some((path.file_name()?.to_string_lossy().into_owned(), path)))
+        .collect();
     let branches = format!("refs/heads/opencode/issue-{issue}-*");
     let output = git(repo, &["for-each-ref", "--format=%(refname)", &branches])?;
     if !output.status.success() {
         return Err(failed("for-each-ref", &output));
     }
-    let gone = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| stamp(line.strip_prefix("refs/heads/opencode/")?, issue))
-        .any(|branch| Some(branch) > stamp(&name, issue));
-    Ok((!gone).then_some(path))
+    let branches = String::from_utf8_lossy(&output.stdout);
+    let newest = found
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .chain(
+            branches
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/opencode/")),
+        )
+        .chain(recorded.iter().copied())
+        .filter_map(|name| stamp(name, issue))
+        .max();
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+    // The recorded name itself before a collision variant of it.
+    Ok(found
+        .iter()
+        .filter(|(name, _)| stamp(name, issue) == Some(newest))
+        .max_by_key(|(name, _)| (recorded.contains(&name.as_str()), name))
+        .map(|(_, path)| path.clone()))
 }

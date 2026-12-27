@@ -863,6 +863,47 @@ fn the_start_span_reports_the_checkouts_base_branch() {
 }
 
 #[test]
+fn a_reused_run_number_still_records_its_worktree() -> std::io::Result<()> {
+    // Run numbers start over with each daemon process (issue #4687): the
+    // second process's `run_started` reads as a duplicate of the first's.
+    let store = store("restart-worktree");
+    let mut cfg = config(&["alpha"]);
+    let checkout = temp_dir("restart-checkout");
+    std::fs::create_dir_all(&checkout)?;
+    cfg.home
+        .repos
+        .insert(REPO.to_string(), checkout.to_string_lossy().into_owned());
+    for start in [1000.0, 900_000.0] {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+        let steps = [start, start + 5.0, start, start + 100.0, start + 105.0];
+        let mut now = clock(&steps);
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(start - 2.0),
+            1,
+            None,
+            &mut now,
+        );
+    }
+    let names: Vec<String> = store
+        .read_item(&item())
+        .spans
+        .iter()
+        .filter(|span| span.kind == "run_started" || span.kind == "run_worktree")
+        .filter_map(|span| Some(span.attrs.get("worktree")?.as_str()?.to_string()))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_ne!(names[0], names[1]);
+    std::fs::remove_dir_all(checkout)
+}
+
+#[test]
 fn a_summary_comment_and_a_closed_issue_colour_the_done_note() {
     // The agent landed its summary (run 7's marker names the run), and
     // the issue closed while the run worked.

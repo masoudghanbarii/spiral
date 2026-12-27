@@ -2170,7 +2170,16 @@ pub fn run_one(
         spiral_core::run_ownership::EPOCH_ATTR.into(),
         json!(ownership_epoch),
     );
-    append(store, &started);
+    match store.append(&started) {
+        // An earlier process used this run number: the span that would name
+        // the worktree is dropped, so the name goes in one of its own.
+        Ok(AppendStatus::Duplicate) => append(
+            store,
+            &spiral_core::runner::run_worktree_span(item, run, &wt, &ts0, version),
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
+    }
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
     // (and any `credential_divergence_warning`) follow it - and a

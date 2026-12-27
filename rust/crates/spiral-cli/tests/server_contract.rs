@@ -5753,6 +5753,39 @@ fn test_item_branch_route_reads_head_at_query_time() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+#[test]
+fn test_item_branch_route_orders_runs_by_stamp_across_restarts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = diff_home("item-branch-restart");
+    let trace = TraceStore::open(&home)?;
+    // Run 5 before a restart, run 1 after it: the number went back.
+    for (run, ts, name) in [
+        (5, "2026-12-01T00:00:00Z", "issue-4711-261221220000"),
+        (1, "2026-12-30T00:00:00Z", "issue-4711-261230000000"),
+    ] {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("worktree".into(), name.into());
+        trace.append(&Span::new(
+            spiral_core::span::span_id("test", &format!("run_started:{run}")),
+            ts.into(),
+            Some(ItemRef::parse("acme/widget#4711")?),
+            Some(run),
+            Stage::Run,
+            "run_started",
+            "test",
+            "v1",
+            attrs,
+        ))?;
+    }
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/branch");
+    let payload: Value = serde_json::from_slice(&body)?;
+    // The newest run's worktree is nowhere: run 5's does not answer for it.
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    assert!(payload["worktree"].is_null(), "{payload}");
+    Ok(())
+}
+
 // ------------------------------------------------------ desktop control (#1695)
 
 /// The desktop-control route permissions (issue #1695): the commands

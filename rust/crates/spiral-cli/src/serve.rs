@@ -59,6 +59,7 @@ use spiral_core::run_events::{
     EVENT_HEALTH_TICKS, EVENT_WATCH_POLL_MS, KIND_HEALTH, KIND_RESYNC, KIND_SPAN, KIND_STATE,
     KIND_WORKTREE,
 };
+use spiral_core::runner::RUN_WORKTREE_KIND;
 use spiral_core::scheduler::{self as scheduler, SchedItem, SchedulingConfig};
 use spiral_core::scorecard::{scorecards, Outcome, Scorecard};
 use spiral_core::span::{span_id, ts_key, ItemRef, Span, Stage};
@@ -6092,13 +6093,13 @@ fn api_item_branch(options: &Options, item_text: &str) -> Vec<u8> {
         Err(e) => return failed("trace_store", e.to_string()),
     };
     let spans = store.read_item(&item).spans;
-    let newest = spans
+    let names: Vec<&str> = spans
         .iter()
-        .filter(|span| span.kind == "run_started")
-        .max_by_key(|span| span.run)
-        .and_then(|span| span.attrs.get("worktree")?.as_str());
+        .filter(|span| span.kind == "run_started" || span.kind == RUN_WORKTREE_KIND)
+        .filter_map(|span| span.attrs.get("worktree")?.as_str())
+        .collect();
     let live =
-        spiral_exec::branch_status::find_worktree(&repo, item.issue, newest).and_then(|found| {
+        spiral_exec::branch_status::find_worktree(&repo, item.issue, &names).and_then(|found| {
             let status = match &found {
                 Some(path) => spiral_exec::branch_status::read(path)?,
                 None => BranchStatus::MissingPath,
