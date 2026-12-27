@@ -37,6 +37,7 @@ fn test_factory() -> Factory {
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         stuck: None,
+        holds: Default::default(),
         merge_gate: Default::default(),
         flags: None,
         runbook: None,

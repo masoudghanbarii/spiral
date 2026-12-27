@@ -2786,6 +2786,29 @@ fn workitem_signature(
     sig
 }
 
+/// Mark the rows whose finished result a paused parent holds (issue
+/// #4686): `result_delivery: "held"` on the child's own row, so the board
+/// never counts it as pending work. The parent's trace is the authority,
+/// so this runs over the whole payload, after the per-item cache.
+fn mark_held_children(items: &mut [Value]) {
+    let held: std::collections::HashSet<String> = items
+        .iter()
+        .filter_map(|row| row.get("held_children")?.as_array())
+        .flatten()
+        .filter(|hold| hold.get("state").and_then(Value::as_str) == Some("held"))
+        .filter_map(|hold| Some(hold.get("child_item")?.as_str()?.to_string()))
+        .collect();
+    for row in items.iter_mut().filter_map(Value::as_object_mut) {
+        let is_held = row
+            .get("item")
+            .and_then(Value::as_str)
+            .is_some_and(|item| held.contains(item));
+        if is_held {
+            row.insert("result_delivery".into(), serde_json::json!("held"));
+        }
+    }
+}
+
 pub fn workitems_payload(home: &str) -> Value {
     let home = if home.is_empty() {
         spiral_home()
@@ -3007,7 +3030,8 @@ pub fn workitems_payload(home: &str) -> Value {
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
+    let mut items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
+    mark_held_children(&mut items);
     serde_json::json!({
         "items": items,
         "parse_errors": parse_errors,

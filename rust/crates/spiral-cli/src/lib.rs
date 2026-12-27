@@ -30,6 +30,7 @@ pub mod factory_spec;
 pub mod gate;
 pub mod governance;
 pub mod help;
+pub mod holds;
 pub mod hooks;
 pub mod ingest;
 pub mod intake;

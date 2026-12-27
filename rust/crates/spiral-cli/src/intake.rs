@@ -662,6 +662,8 @@ fn build_runner_wiring<'a>(
         // retry budget reads - the hard maximum of quota waits one
         // work item's lineage may take.
         quota_retries: factory.budgets.retries_per_item,
+        // Held child results' resume policy (issue #4686).
+        hold_resume: factory.holds.resume,
         template,
         factory_version: version.to_string(),
         proxy: None,

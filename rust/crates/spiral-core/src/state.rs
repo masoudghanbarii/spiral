@@ -660,6 +660,15 @@ pub struct ItemView {
     /// item never saw a reassignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<crate::eligibility::FallbackDecision>,
+    /// The item is paused on a usage limit (issue #4686): why, until
+    /// when, and how many finished children it holds. `None` when it is
+    /// not paused; the state itself stays `AwaitingInput`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pause: Option<crate::quota_hold::QuotaPause>,
+    /// The child results this item held while paused (issue #4686), each
+    /// held, delivered or released. Empty never serialises.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_children: Vec<crate::quota_hold::HeldResult>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -1719,6 +1728,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         state,
         Some(ItemState::Building) | Some(ItemState::Verifying)
     ) && view.children.is_empty();
+    // The usage-limit pause and the results it holds (issue #4686).
+    view.held_children = crate::quota_hold::held_children(spans);
+    view.quota_pause = crate::quota_hold::pause_of(spans, &view.held_children);
     view
 }
 

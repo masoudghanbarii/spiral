@@ -930,6 +930,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,
+        hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: Some(ProxyConfig {
@@ -980,6 +981,7 @@ fn no_proxy_config() -> RunnerConfig {
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,
+        hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
