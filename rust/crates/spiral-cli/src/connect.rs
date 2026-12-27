@@ -215,7 +215,7 @@ fn connect(connector: &Connector, one: &Manifest, asked: &Asked) -> Result<(), S
 }
 
 /// The key from stdin. Typed in a terminal it does not show.
-fn key() -> Result<String, String> {
+pub(crate) fn key() -> Result<String, String> {
     let failed = |error: std::io::Error| format!("stdin does not read: {error}");
     let stdin = std::io::stdin();
     let mut key = String::new();

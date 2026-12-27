@@ -3,7 +3,7 @@
 
 use super::blocks::{self, Block, Field, Kind, FACTS, TRIGGERS};
 use super::runs::{self, needed, Wait};
-use super::{evidence, hidden, is_name, Line, Problem, Step, VERSION};
+use super::{evidence, hidden, is_name, triggers, Line, Problem, Step, VERSION};
 use crate::automation_yaml::Yaml;
 use crate::credential_scopes::is_credential_env_name;
 use std::collections::BTreeSet;
@@ -152,6 +152,12 @@ fn trigger_problems(trigger: &Yaml) -> Vec<String> {
             found.push(format!("The `{kind}` trigger needs `{}`.", field.name));
         }
     }
+    if let Some(event) = trigger.get("event").and_then(Yaml::as_str) {
+        found.extend(triggers::open_to_anyone(event));
+    }
+    if let Some(cron) = trigger.get("cron").and_then(Yaml::as_str) {
+        found.extend(triggers::Cron::parse(cron).err());
+    }
     found
 }
 
@@ -257,6 +263,11 @@ fn one_step(line: &Line, index: usize, step: &Step, problems: &mut Vec<Problem>)
         if step.field(field.name).is_none() {
             say(format!("`{}` needs `{}`.", block.title, field.name));
         }
+    }
+    if let Some(event) = step.text("event").filter(|_| block.id == "flow.wait") {
+        triggers::open_to_anyone(event)
+            .into_iter()
+            .for_each(&mut say);
     }
     match block.id {
         // The step's own name is the question when it asks no other.

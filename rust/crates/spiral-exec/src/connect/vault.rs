@@ -94,7 +94,11 @@ impl Vault for Keychain {
 
     fn set(&self, name: &str, key: &Key) -> Result<(), String> {
         let packed = packed(key)?;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
             return Err("This is no name for a key.".into());
         }
         // The macOS tool reads no longer line, and would keep a part of it.

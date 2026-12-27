@@ -9,6 +9,7 @@
 //! `assignment` is the rotation's operator edge (issue #107).
 
 pub mod activity_endpoint;
+pub mod agents;
 pub mod analyze;
 pub mod assignment;
 pub mod automation;
@@ -33,6 +34,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod intake;
 pub mod lan_endpoint;
+pub mod line_runs;
 pub mod metrics;
 pub mod migrate;
 pub mod model_discovery_state;

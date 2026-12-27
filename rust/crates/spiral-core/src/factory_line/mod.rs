@@ -18,6 +18,8 @@
 //!   - [`evidence`]: what a condition may ask. Facts, never an opinion.
 //!   - [`edit`]: the canvas's changes as text changes.
 //!   - [`engine`]: what a run does next, from what has happened.
+//!   - [`triggers`]: when a line starts by itself.
+//!   - [`work`]: the words an agent gets, and how its answer is read.
 //!   - [`json_schema`]: the published schema, for editors and CI.
 //!
 //! Pure, as every module here (ADR-0001 D2): no files, no clock.
@@ -31,6 +33,8 @@ pub mod engine;
 pub mod evidence;
 pub mod json_schema;
 mod runs;
+pub mod triggers;
+pub mod work;
 pub mod writing;
 
 use crate::automation_yaml::{self, Yaml};
