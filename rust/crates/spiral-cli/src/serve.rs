@@ -5626,6 +5626,13 @@ pub fn desktop_manager_for(options: &Options) -> Arc<crate::desktop::DesktopMana
     if reaped > 0 {
         eprintln!("spiral serve: reaped {reaped} desktop(s) left by a previous run");
     }
+    let unreaped = manager.unreaped();
+    if unreaped > 0 {
+        eprintln!(
+            "spiral serve: could not stop {unreaped} desktop(s) left by a previous run; \
+             they stay on record and the next start tries again"
+        );
+    }
     manager
 }
 
