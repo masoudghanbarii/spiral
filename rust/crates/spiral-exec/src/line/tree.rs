@@ -18,7 +18,7 @@ use crate::harness::Group;
 const LIMIT: Duration = Duration::from_secs(600);
 const FAR: Duration = Duration::from_secs(300);
 /// How long what git started may hold its pipes after git's own end.
-const LEFT: Duration = Duration::from_secs(1);
+pub const LEFT: Duration = Duration::from_secs(1);
 
 /// The word for a project's code home and its name there. Both are empty
 /// where the project has none.
@@ -136,12 +136,12 @@ fn git_within(
 
 /// What a pipe has brought so far, read beside the waiting: a full one would
 /// hold git up.
-struct Pipe {
+pub struct Pipe {
     text: Arc<Mutex<Vec<u8>>>,
     reader: std::thread::JoinHandle<()>,
 }
 
-fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
+pub fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
     let text = Arc::new(Mutex::new(Vec::new()));
     let into = text.clone();
     let reader = std::thread::spawn(move || {
@@ -158,7 +158,7 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
 impl Pipe {
     /// All it brought. Something git started may keep it open after git's own
     /// end, so there is a limit.
-    fn text(&self, end: Instant) -> String {
+    pub fn text(&self, end: Instant) -> String {
         while !self.reader.is_finished() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
