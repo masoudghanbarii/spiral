@@ -45,10 +45,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp path for one test's store.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-runner-loop-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// One queued job for an issue number of the test repo, `payload`

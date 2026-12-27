@@ -17,10 +17,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp home the OS cleans up between runs.
 fn temp_home(label: &str) -> std::path::PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-user-state-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// One open store on one fresh home.

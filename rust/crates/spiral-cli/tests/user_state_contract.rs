@@ -25,6 +25,8 @@ fn temp_home(label: &str) -> String {
         "spiral-user-state-http-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
     ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     home.to_string_lossy().to_string()
 }

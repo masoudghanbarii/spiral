@@ -27,6 +27,8 @@ impl TempStore {
             "spiral-credential-lifecycle-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&path);
         TempStore { path }
     }
 
