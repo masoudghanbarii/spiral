@@ -11,8 +11,9 @@ use spiral_core::factory_line::engine::Outcome;
 use spiral_core::factory_line::work;
 use spiral_core::harness::{Agent, May, Program};
 
+use super::guard::Mark;
 use super::hands::Desk;
-use super::tree::{git, is_git, remove, Tree};
+use super::tree::{git, inner, is_git, remove, Tree};
 use super::Trouble;
 use crate::connect::FOLDERS;
 use crate::harness::{self, find, Job};
@@ -69,20 +70,32 @@ impl Desk<'_> {
         let link = format!("type=bind,src={dir}/.git,dst=/work/.git,readonly");
         words.extend(["--mount", &mount, "--mount", &link, "--workdir", "/work"]);
         words.extend([image, "/bin/sh", "-c", self.raw("run")]);
-        let end = || ended(docker, &name);
-        end()?;
-        let cut = self.began() && tree.strip().map_err(Trouble::for_good)?;
-        if cut {
-            tree.drop_changes().map_err(Trouble::failed)?;
-        }
         // Git would later run what a container wrote into its settings.
-        if let Some(inner) = tree.inner().map_err(Trouble::for_good)?.first() {
+        if let Some(inner) = inner(&tree.dir).map_err(Trouble::for_good)?.first() {
             return Err(Trouble::for_good(format!(
                 "`{}` is a repository inside the run's folder, so no container gets the folder.",
                 inner.display()
             )));
         }
-        self.once(|| self.command(&words, Some(&end)).map_err(|why| (false, why)))
+        let link = tree.dir.join(".git");
+        let link =
+            std::fs::read_to_string(link).map_err(|error| Trouble::failed(error.to_string()))?;
+        let mark = Mark {
+            docker: docker.into(),
+            container: name.clone(),
+            link,
+        };
+        let folder = self.work.folder;
+        self.once(|| {
+            let failed = |why: String| (false, Trouble::for_good(why));
+            mark.write(folder)
+                .map_err(|error| failed(error.to_string()))?;
+            let done = self.command(&words, Some(&mark));
+            // While this does not go well the mark stays, and so no other
+            // step gets the folder.
+            Mark::clean(folder).map_err(failed)?;
+            done.map_err(|why| (false, why))
+        })
     }
 
     /// The tests, on exactly the code that goes out. Spiral runs them, so an
@@ -100,14 +113,9 @@ impl Desk<'_> {
         Ok(out)
     }
 
-    /// Run the words in the run's folder and take their answer. `end` makes
-    /// sure that the container they started is gone: nothing may write to the
-    /// folder while Spiral looks through it.
-    fn command(
-        &self,
-        words: &[&str],
-        end: Option<&dyn Fn() -> Result<(), Trouble>>,
-    ) -> Result<Outcome, Trouble> {
+    /// Run the words in the run's folder and take their answer. `mark` is that
+    /// of the container they start.
+    fn command(&self, words: &[&str], mark: Option<&Mark>) -> Result<Outcome, Trouble> {
         let tree = self.tree()?;
         let minutes = match self.raw("minutes") {
             "" => MINUTES,
@@ -140,26 +148,17 @@ impl Desk<'_> {
         });
         // Git goes where a `.git` says, and runs what the settings there name.
         // So this comes before any call of git.
-        let inner = match end {
-            Some(end) => {
-                end()?;
-                tree.strip().map_err(Trouble::for_good)?
+        if let Some(mark) = mark {
+            if mark.look(self.work.folder).map_err(Trouble::for_good)? {
+                return Err(Trouble::for_good(
+                    "The container made a repository inside the folder. Its work was dropped.",
+                ));
             }
-            None => false,
-        };
+        }
         let plain = link.symlink_metadata().is_ok_and(|one| one.is_file());
-        let moved = !plain || std::fs::read(&link).ok().as_ref() != Some(&before);
-        if moved {
+        if !plain || std::fs::read(&link).ok().as_ref() != Some(&before) {
             let _ = remove(&link);
             std::fs::write(&link, &before).map_err(failed)?;
-        }
-        if inner {
-            tree.drop_changes().map_err(Trouble::failed)?;
-            return Err(Trouble::for_good(
-                "The container made a repository inside the folder. Its work was dropped.",
-            ));
-        }
-        if moved {
             tree.drop_changes().map_err(Trouble::failed)?;
             return Err(Trouble::for_good(
                 "The command changed the folder's `.git`. Its work was dropped.",
@@ -290,21 +289,6 @@ impl Desk<'_> {
         let commit = tree.head().map_err(Trouble::failed)?;
         out.values.insert("commit".into(), commit);
         Ok(())
-    }
-}
-
-/// End a container, whether it is there or not.
-fn ended(docker: &str, name: &str) -> Result<(), Trouble> {
-    let mut end = std::process::Command::new(find(docker).unwrap_or_default());
-    let done = end.args(["rm", "--force", name]).output();
-    let done = done.map_err(|error| Trouble::for_good(format!("{docker}: {error}")))?;
-    let said = String::from_utf8_lossy(&done.stderr).to_lowercase();
-    match done.status.success() || said.contains("no such container") {
-        true => Ok(()),
-        false => Err(Trouble::for_good(format!(
-            "{docker} did not end the container `{name}`: {}",
-            spiral_core::redact::redact(said.trim())
-        ))),
     }
 }
 

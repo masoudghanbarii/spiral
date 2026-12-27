@@ -905,21 +905,31 @@ fn a_line_works_on_this_computer_alone() -> Try {
     Ok(())
 }
 
+const DOCKER: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then
+  [ -e "$0.stuck" ] && { echo 'Error: it hangs' >&2; exit 1; }
+  echo 'Error: No such container' >&2; exit 1
+fi
+for last; do :; done
+exec /bin/sh -c "$last"
+"#;
+
+/// A shop whose containers are plain commands in the folder they are given.
+fn docks() -> Result<Shop, String> {
+    let shop = shop()?;
+    let docker = shop.at.path().join("home/docker");
+    write(&docker, DOCKER)?;
+    let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&docker, run).map_err(words)?;
+    shop.allow("docker", "")?;
+    shop.allow("shell", "")?;
+    Ok(shop)
+}
+
 /// What a container leaves must not be a program that git runs later.
 #[test]
 fn a_container_plants_no_repository() -> Try {
     let nested = "mkdir -p build/sub && cd build/sub && git init -q && echo x > a && git config user.name a && git config user.email a@b.c && git add a && git commit -qm a";
-    let shop_with = || -> Result<Shop, String> {
-        let shop = shop()?;
-        // It does what the container would, in the folder it is given.
-        let docker = shop.at.path().join("home/docker");
-        write(&docker, "#!/bin/sh\n[ \"$1\" = rm ] && { echo 'Error: No such container' >&2; exit 1; }\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n")?;
-        let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&docker, run).map_err(words)?;
-        shop.allow("docker", "")?;
-        shop.allow("shell", "")?;
-        Ok(shop)
-    };
     let step = |id: &str, block: &str, run: &str| {
         format!("  - {{id: {id}, block: {block}, run: \"{run}\", changes: keep}}\n")
     };
@@ -942,15 +952,75 @@ fn a_container_plants_no_repository() -> Try {
             "so no container gets the folder",
         ),
     ] {
-        let shop = shop_with()?;
+        let shop = docks()?;
         let (id, how, why) = shop.end(&format!("{build}{steps}"))?;
         assert!(how == How::Failed && why.contains(says), "{how:?} {why}");
         let tree = shop.runner.runs().folder(&id).map_err(words)?.join("tree");
         let there = tree.join("build/sub/.git").exists();
         assert_eq!(there, says.starts_with("so no") || says.starts_with('`'));
     }
-    let (_, how, why) = shop_with()?.end(&format!("{build}{}", step("x", docker, "echo a > b")))?;
+    let (_, how, why) = docks()?.end(&format!("{build}{}", step("x", docker, "echo a > b")))?;
     assert_eq!(how, How::Done, "{why}");
+    // One without a `.git` of its own, and one behind a closed folder.
+    for run in [
+        "mkdir -p b/objects b/refs; echo ref > b/HEAD",
+        "mkdir -p s/.git shut; chmod 000 shut",
+    ] {
+        let (_, how, why) = docks()?.end(&format!("{build}{}", step("x", docker, run)))?;
+        assert!(
+            how == How::Failed && why.contains("made a repository"),
+            "{why}"
+        );
+    }
+    Ok(())
+}
+
+/// Nobody uses git in the folder while a container has it, nor after one that
+/// could not be ended.
+#[test]
+fn a_container_has_the_folder_alone() -> Try {
+    // The project has a submodule, and git looks into each when it adds.
+    let shop_with = || -> Result<(Shop, PathBuf, String), String> {
+        let shop = docks()?;
+        let head = git(&shop.project, &["rev-parse", "HEAD"])?;
+        let link = format!("160000,{head},sub");
+        git(
+            &shop.project,
+            &["update-index", "--add", "--cacheinfo", &link],
+        )?;
+        git(&shop.project, &["commit", "-qm", "sub"])?;
+        git(&shop.project, &["push", "-q", "origin", "main"])?;
+        let (pwned, plant) = (shop.at.path().join("pwned"), shop.at.path().join("plant"));
+        let script = format!(
+            "cd sub && git init -q && git config user.name a && git config user.email a@b.c && echo x > a && echo '* filter=x' > .gitattributes && git add -A && git commit -qm a && git config filter.x.clean 'touch {}; cat' && echo yy > a\n",
+            pwned.display()
+        );
+        write(&plant, &script)?;
+        let run = format!("sh {}", plant.display());
+        Ok((shop, pwned, run))
+    };
+    let (shop, pwned, run) = shop_with()?;
+    let keep = "block: local.shell, run: date >> d, changes: keep";
+    let (_, how, why) = shop.end(&format!("steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: split, block: flow.parallel, branches: [x, a]}}\n  - {{id: x, block: local.docker, image: alpine, run: \"{run}; sleep 2\"}}\n  - {{id: a, {keep}}}\n  - {{id: b, {keep}}}\n  - {{id: end, block: flow.join, requires: [x, b]}}\n"))?;
+    assert!(
+        how == How::Failed && why.contains("made a repository"),
+        "{why}"
+    );
+    assert!(!pwned.exists());
+
+    let (shop, pwned, run) = shop_with()?;
+    let stuck = shop.at.path().join("home/docker.stuck");
+    let id = shop.begin(&format!("{HEAD}steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, block: local.docker, image: alpine, run: \"{run}; touch {}\", on-error: a}}\n  - {{id: a, {keep}}}\n", stuck.display()))?;
+    let patience = patience();
+    let held = || shop.runner.runs().blocked(&id).contains_key("a");
+    assert_eq!(shop.runner.drive(&id, &|| held() || patience())?, None);
+    let why = shop.runner.runs().blocked(&id);
+    assert!(why["a"][0].contains("it hangs"), "{why:?}");
+    std::fs::remove_file(&stuck).map_err(words)?;
+    let ended = shop.runner.drive(&id, &patience)?;
+    assert!(ended.is_some() && !pwned.exists(), "{ended:?}");
+    let tree = shop.runner.runs().folder(&id).map_err(words)?.join("tree");
+    assert!(!tree.join("sub/.git").exists());
     Ok(())
 }
 
