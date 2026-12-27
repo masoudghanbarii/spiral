@@ -264,6 +264,11 @@ fn one_step(line: &Line, index: usize, step: &Step, problems: &mut Vec<Problem>)
             say(format!("`{}` needs `{}`.", block.title, field.name));
         }
     }
+    if let Some(event) = step.text("event").filter(|_| block.id == "flow.wait") {
+        triggers::open_to_anyone(event)
+            .into_iter()
+            .for_each(&mut say);
+    }
     match block.id {
         // The step's own name is the question when it asks no other.
         "flow.condition" if step.field("when").is_none() && !is_fact(line, &step.id) => {
