@@ -1880,3 +1880,18 @@ fn the_providers_validate_unique_names_and_urls() {
     );
     one_error_matching(&invariants, &blank_name, "name must not be empty");
 }
+
+/// The `[holds]` table (issue #4686): absent is `auto`, `confirm` reads,
+/// and a value nobody defined is refused.
+#[test]
+fn the_holds_table_defaults_to_auto_and_refuses_strangers() {
+    use spiral_core::quota_hold::{HoldResume, HoldsConfig};
+    let read = |text: &str| toml::from_str::<HoldsConfig>(text);
+    assert_eq!(read("").map(|holds| holds.resume), Ok(HoldResume::Auto));
+    assert_eq!(
+        read("resume = \"confirm\"").map(|holds| holds.resume),
+        Ok(HoldResume::Confirm)
+    );
+    assert!(read("resume = \"maybe\"").is_err());
+    assert!(read("rezume = \"auto\"").is_err());
+}

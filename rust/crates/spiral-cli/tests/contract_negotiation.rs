@@ -25,12 +25,16 @@ static TMP_N: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_home(tag: &str) -> PathBuf {
     let n = TMP_N.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
+    let home = std::env::temp_dir().join(format!(
         "spiral-contract-negotiation-{}-{}-{}",
         std::process::id(),
         tag,
         n
-    ))
+    ));
+    // Process ids come round again: an earlier run's home must not be this
+    // test's fixture.
+    let _ = std::fs::remove_dir_all(&home);
+    home
 }
 
 /// The one failure helper of this suite: a `panic!` with the site's

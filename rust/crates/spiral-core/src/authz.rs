@@ -38,14 +38,17 @@ pub const FIELD_SCOPE: &str = "read:provenance";
 /// sees: the task-to-run provenance (created_by_run, created_by_automation
 /// the task details of the #113 stamp) and the creator/owner identity
 /// fields (issue #106's attribution - the role assignments side), plus
-/// the originating external ticket the run started from (#121).
-pub const PROVENANCE_FIELDS: [&str; 7] = [
+/// the originating external ticket the run started from (#121) and the
+/// child results a paused parent holds, which name parent and child
+/// (#4686).
+pub const PROVENANCE_FIELDS: [&str; 8] = [
     "source_identity",
     "source_label",
     "creator_identity",
     "origin_ticket",
     "created_by_run",
     "created_by_automation",
+    "held_children",
     "issue_url",
 ];
 

@@ -247,6 +247,12 @@ count_window_seconds = 3600
 [contention]
 policy = "defer"
 
+# issue #4686: child results held for a parent run paused on a usage
+# limit. auto delivers them in the resumed run's one turn when the window
+# passes; confirm waits for `spiral holds confirm <token>`, up to a day.
+[holds]
+resume = "auto"
+
 # issue #243: the diff-size guardrail - the changed-line ceiling a
 # run's changeset may measure before the runner refuses it, stated
 # here so the default posture is visible and tunable. The exclusions
@@ -1141,9 +1147,13 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#3943, merged tree): the merge with master's #3946 tests counts
 # 6695, so the limit follows that measurement; every other limit is
 # untouched.
+# Ratchet (#4686): panicking_calls 6695 -> 6729 for the held child
+# results' tests (the parent and children driver, the projection and
+# command contracts); no product code panics; every other limit is
+# untouched.
 name = "panicking_calls"
-limit = 6695
-since = "2026-12-26T16:30:00Z"
+limit = 6729
+since = "2026-12-27T22:28:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

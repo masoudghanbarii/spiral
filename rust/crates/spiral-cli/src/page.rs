@@ -8,7 +8,7 @@
 //! the pill is always mounted (pitfall 3) - `…` until the first fold
 //! lands, never removed.
 
-pub const PAGE: &str = r#"""
+pub const PAGE: &str = r#"
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>issue-agent · lifecycle</title>
@@ -84,7 +84,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
-const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
+const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
 const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
@@ -170,12 +170,12 @@ const d=await res.json();render(d);
 // read returns to the fast cadence so a transient fault cannot hide a
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
-document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);
 // The running-agents poll rides the lifecycle poll's cadence (issue
 // #1709): one fetch of /api/running_agents per poll tick drives the
 // header count pill, so the pill and the in-flight table always read
 // the same snapshot revision (pitfall 1).
-pollRunning();
+pollRunning();}
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
@@ -288,6 +288,16 @@ return pill('ok','fast path · '+esc(String(it.intent).replace('_',' ')));}
 function allocationPill(it){const a=it&&it.sandbox_allocation;if(!a)return '';
 const cls=a==='warm'?'ok':(a==='cold'?'warn':'dim');
 return pill(cls,'sandbox '+esc(String(a).replace('_',' ')));}
+// The usage-limit pause (issue #4686): why the item waits, until when and
+// how many finished children it holds; on a held child's own row, that
+// its result is held. Three distinct pauses, so a limit with no known
+// reset never reads like one that ends by itself.
+function holdPill(it){if(!it)return '';const p=it.quota_pause,out=[];
+if(p){const when=p.state==='no_reset'?'no reset time, next try '+shortIso(p.next_attempt_at)
+:p.state==='awaiting_confirmation'?'needs confirmation by '+shortIso(p.deadline):'resets '+shortIso(p.reset_at);
+out.push(pill('warn','paused on limit · '+when+(p.held?' · '+p.held+' held':'')));}
+if(it.result_delivery==='held')out.push(pill('dim','held for parent'));
+return out.join(' ');}
 // The task-to-run provenance (issue #113): the automation that executed
 // the creating run and a copyable `run N` reference, one cell in the
 // source panel. Nothing stamped renders the neutral placeholder - a
@@ -417,7 +427,7 @@ function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(diag?' '+diag:'')+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>';
@@ -613,7 +623,7 @@ out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
 cols[stage].forEach(function(it){var ip=intentPill(it);
-out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+
+out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});
@@ -782,4 +792,4 @@ pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
-"""#;
+"#;
