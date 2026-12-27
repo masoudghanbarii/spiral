@@ -4378,10 +4378,13 @@ fn the_never_started_outcomes_carry_their_verbatim_lines_again() {
 /// A unique assignment home for one rotation test.
 fn assignment_home(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-runner-loop-{}-assignment-{label}-{id}",
         std::process::id() as u64
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// Seeds a two-member pool (both connected) under `home`: the
