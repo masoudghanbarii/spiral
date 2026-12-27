@@ -18,7 +18,7 @@ use crate::harness::Group;
 const LIMIT: Duration = Duration::from_secs(600);
 const FAR: Duration = Duration::from_secs(300);
 /// How long what git started may hold its pipes after git's own end.
-const LEFT: Duration = Duration::from_secs(1);
+pub const LEFT: Duration = Duration::from_secs(1);
 
 /// The word for a project's code home and its name there. Both are empty
 /// where the project has none.
@@ -70,6 +70,10 @@ fn git_within(
         .arg(dir)
         // The project's hooks are for the person's own commits.
         .args(["-c", "core.hooksPath=/dev/null"])
+        // A folder that says it is a repository of its own may name programs
+        // in its settings: git must not look into one, nor ask a watcher.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "diff.ignoreSubmodules=dirty"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_COUNT", config.len().to_string())
@@ -132,12 +136,12 @@ fn git_within(
 
 /// What a pipe has brought so far, read beside the waiting: a full one would
 /// hold git up.
-struct Pipe {
+pub struct Pipe {
     text: Arc<Mutex<Vec<u8>>>,
     reader: std::thread::JoinHandle<()>,
 }
 
-fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
+pub fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
     let text = Arc::new(Mutex::new(Vec::new()));
     let into = text.clone();
     let reader = std::thread::spawn(move || {
@@ -154,7 +158,7 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> Pipe {
 impl Pipe {
     /// All it brought. Something git started may keep it open after git's own
     /// end, so there is a limit.
-    fn text(&self, end: Instant) -> String {
+    pub fn text(&self, end: Instant) -> String {
         while !self.reader.is_finished() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -246,10 +250,27 @@ impl Tree {
     /// Commit what an agent left lying, as the person git is set to.
     pub fn keep(&self, message: &str) -> Result<(), String> {
         git(&self.dir, &["add", "-A"])?;
+        // `160000` is a repository of its own: only its name would be kept.
+        let staged = git(&self.dir, &["diff", "--cached", "--raw", "--no-renames"])?;
+        let new = |line: &&str| line.contains(" 160000 ") && !line.starts_with(":160000");
+        if let Some(line) = staged.lines().find(new) {
+            let name = line.split('\t').next_back().unwrap_or_default();
+            git(&self.dir, &["reset", "-q"])?;
+            return Err(format!(
+                "`{name}` is a repository of its own, so its files cannot be kept."
+            ));
+        }
         if git(&self.dir, &["diff", "--cached", "--quiet"]).is_ok() {
             return Ok(());
         }
         git(&self.dir, &["commit", "-q", "-m", message]).map(|_| ())
+    }
+
+    /// Take back what is not committed. What git ignores stays, such as a
+    /// build's own store.
+    pub fn drop_changes(&self) -> Result<(), String> {
+        git(&self.dir, &["reset", "-q", "--hard"])?;
+        git(&self.dir, &["clean", "-ffdq"]).map(|_| ())
     }
 
     fn sent_note(&self) -> PathBuf {
@@ -289,6 +310,94 @@ impl Tree {
         let range = format!("{}..HEAD", self.base);
         let log = git(&self.dir, &["log", "--reverse", "--format=%s", &range])?;
         Ok(log.lines().map(str::to_string).collect())
+    }
+}
+
+/// Whether some disk takes this name for `.git`: they may not tell capital
+/// letters apart, or leave out signs that nobody sees.
+pub(super) fn is_git(name: &std::ffi::OsStr) -> bool {
+    let hidden = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let name: String = name
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !hidden(c))
+        .collect();
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
+}
+
+/// Every repository below `top`, also where git ignores it: its `.git`, or the
+/// `HEAD` of one that has none.
+pub fn inner(top: &Path) -> Result<Vec<PathBuf>, String> {
+    let (found, trouble) = search(top, false);
+    trouble.map_or(Ok(found), Err)
+}
+
+/// Make them plain folders. Says whether there were any. What was found goes
+/// also when a part of the folder cannot be read.
+pub fn strip(top: &Path) -> Result<bool, String> {
+    let (found, mut trouble) = search(top, true);
+    for path in &found {
+        if let Err(error) = remove(path) {
+            trouble.get_or_insert(format!("{}: {error}", path.display()));
+        }
+    }
+    trouble.map_or(Ok(!found.is_empty()), Err)
+}
+
+/// With `open`, folders that their owner closed are opened to look inside.
+fn search(top: &Path, open: bool) -> (Vec<PathBuf>, Option<String>) {
+    let (mut found, mut trouble) = (Vec::new(), None);
+    let mut left = vec![top.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        #[cfg(unix)]
+        if open && dir != top {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = dir.symlink_metadata().map(|one| one.permissions().mode());
+            if let Some(mode) = mode.ok().filter(|mode| mode & 0o700 != 0o700) {
+                let more = PermissionsExt::from_mode(mode | 0o700);
+                let _ = std::fs::set_permissions(&dir, more);
+            }
+        }
+        let entries: std::io::Result<Vec<_>> =
+            std::fs::read_dir(&dir).and_then(|entries| entries.collect());
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) => {
+                trouble.get_or_insert(format!("{}: {error}", dir.display()));
+                continue;
+            }
+        };
+        let named = |name: &str| {
+            let mut all = entries.iter();
+            let one = all.find(|one| one.file_name().eq_ignore_ascii_case(name));
+            one.map(|one| one.path())
+        };
+        if let Some(head) = named("HEAD") {
+            let whole = named("objects").is_some() && named("refs").is_some();
+            if whole || named("commondir").is_some() {
+                found.push(head);
+            }
+        }
+        for entry in entries {
+            let own = dir == top && entry.file_name() == ".git";
+            if own {
+                continue;
+            }
+            if is_git(&entry.file_name()) {
+                found.push(entry.path());
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                left.push(entry.path());
+            }
+        }
+    }
+    (found, trouble)
+}
+
+/// Remove a file, a link or a folder.
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata()?.is_dir() {
+        true => std::fs::remove_dir_all(path),
+        false => std::fs::remove_file(path),
     }
 }
 

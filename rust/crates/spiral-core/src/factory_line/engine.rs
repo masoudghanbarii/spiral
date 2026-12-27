@@ -792,6 +792,19 @@ impl<'a> Run<'a> {
         out
     }
 
+    /// The criteria that only a person can still see to: nothing else is on,
+    /// and no proof will come.
+    pub fn wants_word(&self, now: u64) -> Vec<String> {
+        let only_waits = |act: &Act| matches!(act, Act::Prove(_) | Act::Sleep(_));
+        let on = self.turns.iter().any(|turn| turn.state == State::Running);
+        if on || self.at_done.is_none() || !self.next(now).iter().all(only_waits) {
+            return Vec::new();
+        }
+        let all = self.criteria().into_iter();
+        let stuck = all.filter(|(_, how)| matches!(how, Standing::Not | Standing::OwnWord(_)));
+        stuck.map(|(name, _)| name).collect()
+    }
+
     /// Each criterion of the Done gate, and how it stands.
     pub fn criteria(&self) -> Vec<(String, Standing)> {
         let done = self.line.entry("done");
@@ -1323,7 +1336,7 @@ impl Pending {
 pub fn is_pivot(step: &Step) -> bool {
     matches!(
         step.block.as_str(),
-        "integration.merge" | "integration.release"
+        "integration.merge" | "integration.release" | "local.git"
     )
 }
 

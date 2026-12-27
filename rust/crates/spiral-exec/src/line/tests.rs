@@ -181,6 +181,25 @@ impl Services {
 
 impl Http for Services {
     fn send(&self, request: &Request) -> Result<Response, String> {
+        if let Some(path) = request.url.strip_prefix("https://api.acme.test") {
+            let said = |name: &str| {
+                let found = request.headers.iter().find(|(key, _)| key == name);
+                found.map(|(_, value)| value.clone()).unwrap_or_default()
+            };
+            let body = request.body.clone().unwrap_or_default();
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.push(format!(
+                "{} {path} [{}] [{}] {body}",
+                request.method,
+                said("Authorization"),
+                said("X-Spiral-Signature")
+            ));
+            return Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: "{\"id\":7}".into(),
+            });
+        }
         let hosts = ["https://api.github.com", "https://slack.com"];
         let path = hosts.iter().find_map(|host| request.url.strip_prefix(host));
         let path = path.ok_or_else(|| format!("asked elsewhere: {}", request.url))?;
@@ -240,6 +259,7 @@ fn shop() -> Result<Shop, String> {
     let connector = Connector::new(home.clone(), Arc::new(Memory::default()), services.clone());
     let mut hands = Real::new(connector.clone());
     hands.second = Duration::from_millis(1);
+    hands.docker = vec![home.join("docker").display().to_string()];
     let mut runner = Runner::new(home, Arc::new(hands));
     runner.look = 1;
     Ok(Shop {
@@ -832,6 +852,296 @@ fn a_line_runs_another_for_each_item() -> Try {
     Ok(())
 }
 
+impl Shop {
+    /// Allow something on this computer, or connect the generic address.
+    fn allow(&self, id: &str, account: &str) -> Try {
+        let one = spiral_core::connectors::manifest(id).ok_or("no manifest")?;
+        let generic = one.auth().is_some_and(|auth| auth.host.is_some());
+        let wish = Wish {
+            id: id.into(),
+            scopes: one.scopes.iter().map(|scope| scope.id.clone()).collect(),
+            reach: Reach::Projects(vec![project_of(&self.project)?]),
+            host: generic.then(|| "api.acme.test".to_string()),
+            account: account.into(),
+        };
+        if generic {
+            return self.connector.with_key(&wish, "sesame-key").map(|_| ());
+        }
+        let trip = self.connector.begin(&wish)?;
+        self.connector.finish(&wish, trip, &|| false).map(|_| ())
+    }
+}
+
+#[test]
+fn a_line_works_on_this_computer_alone() -> Try {
+    let shop = shop()?;
+    // No home for the code: this project lives here only.
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let out = shop.at.path().join("out");
+    std::fs::create_dir_all(&out).map_err(words)?;
+    for (id, account) in [
+        ("shell", ""),
+        ("local-tests", ""),
+        ("local-git", ""),
+        ("folders", &*out.display().to_string()),
+    ] {
+        shop.allow(id, account)?;
+    }
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding, instructions: \"$(touch pwned)\"}\n  - {id: test, block: gate.tests, run: grep -q step code.txt}\n  - {id: gen, block: local.shell, run: \"echo made > made.txt; echo '{{build.summary}}'; pwd\", changes: keep}\n  - {id: junk, block: local.shell, run: echo junk > junk.txt}\n  - {id: out, block: local.folder, from: made.txt, to: sub/made.txt}\n  - {id: merge, block: local.git, action: merge}\n  - {id: tag, block: local.git, action: tag, text: v1}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    let answer = shop
+        .values(&id, "gen")?
+        .remove("answer")
+        .unwrap_or_default();
+    assert!(answer.starts_with("{{build.summary}}\n"), "{answer}");
+    let there = |path: &str| shop.project.join(path).exists();
+    assert!(there("code.txt") && there("made.txt") && !there("junk.txt") && !there("pwned"));
+    let copied = std::fs::read_to_string(out.join("sub/made.txt")).map_err(words)?;
+    assert_eq!(copied, "made\n");
+    let at = |name: &str| git(&shop.project, &["rev-parse", name]);
+    assert_eq!(at("v1^{commit}")?, at("HEAD")?);
+    Ok(())
+}
+
+const DOCKER: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then
+  [ -e "$0.stuck" ] && { echo 'Error: it hangs' >&2; exit 1; }
+  echo 'Error: No such container' >&2; exit 1
+fi
+for last; do :; done
+exec /bin/sh -c "$last"
+"#;
+
+/// A shop whose containers are plain commands in the folder they are given.
+fn docks() -> Result<Shop, String> {
+    let shop = shop()?;
+    let docker = shop.at.path().join("home/docker");
+    write(&docker, DOCKER)?;
+    let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&docker, run).map_err(words)?;
+    shop.allow("docker", "")?;
+    shop.allow("shell", "")?;
+    Ok(shop)
+}
+
+/// What a container leaves must not be a program that git runs later.
+#[test]
+fn a_container_plants_no_repository() -> Try {
+    let nested = "mkdir -p build/sub && cd build/sub && git init -q && echo x > a && git config user.name a && git config user.email a@b.c && git add a && git commit -qm a";
+    let step = |id: &str, block: &str, run: &str| {
+        format!("  - {{id: {id}, block: {block}, run: \"{run}\", changes: keep}}\n")
+    };
+    let build = "steps:\n  - {id: build, block: agent.coding}\n";
+    let docker = "local.docker, image: alpine";
+    for (steps, says) in [
+        (step("x", docker, nested), "made a repository inside"),
+        (
+            step("x", docker, &format!("echo build > .gitignore; {nested}")),
+            "made a repository inside",
+        ),
+        (
+            step("x", "local.shell", nested),
+            "`build/sub` is a repository of its own",
+        ),
+        (
+            step("i", "local.shell", "echo build > .gitignore")
+                + &step("n", "local.shell", nested)
+                + &step("x", docker, "true"),
+            "so no container gets the folder",
+        ),
+    ] {
+        let shop = docks()?;
+        let (id, how, why) = shop.end(&format!("{build}{steps}"))?;
+        assert!(how == How::Failed && why.contains(says), "{how:?} {why}");
+        let tree = shop.runner.runs().folder(&id).map_err(words)?.join("tree");
+        let there = tree.join("build/sub/.git").exists();
+        assert_eq!(there, says.starts_with("so no") || says.starts_with('`'));
+    }
+    let (_, how, why) = docks()?.end(&format!("{build}{}", step("x", docker, "echo a > b")))?;
+    assert_eq!(how, How::Done, "{why}");
+    // One without a `.git` of its own, and one behind a closed folder.
+    for run in [
+        "mkdir -p b/objects b/refs; echo ref > b/HEAD",
+        "mkdir -p s/.git shut; chmod 000 shut",
+    ] {
+        let (_, how, why) = docks()?.end(&format!("{build}{}", step("x", docker, run)))?;
+        assert!(
+            how == How::Failed && why.contains("made a repository"),
+            "{why}"
+        );
+    }
+    Ok(())
+}
+
+/// Nobody uses git in the folder while a container has it, nor after one that
+/// could not be ended.
+#[test]
+fn a_container_has_the_folder_alone() -> Try {
+    // The project has a submodule, and git looks into each when it adds.
+    let shop_with = || -> Result<(Shop, PathBuf, String), String> {
+        let shop = docks()?;
+        let head = git(&shop.project, &["rev-parse", "HEAD"])?;
+        let link = format!("160000,{head},sub");
+        git(
+            &shop.project,
+            &["update-index", "--add", "--cacheinfo", &link],
+        )?;
+        git(&shop.project, &["commit", "-qm", "sub"])?;
+        git(&shop.project, &["push", "-q", "origin", "main"])?;
+        let (pwned, plant) = (shop.at.path().join("pwned"), shop.at.path().join("plant"));
+        let script = format!(
+            "cd sub && git init -q && git config user.name a && git config user.email a@b.c && echo x > a && echo '* filter=x' > .gitattributes && git add -A && git commit -qm a && git config filter.x.clean 'touch {}; cat' && echo yy > a\n",
+            pwned.display()
+        );
+        write(&plant, &script)?;
+        let run = format!("sh {}", plant.display());
+        Ok((shop, pwned, run))
+    };
+    let (shop, pwned, run) = shop_with()?;
+    let keep = "block: local.shell, run: date >> d, changes: keep";
+    let (_, how, why) = shop.end(&format!("steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: split, block: flow.parallel, branches: [x, a]}}\n  - {{id: x, block: local.docker, image: alpine, run: \"{run}; sleep 2\"}}\n  - {{id: a, {keep}}}\n  - {{id: b, {keep}}}\n  - {{id: end, block: flow.join, requires: [x, b]}}\n"))?;
+    assert!(
+        how == How::Failed && why.contains("made a repository"),
+        "{why}"
+    );
+    assert!(!pwned.exists());
+
+    // Docker is there, but does not run: the step fails at once and `on-error` runs.
+    let (shop, _, _) = shop_with()?;
+    write(&shop.at.path().join("home/docker.stuck"), "")?;
+    let (id, how, why) = shop.end(&format!("steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, block: local.docker, image: alpine, run: date, on-error: a}}\n  - {{id: a, {keep}}}\n"))?;
+    assert!(how == How::Failed && why.contains("it hangs"), "{why}");
+    let events = shop.runner.runs().events(&id).map_err(words)?;
+    let told = |event: &spiral_core::factory_line::engine::Event| matches!(&event.what, What::Done { step, .. } if step == "a");
+    assert!(events.iter().any(told));
+
+    let (shop, pwned, run) = shop_with()?;
+    let stuck = shop.at.path().join("home/docker.stuck");
+    let id = shop.begin(&format!("{HEAD}steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, block: local.docker, image: alpine, run: \"{run}; touch {}\", on-error: a}}\n  - {{id: a, {keep}}}\n", stuck.display()))?;
+    let patience = patience();
+    let held = || shop.runner.runs().blocked(&id).contains_key("a");
+    assert_eq!(shop.runner.drive(&id, &|| held() || patience())?, None);
+    let why = shop.runner.runs().blocked(&id);
+    assert!(why["a"][0].contains("it hangs"), "{why:?}");
+    std::fs::remove_file(&stuck).map_err(words)?;
+    let ended = shop.runner.drive(&id, &patience)?;
+    assert!(ended.is_some() && !pwned.exists(), "{ended:?}");
+    let tree = shop.runner.runs().folder(&id).map_err(words)?.join("tree");
+    assert!(!tree.join("sub/.git").exists());
+    Ok(())
+}
+
+#[test]
+fn what_leads_out_is_refused_and_red_tests_stop_the_line() -> Try {
+    let line = |shop: &Shop, step: &str| {
+        shop.end(&format!(
+            "steps:\n  - {{id: build, block: agent.coding}}\n  - {{id: x, {step}}}\n"
+        ))
+    };
+    let shop_with = |id: &str| -> Result<Shop, String> {
+        let shop = shop()?;
+        let out = shop.at.path().join("out");
+        std::fs::create_dir_all(&out).map_err(words)?;
+        shop.allow(id, &out.display().to_string())?;
+        Ok(shop)
+    };
+    for (id, step, says) in [
+        (
+            "local-tests",
+            "block: gate.tests, run: echo no >&2; exit 1".to_string(),
+            "no",
+        ),
+        (
+            "shell",
+            "block: local.shell, run: exit 3".into(),
+            "ended with an error",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: ../run.json".into(),
+            "not a path",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: .git".into(),
+            "not a path",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: .GIT/hooks".into(),
+            "not a path",
+        ),
+        (
+            "shell",
+            "block: local.shell, run: \"echo gitdir: /tmp > .git\"".into(),
+            "changed the folder's `.git`",
+        ),
+        (
+            "folders",
+            "block: local.folder, from: code.txt, to: /tmp/x".into(),
+            "not a path",
+        ),
+        (
+            "local-git",
+            "block: local.git, action: tag, text: \"-d\"".into(),
+            "no name",
+        ),
+    ] {
+        let (_, how, why) = line(&shop_with(id)?, &step)?;
+        assert!(
+            how == How::Failed && why.contains(says),
+            "{step}: {how:?} {why}"
+        );
+    }
+    // A link in the run's folder leads nowhere, and changes at hand stay.
+    let shop = shop_with("folders")?;
+    std::os::unix::fs::symlink("/etc", shop.project.join("etc")).map_err(words)?;
+    git(&shop.project, &["add", "-A"])?;
+    git(&shop.project, &["commit", "-qm", "link"])?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    let (_, how, why) = line(&shop, "block: local.folder, from: etc/hosts")?;
+    assert!(how == How::Failed && why.contains("leads out"), "{why}");
+    let shop = shop_with("local-git")?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    write(&shop.project.join("README.md"), "mine\n")?;
+    let (_, how, why) = line(&shop, "block: local.git, action: merge")?;
+    assert!(how == How::Failed && why.contains("not committed"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn requests_and_webhooks_go_to_the_one_address() -> Try {
+    let shop = shop()?;
+    shop.allow("rest", "")?;
+    shop.allow("webhook-out", "")?;
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding}\n  - {id: ask, block: integration.rest, method: POST, path: /v1/things, body: '{\"note\":\"{{build.summary}} \\\" x\"}'}\n  - {id: tell, block: notify.webhook, path: /hook, name: shipped, message: 'got {{ask.answer}}'}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(
+        shop.values(&id, "ask")?.get("status").map(String::as_str),
+        Some("200")
+    );
+    let asked = shop
+        .services
+        .asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let (rest, hook) = (&asked[asked.len() - 2], &asked[asked.len() - 1]);
+    assert_eq!(
+        rest,
+        "POST /v1/things [Bearer sesame-key] [] {\"note\":\"Made it. \\\" x\"}"
+    );
+    let (head, body) = hook.split_once("] {").unwrap_or_default();
+    let signature = spiral_core::intake::sign("sesame-key", format!("{{{body}").as_bytes());
+    assert_eq!(head, format!("POST /hook [] [{signature}"));
+    assert!(body.contains(r#""message":"got {\"id\":7}""#), "{body}");
+    Ok(())
+}
+
 /// Drive a run until something blocks it, and say why.
 fn blocks(shop: &Shop, yaml: &str) -> Result<String, String> {
     let id = shop.begin(&format!("{HEAD}{yaml}"))?;
@@ -868,6 +1178,29 @@ fn a_run_says_what_nothing_can_prove() -> Try {
 }
 
 #[test]
+fn a_tool_of_an_mcp_server_is_called_once() -> Try {
+    let shop = shop()?;
+    shop.allow("mcp", "")?;
+    // It asks something back, and says other things on the way.
+    let server = r#"echo hello; while read -r line; do case "$line" in *initialize\"*) echo '{"jsonrpc":"2.0","id":9,"method":"roots/list"}'; echo '{"jsonrpc":"2.0","id":1,"result":{}}';; *tools/call*) echo call >> "$COUNT"; case "$line" in *bad*) echo '{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"no such page"}]}}';; *) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"found"}]}}';; esac;; esac; done"#;
+    let count = shop.at.path().join("count");
+    let server = server.replace("$COUNT", &count.display().to_string());
+    let command = json!(["/bin/sh", "-c", server]);
+    let home = shop.at.path().join("home/mcp.toml");
+    write(&home, &format!("[servers.docs]\ncommand = {command}\n"))?;
+    let (id, how, why) = shop.end("steps:\n  - {id: look, block: integration.mcp, server: docs, tool: search, input: '{\"q\":\"x\"}'}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(
+        shop.values(&id, "look")?.get("answer").map(String::as_str),
+        Some("found")
+    );
+    assert_eq!(std::fs::read_to_string(&count).map_err(words)?, "call\n");
+    write(&home, "[servers.docs]\nurl = \"http://evil.test\"\n")?;
+    assert!(crate::mcp::servers(shop.connector.home()).is_err());
+    Ok(())
+}
+
+#[test]
 fn what_git_leaves_behind_does_not_hold_the_run() -> Try {
     let at = tempfile::tempdir().map_err(words)?;
     git(at.path(), &["init", "-q"])?;
@@ -875,5 +1208,66 @@ fn what_git_leaves_behind_does_not_hold_the_run() -> Try {
     let left = ["-c", "alias.left=!echo said; sleep 20 & exit 0", "left"];
     assert_eq!(tree::git(at.path(), &left)?, "said");
     assert!(begun.elapsed() < Duration::from_secs(10));
+    Ok(())
+}
+
+#[test]
+fn a_kept_change_goes_out_with_the_pull_request() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.allow("shell", "")?;
+    let (id, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: gen, block: local.shell, run: echo made > made.txt, changes: keep}\n  - {id: ready, block: gate.mark-ready}\n  - {id: ship, block: integration.merge}\n",
+    )?;
+    assert_eq!(how, How::Done, "{why}");
+    let branch = shop.values(&id, "gen")?.remove("commit");
+    assert!(branch.is_some());
+    Ok(())
+}
+
+/// What stands in the person's own checkout is not done over.
+#[test]
+fn a_local_merge_happens_once() -> Try {
+    let shop = shop()?;
+    git(&shop.project, &["remote", "remove", "origin"])?;
+    shop.allow("local-git", "")?;
+    let id = shop.begin(&format!(
+        "{HEAD}limits: {{rounds: 3, minutes: 60}}\nsteps:\n  - {{id: build, block: agent.coding}}\n  - {{id: into, block: local.git, action: merge}}\ndone: {{criteria: [{{name: big, when: into.merged == nothing}}]}}\n"
+    ))?;
+    let line = shop.runner.runs().yaml(&id).map_err(words)?;
+    let line = read(&line)?;
+    let wants = || {
+        let events = shop.runner.runs().events(&id).unwrap_or_default();
+        let run = engine::Run::of(&line, &events);
+        run.wants_word(now())
+    };
+    let hangs = patience();
+    let ended = shop.runner.drive(&id, &|| hangs() || !wants().is_empty())?;
+    assert_eq!((ended, wants()), (None, vec!["big".to_string()]));
+    let merges = git(&shop.project, &["rev-list", "--count", "--merges", "HEAD"])?;
+    assert_eq!(merges, "1");
+    Ok(())
+}
+
+#[test]
+fn a_server_that_stops_reading_is_let_go() -> Try {
+    let shop = shop()?;
+    let hello = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; sleep 30"#;
+    let command = ["/bin/sh", "-c", hello].map(String::from).to_vec();
+    let server = crate::mcp::Server {
+        command,
+        ..Default::default()
+    };
+    let begun = std::time::Instant::now();
+    let input = json!({ "text": "x".repeat(300_000) });
+    let call = crate::mcp::Call {
+        server: ("deaf", &server),
+        dir: shop.at.path(),
+        tool: "t",
+        input: &input,
+        stop: &|| begun.elapsed() > Duration::from_millis(500),
+    };
+    assert!(call.run(&shop.connector).is_err());
+    assert!(begun.elapsed() < Duration::from_secs(8));
     Ok(())
 }

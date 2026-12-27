@@ -335,7 +335,7 @@ fn drive(runner: &Runner, id: &str) -> Result<i32, String> {
     })
 }
 
-/// How far each run was told: its events, what blocks it, and the facts it
+/// How far each run was told: its events, what blocks it, and what it
 /// waits for.
 type Told = BTreeMap<String, (usize, Blocked, Vec<String>)>;
 
@@ -386,16 +386,24 @@ fn tell(runner: &Runner, id: &str, name: &str, told: &mut (usize, Blocked, Vec<S
         }
     }
     told.0 = events.len();
-    let acts = line.map(|line| Run::of(&line, &events).next(now()));
-    let facts = acts.into_iter().flatten().filter_map(|act| match act {
-        Act::Prove(fact) => Some(fact),
-        _ => None,
-    });
-    let facts: Vec<String> = facts.collect();
-    for fact in facts.iter().filter(|fact| !told.2.contains(fact)) {
-        println!("◌ {name}waits until `{fact}` holds");
+    let mut waits = Vec::new();
+    if let Some(line) = &line {
+        let run = Run::of(line, &events);
+        for act in run.next(now()) {
+            if let Act::Prove(fact) = act {
+                waits.push(format!("waits until `{fact}` holds"));
+            }
+        }
+        for one in run.wants_word(now()) {
+            waits.push(format!(
+                "`{one}` does not hold. The run ends in a day, unless a person waives it: spiral factory line waive {id} {one} --why <words>"
+            ));
+        }
     }
-    told.2 = facts;
+    for one in waits.iter().filter(|one| !told.2.contains(one)) {
+        println!("◌ {name}{one}");
+    }
+    told.2 = waits;
     let now = runner.runs().blocked(id);
     if now != told.1 {
         for (step, why) in &now {

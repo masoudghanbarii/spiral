@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -101,38 +101,47 @@ pub fn keep_key(vault: &dyn Vault, agent: &str, key: Option<&str>) -> Result<(),
     }
 }
 
-/// Run the agent to its end, and end every command it left behind.
-pub fn run(job: Job) -> Result<Said, String> {
-    job.agent.fits(job.may, job.session)?;
-    let argv = job.agent.argv(job.may, job.session);
+/// The command that puts an agent on a prompt, which it reads on stdin. Keys
+/// that are none of its business are not in its environment.
+pub fn command(
+    agent: &Agent,
+    may: May,
+    session: Option<&str>,
+    key: Option<&str>,
+) -> Result<Command, String> {
+    agent.fits(may, session)?;
+    let argv = agent.argv(may, session);
     let Some((name, args)) = argv.split_first() else {
         return Err("The agent has no command.".into());
     };
-    let title = job.agent.program.title();
+    let title = agent.program.title();
     let program = find(name).ok_or_else(|| format!("{title} is not installed (`{name}`)."))?;
     let mut command = Command::new(program);
+    command.args(args);
+    for (name, value) in std::env::vars_os() {
+        let known = name.to_str();
+        if known.is_some_and(|name| agent.foreign(name, &value.to_string_lossy())) {
+            command.env_remove(name);
+        }
+    }
+    command.envs(agent.env(may).iter().copied());
+    if let (Some(key), Some(name)) = (key, agent.key_env()) {
+        command.env(name, key);
+    }
+    Ok(command)
+}
+
+/// Run the agent to its end, and end every command it left behind.
+pub fn run(job: Job) -> Result<Said, String> {
+    let title = job.agent.program.title();
+    let mut command = command(job.agent, job.may, job.session, job.key)?;
     command
-        .args(args)
         .current_dir(job.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (name, value) in std::env::vars_os() {
-        let known = name.to_str();
-        if known.is_some_and(|name| job.agent.foreign(name, &value.to_string_lossy())) {
-            command.env_remove(name);
-        }
-    }
-    command.envs(job.agent.env(job.may).iter().copied());
-    if let (Some(key), Some(name)) = (job.key, job.agent.key_env()) {
-        command.env(name, key);
-    }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let child = command
-        .spawn()
-        .map_err(|error| format!("{title} did not start: {error}"))?;
-    let mut child = Group(child);
+    let mut child =
+        Group::start(&mut command).map_err(|error| format!("{title} did not start: {error}"))?;
     let mut stdin = child.0.stdin.take();
     let prompt = job.prompt.to_string();
     // Beside the reading: a long prompt fills the pipe.
@@ -225,6 +234,18 @@ pub fn run(job: Job) -> Result<Said, String> {
 /// An agent and every command it started. Dropping it ends them all, also
 /// those that outlive the agent itself.
 pub(crate) struct Group(pub(crate) Child);
+
+impl Group {
+    pub(crate) fn start(command: &mut Command) -> std::io::Result<Group> {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        command.spawn().map(Group)
+    }
+
+    pub(crate) fn pipes(&mut self) -> (Option<ChildStdin>, Option<ChildStdout>) {
+        (self.0.stdin.take(), self.0.stdout.take())
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {

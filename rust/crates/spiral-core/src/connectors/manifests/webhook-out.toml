@@ -1,0 +1,29 @@
+id = "webhook-out"
+name = "Webhook out"
+
+[[scopes]]
+id = "webhook-send"
+name = "Messages · send"
+short = "send messages"
+about = "Send what a run says to the one address you connect"
+use = "work"
+
+[[blocks]]
+id = "notify.webhook"
+title = "Webhook"
+about = "Sends JSON to your address"
+group = "more"
+fields = [
+    { name = "path", required = true },
+    { name = "name", required = true },
+    { name = "message" },
+]
+
+[auth]
+flow = "none"
+host = ""
+api = "https://{host}"
+header = "signed"
+
+[needs]
+"notify.webhook" = ["webhook-send"]

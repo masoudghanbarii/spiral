@@ -53,8 +53,8 @@ restart goes on where the run was.
   ends after a day, and one that nothing in the line can answer ends at once.
 - **A failure without an `on-error`** stops the line. Work under way ends, then each `undo` runs,
   last step first, also that of the step that failed.
-- **Merge and release cannot be taken back.** Steps before them are not undone. A step that
-  fails after them is tried three more times, 30 seconds, 1 and 2 minutes apart.
+- **Merge, release and `local.git` cannot be taken back.** Steps before them are not undone. A step
+  that fails after them is tried three more times, 30 seconds, 1 and 2 minutes apart.
 - **The Done gate** counts a criterion when someone other than the writer of the code proved it,
   or when a named person waived it with a reason. A criterion proven false sends the run back to
   the coding step with what is missing, if the file has `limits` and nothing is merged yet.
@@ -84,6 +84,29 @@ Others add a person's word to its events, and the driver takes it up.
 - **A gate that is red fails its step**; `on-error` may send the run back, and the coding agent
   then gets the names of the failed checks.
 - **Lines that run lines** take them from `.spiral/lines/<name>.yaml`, five deep at most.
+
+## Blocks on this computer, and for any service
+
+- **A program here is allowed, not signed in to.** Shell, local tests, Docker, folders, the
+  project's own checkout and MCP servers have a card on the Connectors page like any service: a
+  person allows each, for the projects they choose, and a step without it is blocked.
+- **A command runs as the file writes it.** What other steps recorded never goes into a command, an
+  image or a path. Into JSON it goes after the JSON was read, so words stay words.
+- **A command's changes are dropped** unless the step says `changes: keep`. A container sees the
+  run's folder only, and no network unless the step says so. It has the folder alone:
+  other steps wait. A repository it makes in there is removed and its work dropped, as git would run
+  what that names. Until that went well no step gets the folder, and a person can read why;
+  on Linux, files that a container made as root can need that person's hand. A store without a
+  `.git`, such as cargo's `git/db`, counts as a repository, too. What git ignores stays, so a
+  build's store lives on: a later command may run what a container left there. A container keeps
+  an honest command tidy; it does not make an image you do not trust safe.
+- **`gate.tests` proves `tests-green`**, as Spiral runs the tests on the commit that goes out.
+- **A line works without a remote**: `local.git` merges the reviewed commit into the project's own
+  checkout when that is clean and on the right branch, and tags it.
+- **REST and webhooks go to one address**, the one a person connected. A webhook carries
+  `X-Spiral-Signature`, and the key itself never leaves.
+- **MCP servers stand in `mcp.toml`** in the Spiral home, never in a repository. Spiral calls one
+  tool with the input in the file and gives the server no other key.
 
 ## How a line starts by itself
 

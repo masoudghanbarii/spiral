@@ -19,8 +19,8 @@ use crate::shell::{
 };
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_UI, LABEL_SIZE,
-    MICRO_SIZE, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT,
-    TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    MICRO_SIZE, RADIUS_CONTROL, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED,
+    TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 const NAME: &str = "New agent conversation";
@@ -42,6 +42,8 @@ pub struct View {
     pub notice: Option<(SharedString, SharedString)>,
     /// The conversation so far; `None` before the first prompt.
     pub talk: Option<Rc<PaneView>>,
+    /// The agent the person chose; `None` is the Spiral Agent.
+    pub agent: Option<SharedString>,
     /// A reply is on its way.
     pub replying: bool,
 }
@@ -151,7 +153,10 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                 .text_size(px(TITLE_SIZE))
                 .line_height(px(29.0))
-                .child("▣ New Spiral Agent conversation"),
+                .child(match &view.agent {
+                    Some(name) => format!("▣ New conversation with {name}"),
+                    None => "▣ New Spiral Agent conversation".into(),
+                }),
         )
         .child(
             div()
@@ -268,13 +273,17 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
                     ),
             ))
         })
-        // The frame's "A⌃" chip picks the model; no model is on offer yet,
-        // so it waits dimmed (issue #3953).
-        .child(
-            div()
-                .opacity(crate::theme::ALPHA_DISABLED)
-                .child(mono_chip("A⌃".into())),
-        )
+        // The frame's "A⌃" chip: which agent answers. It goes round them.
+        .child(acts(
+            "next-agent",
+            on,
+            ShellAction::NextAgent,
+            Feel::Fitted(RADIUS_CONTROL),
+            mono_chip(match &view.agent {
+                Some(name) => format!("{name}⌃").into(),
+                None => "A⌃".into(),
+            }),
+        ))
         .when(view.replying, |chips| {
             chips.child(stop_button("stop-reply", ShellAction::StopReply, on))
         })

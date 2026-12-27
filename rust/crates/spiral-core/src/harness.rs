@@ -219,6 +219,21 @@ impl Roster {
         Ok(roster)
     }
 
+    /// The names a person can choose from in `project`: the programs that are
+    /// here, then what `agents.toml` adds.
+    pub fn names(&self, project: &str, installed: &[Program]) -> Vec<String> {
+        let own = self.projects.get(project).into_iter();
+        let more = own.flat_map(|own| own.agents.keys());
+        let more = self.agents.keys().chain(more).cloned();
+        let mut names: Vec<String> = installed.iter().map(|one| one.word().into()).collect();
+        for name in more {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// The agent a step's word stands for in `project`: its own, this
     /// machine's, a program by its name, else the default. `installed` says
     /// which programs are here.
@@ -264,6 +279,10 @@ pub enum May {
     Read,
     /// Change files in its folder and run commands.
     Write,
+    /// Talk with the person at the window: change files, and whatever else
+    /// the person's own settings of the program allow. What it would ask
+    /// about is refused, as nobody is asked.
+    Talk,
 }
 
 impl Agent {
@@ -281,8 +300,10 @@ impl Agent {
                     "stream-json",
                     "--verbose",
                 ]);
-                // The person's own connectors are not this agent's.
-                add(&["--strict-mcp-config"]);
+                if may != May::Talk {
+                    // The person's own connectors are not this agent's.
+                    add(&["--strict-mcp-config"]);
+                }
                 // The commit is the person's; the trace says who wrote it.
                 add(&[
                     "--settings",
@@ -291,6 +312,7 @@ impl Agent {
                 match may {
                     // Restricted: the repository's own hooks stay out.
                     May::Read => add(&["--restricted", "--tools", "Read,Grep,Glob"]),
+                    May::Talk => add(&["--permission-mode", "acceptEdits"]),
                     May::Write => {
                         add(&["--tools", "Read,Grep,Glob,Edit,Write,Bash"]);
                         add(&["--permission-mode", "acceptEdits", "--allowedTools", "Bash"]);
@@ -304,7 +326,7 @@ impl Agent {
                 add(&["codex", "exec", "--json", "--sandbox"]);
                 add(&[match may {
                     May::Read => "read-only",
-                    May::Write => "workspace-write",
+                    May::Write | May::Talk => "workspace-write",
                 }]);
             }
             Program::OpenCode => {

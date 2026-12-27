@@ -1,0 +1,28 @@
+id = "docker"
+name = "Docker"
+
+[[scopes]]
+id = "docker-run"
+name = "Containers · run"
+short = "run containers"
+about = "Run commands in a container that sees only the run's own folder"
+use = "work"
+
+[[blocks]]
+id = "local.docker"
+title = "Docker"
+about = "Runs a command in a container"
+group = "more"
+fields = [
+    { name = "image", required = true },
+    { name = "run", required = true },
+    { name = "minutes" },
+    { name = "network", words = ["none", "open"] },
+    { name = "changes", words = ["drop", "keep"] },
+]
+
+[auth]
+flow = "local"
+
+[needs]
+"local.docker" = ["docker-run"]
