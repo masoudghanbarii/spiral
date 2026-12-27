@@ -12,7 +12,7 @@ use spiral_core::factory_line::work;
 use spiral_core::harness::{Agent, May, Program};
 
 use super::hands::Desk;
-use super::tree::{git, Tree};
+use super::tree::{git, is_git, remove, Tree};
 use super::Trouble;
 use crate::connect::FOLDERS;
 use crate::harness::{self, find, Job};
@@ -27,7 +27,7 @@ impl Desk<'_> {
     pub(super) fn shell(&self) -> Result<Outcome, Trouble> {
         self.once(|| {
             let run = self.raw("run");
-            self.command(&["/bin/sh", "-c", run])
+            self.command(&["/bin/sh", "-c", run], None)
                 .map_err(|why| (false, why))
         })
     }
@@ -39,13 +39,13 @@ impl Desk<'_> {
         if image.starts_with('-') || image.contains(odd) {
             return Err(Trouble::for_good(format!("`{image}` is no image.")));
         }
-        let docker = ["docker", "podman"]
-            .into_iter()
-            .find(|one| find(one).is_some());
+        let mut all = self.hands.docker.iter().map(String::as_str);
+        let docker = all.find(|one| find(one).is_some());
         let Some(docker) = docker else {
             return Err(Trouble::for_good("Docker is not installed."));
         };
-        let dir = self.tree()?.dir.display().to_string();
+        let tree = self.tree()?;
+        let dir = tree.dir.display().to_string();
         // In `--mount` a comma begins the next option.
         if dir.contains(',') {
             return Err(Trouble::for_good(
@@ -69,13 +69,20 @@ impl Desk<'_> {
         let link = format!("type=bind,src={dir}/.git,dst=/work/.git,readonly");
         words.extend(["--mount", &mount, "--mount", &link, "--workdir", "/work"]);
         words.extend([image, "/bin/sh", "-c", self.raw("run")]);
-        let done = self.once(|| self.command(&words).map_err(|why| (false, why)));
-        if done.is_err() {
-            // The program that started it is gone; the container may not be.
-            let mut end = std::process::Command::new(find(docker).unwrap_or_default());
-            let _ = end.args(["rm", "--force", &name]).output();
+        let end = || ended(docker, &name);
+        end()?;
+        let cut = self.began() && tree.strip().map_err(Trouble::for_good)?;
+        if cut {
+            tree.drop_changes().map_err(Trouble::failed)?;
         }
-        done
+        // Git would later run what a container wrote into its settings.
+        if let Some(inner) = tree.inner().map_err(Trouble::for_good)?.first() {
+            return Err(Trouble::for_good(format!(
+                "`{}` is a repository inside the run's folder, so no container gets the folder.",
+                inner.display()
+            )));
+        }
+        self.once(|| self.command(&words, Some(&end)).map_err(|why| (false, why)))
     }
 
     /// The tests, on exactly the code that goes out. Spiral runs them, so an
@@ -86,15 +93,21 @@ impl Desk<'_> {
         if tree.head().map_err(Trouble::failed)? != commit {
             return Err(Trouble::for_good("The run's folder stands at other code."));
         }
-        self.command(&["/bin/sh", "-c", self.raw("run")])?;
+        self.command(&["/bin/sh", "-c", self.raw("run")], None)?;
         let mut out = self.outcome("spiral");
         out.values.insert("checked".into(), commit);
         out.facts.insert("tests-green".into(), true);
         Ok(out)
     }
 
-    /// Run the words in the run's folder and take their answer.
-    fn command(&self, words: &[&str]) -> Result<Outcome, Trouble> {
+    /// Run the words in the run's folder and take their answer. `end` makes
+    /// sure that the container they started is gone: nothing may write to the
+    /// folder while Spiral looks through it.
+    fn command(
+        &self,
+        words: &[&str],
+        end: Option<&dyn Fn() -> Result<(), Trouble>>,
+    ) -> Result<Outcome, Trouble> {
         let tree = self.tree()?;
         let minutes = match self.raw("minutes") {
             "" => MINUTES,
@@ -125,14 +138,28 @@ impl Desk<'_> {
             log: &mut log,
             stop: self.work.stop,
         });
-        // Git goes where this file says, and runs what the settings there name.
+        // Git goes where a `.git` says, and runs what the settings there name.
+        // So this comes before any call of git.
+        let inner = match end {
+            Some(end) => {
+                end()?;
+                tree.strip().map_err(Trouble::for_good)?
+            }
+            None => false,
+        };
         let plain = link.symlink_metadata().is_ok_and(|one| one.is_file());
-        if !plain || std::fs::read(&link).ok().as_ref() != Some(&before) {
-            let _ = match link.symlink_metadata() {
-                Ok(one) if one.is_dir() => std::fs::remove_dir_all(&link),
-                _ => std::fs::remove_file(&link),
-            };
+        let moved = !plain || std::fs::read(&link).ok().as_ref() != Some(&before);
+        if moved {
+            let _ = remove(&link);
             std::fs::write(&link, &before).map_err(failed)?;
+        }
+        if inner {
+            tree.drop_changes().map_err(Trouble::failed)?;
+            return Err(Trouble::for_good(
+                "The container made a repository inside the folder. Its work was dropped.",
+            ));
+        }
+        if moved {
             tree.drop_changes().map_err(Trouble::failed)?;
             return Err(Trouble::for_good(
                 "The command changed the folder's `.git`. Its work was dropped.",
@@ -228,7 +255,14 @@ impl Desk<'_> {
                     "Your checkout stands on `{on}`, not on `{onto}`."
                 )));
             }
-            if !run(&["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+            if !run(&[
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules=dirty",
+            ])?
+            .is_empty()
+            {
                 return Err(Trouble::for_good(
                     "Your checkout has changes that are not committed. Nothing was merged.",
                 ));
@@ -259,6 +293,21 @@ impl Desk<'_> {
     }
 }
 
+/// End a container, whether it is there or not.
+fn ended(docker: &str, name: &str) -> Result<(), Trouble> {
+    let mut end = std::process::Command::new(find(docker).unwrap_or_default());
+    let done = end.args(["rm", "--force", name]).output();
+    let done = done.map_err(|error| Trouble::for_good(format!("{docker}: {error}")))?;
+    let said = String::from_utf8_lossy(&done.stderr).to_lowercase();
+    match done.status.success() || said.contains("no such container") {
+        true => Ok(()),
+        false => Err(Trouble::for_good(format!(
+            "{docker} did not end the container `{name}`: {}",
+            spiral_core::redact::redact(said.trim())
+        ))),
+    }
+}
+
 /// `path` under `root`, and nowhere else.
 fn inside(root: &Path, path: &str) -> Result<PathBuf, Trouble> {
     let whole = Path::new(path);
@@ -273,18 +322,6 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, Trouble> {
             "`{path}` is not a path inside the folder."
         ))),
     }
-}
-
-/// Whether some disk takes this name for `.git`: they may not tell capital
-/// letters apart, or leave out signs that nobody sees.
-fn is_git(name: &std::ffi::OsStr) -> bool {
-    let hidden = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    let name: String = name
-        .to_string_lossy()
-        .chars()
-        .filter(|c| !hidden(c))
-        .collect();
-    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
 }
 
 /// Copy files and count them. A link is left out: it could lead anywhere. So

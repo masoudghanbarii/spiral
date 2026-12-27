@@ -47,6 +47,8 @@ pub struct Real {
     green: Mutex<BTreeMap<String, Instant>>,
     /// How long a second of waiting is, for the tests.
     pub(super) second: Duration,
+    /// The programs that run containers; the first one there is taken.
+    pub(super) docker: Vec<String>,
 }
 
 impl Real {
@@ -56,6 +58,7 @@ impl Real {
             seen: Mutex::default(),
             green: Mutex::default(),
             second: Duration::from_secs(1),
+            docker: ["docker", "podman"].map(String::from).into(),
         }
     }
 }
@@ -298,6 +301,15 @@ impl Desk<'_> {
         }
     }
 
+    /// Whether this step, now or in an earlier try, was cut off in `once`.
+    pub(super) fn began(&self) -> bool {
+        let dir = self.work.folder.join("sent");
+        (1..=self.work.round).any(|round| {
+            let mark = dir.join(format!("{}-{round}", self.work.step.id));
+            std::fs::read_to_string(mark).is_ok_and(|text| text.is_empty())
+        })
+    }
+
     /// Do what cannot be looked up later. A mark goes first, so a run that
     /// was cut off does not do it again without knowing.
     pub(super) fn once<T: Kept>(&self, go: impl FnOnce() -> Sent<T>) -> Result<T, Trouble> {
@@ -525,7 +537,10 @@ impl Desk<'_> {
         let said = self.agent(May::Read, &tree.dir, &prompt)?;
         // It may only read. One that wrote all the same has judged another
         // change than the one that goes out.
-        let clean = super::tree::git(&tree.dir, &["status", "--porcelain"]);
+        let clean = super::tree::git(
+            &tree.dir,
+            &["status", "--porcelain", "--ignore-submodules=dirty"],
+        );
         let same = tree.head().is_ok_and(|now| now == commit);
         if !same || clean.is_ok_and(|text| !text.is_empty()) {
             let why = Trouble::for_good("The reviewer changed files. Its word does not count.");
