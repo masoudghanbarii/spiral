@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map};
 use spiral_core::automation::sha256_hex;
@@ -44,6 +44,9 @@ const LOOK: u64 = 30;
 const AGAIN: u64 = 5;
 /// A person or another program may write to the run at any time.
 const TICK: Duration = Duration::from_millis(1500);
+/// A step that was blocked works again when a new try lasts this long; until
+/// then it may just be looking.
+const LOOKS: Duration = Duration::from_secs(3);
 
 /// Why work did not end well.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,7 +218,7 @@ impl Runner {
             // waits for them.
             let _last = Last(&over);
             let (tell, heard) = channel();
-            let mut on: BTreeMap<Key, Arc<AtomicBool>> = BTreeMap::new();
+            let mut on: BTreeMap<Key, (Arc<AtomicBool>, Instant)> = BTreeMap::new();
             let mut later: BTreeMap<Key, u64> = BTreeMap::new();
             let mut blocked = Blocked::new();
             self.runs.set_blocked(id, &blocked).map_err(words)?;
@@ -228,7 +231,7 @@ impl Runner {
                 if let Some(ended) = &run.ended {
                     return Ok(Some(ended.clone()));
                 }
-                for (key, gone) in &on {
+                for (key, (gone, _)) in &on {
                     if !stands(&run, key) {
                         gone.store(true, Ordering::Relaxed);
                     }
@@ -238,6 +241,11 @@ impl Runner {
                 let before = blocked.len();
                 let names: BTreeSet<String> = wanted.iter().map(|key| name(&line, key)).collect();
                 blocked.retain(|name, _| names.contains(name));
+                for (key, (_, since)) in &on {
+                    if matches!(key, Key::Part(..)) && since.elapsed() >= LOOKS {
+                        blocked.remove(&name(&line, key));
+                    }
+                }
                 if blocked.len() != before {
                     self.runs.set_blocked(id, &blocked).map_err(words)?;
                 }
@@ -252,7 +260,7 @@ impl Runner {
                         continue;
                     }
                     let gone = Arc::new(AtomicBool::new(false));
-                    on.insert(key.clone(), gone.clone());
+                    on.insert(key.clone(), (gone.clone(), Instant::now()));
                     let worker = Worker {
                         runner: self,
                         about: &about,

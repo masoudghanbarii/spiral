@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
@@ -259,6 +259,7 @@ fn shop() -> Result<Shop, String> {
     let connector = Connector::new(home.clone(), Arc::new(Memory::default()), services.clone());
     let mut hands = Real::new(connector.clone());
     hands.second = Duration::from_millis(1);
+    hands.docker = vec![home.join("docker").display().to_string()];
     let mut runner = Runner::new(home, Arc::new(hands));
     runner.look = 1;
     Ok(Shop {
@@ -305,6 +306,52 @@ impl Shop {
         });
         found.ok_or_else(|| format!("{step} was not done"))
     }
+}
+
+/// Blocked at first, and then at work until it is stopped.
+struct Late(AtomicU32);
+
+impl Hands for Late {
+    fn work(&self, work: &Work) -> Result<Outcome, Trouble> {
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(Trouble::Blocked(vec!["Connect GitHub".into()]));
+        }
+        while !(work.stop)() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(Trouble::Stopped)
+    }
+
+    fn prove(&self, _: &Work, _: &str) -> Result<Option<(bool, String)>, Trouble> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn a_step_that_works_again_is_not_blocked() -> Try {
+    let shop = shop()?;
+    let home = shop.at.path().join("late");
+    let runner = Runner::new(home, Arc::new(Late(AtomicU32::new(0))));
+    let start = Start {
+        trigger: "prompt".into(),
+        delivery: "one".into(),
+        ..Start::default()
+    };
+    let yaml =
+        "version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: a, block: agent.coding}\n";
+    let (id, _) = runner.begin(&shop.project, yaml, start)?;
+    let was = AtomicBool::new(false);
+    let free = AtomicBool::new(false);
+    let patience = patience();
+    let stop = || {
+        let now = !runner.runs().blocked(&id).is_empty();
+        let before = was.fetch_or(now, Ordering::Relaxed);
+        free.fetch_or(before && !now, Ordering::Relaxed);
+        free.load(Ordering::Relaxed) || patience()
+    };
+    assert_eq!(runner.drive(&id, &stop)?, None);
+    assert!(free.into_inner(), "it still says blocked");
+    Ok(())
 }
 
 /// Stops a run that hangs, so a test fails and does not wait for ever.
@@ -873,6 +920,55 @@ fn a_line_works_on_this_computer_alone() -> Try {
     assert_eq!(copied, "made\n");
     let at = |name: &str| git(&shop.project, &["rev-parse", name]);
     assert_eq!(at("v1^{commit}")?, at("HEAD")?);
+    Ok(())
+}
+
+/// What a container leaves must not be a program that git runs later.
+#[test]
+fn a_container_plants_no_repository() -> Try {
+    let nested = "mkdir -p build/sub && cd build/sub && git init -q && echo x > a && git config user.name a && git config user.email a@b.c && git add a && git commit -qm a";
+    let shop_with = || -> Result<Shop, String> {
+        let shop = shop()?;
+        // It does what the container would, in the folder it is given.
+        let docker = shop.at.path().join("home/docker");
+        write(&docker, "#!/bin/sh\n[ \"$1\" = rm ] && { echo 'Error: No such container' >&2; exit 1; }\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n")?;
+        let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&docker, run).map_err(words)?;
+        shop.allow("docker", "")?;
+        shop.allow("shell", "")?;
+        Ok(shop)
+    };
+    let step = |id: &str, block: &str, run: &str| {
+        format!("  - {{id: {id}, block: {block}, run: \"{run}\", changes: keep}}\n")
+    };
+    let build = "steps:\n  - {id: build, block: agent.coding}\n";
+    let docker = "local.docker, image: alpine";
+    for (steps, says) in [
+        (step("x", docker, nested), "made a repository inside"),
+        (
+            step("x", docker, &format!("echo build > .gitignore; {nested}")),
+            "made a repository inside",
+        ),
+        (
+            step("x", "local.shell", nested),
+            "`build/sub` is a repository of its own",
+        ),
+        (
+            step("i", "local.shell", "echo build > .gitignore")
+                + &step("n", "local.shell", nested)
+                + &step("x", docker, "true"),
+            "so no container gets the folder",
+        ),
+    ] {
+        let shop = shop_with()?;
+        let (id, how, why) = shop.end(&format!("{build}{steps}"))?;
+        assert!(how == How::Failed && why.contains(says), "{how:?} {why}");
+        let tree = shop.runner.runs().folder(&id).map_err(words)?.join("tree");
+        let there = tree.join("build/sub/.git").exists();
+        assert_eq!(there, says.starts_with("so no") || says.starts_with('`'));
+    }
+    let (_, how, why) = shop_with()?.end(&format!("{build}{}", step("x", docker, "echo a > b")))?;
+    assert_eq!(how, How::Done, "{why}");
     Ok(())
 }
 
