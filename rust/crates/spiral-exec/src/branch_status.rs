@@ -2,11 +2,72 @@
 //! answer comes from the folder and its Git directory; a Git that fails is an
 //! error, never an earlier answer. Nothing here writes.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use spiral_core::branch_status::BranchStatus;
+
+/// How long one plumbing call may take.
+const LIMIT: Duration = Duration::from_secs(10);
+
+/// `command`'s output, or an error once `limit` has passed: the process is
+/// killed, so a hung one holds no thread of the caller's. A helper that keeps
+/// its pipes open past it is not waited for.
+pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                if pipe.read_to_end(&mut bytes).is_ok() {
+                    // Nobody listens once the limit has passed.
+                    let _ = send.send(bytes);
+                }
+            }
+        });
+        receive
+    }
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run {program}: {e}"))?;
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let end = Instant::now() + limit;
+    let left = || end.saturating_duration_since(Instant::now());
+    let read = out
+        .recv_timeout(left())
+        .and_then(|out| Ok((out, err.recv_timeout(left())?)));
+    if let Ok((stdout, stderr)) = read {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Ok(Output {
+                        status,
+                        stdout,
+                        stderr,
+                    })
+                }
+                Ok(None) if !left().is_zero() => std::thread::sleep(Duration::from_millis(1)),
+                Ok(None) => break,
+                Err(e) => return Err(format!("could not wait for {program}: {e}")),
+            }
+        }
+    }
+    // Already gone is as good as killed; the reap must not block either.
+    let _ = child.kill();
+    std::thread::spawn(move || child.wait());
+    Err(format!(
+        "{program} did not finish within {} seconds",
+        limit.as_secs()
+    ))
+}
 
 /// Git on `dir` itself: an inherited `GIT_DIR` would answer for another
 /// repository.
@@ -25,9 +86,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Output, String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("could not run git: {e}"))
+        .args(args);
+    output_within(&mut command, LIMIT)
 }
 
 fn failed(args: &str, output: &Output) -> String {
@@ -107,16 +167,34 @@ pub fn read(path: &Path) -> Result<BranchStatus, String> {
     }
 }
 
-/// The newest worktree of `issue` under the checkout at `repo`, by name:
-/// those Git lists and the folders in `wt/`. Its folder may be gone, or no
-/// longer a worktree; [`read`] says so. Branches play no part, so a worktree
-/// that switched branch is still found.
-pub fn find_worktree(repo: &Path, issue: u64) -> Result<Option<PathBuf>, String> {
+/// The `yymmddHHMMSS` of a run's worktree name, `issue-<n>-<stamp>` with or
+/// without a collision suffix; `None` for any other name.
+fn stamp(name: &str, issue: u64) -> Option<&str> {
+    let rest = name.strip_prefix(&format!("issue-{issue}-"))?;
+    let (stamp, suffix) = rest.split_at_checked(12)?;
+    (stamp.bytes().all(|b| b.is_ascii_digit()) && (suffix.is_empty() || suffix.starts_with('-')))
+        .then_some(stamp)
+}
+
+/// The worktree of the newest run of `issue` under the checkout at `repo`,
+/// among those Git lists and the folders in `wt/`. `recorded` is the name the
+/// newest run recorded; without one, the newest name wins, and an
+/// `opencode/` branch newer than every folder means that run's worktree is
+/// gone. `None` when it is gone: an older run's never stands in. Its folder
+/// may be gone, or no longer a worktree; [`read`] says so.
+pub fn find_worktree(
+    repo: &Path,
+    issue: u64,
+    recorded: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    if real_dir(repo)?.is_none() {
+        return Ok(None);
+    }
     let output = git(repo, &["worktree", "list", "--porcelain"])?;
     if !output.status.success() {
         return Err(failed("worktree list", &output));
     }
-    let mut found: Vec<PathBuf> = String::from_utf8_lossy(&output.stdout)
+    let mut paths: Vec<PathBuf> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.strip_prefix("worktree "))
         .map(PathBuf::from)
@@ -126,19 +204,34 @@ pub fn find_worktree(repo: &Path, issue: u64) -> Result<Option<PathBuf>, String>
     match std::fs::read_dir(&folder) {
         Ok(entries) => {
             for entry in entries {
-                found.push(entry.map_err(unread)?.path());
+                paths.push(entry.map_err(unread)?.path());
             }
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(unread(e)),
     }
-    let prefix = format!("issue-{issue}-");
-    Ok(found
-        .into_iter()
-        .filter_map(|path| {
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            name.starts_with(&prefix).then_some((name, path))
-        })
-        .max()
-        .map(|(_, path)| path))
+    let found = paths.into_iter().filter_map(|path| {
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        stamp(&name, issue).is_some().then_some((name, path))
+    });
+    if let Some(recorded) = recorded {
+        let variant = format!("{recorded}-");
+        return Ok(found
+            .filter(|(name, _)| name == recorded || name.starts_with(&variant))
+            .max_by_key(|(name, _)| (name == recorded, name.clone()))
+            .map(|(_, path)| path));
+    }
+    let Some((name, path)) = found.max() else {
+        return Ok(None);
+    };
+    let branches = format!("refs/heads/opencode/issue-{issue}-*");
+    let output = git(repo, &["for-each-ref", "--format=%(refname)", &branches])?;
+    if !output.status.success() {
+        return Err(failed("for-each-ref", &output));
+    }
+    let gone = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| stamp(line.strip_prefix("refs/heads/opencode/")?, issue))
+        .any(|branch| Some(branch) > stamp(&name, issue));
+    Ok((!gone).then_some(path))
 }

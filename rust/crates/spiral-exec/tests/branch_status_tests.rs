@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use spiral_core::branch_status::BranchStatus;
-use spiral_exec::branch_status::{find_worktree, read};
+use spiral_exec::branch_status::{find_worktree, output_within, read};
 
 type Tested = Result<(), Box<dyn std::error::Error>>;
 
@@ -145,8 +145,17 @@ fn a_git_that_fails_is_an_error() -> Tested {
     std::fs::write(dir.join(".git/config"), "[\n")?;
     let said = read(&dir).err().unwrap_or_default();
     assert!(said.contains("config"), "{said}");
-    assert!(find_worktree(&dir, 1).is_err());
+    assert!(find_worktree(&dir, 1, None).is_err());
     Ok(())
+}
+
+fn add(repo: &Path, path: &Path) -> Tested {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let branch = format!("opencode/{name}");
+    git(
+        repo,
+        &["worktree", "add", "-qb", &branch, &path.to_string_lossy()],
+    )
 }
 
 #[test]
@@ -154,21 +163,67 @@ fn the_newest_worktree_of_an_issue_is_found_whatever_its_branch() -> Tested {
     let scratch = Scratch::new("find")?;
     let dir = scratch.0.join("r");
     repo(&dir)?;
-    assert_eq!(find_worktree(&dir, 7)?, None);
+    let find = |issue, recorded| find_worktree(&dir, issue, recorded);
+    assert_eq!(find(7, None)?, None);
     let old = scratch.0.join("trees/issue-7-260101000000");
     let new = scratch.0.join("trees/issue-7-260102000000");
-    for (path, branch) in [(&old, "one"), (&new, "two")] {
-        let path = path.to_string_lossy();
-        git(&dir, &["worktree", "add", "-qb", branch, &path])?;
+    add(&dir, &old)?;
+    add(&dir, &new)?;
+    // Names that are no run's sort after every stamp and count for nothing.
+    for other in ["issue-7-review", "issue-7-2601030000001", "issue-7-zz"] {
+        std::fs::create_dir_all(dir.join("wt").join(other))?;
     }
     git(&new, &["switch", "-qc", "moved"])?;
-    assert_eq!(find_worktree(&dir, 7)?, Some(new.clone()));
+    assert_eq!(find(7, None)?, Some(new.clone()));
     assert_eq!(read(&new)?, on("moved"));
-    assert_eq!(find_worktree(&dir, 70)?, None);
+    assert_eq!(find(70, None)?, None);
+    let recorded = Some("issue-7-260101000000");
+    assert_eq!(find(7, recorded)?, Some(old.clone()), "the run's own");
     // Removed from disk, still listed by Git.
     std::fs::remove_dir_all(&new)?;
-    assert_eq!(find_worktree(&dir, 7)?, Some(new.clone()));
+    assert_eq!(find(7, None)?, Some(new.clone()));
     assert_eq!(read(&new)?, BranchStatus::MissingPath);
+    // Gone from Git too: the older run's worktree does not stand in.
+    git(&dir, &["worktree", "prune"])?;
+    assert_eq!(find(7, None)?, None, "its branch is still there");
+    assert_eq!(find(7, Some("issue-7-260102000000"))?, None);
+    Ok(())
+}
+
+#[test]
+fn a_collision_variant_answers_for_the_recorded_name() -> Tested {
+    let scratch = Scratch::new("variant")?;
+    let dir = scratch.0.join("r");
+    repo(&dir)?;
+    let variant = scratch.0.join("trees/issue-7-260101000000-b1af3e");
+    add(&dir, &variant)?;
+    let recorded = Some("issue-7-260101000000");
+    assert_eq!(find_worktree(&dir, 7, recorded)?, Some(variant.clone()));
+    assert_eq!(find_worktree(&dir, 7, None)?, Some(variant));
+    Ok(())
+}
+
+#[test]
+fn a_checkout_that_is_gone_has_no_worktree() -> Tested {
+    let scratch = Scratch::new("nocheckout")?;
+    assert_eq!(find_worktree(&scratch.0.join("gone"), 1, None)?, None);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_call_that_hangs_is_an_error_after_its_limit() -> Tested {
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let limit = Duration::from_millis(200);
+    let hung = output_within(Command::new("sleep").arg("30"), limit);
+    assert!(hung.is_err(), "{hung:?}");
+    // A helper that outlives the call keeps the pipes open.
+    let held = output_within(Command::new("sh").args(["-c", "sleep 30 &"]), limit);
+    assert!(held.is_err(), "{held:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let said = output_within(Command::new("echo").arg("hi"), Duration::from_secs(10))?;
+    assert_eq!(said.stdout, b"hi\n");
     Ok(())
 }
 

@@ -6055,7 +6055,7 @@ fn api_item_graph(options: &Options, item_text: &str) -> Vec<u8> {
 }
 
 /// GET /api/items/{item}/branch (issue #4687) - the branch the item's
-/// newest worktree is on now. `branch` is `null` whenever that is not
+/// newest run's worktree is on now. `branch` is `null` whenever that is not
 /// certain, and `state` says why; a failing Git is a `502`, never an
 /// earlier answer. The branch the trace recorded at dispatch (the
 /// checkout's, not the worktree's) rides apart under `recorded`.
@@ -6087,22 +6087,29 @@ fn api_item_branch(options: &Options, item_text: &str) -> Vec<u8> {
                 "message": format!("{item_text}: no checkout in {} [repos]", home.join(LOCAL_TOML).display())}),
         );
     };
-    let live = spiral_exec::branch_status::find_worktree(&repo, item.issue).and_then(|found| {
-        let status = match &found {
-            Some(path) => spiral_exec::branch_status::read(path)?,
-            None => BranchStatus::MissingPath,
-        };
-        Ok((found, status))
-    });
-    let (worktree, status) = match live {
-        Ok(live) => live,
-        Err(e) => return failed("git_read", e),
-    };
     let store = match TraceStore::open(&home) {
         Ok(store) => store,
         Err(e) => return failed("trace_store", e.to_string()),
     };
-    let recorded = spiral_core::state::fold(&store.read_item(&item).spans).base_branch;
+    let spans = store.read_item(&item).spans;
+    let newest = spans
+        .iter()
+        .filter(|span| span.kind == "run_started")
+        .max_by_key(|span| span.run)
+        .and_then(|span| span.attrs.get("worktree")?.as_str());
+    let live =
+        spiral_exec::branch_status::find_worktree(&repo, item.issue, newest).and_then(|found| {
+            let status = match &found {
+                Some(path) => spiral_exec::branch_status::read(path)?,
+                None => BranchStatus::MissingPath,
+            };
+            Ok((found, status))
+        });
+    let (worktree, status) = match live {
+        Ok(live) => live,
+        Err(e) => return failed("git_read", e),
+    };
+    let recorded = spiral_core::state::fold(&spans).base_branch;
     let mut body = status.to_json();
     body["capability"] = "branch.v1".into();
     body["item"] = item_text.into();

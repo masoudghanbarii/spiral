@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use spiral_core::branch_status::BranchStatus;
 use spiral_core::run_diff::{Change, CheckState, PullFacts};
@@ -12,6 +13,9 @@ use spiral_core::span::ItemRef;
 
 /// New files shown beside the tracked changes.
 const MAX_NEW_FILES: usize = 50;
+
+/// How long one `git` or `gh` call may take before the read gives up.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// One read of an item's change.
 pub struct Reading {
@@ -34,7 +38,7 @@ pub fn read(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Readin
                 BranchStatus::MissingPath | BranchStatus::NotRepository
             ) =>
         {
-            worktree_change(dir, status.branch()).map(Some)
+            worktree_change(dir).map(Some)
         }
         _ => pulled_change(item, pull),
     };
@@ -65,9 +69,7 @@ fn text(mut command: Command) -> Result<String, String> {
 }
 
 fn run(command: &mut Command) -> Result<Output, String> {
-    command
-        .output()
-        .map_err(|e| format!("could not run {}: {e}", command.get_program().display()))
+    spiral_exec::branch_status::output_within(command, LIMIT)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Command {
@@ -85,7 +87,7 @@ const PLAIN: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"
 
 /// Everything in the worktree since it left the default branch, committed
 /// or not.
-fn worktree_change(dir: &Path, branch: Option<&str>) -> Result<Change, String> {
+fn worktree_change(dir: &Path) -> Result<Change, String> {
     let default = text(git(
         dir,
         &["rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"],
@@ -107,7 +109,8 @@ fn worktree_change(dir: &Path, branch: Option<&str>) -> Result<Change, String> {
         // Exit code 1 only says that the two differ.
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
-    Ok(Change::new(branch.map(str::to_string), None, &diff))
+    // The branch is the live read's to tell (`Reading::branch`).
+    Ok(Change::new(None, None, &diff))
 }
 
 fn gh(args: &[&str]) -> Command {
@@ -235,8 +238,7 @@ mod tests {
         run(&["commit", "-qm", "more"])?;
         std::fs::write(dir.join("a.txt"), "uno\n")?;
         std::fs::write(dir.join("c.txt"), "three\n")?;
-        let change = worktree_change(&dir, Some("work"))?;
-        assert_eq!(change.branch.as_deref(), Some("work"));
+        let change = worktree_change(&dir)?;
         assert_eq!(change.summary(), "+3 -1 · 3 files");
         let titles: Vec<&str> = change
             .cards

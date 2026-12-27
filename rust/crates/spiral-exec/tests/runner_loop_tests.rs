@@ -852,6 +852,12 @@ fn the_start_span_reports_the_checkouts_base_branch() {
         start.attrs.get("base_branch"),
         Some(&serde_json::json!("trunk"))
     );
+    // And the worktree the run works in (issue #4687).
+    let named = start.attrs.get("worktree").and_then(|name| name.as_str());
+    assert!(
+        named.is_some_and(|name| name.starts_with("issue-")),
+        "{named:?}"
+    );
 
     std::fs::remove_dir_all(checkout).unwrap();
 }

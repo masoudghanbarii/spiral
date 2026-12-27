@@ -5707,6 +5707,43 @@ fn test_item_branch_route_reads_head_at_query_time() -> Result<(), Box<dyn std::
     assert!(payload["worktree"].is_null());
     assert_eq!(get(port, "/api/items/acme%2Fother%231/branch").0, 404);
     assert_eq!(get(port, "/api/items/%23nope/branch").0, 400);
+    // The newest run's worktree is asked for by name: an older run's, still
+    // there, does not answer for it.
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "-q", "-f"])
+        .arg(&worktree)
+        .arg("opencode/issue-4711-261221220000")
+        .current_dir(format!("{home}/repo"))
+        .status()?;
+    assert!(added.success());
+    assert_eq!(read()?.1["state"], "on_branch");
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("worktree".into(), "issue-4711-261222000000".into());
+    trace.append(&Span::new(
+        spiral_core::span::span_id("test", "run_started:acme/widget#4711:2"),
+        "2026-12-27T00:00:00Z".into(),
+        Some(ItemRef::parse("acme/widget#4711")?),
+        Some(2),
+        Stage::Run,
+        "run_started",
+        "test",
+        "v1",
+        attrs,
+    ))?;
+    let (status, payload) = read()?;
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    assert!(payload["worktree"].is_null(), "{payload}");
+    // A checkout folder that is gone is missing, not a Git failure.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{home}/nowhere\"\n"),
+    )?;
+    let (status, payload) = read()?;
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{home}/repo\"\n"),
+    )?;
     // A Git that fails is a 502, never the recorded branch.
     std::fs::write(format!("{home}/repo/.git/config"), "[\n")?;
     let (status, payload) = read()?;

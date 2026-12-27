@@ -1,14 +1,15 @@
 ---
 issue: 4687
-pr: 0
+pr: 4699
 area: core
 status: shipped
 date: 2026-12-28
 ---
 # Live Git branch state for agent worktrees
 
-`GET /api/items/{item}/branch` (scope `read:branch`) reads the branch of the item's newest
-worktree at the moment of asking. `state` is `on_branch`, `unborn`, `detached`,
+`GET /api/items/{item}/branch` (scope `read:branch`) reads the branch of the worktree of the
+item's newest run at the moment of asking; when that one is gone, an older run's never stands
+in. `state` is `on_branch`, `unborn`, `detached`,
 `rebase_in_progress`, `merge_in_progress`, `not_a_repository` or `missing_path`; `branch` is
 `null`, with a `reason`, whenever HEAD names no certain branch. A failing Git is a `502`.
 The branch recorded at dispatch is the checkout's, and is returned apart under `recorded`,

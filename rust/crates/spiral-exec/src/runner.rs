@@ -1141,10 +1141,18 @@ pub fn fast_path_ack_comment(intent: spiral_core::intent::TaskIntent, marker: &s
 /// Fail-soft, never a run blocker: the branch is reported context, not the
 /// run's requirement.
 pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["-C", repo_dir, "symbolic-ref", "-q", "--short", "HEAD"])
-        .output()
-        .ok()?;
+    let output = crate::branch_status::output_within(
+        std::process::Command::new("git").args([
+            "-C",
+            repo_dir,
+            "symbolic-ref",
+            "-q",
+            "--short",
+            "HEAD",
+        ]),
+        std::time::Duration::from_secs(10),
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -2033,6 +2041,11 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    // The worktree this run works in (issue #4687): a reader asks for it by
+    // name, so a removed one is never answered with an earlier run's.
+    started
+        .attrs
+        .insert("worktree".into(), Value::String(wt.clone()));
     if let Some(text) = material
         .follow_up
         .as_deref()
