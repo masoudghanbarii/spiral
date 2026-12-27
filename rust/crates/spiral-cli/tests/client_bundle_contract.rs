@@ -28,6 +28,20 @@ fn tmp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// A Spiral folder of the test's own. An empty `home` would mean the real one
+/// of whoever runs the tests: its settings and its list of desktops.
+fn own_home() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let name = format!(
+        "spiral-own-home-{}-{}-{next}",
+        std::process::id(),
+        now.as_nanos()
+    );
+    std::env::temp_dir().join(name).display().to_string()
+}
+
 fn make_options() -> Options {
     Options {
         port: 0,
@@ -37,7 +51,7 @@ fn make_options() -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
-        home: String::new(),
+        home: own_home(),
         client_dir: String::new(),
         auth_token: String::new(),
         observability: String::new(),
