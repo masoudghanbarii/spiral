@@ -268,9 +268,9 @@ pub fn lease_acquired_span(
 }
 
 /// `lease_renewed`: the deadline moved. The id carries the new deadline
-/// - two renewals to the same deadline deduplicate for free (the same
-/// quiet-state re-renewal never spams the trail), a real extension is
-/// its own record.
+///   - two renewals to the same deadline deduplicate for free (the same
+///     quiet-state re-renewal never spams the trail), a real extension
+///     is its own record.
 #[must_use]
 pub fn lease_renewed_span(
     thread: &str,
@@ -432,7 +432,7 @@ pub fn fold_leases(spans: &[Span]) -> Vec<LeaseView> {
             }
         }
     }
-    out.sort_by(|a, b| a.acquired.cmp(&b.acquired));
+    out.sort_by_key(|l| l.acquired);
     out
 }
 
@@ -560,7 +560,11 @@ mod tests {
         );
         let active = fold_leases(&[acquire("agent/1", 7, 60), finished.clone()]);
         assert_eq!(active[0].released, None, "active along the trail");
-        let closed = fold_leases(&[acquire("agent/1", 7, 60), finished, release("agent/1", 7, 90, ReleaseReason::Finished)]);
+        let closed = fold_leases(&[
+            acquire("agent/1", 7, 60),
+            finished,
+            release("agent/1", 7, 90, ReleaseReason::Finished),
+        ]);
         assert_eq!(closed[0].released, Some(ReleaseReason::Finished));
     }
 
@@ -604,8 +608,15 @@ mod tests {
     /// the message that would have been dropped leaves a trail.
     #[test]
     fn refusal_carries_the_named_log_line() {
-        let span =
-            delivery_decided_span("agent/1", Some(7), Some("o/r#1"), 500, "refused", "owner ended", "v");
+        let span = delivery_decided_span(
+            "agent/1",
+            Some(7),
+            Some("o/r#1"),
+            500,
+            "refused",
+            "owner ended",
+            "v",
+        );
         assert_eq!(span.kind, "delivery_decided");
         assert_eq!(span.attrs.get("decision"), Some(&json!("refused")));
         assert_eq!(span.attrs.get("reason"), Some(&json!("owner ended")));
@@ -619,7 +630,14 @@ mod tests {
     fn reconciliation_releases_the_stale_owner() {
         let folded = fold_leases(&[acquire("agent/1", 7, 60)]);
         let spans = reconcile(&folded, Some(8), |view| {
-            lease_released_span(&view.thread, view.owner, view.item.as_deref(), 400, ReleaseReason::Reconciled, "v")
+            lease_released_span(
+                &view.thread,
+                view.owner,
+                view.item.as_deref(),
+                400,
+                ReleaseReason::Reconciled,
+                "v",
+            )
         });
         assert_eq!(spans.len(), 1);
         let after = fold_leases(&[acquire("agent/1", 7, 60), spans[0].clone()]);

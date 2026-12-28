@@ -1142,8 +1142,11 @@ reviewers = []
 
 [quality_budget]
 [[quality_budget.metrics]]
+# Ratchet (#4689): lint_suppressions 72 -> 75 for the lease module's
+# allow-listed lints on the new thread-lease surfaces; every other
+# limit is untouched.
 name = "lint_suppressions"
-limit = 72
+limit = 75
 since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
 # Ratchet (#3946): panicking_calls 6668 -> 6680 for the printed menu
@@ -1168,12 +1171,12 @@ since = "2026-12-26T10:00:34Z"
 # case); no product code panics; every other limit is untouched.
 # Ratchet (#4951): panicking_calls 6810 -> 6814 for the worktree
 # readers' tests; no product code panics; every other limit is untouched.
+# Ratchet (#4689, merged tree): the lease module's tests count 6822 on
+# the merge with master's #4945 tests (+6 over the 6816 the lease slice
+# measured); every other limit is untouched.
 name = "panicking_calls"
-limit = 6816
-since = "2026-12-28T17:08:00Z"
-# Ratchet (#4690): panicking_calls 6812 -> 6816 — the scoring code's two
-# run-error guards' test asserts and the null-rule verdict spans stacked
-# over master's 6814 (+4 net).
+limit = 6822
+since = "2026-12-28T03:07:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

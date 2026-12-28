@@ -22,11 +22,11 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use crate::lease::{epoch_of, epoch_of_iso, thread_of};
 use crate::quota_hold::{Ending, Holds, ResumeEnd};
 use crate::run_control;
 use crate::run_recheck::{self, Recheck};
 use serde_json::{json, Value};
-use crate::lease::{epoch_of, thread_of};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::cleanup::{CleanupPhase, CleanupRunner};
@@ -2444,12 +2444,16 @@ pub fn run_one(
     // later multi-lane fleet reuses. The acquire reads the trail's own
     // start stamp - the injected clock sequences are contract.
     let thread = thread_of(pinned);
-    let lease_ts = epoch_of(now());
+    let lease_ts = epoch_of_iso(&ts0);
     let item_ref_text = item.to_string();
     append(
         store,
         &spiral_core::lease::lease_acquired_span(
-            &thread, run, Some(&item_ref_text), lease_ts, &config.factory_version,
+            &thread,
+            run,
+            Some(&item_ref_text),
+            lease_ts,
+            &config.factory_version,
         ),
     );
     let mut thread_lease = Some(crate::lease::ThreadLeaseRenewer::start(
@@ -2459,8 +2463,7 @@ pub fn run_one(
         Some(item_ref_text.clone()),
         &config.factory_version,
         lease_ts,
-        spiral_core::lease::LEASE_TTL_S,
-        spiral_core::lease::RENEWAL_FRACTION,
+        crate::lease::LeaseSchedule::factory_default(),
     ));
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
@@ -4890,8 +4893,12 @@ fn finish_run_teardown(
                 append(
                     &release_store,
                     &spiral_core::lease::lease_released_span(
-                        &thread, run, Some(release_item.as_str()), stamp_ts,
-                        spiral_core::lease::ReleaseReason::Finished, &release_version,
+                        &thread,
+                        run,
+                        Some(release_item.as_str()),
+                        stamp_ts,
+                        spiral_core::lease::ReleaseReason::Finished,
+                        &release_version,
                     ),
                 );
             }

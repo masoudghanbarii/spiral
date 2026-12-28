@@ -28,6 +28,25 @@ use std::sync::{Arc, Mutex};
 /// scheduler cadence.
 pub const LEASE_TICK_S: f64 = 5.0;
 
+/// The schedule knobs the scheduler rides (issue #4689): the TTL the
+/// hold lasts, the fraction the renewal fires at, and the tick between
+/// due-point checks - the rotation's schedule, spelled for the lease.
+#[derive(Debug, Clone, Copy)]
+pub struct LeaseSchedule {
+    pub ttl_s: u64,
+    pub fraction: f64,
+}
+
+impl LeaseSchedule {
+    /// The factory defaults: the five-minute TTL, sixty percent.
+    pub fn factory_default() -> Self {
+        LeaseSchedule {
+            ttl_s: spiral_core::lease::LEASE_TTL_S,
+            fraction: spiral_core::lease::RENEWAL_FRACTION,
+        }
+    }
+}
+
 /// The renewal scheduler's shared state.
 struct RenewerShared {
     store: TraceStore,
@@ -35,8 +54,7 @@ struct RenewerShared {
     run: u64,
     item: Option<String>,
     factory_version: String,
-    ttl_s: u64,
-    fraction: f64,
+    schedule: LeaseSchedule,
     tick_s: f64,
     /// The current deadline (Unix seconds): the next span moves it.
     deadline: Mutex<u64>,
@@ -58,6 +76,7 @@ impl ThreadLeaseRenewer {
     /// (Unix seconds); the first deadline is the acquisition plus the
     /// fraction window. A second start over a live scheduler is a
     /// no-op - one scheduler per lease.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         store: TraceStore,
         thread: &str,
@@ -65,8 +84,7 @@ impl ThreadLeaseRenewer {
         item_text: Option<String>,
         factory_version: &str,
         acquired: u64,
-        ttl_s: u64,
-        fraction: f64,
+        schedule: LeaseSchedule,
     ) -> Self {
         let shared = Arc::new(RenewerShared {
             store,
@@ -74,10 +92,9 @@ impl ThreadLeaseRenewer {
             run,
             item: item_text.clone(),
             factory_version: factory_version.to_string(),
-            ttl_s,
-            fraction,
+            schedule,
             tick_s: LEASE_TICK_S,
-            deadline: Mutex::new(next_deadline(acquired, ttl_s, fraction)),
+            deadline: Mutex::new(next_deadline(acquired, schedule.ttl_s, schedule.fraction)),
             stopped: AtomicBool::new(false),
             renewals: AtomicU32::new(0),
             handle: Mutex::new(None),
@@ -102,33 +119,29 @@ impl ThreadLeaseRenewer {
             let now = system_epoch();
             let renewals_now = shared.renewals.load(Ordering::SeqCst);
             eprintln!("lease: shared ptr {:?}", Arc::as_ptr(shared));
-            eprintln!("lease tick: now={now} deadline={:?} renewals={renewals_now}", shared.deadline.lock().unwrap_or_else(|e| e.into_inner()));
-            let due = *shared
-                .deadline
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if now + (shared.ttl_s as f64 * shared.fraction).ceil() as u64 >= due {
-                let fresh = now + shared.ttl_s;
+            eprintln!(
+                "lease tick: now={now} deadline={:?} renewals={renewals_now}",
+                shared.deadline.lock().unwrap_or_else(|e| e.into_inner())
+            );
+            let due = *shared.deadline.lock().unwrap_or_else(|e| e.into_inner());
+            if now + (shared.schedule.ttl_s as f64 * shared.schedule.fraction).ceil() as u64 >= due
+            {
+                let fresh = now + shared.schedule.ttl_s;
                 let span = lease_renewed_span(
                     &shared.thread,
                     shared.run,
                     shared.item.as_deref(),
-                    now as u64,
+                    now,
                     fresh,
                     &shared.factory_version,
                 );
                 match shared.store.append(&span) {
                     Ok(_) => {
-                        *shared
-                            .deadline
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = fresh;
+                        *shared.deadline.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
                         shared.renewals.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(e) => {
-                        eprintln!(
-                            "spiral runner: the lease renewal's append failed: {e}"
-                        );
+                        eprintln!("spiral runner: the lease renewal's append failed: {e}");
                     }
                 }
             }
@@ -149,9 +162,13 @@ impl ThreadLeaseRenewer {
     /// Whether the lease is due for its next window at the given epoch
     /// (the pure check, for the tests and the pass-side users).
     pub fn due_at(&self, now_epoch: u64) -> bool {
-        let deadline =
-            *self.shared.deadline.lock().unwrap_or_else(|e| e.into_inner());
-        now_epoch + (self.shared.ttl_s as f64 * self.shared.fraction).ceil() as u64
+        let deadline = *self
+            .shared
+            .deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        now_epoch
+            + (self.shared.schedule.ttl_s as f64 * self.shared.schedule.fraction).ceil() as u64
             >= deadline
     }
 
@@ -182,9 +199,7 @@ impl ThreadLeaseRenewer {
 /// thread's own - the run's injected clock is not shareable across
 /// the boundary.
 fn bounded_real_sleep(secs: f64) {
-    std::thread::sleep(std::time::Duration::from_secs_f64(
-        secs.max(0.01).min(30.0),
-    ));
+    std::thread::sleep(std::time::Duration::from_secs_f64(secs.clamp(0.01, 30.0)));
 }
 
 /// The lease key the run holds: the pinned agent's id, or the runner
@@ -203,6 +218,16 @@ pub fn epoch_of(now: f64) -> u64 {
     now.max(0.0) as u64
 }
 
+/// The run's own start stamp, as the Unix seconds the lease spans carry:
+/// the acquire reads the timestamp the trail already stamped rather than
+/// ticking the runner's injected clock a second time - the clock
+/// sequences are contract (the tests drive them exactly).
+pub fn epoch_of_iso(ts: &str) -> u64 {
+    spiral_core::lifecycle::to_epoch(&serde_json::Value::String(ts.to_string()))
+        .map(|e| e as u64)
+        .unwrap_or(0)
+}
+
 fn system_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,7 +238,7 @@ fn system_epoch() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spiral_core::lease::{LEASE_TTL_S, RENEWAL_FRACTION};
+    use crate::lease::LeaseSchedule;
     use spiral_store::trace::TraceStore;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -239,7 +264,11 @@ mod tests {
         let now_ = system_epoch();
         store
             .append(&spiral_core::lease::lease_acquired_span(
-                "agent/1", 7, Some("o/r#9"), now_, "v",
+                "agent/1",
+                7,
+                Some("o/r#9"),
+                now_,
+                "v",
             ))
             .expect("acquire");
         let renewer = ThreadLeaseRenewer::start(
@@ -249,8 +278,10 @@ mod tests {
             Some("o/r#9".to_string()),
             "v",
             now_ - 60, // a minute ago: the deadline is already due
-            1,
-            0.1,
+            LeaseSchedule {
+                ttl_s: 1,
+                fraction: 0.1,
+            },
         );
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(renewer.renewals() >= 1, "at least one renewal fired");
@@ -277,8 +308,10 @@ mod tests {
             None,
             "v",
             0,
-            1,
-            0.1,
+            LeaseSchedule {
+                ttl_s: 1,
+                fraction: 0.1,
+            },
         );
         std::thread::sleep(std::time::Duration::from_millis(200));
         renewer.stop();
@@ -301,8 +334,7 @@ mod tests {
             None,
             "v",
             0,
-            LEASE_TTL_S,
-            RENEWAL_FRACTION,
+            LeaseSchedule::factory_default(),
         );
         renewer.stop();
         renewer.stop();
