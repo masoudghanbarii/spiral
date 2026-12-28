@@ -192,6 +192,7 @@ pub mod turn_activity;
 pub mod ui_state;
 pub mod usage;
 pub mod user_state;
+pub mod verdict_aggregation;
 pub mod verify;
 pub mod version_registry;
 pub mod watch;

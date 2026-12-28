@@ -1384,3 +1384,136 @@ fn the_standing_merge_skips_a_failed_verdict() {
         "a failed verification is no standing-merge evidence: {actions:?}"
     );
 }
+
+// -------------------------------------- the scored-turn gate (issue #4688)
+
+/// One scored turn stamped for `sha`: the span the scored-turn gate's
+/// sha-scope rule reads (issue #4688).
+fn scored_band(issue: u64, sha: &str, scorer: &str, turn: u64, bound: f64, score: f64) -> Span {
+    let mut span = spiral_core::verdict_aggregation::score_span(
+        &item(issue),
+        scorer,
+        turn,
+        bound,
+        score,
+        "2026-12-14T10:03:00Z",
+        FACTORY_VERSION,
+    );
+    span.attrs.insert("sha".into(), json!(sha));
+    span
+}
+
+/// A passing verifier verdict cannot stamp over a failing score band:
+/// with a failing band in the item's scored set, the aggregate wins -
+/// the status fails and the failing bands' thresholds and observed
+/// averages are the comment's reason.
+#[test]
+fn a_failing_score_band_masks_a_passing_verdict() {
+    let spans = vec![
+        scored_band(29, SHA, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        scored_band(29, SHA, "rigor", 2, 0.9, 0.2),
+    ];
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    let failing = actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Failure,
+                description,
+                ..
+            } if description == "scored thresholds failed"
+        )
+    });
+    assert!(
+        failing,
+        "the aggregate wins over the naive pass: {actions:?}"
+    );
+    let reason = actions.iter().any(|action| {
+        matches!(action, Action::PostComment { body, purpose: CommentPurpose::Feedback, .. }
+            if body.contains("Scored thresholds failed") && body.contains("0.900000") && body.contains("0.150000"))
+    });
+    assert!(
+        reason,
+        "the failing band's threshold and average are the reason: {actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "no success status rides behind a losing band"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "rule 7 never fires behind a losing band: {actions:?}"
+    );
+}
+
+/// The aggregation does not flip with arrival order at the decide seam:
+/// the same facts in a different order decide identically.
+#[test]
+fn the_scored_gate_decides_identically_in_any_order() {
+    let mut spans = vec![
+        scored_band(29, SHA, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        scored_band(29, SHA, "rigor", 2, 0.9, 0.2),
+    ];
+    let forward = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    spans.reverse();
+    let reversed = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    assert_eq!(forward, reversed, "the decision is order-independent");
+}
+
+/// A scored set stamped for a foreign sha never gates this push: the
+/// passing verdict decides exactly as it did before the scored layer
+/// existed.
+#[test]
+fn a_foreign_sha_scored_set_never_gates_the_verdict() {
+    let view = verifying_pr(29, SHA, 5);
+    let spans = vec![
+        scored_band(29, SHA2, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ];
+    let actions = decide(&[view], &done_keys(&[]), &spans, &empty_factory());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "the pass stands behind a foreign sha's scored set: {actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Failure,
+                ..
+            }
+        )),
+        "no failure rides a foreign sha's scored set"
+    );
+}

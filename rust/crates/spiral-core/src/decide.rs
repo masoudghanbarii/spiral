@@ -617,104 +617,134 @@ pub fn decide(
                 continue;
             };
             let criteria = criteria_from_span(latest);
-            match verdict.overall {
-                // Rule 3 - accepted: the verdict completes the status -
-                // after the delivery playbook's gate (issue #231): a
-                // factory with a playbook releases the verify→merge
-                // transition only when every blocking step has a passing
-                // outcome for this head SHA; the refused item parks with
-                // the step's reason until its steps are on file.
-                Overall::Pass | Overall::Skipped => {
-                    match crate::runbook::delivery_refusal(factory, spans, item, sha) {
-                        Some(reason) => push(Action::Park {
-                            item: item.clone(),
-                            sha: sha.to_string(),
-                            note: reason,
-                        }),
-                        None => {
-                            push(status(StatusState::Success, "verification passed"));
-                            // Rule 7 - the standing merge authorization
-                            // (issue #229): an armed `[merge_policy]`
-                            // lets the daemon merge the interactive run's
-                            // pull request once CI passed on this exact
-                            // commit and the merge gate allows it. No
-                            // separate human merge instruction after the
-                            // gates: the run folds to `merged` on the
-                            // next ingest pass.
-                            if let Some(pr) = view.pr {
-                                if let Some(merge) =
-                                    standing_merge(spans, factory, item, &repo, pr, sha)
-                                {
-                                    push(merge);
-                                }
-                            }
-                        }
-                    }
-                }
-                // Rules 4/5 - rejected: send it back, or park at budget.
-                Overall::Fail => {
-                    push(status(StatusState::Failure, "verification failed"));
-                    let (purpose, body) = if (view.retries as u64) < budget {
-                        (
-                            CommentPurpose::Feedback,
-                            feedback_comment(&verdict, &criteria),
-                        )
-                    } else {
-                        (
-                            CommentPurpose::Park,
-                            park_comment(&verdict, &criteria, view.retries, DAEMON_MARKER),
-                        )
-                    };
-                    if purpose == CommentPurpose::Park {
-                        push(Action::Park {
-                            item: item.clone(),
-                            sha: sha.to_string(),
-                            note: format!("reached the retry budget ({})", view.retries),
-                        });
-                    }
+            // The scored-turn aggregation (issue #4688): when the item
+            // carries scoring observations, the rolled-up aggregate
+            // gates beside the latest verdict - fail if any band fails
+            // is the strictest reading, so a single overall pass cannot
+            // stamp over a clear miss. Without observations the rules
+            // below read the latest verdict exactly as before, and a
+            // foreign sha's scored set never gates this push.
+            let scored = crate::verdict_aggregation::aggregate_for_item(spans, item, Some(sha));
+            let masked = matches!(verdict.overall, Overall::Pass | Overall::Skipped)
+                && scored
+                    .as_ref()
+                    .is_some_and(|aggregate| aggregate.overall == Overall::Fail);
+            if masked {
+                // The aggregate wins: the failing bands' thresholds and
+                // observed averages are the reason, said on the status
+                // and in the comment (issue #4688). Rule 7 never fires
+                // behind a losing band.
+                if let Some(aggregate) = scored.as_ref() {
+                    push(status(StatusState::Failure, "scored thresholds failed"));
                     push(Action::PostComment {
                         item: item.clone(),
                         repo: repo.clone(),
                         issue: item.issue,
                         sha: sha.to_string(),
-                        body,
-                        purpose,
+                        body: aggregation_reason(aggregate),
+                        purpose: CommentPurpose::Feedback,
                     });
                 }
-                // Rule 6 - unusable: report the error and run the
-                // verifier again on a later pass, or park at the
-                // per-SHA attempt budget.
-                Overall::Error => {
-                    push(status(StatusState::Error, "verification errored"));
-                    // The per-SHA attempt count (issue #29 rule 6): the
-                    // error verdicts for this SHA so far. At the budget
-                    // - or with the verifier's action key abandoned -
-                    // the item parks with the unavailable note.
-                    let attempts = verdicts
-                        .iter()
-                        .filter(|span| {
-                            span.attrs.get("overall").and_then(Value::as_str) == Some("error")
-                        })
-                        .count();
-                    if (attempts as u64) < budget && !verify_abandoned(spans, &repo, sha) {
-                        if let Some(pr) = view.pr {
-                            push(Action::RunVerifier {
+            } else {
+                match verdict.overall {
+                    // Rule 3 - accepted: the verdict completes the status -
+                    // after the delivery playbook's gate (issue #231): a
+                    // factory with a playbook releases the verify→merge
+                    // transition only when every blocking step has a passing
+                    // outcome for this head SHA; the refused item parks with
+                    // the step's reason until its steps are on file.
+                    Overall::Pass | Overall::Skipped => {
+                        match crate::runbook::delivery_refusal(factory, spans, item, sha) {
+                            Some(reason) => push(Action::Park {
                                 item: item.clone(),
-                                repo: repo.clone(),
-                                pr,
                                 sha: sha.to_string(),
+                                note: reason,
+                            }),
+                            None => {
+                                push(status(StatusState::Success, "verification passed"));
+                                // Rule 7 - the standing merge authorization
+                                // (issue #229): an armed `[merge_policy]`
+                                // lets the daemon merge the interactive run's
+                                // pull request once CI passed on this exact
+                                // commit and the merge gate allows it. No
+                                // separate human merge instruction after the
+                                // gates: the run folds to `merged` on the
+                                // next ingest pass.
+                                if let Some(pr) = view.pr {
+                                    if let Some(merge) =
+                                        standing_merge(spans, factory, item, &repo, pr, sha)
+                                    {
+                                        push(merge);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Rules 4/5 - rejected: send it back, or park at budget.
+                    Overall::Fail => {
+                        push(status(StatusState::Failure, "verification failed"));
+                        let (purpose, body) = if (view.retries as u64) < budget {
+                            (
+                                CommentPurpose::Feedback,
+                                feedback_comment(&verdict, &criteria),
+                            )
+                        } else {
+                            (
+                                CommentPurpose::Park,
+                                park_comment(&verdict, &criteria, view.retries, DAEMON_MARKER),
+                            )
+                        };
+                        if purpose == CommentPurpose::Park {
+                            push(Action::Park {
+                                item: item.clone(),
+                                sha: sha.to_string(),
+                                note: format!("reached the retry budget ({})", view.retries),
                             });
                         }
-                    } else {
-                        park_unavailable(
-                            &mut actions,
-                            item,
-                            &repo,
-                            sha,
-                            attempts,
-                            &verdict.note,
-                            done_keys,
-                        );
+                        push(Action::PostComment {
+                            item: item.clone(),
+                            repo: repo.clone(),
+                            issue: item.issue,
+                            sha: sha.to_string(),
+                            body,
+                            purpose,
+                        });
+                    }
+                    // Rule 6 - unusable: report the error and run the
+                    // verifier again on a later pass, or park at the
+                    // per-SHA attempt budget.
+                    Overall::Error => {
+                        push(status(StatusState::Error, "verification errored"));
+                        // The per-SHA attempt count (issue #29 rule 6): the
+                        // error verdicts for this SHA so far. At the budget
+                        // - or with the verifier's action key abandoned -
+                        // the item parks with the unavailable note.
+                        let attempts = verdicts
+                            .iter()
+                            .filter(|span| {
+                                span.attrs.get("overall").and_then(Value::as_str) == Some("error")
+                            })
+                            .count();
+                        if (attempts as u64) < budget && !verify_abandoned(spans, &repo, sha) {
+                            if let Some(pr) = view.pr {
+                                push(Action::RunVerifier {
+                                    item: item.clone(),
+                                    repo: repo.clone(),
+                                    pr,
+                                    sha: sha.to_string(),
+                                });
+                            }
+                        } else {
+                            park_unavailable(
+                                &mut actions,
+                                item,
+                                &repo,
+                                sha,
+                                attempts,
+                                &verdict.note,
+                                done_keys,
+                            );
+                        }
                     }
                 }
             }
@@ -743,6 +773,21 @@ pub fn decide(
         }
     }
     actions
+}
+
+/// The masked verdict's comment body (issue #4688): the failing bands'
+/// thresholds and observed averages, so the reason is inspectable where
+/// the operator reads it.
+fn aggregation_reason(aggregate: &crate::verdict_aggregation::Aggregate) -> String {
+    let rows = aggregate
+        .failing
+        .iter()
+        .map(|(scorer, bound, average)| {
+            format!("- scorer `{scorer}`: band {bound:.6}, observed average {average:.6}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Scored thresholds failed (issue #4688):\n{rows}")
 }
 
 /// The standing merge authorization's proposal (issue #229), one pure

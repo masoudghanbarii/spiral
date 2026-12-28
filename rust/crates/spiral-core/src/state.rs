@@ -1197,6 +1197,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Building);
                 }
             }
+            // The scored-turn layer (issue #4688): a scoring observation
+            // and an emitted aggregate carry eval facts, not lifecycle
+            // facts - no state flips, no verdict overwrite, no retry
+            // count moves. The aggregation reads them
+            // (`crate::verdict_aggregation`); the fold keeps the state
+            // machine exactly as the unscored world built it, so every
+            // existing consumer parses a store that carries the new
+            // kinds unchanged.
+            "verdict_score" | "verdict_aggregated" => {}
             "run_finished" => {
                 // Per-action mask (issue #151): a successful finish may
                 // only fold to `Answered` when the run's discrete actions
