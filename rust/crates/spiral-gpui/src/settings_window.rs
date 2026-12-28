@@ -735,6 +735,7 @@ impl Render for SettingsWindow {
             .child(settings(
                 Chrome::Native,
                 &View {
+                    width: Some(f32::from(window.viewport_size().width)),
                     version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
                     tab: self.tab,
                     search: self

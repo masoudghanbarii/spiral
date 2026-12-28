@@ -16,8 +16,10 @@ use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem,
 };
+use crate::layout::Panel;
 use crate::menus::Command;
 use crate::screens::new_agent_conversation::framed_preview;
+use crate::settings_window;
 use crate::shell::{acts, inert, window_bar, Chrome, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE,
@@ -263,6 +265,9 @@ fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
 /// What the screen shows.
 #[derive(Clone)]
 pub struct View {
+    /// The window's width, which the list of pages takes its own from.
+    /// `None` in a picture of the frame.
+    pub width: Option<f32>,
     /// The app's own version; `None` leaves what the frames print.
     pub version: Option<String>,
     pub tab: SettingsTab,
@@ -359,7 +364,9 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .flex_col()
         .flex_shrink_0()
         .gap(px(1.0))
-        .w(px(230.0))
+        .w(px(Panel::SettingsNav.width(
+            view.width.unwrap_or(f32::from(settings_window::SIZE.width)),
+        )))
         .h_full()
         .py(px(SPACE_S2))
         .px(px(SPACE_S3))
@@ -774,6 +781,7 @@ impl Render for Preview {
             .find(|tab| pages_of(*tab).iter().any(|page| page.name == self.0.name))
             .unwrap_or_default();
         let view = View {
+            width: None,
             version: None,
             tab,
             search: SearchText::default(),
@@ -795,6 +803,7 @@ impl Render for TabPreview {
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let view = View {
+            width: None,
             version: None,
             tab: self.0,
             search: SearchText::default(),
@@ -816,6 +825,7 @@ impl Render for SheetPreview {
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let view = View {
+            width: None,
             version: None,
             tab: SettingsTab::Connectors,
             search: SearchText::default(),

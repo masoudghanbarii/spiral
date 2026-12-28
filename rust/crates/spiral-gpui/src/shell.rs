@@ -22,6 +22,7 @@ use crate::kit::{
     block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
     BlockLine, ButtonKind,
 };
+use crate::layout::{Panel, FRAME_WIDTH};
 use crate::menus;
 use crate::sidebar::{self, projects_sidebar};
 use crate::theme::{
@@ -51,6 +52,8 @@ pub enum ShellAction {
     CycleStage,
     CycleSort,
     CloseInspector,
+    /// Open or close a side panel the window has no room to stand beside.
+    TogglePanel(Panel),
     /// Go to the next agent for the conversation.
     NextAgent,
     /// Leave the New agent conversation screen (← ESC).
@@ -358,11 +361,52 @@ pub fn title_bar(
     search: &SearchText,
     on: &OnAction,
 ) -> impl IntoElement {
+    title_bar_with(chrome, &[], status, search, on)
+}
+
+/// [`title_bar`] with a button for each panel in `closed`: the panels that
+/// open over the content. The Projects sidebar's stands at the left, where the
+/// panel opens, and the others' at the right.
+pub fn title_bar_with(
+    chrome: Chrome,
+    closed: &[Panel],
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    on: &OnAction,
+) -> impl IntoElement {
+    let opener = |panel: Panel| {
+        let (id, label) = match panel {
+            Panel::Projects => ("open-projects", "☰ Projects"),
+            Panel::Inspector => ("open-inspector", "Inspector"),
+            Panel::Blocks => ("open-blocks", "Blocks"),
+            Panel::Facts => ("open-facts", "Validation"),
+            Panel::SettingsNav => return None,
+        };
+        let button = compact_button(label.into(), ButtonKind::Secondary, 10.0, 4.0);
+        Some(
+            div()
+                .flex_shrink_0()
+                .debug_selector(move || id.into())
+                // A press here opens; it never drags the window.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(acts(
+                    id,
+                    on,
+                    ShellAction::TogglePanel(panel),
+                    Feel::Fitted(RADIUS_MD),
+                    button,
+                )),
+        )
+    };
+    let (left, right): (Vec<Panel>, Vec<Panel>) =
+        closed.iter().partition(|panel| **panel == Panel::Projects);
     window_bar(chrome)
+        .children(left.into_iter().filter_map(opener))
         .child(
             div()
                 .ml_auto()
                 .mr_auto()
+                .min_w(px(0.0))
                 // A press here types; it never drags the window.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(acts(
@@ -374,9 +418,9 @@ pub fn title_bar(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(340.0))
+                        .w(px(SEARCH_WIDTH))
+                        .max_w_full()
                         .h(px(28.0))
-                        .flex_shrink_0()
                         .rounded(px(RADIUS_MD))
                         .border_1()
                         .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
@@ -390,6 +434,7 @@ pub fn title_bar(
         )
         // The frames keep the slot when it is empty, and with it its gap.
         .child(div().flex_shrink_0().children(status.map(status_slot)))
+        .children(right.into_iter().filter_map(opener))
         .child(
             // Like the search: a press here never drags the window.
             div()
@@ -415,6 +460,7 @@ pub fn title_bar(
 }
 
 const TITLE_BAR: f32 = 44.0;
+const SEARCH_WIDTH: f32 = 340.0;
 const LOGO_BUTTON: f32 = 28.0;
 
 /// The logo's menu, over whatever the window shows. A click outside closes it.
@@ -491,6 +537,7 @@ pub fn toast(title: SharedString, body: SharedString, on: &OnAction) -> impl Int
             .right(px(24.0))
             .bottom(px(24.0))
             .w(px(380.0))
+            .max_w_full()
             .occlude()
             .child(notice((title, body), on)),
     )
@@ -627,7 +674,11 @@ pub(crate) fn framed_screen(
             &inert(),
         ))
         .child(beside(
-            Some(projects_sidebar(&sidebar::preview(), &inert())),
+            Some(projects_sidebar(
+                &sidebar::preview(),
+                Panel::Projects.width(FRAME_WIDTH),
+                &inert(),
+            )),
             content,
         ))
 }
@@ -1421,7 +1472,8 @@ fn inspector_details(
         .collect()
 }
 
-/// Inspector zone (340px): the selected item's lifecycle and real details.
+/// Inspector zone: the selected item's lifecycle and real details. The caller
+/// gives it its width.
 /// It is only composed while an item is selected.
 /// `log_block` is the followed log's newest card, shown in place of the
 /// recorded `block`; `change` is what was last read of the item's change and
@@ -1434,7 +1486,7 @@ pub fn inspector(
     branch: Option<&Result<BranchStatus, String>>,
     actions: InspectorActions,
     on: &OnAction,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     let InspectorActions {
         conversation,
         diff,
@@ -1523,7 +1575,6 @@ pub fn inspector(
         .id("inspector")
         .flex()
         .flex_col()
-        .w(px(340.0))
         .h_full()
         .p(px(16.0))
         .flex_shrink_0()
@@ -1876,15 +1927,18 @@ impl Render for ThreeZonePreview {
                     Some(Rc::new(|_, _, _| {})),
                     &inert(),
                 ))
-                .child(inspector(
-                    &detail,
-                    Some(&block),
-                    None,
-                    None,
-                    None,
-                    InspectorActions::default(),
-                    &inert(),
-                )),
+                .child(
+                    inspector(
+                        &detail,
+                        Some(&block),
+                        None,
+                        None,
+                        None,
+                        InspectorActions::default(),
+                        &inert(),
+                    )
+                    .w(px(Panel::Inspector.width(FRAME_WIDTH))),
+                ),
         )
     }
 }
@@ -2113,6 +2167,7 @@ pub fn command_palette(
             div()
                 .mt(px(96.0))
                 .w(px(560.0))
+                .max_w_full()
                 .rounded(px(crate::theme::RADIUS_LG))
                 .border_1()
                 .border_color(rgb(BORDER_STRONG))

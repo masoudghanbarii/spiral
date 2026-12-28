@@ -12,6 +12,7 @@ pub mod folders;
 pub mod fonts;
 pub mod gallery;
 pub mod kit;
+pub mod layout;
 pub mod log;
 pub mod menus;
 pub mod notify;
