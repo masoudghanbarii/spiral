@@ -2013,7 +2013,8 @@ impl Shell {
 
     /// A blank conversation in this project; the current one stays.
     fn start_session(&mut self) {
-        if self.talk.is_empty() {
+        // With no project yet, there is nowhere to keep the one left behind.
+        if self.talk.is_empty() || self.state.desk.place.is_none() {
             return;
         }
         let next = self.talk.another();
