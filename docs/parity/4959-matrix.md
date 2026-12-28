@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 91 | 2 blocked, 13 fake, 32 missing, 1 removed, 43 unverified |
-| **Total** | **549** | 10 blocked, 204 fake, 114 missing, 5 removed, 216 unverified |
+| D. Main window controls | 91 | 2 blocked, 12 fake, 29 missing, 1 removed, 47 unverified |
+| **Total** | **549** | 10 blocked, 203 fake, 111 missing, 5 removed, 220 unverified |
 
 ## Slices and acceptance scripts
 
@@ -575,8 +575,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W41 | Inspector > Open on GitHub | Opens the page | browser | spiral-gpui | ---- | unverified | S4 |
 | W42 | Inspector > assign, Run next | Queues or runs, or says why not | issue agent | spiral-core desk | ---- | blocked | S4, B4 |
 | W43 | Inspector > stop run | Stops the run | issue agent | spiral-core desk | ---- | blocked | S4, B4 |
-| W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | ---- | fake | S1 |
-| W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | ---- | missing | S1 |
+| W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | --E- | unverified | S1 |
+| W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1 |
 | W46 | Factory > connections and port wiring | Draw, follow, delete wires | order only | none | ---- | missing | S1 |
 | W47 | Factory > pan (middle button, space) and zoom | Moves the view | none | none | ---- | missing | S1 |
 | W48 | Factory > double click a block | Opens its settings (Slack: channel) | none | none | ---- | missing | S1 |
@@ -597,8 +597,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W66 | Factory > fold panel, open YAML or canvas | Switches the view | memory | none | ---- | unverified | S1 |
 | W67 | Factory > Scopes, Save proof | Show real scopes; save the proof | factory files | none | ---- | unverified | S1 |
 | W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen | spiral.factory.yaml | none | ---- | fake | S1 |
-| W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | ---- | missing | S1 |
-| W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | ---- | missing | S1 |
+| W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1 |
+| W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1 |
 | W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | spiral.factory.yaml | none | ---- | missing | S1 |
 | W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | none | none | ---- | missing | S1 |
 | W73 | Canvas > port labels on select or hover only | Hidden otherwise | none | none | ---- | missing | S1 |
