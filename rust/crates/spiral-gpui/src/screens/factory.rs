@@ -93,6 +93,9 @@ pub type Grab = Rc<Cell<(i64, i64)>>;
 /// Where each card was drawn last, by its name in the file's `layout`.
 pub type Spots = Rc<RefCell<BTreeMap<String, (i64, i64)>>>;
 
+/// Where the middle button was last, while it pans.
+pub type Pan = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
+
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let (Dragged::New(_, title) | Dragged::Card(_, title, _)) = &*self;
@@ -116,6 +119,7 @@ pub struct View {
     pub project: SharedString,
     /// Filled as the cards are drawn.
     pub drawn: Spots,
+    pub pan: Pan,
     pub canvas: Canvas,
     /// How many cards stand side by side.
     pub columns: usize,
@@ -157,6 +161,7 @@ pub fn factory(
     let rows = view.canvas.rows(view.columns);
     let to_end = on.clone();
     let under = flow.clone();
+    let (panned, from) = (flow.clone(), view.pan.clone());
     let area = div()
         .id("factory-flow")
         .flex_1()
@@ -165,6 +170,17 @@ pub fn factory(
         .map(|area| match free {
             true => area.overflow_scroll(),
             false => area.overflow_y_scroll(),
+        })
+        // The middle button takes hold of the canvas and moves it.
+        .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, _| {
+            let held = event.pressed_button == Some(gpui::MouseButton::Middle);
+            if let Some(from) = from.replace(held.then_some(event.position)) {
+                if held {
+                    let to = panned.offset() + (event.position - from);
+                    panned.set_offset(gpui::point(to.x.min(px(0.0)), to.y.min(px(0.0))));
+                    window.refresh();
+                }
+            }
         })
         .on_drop(move |dragged: &Dragged, window, cx| {
             let at = point_of(&under, window, dragged);
@@ -1153,6 +1169,7 @@ impl Render for BusyPreview {
         let problem = draft.problems().first();
         let view = View {
             drawn: Default::default(),
+            pan: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 3,
@@ -1191,6 +1208,7 @@ done:
         let draft = spiral_core::factory_line::draft::Draft::open(Some(LINE.into()));
         let view = View {
             drawn: Default::default(),
+            pan: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 4,
@@ -1221,6 +1239,7 @@ impl Render for Preview {
         let line = draft.line();
         let view = View {
             drawn: Default::default(),
+            pan: Default::default(),
             project: "spiral".into(),
             canvas: spiral_core::factory_line::canvas::canvas(line),
             columns: columns(

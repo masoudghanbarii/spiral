@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 91 | 2 blocked, 12 fake, 29 missing, 1 removed, 47 unverified |
-| **Total** | **549** | 10 blocked, 203 fake, 111 missing, 5 removed, 220 unverified |
+| D. Main window controls | 92 | 2 blocked, 12 fake, 29 missing, 1 removed, 48 unverified |
+| **Total** | **550** | 10 blocked, 203 fake, 111 missing, 5 removed, 221 unverified |
 
 ## Slices and acceptance scripts
 
@@ -578,7 +578,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | --E- | unverified | S1 |
 | W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1 |
 | W46 | Factory > connections and port wiring | Draw, follow, delete wires | order only | none | ---- | missing | S1 |
-| W47 | Factory > pan (middle button, space) and zoom | Moves the view | none | none | ---- | missing | S1 |
+| W47 | Factory > pan (middle button) | Moves the view | none | none | --E- | unverified | S1 |
 | W48 | Factory > double click a block | Opens its settings (Slack: channel) | none | none | ---- | missing | S1 |
 | W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
 | W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
@@ -625,4 +625,5 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
+| W97 | Factory > pan with space, and zoom | Moves the view | none | none | ---- | missing | S1 |
 

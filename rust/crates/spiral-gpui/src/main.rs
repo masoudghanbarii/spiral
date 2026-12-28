@@ -195,6 +195,7 @@ struct Factory {
     flow: gpui::ScrollHandle,
     /// Where the canvas drew each card.
     drawn: factory::Spots,
+    pan: factory::Pan,
     file: gpui::ScrollHandle,
     /// Where the editor is scrolled to.
     page: gpui::ScrollHandle,
@@ -1187,6 +1188,7 @@ impl Shell {
                     folded: false,
                     flow: Default::default(),
                     drawn: Default::default(),
+                    pan: Default::default(),
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
@@ -1375,6 +1377,7 @@ impl Shell {
                             (was.0 - at.0).abs() < 8 && (was.1 - at.1).abs() < 8
                         }) =>
                     {
+                        line.draft.pick(card);
                         Ok(())
                     }
                     Dragged::Card(card, _, _) => match (&card, &on) {
@@ -1704,6 +1707,7 @@ impl Shell {
         });
         let view = factory::View {
             drawn: line.drawn.clone(),
+            pan: line.pan.clone(),
             project: place
                 .rsplit('/')
                 .next()
@@ -6196,6 +6200,26 @@ mod tests {
             Some(&(held.0 + 464, held.1 + 264)),
             "{text}"
         );
+        // The middle button pans the canvas, and lets go when released.
+        let offset = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory();
+                line.map(|line| line.flow.offset()).unwrap_or_default()
+            })
+        };
+        let middle = Some(gpui::MouseButton::Middle);
+        let was = offset(&shell, cx);
+        cx.simulate_mouse_move(at(600, 200), middle, none);
+        cx.simulate_mouse_move(at(600, 140), middle, none);
+        cx.run_until_parked();
+        assert_eq!(offset(&shell, cx).y, was.y - gpui::px(60.0));
+        cx.simulate_mouse_move(at(600, 140), None, none);
+        cx.simulate_mouse_move(at(600, 100), None, none);
+        assert_eq!(offset(&shell, cx).y, was.y - gpui::px(60.0), "let go");
+        cx.simulate_mouse_move(at(600, 100), middle, none);
+        cx.simulate_mouse_move(at(600, 160), middle, none);
+        cx.run_until_parked();
+        assert_eq!(offset(&shell, cx).y, was.y, "and back");
         // A block added without a place stands below, and moves no other.
         shell.update(cx, |shell, cx| {
             let new = spiral_core::factory_line::canvas::New::Block("agent.review");
