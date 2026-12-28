@@ -29,7 +29,7 @@ use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::connect::vault::Keychain;
 use spiral_exec::github::{GhCli, GitHub};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::caret::{Blink, Typing};
@@ -247,12 +247,20 @@ fn save_proof(run: String, dir: &std::path::Path, cx: &mut Context<Shell>) {
 #[derive(Default)]
 struct Away {
     talk: AgentConversation,
+    talk_id: u64,
     blocks: TerminalBlocks,
     folder_tree: Option<WorkingTree>,
     /// What was typed there and not sent.
     prompt: String,
     command_line: String,
     history: Vec<String>,
+}
+
+/// A conversation left for a new one; its agent goes on working.
+struct Parked {
+    project: String,
+    id: u64,
+    talk: AgentConversation,
 }
 
 struct Shell {
@@ -302,13 +310,17 @@ struct Shell {
     /// What the New agent conversation screen has to say.
     conversation_notice: Option<(&'static str, &'static str)>,
     talk: AgentConversation,
-    /// The agent at work on the conversation's newest prompt.
-    reply: Option<Reply>,
+    /// The agents at work, by the number of their conversation.
+    replies: HashMap<u64, Reply>,
+    /// The conversations that are not their project's current one.
+    parked: Vec<Parked>,
     talk_view: Option<std::rc::Rc<PaneView>>,
     talk_scroll: PaneScroll,
-    /// Counts the conversations: each has a scroll position of its own.
+    /// The current conversation's number: its scroll position and its reply.
+    talk_id: u64,
+    /// The last number given to a conversation.
     talks: u64,
-    _reply_task: Option<Task<()>>,
+    _reply_tasks: HashMap<u64, Task<()>>,
     _tree_task: Option<Task<()>>,
     healthy: Option<bool>,
     /// The thinking chip's words, and what they were worked out for.
@@ -461,7 +473,7 @@ impl Shell {
         });
         // Without a window to say so, nothing goes on working.
         cx.on_app_quit(|this, _| {
-            this.reply = None;
+            this.replies.clear();
             this.command = None;
             async {}
         })
@@ -499,6 +511,9 @@ impl Shell {
                 {
                     if let Some(kept) = this.factories.remove(&old) {
                         this.factories.entry(new.clone()).or_insert(kept);
+                    }
+                    for parked in this.parked.iter_mut().filter(|one| one.project == old) {
+                        parked.project = new.clone();
                     }
                     if let Some(kept) = this.away.remove(&old) {
                         this.away.entry(new).or_insert(kept);
@@ -561,9 +576,16 @@ impl Shell {
         if desk.place.as_deref() == Some(key) {
             return true;
         }
-        let back = self.away.remove(key).unwrap_or_default();
+        let back = self.away.remove(key).unwrap_or_else(|| {
+            self.talks += 1;
+            Away {
+                talk_id: self.talks,
+                ..Away::default()
+            }
+        });
         let left = Away {
             talk: std::mem::replace(&mut self.talk, back.talk),
+            talk_id: std::mem::replace(&mut self.talk_id, back.talk_id),
             blocks: std::mem::replace(&mut self.blocks, back.blocks),
             folder_tree: std::mem::replace(&mut self.folder_tree, back.folder_tree),
             prompt: std::mem::replace(&mut self.prompt, back.prompt),
@@ -577,7 +599,6 @@ impl Shell {
         // The carets of the lines that just changed.
         self.edits.remove(&Field::Prompt);
         self.edits.remove(&Field::Command);
-        self.talks += 1;
         self.tree = None;
         self.follow_folders(cx);
         // What was still being read is about the other project.
@@ -593,31 +614,43 @@ impl Shell {
     /// The conversations and Terminals with something in them.
     fn own_sessions(&self) -> Vec<OwnSession> {
         let mut own = Vec::new();
-        let mut add = |project: &str, talk: &AgentConversation, blocks: &TerminalBlocks, here| {
-            let mut session = |name: &str, kind, busy, screen| {
-                own.push(OwnSession {
-                    project: project.to_string(),
-                    kind,
-                    name: name.to_string(),
-                    busy,
-                    active: here && self.screen == screen,
-                })
-            };
+        let mut add = |project: &str, id, kind, name: &str, busy, active| {
+            own.push(OwnSession {
+                project: project.to_string(),
+                id,
+                kind,
+                name: name.to_string(),
+                busy,
+                active,
+            })
+        };
+        let place = self.state.desk.place.as_ref();
+        let current = place.map(|place| (place, self.talk_id, &self.talk, &self.blocks, true));
+        let away = self
+            .away
+            .iter()
+            .map(|(place, away)| (place, away.talk_id, &away.talk, &away.blocks, false));
+        for (place, id, talk, blocks, here) in current.into_iter().chain(away) {
             if let Some(title) = talk.title() {
-                let screen = Screen::NewConversation;
-                session(title, OwnKind::Conversation, talk.replying(), screen);
+                let active = here && self.screen == Screen::NewConversation;
+                let busy = talk.replying();
+                add(place, id, OwnKind::Conversation, title, busy, active);
             }
             if !blocks.is_empty() {
-                let screen = Screen::Terminal;
-                session("Terminal", OwnKind::Terminal, blocks.running(), screen);
+                let active = here && self.screen == Screen::Terminal;
+                let busy = blocks.running();
+                add(place, u64::MAX, OwnKind::Terminal, "Terminal", busy, active);
             }
-        };
-        if let Some(place) = &self.state.desk.place {
-            add(place, &self.talk, &self.blocks, true);
         }
-        for (place, away) in &self.away {
-            add(place, &away.talk, &away.blocks, false);
+        for one in &self.parked {
+            if let Some(title) = one.talk.title() {
+                let busy = one.talk.replying();
+                let kind = OwnKind::Conversation;
+                add(&one.project, one.id, kind, title, busy, false);
+            }
         }
+        // Oldest first, whichever is current; the Terminal comes last.
+        own.sort_by_key(|session| session.id);
         own
     }
 
@@ -763,11 +796,13 @@ impl Shell {
             tree: None,
             conversation_notice: None,
             talk: AgentConversation::default(),
-            reply: None,
+            replies: HashMap::new(),
+            parked: Vec::new(),
             talk_view: None,
             talk_scroll: PaneScroll::default(),
+            talk_id: 0,
             talks: 0,
-            _reply_task: None,
+            _reply_tasks: HashMap::new(),
             _tree_task: None,
             healthy: None,
             thought: None,
@@ -848,6 +883,12 @@ impl Shell {
             ShellAction::Menu(command) => self.run_menu(command, window, cx),
             ShellAction::ToggleProject(key) => {
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleProject(key)), cx)
+            }
+            ShellAction::OpenSession(project, id) => {
+                if self.enter(&project, false, cx) {
+                    self.open_session(id, cx);
+                    self.show(Screen::NewConversation, window, cx);
+                }
             }
             ShellAction::OpenOwn(project, command) => {
                 if self.enter(&project, false, cx) {
@@ -1819,7 +1860,10 @@ impl Shell {
         fresh: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(ask) = self.talk.ask(&self.prompt, fresh, self.now_secs()) else {
+        if fresh && !self.prompt.trim().is_empty() {
+            self.start_session();
+        }
+        let Some(ask) = self.talk.ask(&self.prompt, false, self.now_secs()) else {
             self.say(
                 "The agent is still replying",
                 "Send this when it is done, or stop it first.",
@@ -1827,9 +1871,6 @@ impl Shell {
             );
             return;
         };
-        if fresh {
-            self.talks += 1;
-        }
         self.prompt.clear();
         self.conversation_notice = None;
         if let Some(name) = self.talk.agent().map(str::to_string) {
@@ -1838,8 +1879,8 @@ impl Shell {
         }
         match agent::start(program, dir, &ask) {
             Ok(reply) => {
-                self.reply = Some(reply);
-                self.listen(ask.turn, cx);
+                self.replies.insert(self.talk_id, reply);
+                self.listen(self.talk_id, ask.turn, cx);
             }
             Err(reason) => self.talk.end(ask.turn, Err(reason)),
         }
@@ -1856,6 +1897,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let turn = ask.turn;
+        let id = self.talk_id;
         let started = cx.background_executor().spawn(async move {
             agent::start_chosen(&spiral_home(), &Keychain, &name, &dir, &ask)
         });
@@ -1863,15 +1905,20 @@ impl Shell {
             let started = started.await;
             // Letting the reply go stops an agent nobody waits for any more.
             let _ = this.update(cx, |this, cx| {
-                if !this.talk.waits_for(turn) {
+                let waiting = |talk: &mut AgentConversation| talk.waits_for(turn);
+                if !this.conversation(id).is_some_and(waiting) {
                     return;
                 }
                 match started {
                     Ok(reply) => {
-                        this.reply = Some(reply);
-                        this.listen(turn, cx);
+                        this.replies.insert(id, reply);
+                        this.listen(id, turn, cx);
                     }
-                    Err(reason) => this.talk.end(turn, Err(reason)),
+                    Err(reason) => {
+                        if let Some(talk) = this.conversation(id) {
+                            talk.end(turn, Err(reason));
+                        }
+                    }
                 }
                 this.refresh_talk(cx);
             });
@@ -1905,11 +1952,11 @@ impl Shell {
     }
 
     /// Take in what the agent says until its reply ends.
-    fn listen(&mut self, turn: u64, cx: &mut Context<Self>) {
-        self._reply_task = Some(cx.spawn(async move |this, cx| loop {
+    fn listen(&mut self, id: u64, turn: u64, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(LISTEN_EVERY).await;
             let going = this.update(cx, |this, cx| {
-                let Some(reply) = &this.reply else {
+                let Some(reply) = this.replies.get(&id) else {
                     return false;
                 };
                 let (mut lines, mut ended) = (Vec::new(), None);
@@ -1919,11 +1966,17 @@ impl Shell {
                         Heard::Ended(result) => ended = Some(result),
                     }
                 }
-                this.talk.hear(turn, &lines);
                 let going = ended.is_none();
-                if let Some(result) = ended {
-                    this.talk.end(turn, result);
-                    this.reply = None;
+                if let Some(talk) = this.conversation(id) {
+                    talk.hear(turn, &lines);
+                    if let Some(result) = ended {
+                        talk.end(turn, result);
+                    }
+                }
+                if !going {
+                    this.replies.remove(&id);
+                    // The sidebar says when any conversation is done.
+                    cx.notify();
                 }
                 this.refresh_talk(cx);
                 going
@@ -1931,12 +1984,68 @@ impl Shell {
             if !matches!(going, Ok(true)) {
                 return;
             }
-        }));
+        });
+        self._reply_tasks.insert(id, task);
+    }
+
+    /// The conversation with this number, wherever it is kept.
+    fn conversation(&mut self, id: u64) -> Option<&mut AgentConversation> {
+        if id == self.talk_id {
+            return Some(&mut self.talk);
+        }
+        let parked = self.parked.iter_mut().find(|one| one.id == id);
+        if let Some(parked) = parked {
+            return Some(&mut parked.talk);
+        }
+        let away = self.away.values_mut().find(|one| one.talk_id == id);
+        away.map(|one| &mut one.talk)
+    }
+
+    /// Keep the current conversation for later.
+    fn park(&mut self, talk: AgentConversation, id: u64) {
+        let Some(project) = self.state.desk.place.clone() else {
+            return;
+        };
+        if !talk.is_empty() {
+            self.parked.push(Parked { project, id, talk });
+        }
+    }
+
+    /// A blank conversation in this project; the current one stays.
+    fn start_session(&mut self) {
+        if self.talk.is_empty() {
+            return;
+        }
+        // With no project yet there is nowhere to keep it: one at rest is
+        // cleared, one at work stays in sight.
+        if self.state.desk.place.is_none() {
+            self.talk.clear();
+            return;
+        }
+        let next = self.talk.another();
+        self.talks += 1;
+        let id = std::mem::replace(&mut self.talk_id, self.talks);
+        let talk = std::mem::replace(&mut self.talk, next);
+        self.park(talk, id);
+    }
+
+    /// Make a parked conversation of this project the current one.
+    fn open_session(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.parked.iter().position(|one| one.id == id) else {
+            return;
+        };
+        let next = self.parked.remove(at);
+        let left = std::mem::replace(&mut self.talk_id, next.id);
+        let talk = std::mem::replace(&mut self.talk, next.talk);
+        self.park(talk, left);
+        self.conversation_notice = None;
+        self.refresh_talk(cx);
+        cx.notify();
     }
 
     fn stop_reply(&mut self, cx: &mut Context<Self>) {
         // Dropping the reply stops the agent.
-        self.reply = None;
+        self.replies.remove(&self.talk_id);
         self.talk.stop();
         self.refresh_talk(cx);
     }
@@ -1948,7 +2057,7 @@ impl Shell {
             title: title.to_string(),
             subtitle: String::new(),
             cards: self.talk.cards(self.now_secs()),
-            key: self.talks.to_string(),
+            key: self.talk_id.to_string(),
             dropped: self.talk.dropped(),
             blank: Blank::default(),
         });
@@ -1965,16 +2074,11 @@ impl Shell {
         // From another screen, come back to the conversation first.
         if self.screen != Screen::NewConversation {
             self.show(Screen::NewConversation, window, cx);
-        } else if self.talk.clear() {
-            self.talks += 1;
+        } else {
+            self.start_session();
             self.conversation_notice = None;
             self.refresh_talk(cx);
-        } else {
-            self.say(
-                "The agent is still replying",
-                "Stop it before you start a new conversation.",
-                cx,
-            );
+            cx.notify();
         }
     }
 
@@ -3994,12 +4098,64 @@ mod tests {
                 .collect();
             assert_eq!(titles, ["you", "agent"]);
             assert_eq!(shell.prompt, "");
-            assert!(shell.reply.is_none());
+            assert!(shell.replies.is_empty());
         });
         cx.simulate_keystrokes("cmd-n");
         shell.read_with(cx, |shell, _| {
             assert!(shell.talk.is_empty());
             assert!(shell.talk_view.is_none());
+        });
+        assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn a_new_session_leaves_the_one_at_work(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        use std::os::unix::fs::PermissionsExt;
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-sessions-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let program = dir.join("agent");
+        let reply = r#"{"sessionID":"ses_1","part":{"type":"text","text":"four"}}"#;
+        let script = format!("#!/bin/sh\nsleep 1\necho '{reply}'\n");
+        assert!(std::fs::write(&program, script).is_ok());
+        assert!(std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).is_ok());
+        shell.update(cx, |shell, _| {
+            shell.state.desk.place = Some("o/a".into());
+            let folder = spiral_core::projects::ProjectFolder {
+                path: dir.to_string_lossy().into_owned(),
+                branch: None,
+                skills: 0,
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+        });
+        cx.simulate_input("2 + 2");
+        shell.update(cx, |shell, cx| shell.ask(&program, &dir, false, cx));
+        let first = shell.read_with(cx, |shell, _| shell.talk_id);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::NewSession("o/a".into()), window, cx);
+            assert!(shell.talk.is_empty(), "a blank session, not the old one");
+            assert_ne!(shell.talk_id, first);
+            let own = shell.own_sessions();
+            assert_eq!(own.len(), 1);
+            assert!(own[0].busy, "the one left behind still works");
+        });
+        for _ in 0..200 {
+            if shell.read_with(cx, |shell, _| shell.replies.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.executor().advance_clock(super::LISTEN_EVERY);
+            cx.run_until_parked();
+        }
+        shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.talk.is_empty(), "the reply did not come here");
+            shell.act(ShellAction::OpenSession("o/a".into(), first), window, cx);
+            assert_eq!(shell.talk.title(), Some("2 + 2"));
+            assert!(!shell.talk.replying());
+            assert_eq!(shell.own_sessions().len(), 1);
         });
         assert!(std::fs::remove_dir_all(dir).is_ok());
     }
