@@ -660,6 +660,16 @@ pub struct ItemView {
     /// item never saw a reassignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<crate::eligibility::FallbackDecision>,
+    /// The item's subagents (issue #4682): every subagent the item's
+    /// spans name, with its lifecycle state folded alongside the
+    /// work-item states - `subagent_spawned`, `subagent_state` and
+    /// `subagent_finished` records, each naming `attrs.subagent` as
+    /// `parent.child`. A child record never moves the work item's own
+    /// state; this table is where the children's lifecycle lives.
+    /// Empty while the item never spawned a subagent: a pre-#4682
+    /// item serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<crate::subagent::SubagentView>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -761,6 +771,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // span's own words, kept by the span loop and attached only while
     // the state it folded to still stands.
     let mut park_note: Option<String> = None;
+    // The subagent lifecycle (issue #4682): the item's children, each
+    // with its own folded state - updated by the loop, emptied into
+    // the view after it.
+    let mut subagents = crate::subagent::subagent_book();
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -1499,6 +1513,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     view.fallbacks.push(fallback);
                 }
             }
+            // The subagent lifecycle (issue #4682): `spiral`-sourced
+            // subagent records fold each child's state alongside the
+            // work-item states. A child record moves no work-item
+            // state: its lifecycle lives in the view's own table.
+            "subagent_spawned" | "subagent_state" | "subagent_finished" => {
+                crate::subagent::fold_subagent_span(&mut subagents, span);
+            }
             // The review-history snapshot (issue #204): the verify
             // stage's fold of the pull request's fetched review
             // history. `spiral`-sourced like the review spans - the
@@ -1719,6 +1740,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         state,
         Some(ItemState::Building) | Some(ItemState::Verifying)
     ) && view.children.is_empty();
+    // The subagent lifecycle (issue #4682): the children's folded
+    // states, in identity order.
+    view.subagents = subagents.into_values().collect();
     view
 }
 

@@ -174,6 +174,7 @@ pub mod state_ordering;
 pub mod stdout_sanitizer;
 pub mod stream_client;
 pub mod stuck;
+pub mod subagent;
 pub mod subscription_runner;
 pub mod supersession;
 pub mod switches;
