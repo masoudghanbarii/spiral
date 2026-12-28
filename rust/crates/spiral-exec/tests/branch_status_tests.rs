@@ -208,6 +208,24 @@ fn a_collision_variant_answers_for_the_recorded_name() -> Tested {
 }
 
 #[test]
+fn a_rerun_of_a_taken_name_answers_for_the_latest_attempt() -> Tested {
+    let scratch = Scratch::new("rerun")?;
+    let dir = scratch.0.join("r");
+    repo(&dir)?;
+    let recorded = ["issue-7-260101000000"];
+    let mut latest = scratch.0.join("trees/issue-7-260101000000");
+    add(&dir, &latest)?;
+    for number in [2, 10] {
+        latest = scratch
+            .0
+            .join(format!("trees/issue-7-260101000000-{number}"));
+        add(&dir, &latest)?;
+        assert_eq!(find_worktree(&dir, 7, &recorded)?, Some(latest.clone()));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_checkout_that_is_gone_has_no_worktree() -> Tested {
     let scratch = Scratch::new("nocheckout")?;
     assert_eq!(find_worktree(&scratch.0.join("gone"), 1, &[])?, None);
