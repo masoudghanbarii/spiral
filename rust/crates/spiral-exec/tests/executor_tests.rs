@@ -2639,6 +2639,10 @@ fn an_empty_output_verdict_is_an_error_with_no_criteria_scored() {
     let v = spiral_exec::executor::empty_output_verdict(&item, 4242, "abc123");
     assert_eq!(v.overall, spiral_core::verify::Overall::Error);
     assert!(v.results.is_empty(), "no absence criterion is scored");
-    assert!(v.note.contains("no verifiable output"), "the note: {}", v.note);
+    assert!(
+        v.note.contains("no verifiable output"),
+        "the note: {}",
+        v.note
+    );
     assert_eq!(v.pr, Some(4242));
 }

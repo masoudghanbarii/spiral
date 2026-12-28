@@ -820,11 +820,7 @@ fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<S
 /// criteria are unanswered (an absence-based criterion over an empty
 /// diff would pass vacuously), and the note names the missing output
 /// and the empty-diff guard.
-pub fn empty_output_verdict(
-    item: &ItemRef,
-    pr: u64,
-    sha: &str,
-) -> spiral_core::verify::Verdict {
+pub fn empty_output_verdict(item: &ItemRef, pr: u64, sha: &str) -> spiral_core::verify::Verdict {
     spiral_core::verify::Verdict {
         item: item.clone(),
         pr: Some(pr),
@@ -883,7 +879,10 @@ fn run_verifier(
                     && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
             })
             .count() as u64;
-        append(store, verdict_span(&verdict, &criteria, attempt, now, factory_version));
+        append(
+            store,
+            verdict_span(&verdict, &criteria, attempt, now, factory_version),
+        );
         return Err(EffectError::Agent(AgentError::Output(verdict.note)));
     }
 

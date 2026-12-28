@@ -996,7 +996,6 @@ pub(crate) fn attr_arr(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
         .filter(|joined| !joined.is_empty())
 }
 
-
 #[cfg(test)]
 mod trajectory_exemption_tests {
     use super::*;
@@ -1027,7 +1026,12 @@ mod trajectory_exemption_tests {
     #[test]
     fn the_trajectory_fold_describes_a_failed_run() {
         let spans = vec![
-            span("2026-12-27T10:00:01Z", 3, "run_started", &[("state", "reading")]),
+            span(
+                "2026-12-27T10:00:01Z",
+                3,
+                "run_started",
+                &[("state", "reading")],
+            ),
             span(
                 "2026-12-27T10:00:02Z",
                 3,

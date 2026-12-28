@@ -205,7 +205,6 @@ mod tests {
     use super::*;
     use crate::confidence::{Assessment, Level};
 
-
     fn errored() -> Assessment {
         Assessment {
             score: None,
@@ -228,16 +227,16 @@ mod tests {
             min_confidence: Some(40),
             ..ConfidenceGatePolicy::default()
         };
-        let verdict = evaluate(&policy, &GateSignals {
-            confidence: &errored(),
-            ci_rollup: Some("success"),
-            check_names: &[],
-            verifier_pass: Some(true),
-        });
-        assert_eq!(
-            verdict,
-            Verdict::Refuse(vec![REFUSAL_NO_SCORE.to_string()])
+        let verdict = evaluate(
+            &policy,
+            &GateSignals {
+                confidence: &errored(),
+                ci_rollup: Some("success"),
+                check_names: &[],
+                verifier_pass: Some(true),
+            },
         );
+        assert_eq!(verdict, Verdict::Refuse(vec![REFUSAL_NO_SCORE.to_string()]));
     }
 
     #[test]

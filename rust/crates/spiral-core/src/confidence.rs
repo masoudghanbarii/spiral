@@ -445,7 +445,10 @@ pub fn span_merge_confidence(
 ) -> Span {
     let id_seed = format!(
         "{MERGE_CONFIDENCE}:{item}:{sha}:{}:{}",
-        assessment.score.map(|s| s.to_string()).unwrap_or_else(|| "none".into()),
+        assessment
+            .score
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "none".into()),
         assessment.risk
     );
     record_span(
@@ -564,11 +567,7 @@ mod tests {
     /// window facts.
     fn failed_run_spans() -> Vec<Span> {
         let base = |index: usize, kind: &str, attrs: Vec<(&str, Value)>| {
-            let mut s = span(
-                "test",
-                kind,
-                attrs,
-            );
+            let mut s = span("test", kind, attrs);
             s.run = Some(7);
             s.ts = format!("2026-12-15T10:00:{:02}Z", index);
             s
@@ -607,7 +606,11 @@ mod tests {
         // The run produced no usable output: the signals' arithmetic must
         // never become a verification score (the average-inflation trap).
         let a = assess(&failed_run_spans());
-        assert_eq!(a.error.as_deref(), Some("real_failure"), "the reason comes from the classified outcome (issue #212)");
+        assert_eq!(
+            a.error.as_deref(),
+            Some("real_failure"),
+            "the reason comes from the classified outcome (issue #212)"
+        );
         assert_eq!(a.score, None, "a failed run is never scored");
         assert_eq!(a.conclusion(), "neutral");
     }
@@ -618,11 +621,7 @@ mod tests {
         // newest run result decides.
         let mut spans = failed_run_spans();
         let recover = |index: usize| {
-            let mut s = span(
-                "test",
-                "run_started",
-                vec![("run", json!(8))],
-            );
+            let mut s = span("test", "run_started", vec![("run", json!(8))]);
             s.run = Some(8);
             s.ts = format!("2026-12-15T10:00:{:02}Z", index);
             s
@@ -782,7 +781,10 @@ mod tests {
         ];
         let a = assess(&spans);
         // one retry and one action failure lose 10 of the history points
-        assert_eq!(a.score, Some(CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT - 10));
+        assert_eq!(
+            a.score,
+            Some(CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT - 10)
+        );
         assert!(a.risk >= RISK_PER_RETRY + RISK_PER_ACTION_FAILURE);
     }
 
@@ -808,7 +810,8 @@ mod tests {
     fn the_verdict_span_round_trips_through_the_store() {
         let item = item();
         let assessment = Assessment {
-            score: Some(75), error: None,
+            score: Some(75),
+            error: None,
             level: Level::High,
             risk: 10,
             ci: Some("success".into()),

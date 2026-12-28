@@ -1082,7 +1082,12 @@ fn confidence_summary(assessment: &confidence::Assessment) -> String {
         .score
         .map(|value| value.to_string())
         .unwrap_or_else(|| "n/a".to_string());
-    format!("merge confidence {score}/100 ({}) - CI {}, verifier {}", assessment.level.as_str(), ci, verifier)
+    format!(
+        "merge confidence {score}/100 ({}) - CI {}, verifier {}",
+        assessment.level.as_str(),
+        ci,
+        verifier
+    )
 }
 
 /// The check-run phase one assessment maps to (issue #211 and the null
@@ -4161,7 +4166,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod confidence_null_tests {
     use super::*;
@@ -4186,6 +4190,9 @@ mod confidence_null_tests {
             summary.contains("verification score unavailable"),
             "the summary names the no-data verdict: {summary}"
         );
-        assert!(summary.contains("run error: real_failure"), "the error: {summary}");
+        assert!(
+            summary.contains("run error: real_failure"),
+            "the error: {summary}"
+        );
     }
 }
