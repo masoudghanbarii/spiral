@@ -1811,6 +1811,76 @@ pub fn stream_error_classified_span(
     )
 }
 
+/// `stream_error` with the reconnect the policy chose (issue #4674):
+/// the wait as `retry_in`, the consecutive-failure `streak` and the
+/// `ladder_step`. The streak is part of the id: the immediate reconnect
+/// can lose two sessions within one timestamp second.
+pub fn stream_loss_span(
+    error: &str,
+    classified: &crate::error_classification::ClassifiedError,
+    retry_in: u64,
+    streak: u64,
+    ladder_step: u64,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut span = stream_error_classified_span(error, classified, ts, factory);
+    span.id = span_id("spiral", &format!("stream_error|{ts}|{error}|{streak}"));
+    span.attrs.insert("retry_in".into(), json!(retry_in));
+    span.attrs.insert("streak".into(), json!(streak));
+    span.attrs.insert("ladder_step".into(), json!(ladder_step));
+    span
+}
+
+/// How long past its due time a scheduled reconnect still reads as
+/// `connecting`; after that nothing is claimed (the intake may be gone).
+const RECONNECT_CONNECTING_S: f64 = 60.0;
+
+/// The reconnect the trace says is under way (issue #4674), for the
+/// stream health view: `backing_off` while the newest stream loss's wait
+/// runs, then `connecting` for a short while. `None` when the newest
+/// stream span is an open or a recovery, predates the ladder, or is stale
+/// or ahead of the clock.
+pub fn stream_reconnect_phase(spans: &[Span], now: f64) -> Option<Value> {
+    let is_stream = |span: &&Span| {
+        matches!(
+            span.kind.as_str(),
+            "stream_open" | "stream_error" | "stream_recovered"
+        )
+    };
+    let newest = &spans.iter().filter(is_stream).map(|span| &span.ts).max()?;
+    // Stamps are whole seconds and the order within one is not the order
+    // of events: the loss with the highest streak is the latest loss.
+    let tied = || {
+        spans
+            .iter()
+            .filter(is_stream)
+            .filter(|span| &&span.ts == newest)
+    };
+    let last = tied()
+        .filter(|span| span.kind == "stream_error")
+        .max_by_key(|span| span.attrs.get("streak").and_then(Value::as_u64))?;
+    let retry_in = last.attrs.get("retry_in")?.as_u64()?;
+    // An open in the same second as an immediate reconnect followed it. A
+    // longer wait cannot share its second with the session it led to.
+    if retry_in == 0 && tied().any(|span| span.kind != "stream_error") {
+        return None;
+    }
+    let at = crate::lifecycle::to_epoch_scalar(Some(&json!(last.ts)))?;
+    // The stamp is floored to the second, so `at` never leads a sane clock.
+    let since = now - at;
+    if !(-5.0..=retry_in as f64 + RECONNECT_CONNECTING_S).contains(&since) {
+        return None;
+    }
+    let remaining = (retry_in as f64 - since).clamp(0.0, retry_in as f64);
+    Some(json!({
+        "phase": if remaining > 0.0 { "backing_off" } else { "connecting" },
+        "retry_in": retry_in,
+        "remaining_s": remaining.ceil() as u64,
+        "streak": last.attrs.get("streak"),
+    }))
+}
+
 /// `stream_recovered`: after a stream error and the reopen, the gap it
 /// took, in seconds (the issue's acceptance item). Fleet-level.
 pub fn stream_recovered_span(gap_s: f64, ts: &str, factory: &str) -> Span {

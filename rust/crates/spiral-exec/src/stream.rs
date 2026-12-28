@@ -31,6 +31,69 @@ pub fn reconnect_backoff_s(attempt: u64) -> u64 {
     }
 }
 
+/// How long a session must stay up before its loss starts a new streak
+/// (issue #4674). Opening is no proof of health: a half-alive relay
+/// accepts, then drops.
+pub const STABLE_SESSION_S: f64 = 30.0;
+
+/// What the loop does after one loss or one failed open (issue #4674).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reconnect {
+    /// Seconds to wait before the next open; 0 reconnects at once.
+    pub retry_in_s: u64,
+    /// Consecutive losses and failed opens, this one included.
+    pub streak: u64,
+    /// The ladder step the wait came from, 1-based; 0 for the immediate
+    /// reconnect.
+    pub ladder_step: u64,
+}
+
+/// The reconnect policy (issue #4674), free of I/O. The first loss of a
+/// streak reconnects at once; every later loss, and every failed open,
+/// takes the next [`reconnect_backoff_s`] step. Only a session that
+/// stayed up for [`STABLE_SESSION_S`] ends the streak.
+#[derive(Debug, Default, Clone)]
+pub struct ReconnectPolicy {
+    streak: u64,
+    rungs: u64,
+}
+
+impl ReconnectPolicy {
+    /// An open session ended after `session_s` seconds. A length that is
+    /// no proof of health (negative after a clock step, not a number)
+    /// keeps the streak.
+    pub fn session_lost(&mut self, session_s: f64) -> Reconnect {
+        if session_s.is_finite() && session_s >= STABLE_SESSION_S {
+            *self = ReconnectPolicy::default();
+        }
+        if self.streak == 0 {
+            self.streak = 1;
+            return Reconnect {
+                retry_in_s: 0,
+                streak: 1,
+                ladder_step: 0,
+            };
+        }
+        self.climb()
+    }
+
+    /// The open itself failed: there was no session, so never at once.
+    pub fn open_failed(&mut self) -> Reconnect {
+        self.climb()
+    }
+
+    fn climb(&mut self) -> Reconnect {
+        let retry_in_s = reconnect_backoff_s(self.rungs);
+        self.rungs = self.rungs.saturating_add(1);
+        self.streak = self.streak.saturating_add(1);
+        Reconnect {
+            retry_in_s,
+            streak: self.streak,
+            ladder_step: self.rungs,
+        }
+    }
+}
+
 /// One connected event stream (issue #40): [`next_line`](Self::next_line)
 /// yields the stream's lines one by one; `None` means the stream broke
 /// or closed and the runner backs off and reopens. The runner drives
@@ -364,6 +427,54 @@ mod tests {
         for (attempt, seconds) in expected.iter().enumerate() {
             assert_eq!(reconnect_backoff_s(attempt as u64), *seconds);
         }
+    }
+
+    fn waits(policy: &mut ReconnectPolicy, sessions: &[f64]) -> Vec<u64> {
+        sessions
+            .iter()
+            .map(|s| policy.session_lost(*s).retry_in_s)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_first_loss_of_a_streak_reconnects_at_once() {
+        let mut policy = ReconnectPolicy::default();
+        assert_eq!(
+            waits(&mut policy, &[0.0; 10]),
+            [0, 1, 2, 4, 8, 16, 32, 60, 60, 60]
+        );
+        let next = policy.session_lost(0.0);
+        assert_eq!((next.streak, next.ladder_step), (11, 10));
+    }
+
+    #[test]
+    fn a_session_that_stayed_up_starts_the_ladder_over() {
+        let mut policy = ReconnectPolicy::default();
+        waits(&mut policy, &[1.0; 5]);
+        assert_eq!(waits(&mut policy, &[STABLE_SESSION_S, 1.0, 1.0]), [0, 1, 2]);
+        // One second short is not stable.
+        assert_eq!(waits(&mut policy, &[STABLE_SESSION_S - 1.0]), [4]);
+    }
+
+    #[test]
+    fn a_broken_clock_never_clears_the_streak() {
+        let mut policy = ReconnectPolicy::default();
+        assert_eq!(
+            waits(&mut policy, &[0.0, -3600.0, f64::NAN, f64::INFINITY]),
+            [0, 1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn a_failed_open_always_waits() {
+        let mut cold = ReconnectPolicy::default();
+        let waited: Vec<u64> = (0..3).map(|_| cold.open_failed().retry_in_s).collect();
+        assert_eq!(waited, [1, 2, 4]);
+
+        let mut lost = ReconnectPolicy::default();
+        assert_eq!(lost.session_lost(0.0).retry_in_s, 0);
+        assert_eq!(lost.open_failed().retry_in_s, 1);
+        assert_eq!(lost.session_lost(0.0).retry_in_s, 2);
     }
 
     #[test]

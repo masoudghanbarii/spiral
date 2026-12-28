@@ -50,10 +50,9 @@ use spiral_core::intake::{
     admit, claimed_elsewhere_span, contention_span, drain_cleanup_span, drain_started_span,
     event_seen_span, factory_reload_rejected_span, factory_reloaded_span, fast_path_span,
     loop_guard_rejection_span, notify_only_span, parse_sse, plugin_check_span, plugin_denied_span,
-    queue_full_drop_span, queued_span, run_requeued_span, skipped_span,
-    stream_error_classified_span, stream_open_span, stream_recovered_span, unmatched_webhook_span,
-    verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason, SseEvent, WebhookEvent,
-    HOUR_WINDOW,
+    queue_full_drop_span, queued_span, run_requeued_span, skipped_span, stream_loss_span,
+    stream_open_span, stream_recovered_span, unmatched_webhook_span, verify_signature_relayed,
+    Admit, IntakeJob, IntakeState, SkipReason, SseEvent, WebhookEvent, HOUR_WINDOW,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -71,7 +70,9 @@ use spiral_core::sync::{
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
-use spiral_exec::stream::{reconnect_backoff_s, CurlEventSourceFactory, EventSource, SseOpener};
+use spiral_exec::stream::{
+    CurlEventSourceFactory, EventSource, Reconnect, ReconnectPolicy, SseOpener,
+};
 use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skillset};
 use spiral_store::intake_admissions::{AdmissionOutcome, IntakeAdmissionStore};
 use spiral_store::intake_claims::IntakeClaimStore;
@@ -1672,9 +1673,9 @@ pub struct LoopFrame<'a> {
 /// after a break, with the gap in seconds), frame the lines into events
 /// and judge each through the gates, then the cross-definition claim
 /// (issue #127) before anything is queued. A break or a failed open is
-/// a `stream_error` span with a safe class; the next attempt waits
-/// [`reconnect_backoff_s`] seconds - 1 after the first break, doubling
-/// to 60. The loop returns the intake state it ended with (the tests'
+/// a `stream_error` span with a safe class, the wait and the streak; the
+/// [`ReconnectPolicy`] decides the wait - none after the first loss, then
+/// doubling to 60, until a session stays up (issue #4674). The loop returns the intake state it ended with (the tests'
 /// evidence; the shipped command lets it go with the process).
 pub fn stream_loop<O: SseOpener>(
     opener: &O,
@@ -1700,7 +1701,7 @@ pub fn stream_loop<O: SseOpener>(
         }
         Err(e) => eprintln!("spiral intake: could not seed the admission ledger's view: {e}"),
     }
-    let mut attempt: u64 = 0;
+    let mut policy = ReconnectPolicy::default();
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
     let mut pending: Vec<String> = Vec::new();
@@ -1723,7 +1724,7 @@ pub fn stream_loop<O: SseOpener>(
         if factory_changed(hooks) {
             return state;
         }
-        match opener.open() {
+        let reconnect: Reconnect = match opener.open() {
             Some(mut source) => {
                 let epoch = (hooks.now)();
                 if !ever_opened {
@@ -1738,12 +1739,17 @@ pub fn stream_loop<O: SseOpener>(
                         &stream_recovered_span(epoch - since, &stamp(epoch), version),
                     );
                 }
-                attempt = 0;
+
+                // Whether the relay sent anything at all: `open` only
+                // starts the transport, so a connect that hangs and times
+                // out is no session however long it took.
+                let mut heard = false;
 
                 // The read loop: frame the lines into SSE events.
                 loop {
                     match source.next_line() {
                         Some(line) => {
+                            heard = true;
                             let line = line.trim_end_matches('\r').to_string();
                             if line.is_empty() {
                                 // A blank line closes a frame - an SSE
@@ -1795,55 +1801,63 @@ pub fn stream_loop<O: SseOpener>(
                                     return state;
                                 }
                             }
-                            let epoch = (hooks.now)();
-                            broken_at = Some(epoch);
+                            let lost_at = (hooks.now)();
+                            broken_at = Some(lost_at);
                             let class = source
                                 .last_error()
                                 .unwrap_or_else(|| "stream_closed".into());
-                            // The break, classified (issue #123): the
-                            // transport class stays in `error`; the
-                            // structured class/status/message name why
-                            // it broke - never the relay URL, never a
-                            // body.
-                            let classified = classify_transport(&class, None);
-                            append(
-                                store,
-                                &stream_error_classified_span(
-                                    &class,
-                                    &classified,
-                                    &stamp(epoch),
-                                    version,
-                                ),
-                            );
-                            break;
+                            let session_s = if heard { lost_at - epoch } else { 0.0 };
+                            let reconnect = policy.session_lost(session_s);
+                            append_stream_loss(store, &class, &reconnect, lost_at, version);
+                            break reconnect;
                         }
                     }
                 }
             }
             None => {
-                // The open failed before any stream existed; the first
-                // failures carry `stream_error` too - classified as
-                // well (issue #123).
-                if !ever_opened {
-                    let epoch = (hooks.now)();
-                    let error = opener.open_error().unwrap_or_else(|| "open_failed".into());
-                    let classified = classify_transport(&error, None);
-                    append(
-                        store,
-                        &stream_error_classified_span(&error, &classified, &stamp(epoch), version),
-                    );
-                }
+                // The open failed before any stream existed. It takes a
+                // ladder step and is recorded with its wait like a loss.
+                let reconnect = policy.open_failed();
+                let failed_at = (hooks.now)();
+                let error = opener.open_error().unwrap_or_else(|| "open_failed".into());
+                append_stream_loss(store, &error, &reconnect, failed_at, version);
+                reconnect
             }
-        }
+        };
 
-        // The backoff between (re)connects…
-        (hooks.sleep)(reconnect_backoff_s(attempt));
-        attempt += 1;
+        // The wait between (re)connects…
+        (hooks.sleep)(reconnect.retry_in_s);
         // …and the loop's only exit.
         if (hooks.stop)() {
             return state;
         }
     }
+}
+
+/// Record one loss or failed open. The break is classified (issue #123):
+/// the transport class stays in `error`; the structured
+/// class/status/message name why it broke - never the relay URL, never a
+/// body.
+fn append_stream_loss(
+    store: &TraceStore,
+    error: &str,
+    reconnect: &Reconnect,
+    epoch: f64,
+    version: &str,
+) {
+    let classified = classify_transport(error, None);
+    append(
+        store,
+        &stream_loss_span(
+            error,
+            &classified,
+            reconnect.retry_in_s,
+            reconnect.streak,
+            reconnect.ladder_step,
+            &stamp(epoch),
+            version,
+        ),
+    );
 }
 
 /// Judge every event of one SSE frame (issue #40; the gates run in the

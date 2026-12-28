@@ -346,10 +346,11 @@ fn the_loop_judges_events_and_lives_through_a_break() {
     let stop_opener = opener.clone();
 
     // The clock's calls, one per event or stream edge: 10.0 opens the
-    // stream, 11.0 judges the first event, 60.0 the first break, 63.0
+    // stream, 11.0 judges the first event, 60.0 the first break, 61.0
+    // the failed open, 63.0
     // the reopen (the gap is 3.0), 64.0 and 65.0 the next two events,
     // 70.0 the last break.
-    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0, 63.0, 64.0, 65.0, 70.0];
+    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0, 61.0, 63.0, 64.0, 65.0, 70.0, 71.0];
     let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs.clone())));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
@@ -435,7 +436,9 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         vec![
             "stream_open",
             "stream_error",
+            "stream_error",
             "stream_recovered",
+            "stream_error",
             "stream_error"
         ]
     );
@@ -444,7 +447,7 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         Some(&serde_json::json!("curl_exit_7"))
     );
     assert_eq!(
-        fleet[3].attrs.get("error"),
+        fleet[4].attrs.get("error"),
         Some(&serde_json::json!("curl_exit_28"))
     );
     // The break classes, classified (issue #123): the structured
@@ -462,20 +465,20 @@ fn the_loop_judges_events_and_lives_through_a_break() {
         .unwrap_or("");
     assert!(message.contains("connection refused"), "message={message}");
     assert_eq!(
-        fleet[3].attrs.get("class"),
+        fleet[4].attrs.get("class"),
         Some(&serde_json::json!("timeout"))
     );
-    let line = serde_json::to_string(&fleet[3]).unwrap();
+    let line = serde_json::to_string(&fleet[4]).unwrap();
     assert!(
         !line.contains('<'),
         "no raw error text may reach a span: {line}"
     );
-    assert_eq!(fleet[2].attrs.get("gap_s"), Some(&serde_json::json!(3.0)));
+    assert_eq!(fleet[3].attrs.get("gap_s"), Some(&serde_json::json!(3.0)));
 
-    // The backoffs: 1, 2 across the first outage, 1 after the reopen,
-    // and 2 for the outage of the final disconnect the script ends on -
-    // the loop sleeps once more before it notices the stop.
-    assert_eq!(*sleeps.borrow(), vec![1, 2, 1, 2]);
+    // The waits: the 50-second session ran long enough to be stable, so
+    // its loss reconnects at once; the failed open waits 1, the short
+    // second session 2, and the script's exhaustion 4.
+    assert_eq!(*sleeps.borrow(), vec![0, 1, 2, 4]);
 
     // The redaction acceptance: neither the secret nor the relay URL
     // reached any span - every trace file the store holds, read as
@@ -964,7 +967,9 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
         )),
     ]);
     let stop_opener = opener.clone();
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![5.0, 8.0, 30.0, 31.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![
+        5.0, 8.0, 30.0, 31.0, 40.0,
+    ])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || queue.borrow_mut().pop_front().expect("out of epochs")
@@ -1001,6 +1006,8 @@ fn the_loop_recovered_gap_counts_the_whole_outage() {
             "stream_open",
             "stream_error",
             "stream_recovered",
+            "stream_error",
+            // The script's exhaustion is one more failed open.
             "stream_error"
         ]
     );
@@ -1057,7 +1064,7 @@ fn a_queued_job_takes_its_run_id_and_posts_the_ack() {
     };
 
     // The clock: the open, the event's judgement, the break.
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0, 30.0])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || {
@@ -1162,7 +1169,7 @@ fn a_ping_resolves_on_the_fast_path_without_queuing() {
         )),
     };
 
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0, 30.0])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || {
@@ -1290,7 +1297,7 @@ fn an_unwired_loop_queues_without_comments() {
     let stop_opener = opener.clone();
     let fake = spiral_exec::github::FakeGitHub::new();
 
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0, 30.0])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || {
@@ -2005,7 +2012,7 @@ fn the_owner_gate_queues_the_resolved_and_skips_the_unresolved() {
     );
     let opener = FakeEventSourceFactory::new([Some(source)]);
     let stop_opener = opener.clone();
-    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0];
+    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0, 61.0];
     let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
@@ -2082,7 +2089,7 @@ fn the_owner_gate_skips_the_unresolved_and_leaves_no_queue_entry() {
     );
     let opener = FakeEventSourceFactory::new([Some(source)]);
     let stop_opener = opener.clone();
-    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0];
+    let epochs: Vec<f64> = vec![10.0, 11.0, 60.0, 61.0];
     let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
@@ -2798,7 +2805,9 @@ fn an_event_for_a_fleet_its_owner_is_no_member_of_never_queues() {
     let wiring_queue = spiral_exec::runner::JobQueue::new();
     let wiring = fleet_wiring(&wiring_queue, &fake, &["other@example.com"]);
 
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![
+        1.0, 10.0, 20.0, 30.0, 40.0,
+    ])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || {
@@ -2880,7 +2889,9 @@ fn a_member_owner_queues_under_the_targets_fleet() {
     let wiring_queue = spiral_exec::runner::JobQueue::new();
     let wiring = fleet_wiring(&wiring_queue, &fake, &["owner@example.com"]);
 
-    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![1.0, 10.0, 20.0])));
+    let epoch_queue = Rc::new(RefCell::new(VecDeque::from(vec![
+        1.0, 10.0, 20.0, 30.0, 40.0,
+    ])));
     let mut now_fn = {
         let queue = Rc::clone(&epoch_queue);
         move || {
@@ -3167,4 +3178,144 @@ fn the_durable_ledger_refuses_a_redelivery_after_the_jobs_are_gone() {
 
     clean(&home);
     clean(&root);
+}
+
+// ---------------------------------------------------------------------------
+// The reconnect ladder (issue #4674)
+// ---------------------------------------------------------------------------
+
+/// One scripted run of [`stream_loop`] with no events. `clock` is the
+/// epoch of each stream edge. The loop ends when `stop_after` waits have
+/// run (0: when the script runs out). Returns the waits and the fleet
+/// spans.
+fn ladder_run(
+    name: &str,
+    script: Vec<Option<FakeEventSource>>,
+    clock: &[f64],
+    stop_after: usize,
+) -> (Vec<u64>, Vec<spiral_core::span::Span>) {
+    let home = temp_dir(name);
+    std::fs::create_dir_all(&home).unwrap();
+    let root = temp_dir(&format!("{name}-root"));
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory(&root, "on");
+    let store = TraceStore::open(&home).unwrap();
+    let opener = FakeEventSourceFactory::new(script);
+    let stop_opener = opener.clone();
+    let mut epochs: VecDeque<f64> = clock.iter().copied().collect();
+    let mut now_fn = move || epochs.pop_front().unwrap_or(1.0e6);
+    let sleeps = Rc::new(RefCell::new(Vec::new()));
+    let mut sleep_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move |seconds: u64| sleeps.borrow_mut().push(seconds)
+    };
+    let mut stop_fn = {
+        let sleeps = Rc::clone(&sleeps);
+        move || match stop_after {
+            0 => stop_opener.is_exhausted(),
+            n => sleeps.borrow().len() >= n,
+        }
+    };
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "ladder-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+    let spans = store.fleet_spans();
+    let waits = sleeps.borrow().clone();
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&root);
+    (waits, spans)
+}
+
+fn dropped() -> Option<FakeEventSource> {
+    Some(FakeEventSource::new_broken(
+        Vec::<String>::new(),
+        "curl_exit_18",
+    ))
+}
+
+#[test]
+fn an_accept_then_drop_relay_climbs_the_ladder() {
+    // Every open succeeds and every session drops within its second.
+    let script = (0..4).map(|_| dropped()).collect();
+    let (waits, spans) = ladder_run("ladder-drop", script, &[100.0; 8], 4);
+    assert_eq!(waits, [0, 1, 2, 4]);
+    // Four losses in one second stay four records, wait and step aboard.
+    let mut losses: Vec<(u64, u64, u64)> = spans
+        .iter()
+        .filter(|s| s.kind == "stream_error")
+        .map(|s| {
+            let get = |key: &str| s.attrs.get(key).and_then(|v| v.as_u64()).unwrap();
+            (get("retry_in"), get("streak"), get("ladder_step"))
+        })
+        .collect();
+    losses.sort_by_key(|loss| loss.1);
+    assert_eq!(losses, [(0, 1, 0), (1, 2, 1), (2, 3, 2), (4, 4, 3)]);
+}
+
+#[test]
+fn a_long_session_resets_the_ladder_in_the_loop() {
+    let mut script: Vec<_> = (0..5).map(|_| dropped()).collect();
+    script[3] = Some(FakeEventSource::new_broken([": ping"], "curl_exit_18"));
+    // Open/lost pairs; only the fourth session lasts (500 seconds).
+    let clock = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 510.0, 511.0, 512.0];
+    let (waits, _) = ladder_run("ladder-reset", script, &clock, 5);
+    assert_eq!(waits, [0, 1, 2, 0, 1]);
+}
+
+#[test]
+fn a_long_connect_that_heard_nothing_is_not_a_session() {
+    // A blackholed relay: each `curl` hangs for minutes, then gives up.
+    let script = (0..3).map(|_| dropped()).collect();
+    let clock = [0.0, 100.0, 101.0, 200.0, 201.0, 300.0];
+    let (waits, _) = ladder_run("ladder-silent", script, &clock, 3);
+    assert_eq!(waits, [0, 1, 2]);
+}
+
+#[test]
+fn failed_opens_climb_and_every_one_is_recorded() {
+    let script = vec![dropped(), None, None];
+    let (waits, spans) = ladder_run("ladder-open", script, &[0.0, 1.0, 2.0, 4.0], 3);
+    assert_eq!(waits, [0, 1, 2]);
+    let errors: Vec<&str> = spans
+        .iter()
+        .filter(|s| s.kind == "stream_error")
+        .filter_map(|s| s.attrs.get("error")?.as_str())
+        .collect();
+    assert_eq!(errors, ["curl_exit_18", "open_failed", "open_failed"]);
+}
+
+#[test]
+fn a_stop_during_the_wait_opens_nothing_more() {
+    let script = vec![dropped(), dropped(), dropped()];
+    let (waits, spans) = ladder_run("ladder-stop", script, &[0.0, 1.0, 2.0, 3.0], 2);
+    assert_eq!(waits, [0, 1]);
+    let kinds: Vec<&str> = spans.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "stream_open",
+            "stream_error",
+            "stream_recovered",
+            "stream_error"
+        ]
+    );
 }

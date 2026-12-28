@@ -906,6 +906,21 @@ pub fn collect_payload(options: &Options) -> Value {
             );
         }
     }
+    // The intake's pending reconnect (issue #4674), from the newest fleet
+    // days of its stream spans.
+    if let Ok(store) = TraceStore::open(spiral_home()) {
+        let dates = store.fleet_dates();
+        let spans: Vec<Span> = dates
+            .iter()
+            .skip(dates.len().saturating_sub(2))
+            .flat_map(|date| store.read_fleet(date).spans)
+            .collect();
+        if let Some(phase) = spiral_core::intake::stream_reconnect_phase(&spans, now) {
+            if let Some(stream) = payload.get_mut("stream").and_then(Value::as_object_mut) {
+                stream.insert("reconnect".into(), phase);
+            }
+        }
+    }
     // The host log export's state (issue #194): the validated offer's
     // scope - the pointer the operator walks from a run or work item
     // to the host logs an unexpected stop is reconstructed from - plus
