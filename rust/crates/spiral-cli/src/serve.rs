@@ -948,6 +948,14 @@ pub fn collect_payload(options: &Options) -> Value {
     {
         stream.insert("journal".into(), journal_mode_payload(&options.home));
     }
+    // The trace store's maintenance health (issue #4680): the last
+    // bounded pass's outcome and the scheduler's next cadence, read off
+    // the store home's maintenance.json - the additive key the
+    // dashboard's daemon panel renders. Maintenance never run reads as
+    // `maintenance: null`.
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("maintenance".into(), maintenance_payload(&options.home));
+    }
     payload
 }
 
@@ -970,6 +978,22 @@ pub fn journal_mode_payload(home: &str) -> Value {
         })),
         Err(_) => serde_json::json!({ "mode": null, "warning": null }),
     }
+}
+
+/// The trace store's maintenance record (issue #4680), read off the
+/// store home's `maintenance.json` - the scheduler's cadence, the last
+/// bounded pass's outcome and the compacted files' fingerprints, exactly
+/// the shape `spiral_store::trace_maintenance` writes. A home without a
+/// pass reads as `null` (the dashboard's never-ran line); a wrecked
+/// record reads as `null` too (the next pass rewrites it - a cache, not
+/// a contract).
+pub fn maintenance_payload(home: &str) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    spiral_store::trace_maintenance::maintenance_value(&home)
 }
 
 /// The host log export's JSON state (issue #194), read off the spiral

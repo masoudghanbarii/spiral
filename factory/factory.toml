@@ -1166,12 +1166,14 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#4679): panicking_calls 6762 -> 6810 for the ownership recheck's
 # tests (the recheck module, the runner-loop file and the unreadable-trail
 # case); no product code panics; every other limit is untouched.
+# Ratchet (#4951): panicking_calls 6810 -> 6814 for the worktree
+# readers' tests; no product code panics; every other limit is untouched.
 name = "panicking_calls"
-limit = 6812
-since = "2026-12-28T17:05:00Z"
-# Ratchet (#4690): panicking_calls 6810 -> 6812 — the scoring code keeps
-# the two run-error guards' test asserts and the null-rule verdict spans
-# (+2 over master's ledger).
+limit = 6816
+since = "2026-12-28T17:08:00Z"
+# Ratchet (#4690): panicking_calls 6812 -> 6816 — the scoring code's two
+# run-error guards' test asserts and the null-rule verdict spans stacked
+# over master's 6814 (+4 net).
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

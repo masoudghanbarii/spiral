@@ -74,6 +74,7 @@ pub mod template_store;
 pub mod trace;
 pub mod trace_batch;
 pub mod trace_index;
+pub mod trace_maintenance;
 pub mod trigger_state;
 pub mod user_state;
 pub mod watches;

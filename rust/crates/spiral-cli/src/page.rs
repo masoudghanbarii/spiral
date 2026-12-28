@@ -93,6 +93,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
 <h2>Daemon</h2><div class="panel" id="daemon"></div>
+<h2>Trace maintenance</h2><div class="panel" id="maintenance"></div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
 const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -275,6 +276,19 @@ if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing
 else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
 '<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
 '<td>'+fmtS(dd.uptime_s)+'</td><td>'+shortIso(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
+// The trace store's maintenance health (issue #4680): the last bounded
+// pass and the scheduler's next cadence - what maintenance is doing to
+// the store, plainly. No pass yet reads as the dim never-ran line.
+const mt=(d.maintenance||{}).scheduler?d.maintenance:null;const mn=document.getElementById('maintenance');
+if(!mt||!mt.scheduler)mn.innerHTML='<span class="dim">trace maintenance has not run yet</span>';
+else{const lp=mt.scheduler.last_outcome;const capped=mt.scheduler.consecutive_capped||0;
+const started=lp?new Date(lp.started_ms*1000).toLocaleString():'-';
+const inS=Math.max(0,((mt.scheduler.next_due_ms||0)-Date.now())/1000);
+const capPill=lp&&lp.cap_hit?' '+pill('warn','capped'):'';
+const backoff=capped>0?' <span class="dim">(backoff ×'+esc(capped)+')</span>':'';
+mn.innerHTML='<table><tr><th>last pass</th><th>took</th><th>compacted</th><th>spans dropped</th><th>bytes reclaimed</th><th>commits</th><th>next cadence</th></tr>'+
+(lp?'<tr><td>'+esc(started)+capPill+'</td><td>'+fmtS(lp.duration_ms/1000)+'</td><td>'+esc(lp.items_compacted)+'</td><td>'+esc(lp.spans_dropped)+'</td><td>'+esc(lp.bytes_reclaimed)+'</td><td>'+esc(lp.commits)+'</td><td>'+fmtS(inS)+backoff+'</td></tr>':'<tr><td colspan="7" class="dim">no pass recorded yet</td></tr>')+
+'</table>';}
 const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
 const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
 document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">none discovered</span>')+
