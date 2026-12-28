@@ -843,6 +843,7 @@ fn a_run_verifier_renders_and_appends_the_verdict_span() {
 #[test]
 fn an_issue_without_criteria_gets_a_skipped_verdict() {
     let mut h = Harness::new("verifier-skipped");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
     // The default issue of the fake has no body: no criteria to judge.
     h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
     let action = run_verifier_action();
@@ -864,6 +865,7 @@ fn an_issue_without_criteria_gets_a_skipped_verdict() {
 #[test]
 fn an_error_answer_falls_back_to_the_next_model_once() {
     let mut h = Harness::new("verifier-fallback");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
     h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
     h.agent = FakeAgentRunner::new()
         .with_answer("model/one", ERROR_ANSWER)
@@ -888,6 +890,7 @@ fn an_error_answer_falls_back_to_the_next_model_once() {
 #[test]
 fn a_runner_error_also_moves_to_the_next_model() {
     let mut h = Harness::new("verifier-runner-error");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
     h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
     h.agent = FakeAgentRunner::new()
         .with_error(
@@ -912,6 +915,7 @@ fn a_runner_error_also_moves_to_the_next_model() {
 #[test]
 fn an_unusable_final_verdict_lands_and_fails_the_action() {
     let mut h = Harness::new("verifier-error-verdict");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
     h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
     h.agent = FakeAgentRunner::new()
         .with_answer("model/one", ERROR_ANSWER)
@@ -1259,7 +1263,10 @@ fn a_park_appends_the_parked_span() {
 /// Seed the store with the item's two GitHub facts: a PR and green CI on
 /// its head SHA - enough for the verifier cycle to start.
 fn seeded(label: &str) -> Harness {
-    let h = Harness::new(label);
+    let mut h = Harness::new(label);
+    // The verifiable diff: the guard's fail-closed mouth (issue #4690)
+    // only speaks when the head carries nothing at all.
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
     h.store
         .append(&pr_opened(29, 5, SHA, "2026-12-11T00:00:00Z"))
         .expect("pr span");
