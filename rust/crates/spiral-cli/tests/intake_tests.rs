@@ -3195,11 +3195,10 @@ fn ladder_run(
     stop_after: usize,
 ) -> (Vec<u64>, Vec<spiral_core::span::Span>) {
     let home = temp_dir(name);
-    std::fs::create_dir_all(&home).unwrap();
+    let _ = std::fs::create_dir_all(&home);
     let root = temp_dir(&format!("{name}-root"));
-    std::fs::create_dir_all(&root).unwrap();
     write_factory(&root, "on");
-    let store = TraceStore::open(&home).unwrap();
+    let store = store_of(&home);
     let opener = FakeEventSourceFactory::new(script);
     let stop_opener = opener.clone();
     let mut epochs: VecDeque<f64> = clock.iter().copied().collect();
@@ -3259,16 +3258,19 @@ fn an_accept_then_drop_relay_climbs_the_ladder() {
     let (waits, spans) = ladder_run("ladder-drop", script, &[100.0; 8], 4);
     assert_eq!(waits, [0, 1, 2, 4]);
     // Four losses in one second stay four records, wait and step aboard.
-    let mut losses: Vec<(u64, u64, u64)> = spans
+    let mut losses: Vec<[Option<u64>; 3]> = spans
         .iter()
         .filter(|s| s.kind == "stream_error")
         .map(|s| {
-            let get = |key: &str| s.attrs.get(key).and_then(|v| v.as_u64()).unwrap();
-            (get("retry_in"), get("streak"), get("ladder_step"))
+            ["streak", "retry_in", "ladder_step"]
+                .map(|key| s.attrs.get(key).and_then(|v| v.as_u64()))
         })
         .collect();
-    losses.sort_by_key(|loss| loss.1);
-    assert_eq!(losses, [(0, 1, 0), (1, 2, 1), (2, 3, 2), (4, 4, 3)]);
+    losses.sort();
+    assert_eq!(
+        losses,
+        [[1, 0, 0], [2, 1, 1], [3, 2, 2], [4, 4, 3]].map(|loss| loss.map(Some))
+    );
 }
 
 #[test]

@@ -1563,8 +1563,8 @@ fn the_reconnect_phase_follows_the_newest_stream_span() {
     let phase = |now: f64| {
         stream_reconnect_phase(&spans, now).map(|p| {
             (
-                p["phase"].as_str().unwrap().to_string(),
-                p["remaining_s"].as_u64().unwrap(),
+                p["phase"].as_str().unwrap_or_default().to_string(),
+                p["remaining_s"].as_u64().unwrap_or(u64::MAX),
             )
         })
     };
