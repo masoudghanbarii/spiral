@@ -82,8 +82,8 @@ pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
     }
 }
 
-/// Take in the folders found. `home`, the project of the folder Spiral works
-/// in, is the place until another is entered. The same folder can get another
+/// Take in the folders found. `home`, the project of the first folder added,
+/// is the place until another is entered. The same folder can get another
 /// key, when its remote changes or the work items spell it otherwise: its old
 /// and new key then come back, for what is kept under them.
 pub fn take_folders(
@@ -91,18 +91,26 @@ pub fn take_folders(
     found: BTreeMap<String, ProjectFolder>,
     home: Option<String>,
 ) -> Option<(String, String)> {
+    let path = home
+        .as_ref()
+        .and_then(|home| found.get(home))
+        .map(|folder| folder.path.clone());
     desk.folders = found;
     desk.folders_read = true;
     // A read that finds no home leaves the last one known, so the next one
     // can still say what became of it.
-    let old = match &home {
-        Some(home) => desk.home.replace(home.clone()),
-        None => desk.home.clone(),
+    let Some(home) = home else {
+        desk.place = desk.place.take().or_else(|| desk.home.clone());
+        return None;
     };
-    if desk.place.is_none() || desk.place == old {
-        desk.place = home.clone().or(old.clone());
+    let old = desk.home.replace(home.clone());
+    // Another folder as the first is another project, not the same one renamed.
+    let same = std::mem::replace(&mut desk.home_path, path.clone()) == path;
+    let renamed = old.filter(|old| same && *old != home);
+    if desk.place.is_none() || (renamed.is_some() && desk.place == renamed) {
+        desk.place = Some(home.clone());
     }
-    old.zip(home).filter(|(old, new)| old != new)
+    renamed.map(|old| (old, home))
 }
 
 /// The folder new sessions work in: the one of the project the window is in.
@@ -439,6 +447,14 @@ mod tests {
         desk.place = home("o/other");
         assert!(take_folders(&mut desk, found("w"), home("w")).is_some());
         assert_eq!(desk.place, home("o/other"), "entered, so it stays");
+        desk.place = home("w");
+        let other = ProjectFolder {
+            path: "/x".into(),
+            ..Default::default()
+        };
+        let next = BTreeMap::from([("x".to_string(), other)]);
+        assert_eq!(take_folders(&mut desk, next, home("x")), None);
+        assert_eq!(desk.place, home("w"), "another folder is not a rename");
         assert_eq!(take_folders(&mut desk, BTreeMap::new(), None), None);
     }
 

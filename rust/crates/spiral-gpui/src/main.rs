@@ -548,6 +548,50 @@ impl Shell {
         self.state.items = projects::only_added(&self.every_item, &self.state.desk.folders);
     }
 
+    /// Take a project off the list. Nothing on disk is deleted.
+    fn remove_project(&mut self, key: &str, cx: &mut Context<Self>) {
+        let own = self.own_sessions();
+        if own.iter().any(|one| one.project == key && one.busy) {
+            self.refuse(key, NoStart::Busy);
+            return;
+        }
+        let Some(folder) = self.state.desk.folders.get(key) else {
+            return;
+        };
+        if let Err(why) = folders::remove(&spiral_home(), std::path::Path::new(&folder.path)) {
+            self.toast = Some((why, "The project was not removed."));
+            return;
+        }
+        self.away.remove(key);
+        self.parked.retain(|one| one.project != key);
+        let desk = &mut self.state.desk;
+        desk.folders.remove(key);
+        desk.open_projects.remove(key);
+        if desk.home.as_deref() == Some(key) {
+            (desk.home, desk.home_path) = (None, None);
+        }
+        if desk.place.as_deref() == Some(key) {
+            desk.place = None;
+            self.talks += 1;
+            let fresh = Away {
+                talk_id: self.talks,
+                ..Away::default()
+            };
+            (self.talk, self.talk_id) = (fresh.talk, fresh.talk_id);
+            (self.blocks, self.folder_tree) = (fresh.blocks, None);
+            (self.prompt, self.command_line) = (String::new(), String::new());
+            self.history.clear();
+            self.history_at = None;
+            self.edits.remove(&Field::Prompt);
+            self.edits.remove(&Field::Command);
+            self.tree = None;
+            self._folder_task = None;
+        }
+        self.show_items();
+        self.follow_folders(cx);
+        cx.notify();
+    }
+
     /// Pick a folder and keep it as a project.
     fn add_project(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -976,6 +1020,7 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.to_string()))
             }
             ShellAction::AddProject => self.add_project(cx),
+            ShellAction::RemoveProject(key) => self.remove_project(&key, cx),
             ShellAction::NotBuilt(what) => {
                 self.toast = Some(not_built(&what));
             }
@@ -2185,6 +2230,18 @@ impl Shell {
     /// item share the desk actions.
     fn palette_pick(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            PaletteAction::RemoveProject => {
+                self.close_palette();
+                match self.state.desk.place.clone() {
+                    Some(place) => self.remove_project(&place, cx),
+                    None => {
+                        self.toast = Some((
+                            "No project to remove".into(),
+                            "Add one with + in the sidebar.",
+                        ))
+                    }
+                }
+            }
             PaletteAction::AddProject => {
                 self.close_palette();
                 self.add_project(cx);

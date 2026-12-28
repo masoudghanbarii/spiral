@@ -196,6 +196,23 @@ fn header(on: &OnAction) -> impl IntoElement {
         ))
 }
 
+/// Takes the project off the list. Its folder stays as it is.
+fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
+    let on = on.clone();
+    press(
+        div()
+            .id(("project-remove", at))
+            .flex_shrink_0()
+            .tooltip(|_, cx| {
+                cx.new(|_| Tip("Takes it off this list. No files are deleted.".into()))
+                    .into()
+            })
+            .child(link_row("Remove", Trail::Bare, 8.0)),
+        Feel::Fitted(RADIUS_CONTROL),
+        move |_, window, cx| on(ShellAction::RemoveProject(key.clone()), window, cx),
+    )
+}
+
 fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
     div().flex_shrink_0().mb(px(8.0)).child(acts(
         "search-projects",
@@ -304,7 +321,8 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             ShellAction::OpenFactory(project.key.clone()),
             "Factory",
             Trail::Onward,
-        ));
+        ))
+        .child(remove_row(at, project.key.clone(), on));
     project_card(
         acts(
             ("project", at),

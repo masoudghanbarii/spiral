@@ -71,6 +71,8 @@ pub enum ShellAction {
     NotBuilt(std::borrow::Cow<'static, str>),
     /// Pick a folder to add as a project.
     AddProject,
+    /// Take a project off the list.
+    RemoveProject(String),
     Menu(menus::Command),
     /// Show a session of the Projects sidebar: its work item.
     OpenItem(ItemRef),
@@ -2052,6 +2054,8 @@ pub enum PaletteAction {
     StopRun,
     /// Pick a folder to add as a project.
     AddProject,
+    /// Take the project the window is in off the list.
+    RemoveProject,
 }
 
 /// The palette's commands for the current shell state. The Inspector row is
@@ -2087,6 +2091,7 @@ pub fn palette_entries(
     entries.push(("Settings", "⌘,", PaletteAction::Settings));
     entries.push(("Search work items", "⌘F", PaletteAction::Search));
     entries.push(("Add project folder", "", PaletteAction::AddProject));
+    entries.push(("Remove current project", "", PaletteAction::RemoveProject));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries
 }

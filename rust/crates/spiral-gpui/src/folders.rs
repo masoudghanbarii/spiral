@@ -39,8 +39,19 @@ pub fn add(spiral_home: &Path, folder: &Path) -> Result<(), String> {
         return Ok(());
     }
     all.push(folder.to_path_buf());
+    keep(spiral_home, &all)
+}
+
+/// Take `folder` off the list. The folder itself is not touched.
+pub fn remove(spiral_home: &Path, folder: &Path) -> Result<(), String> {
+    let mut all = added(spiral_home)?;
+    all.retain(|one| one != folder);
+    keep(spiral_home, &all)
+}
+
+fn keep(spiral_home: &Path, all: &[PathBuf]) -> Result<(), String> {
     let said = |error: std::io::Error| error.to_string();
-    let text = serde_json::to_vec_pretty(&all).map_err(|error| error.to_string())?;
+    let text = serde_json::to_vec_pretty(all).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(spiral_home).map_err(said)?;
     // Whole or not at all.
     let part = spiral_home.join(format!("{ADDED}.part"));
@@ -178,6 +189,9 @@ mod tests {
         assert_eq!(add(&list, &work), Ok(()));
         assert_eq!(add(&list, &work), Ok(()));
         assert_eq!(added(&list), Ok(vec![work.clone()]), "kept, once");
+        assert_eq!(remove(&list, &work), Ok(()));
+        assert_eq!(added(&list), Ok(Vec::new()), "taken off");
+        assert!(work.is_dir(), "the folder stays");
         std::fs::write(list.join(ADDED), "nonsense")?;
         assert!(added(&list).is_err() && add(&list, &work).is_err());
         git(&work, &["init", "-b", "main"]);

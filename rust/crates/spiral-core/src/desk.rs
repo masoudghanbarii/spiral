@@ -193,8 +193,10 @@ pub struct Desk {
     pub folders: BTreeMap<String, crate::projects::ProjectFolder>,
     /// The project new sessions start in, as `folders` names it.
     pub place: Option<String>,
-    /// The project that is the folder Spiral works in.
+    /// The project of the first folder added.
     pub home: Option<String>,
+    /// Where that folder is.
+    pub home_path: Option<String>,
     /// `folders` has been read. Until then nobody knows what is missing.
     pub folders_read: bool,
     /// The window's own conversations and Terminals.
