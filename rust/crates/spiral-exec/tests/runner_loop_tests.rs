@@ -8245,3 +8245,327 @@ fn an_unconfirmed_hold_expires_to_its_owner() {
     assert_eq!(family.sweep(&JobQueue::new()), 1);
     family.assert_released("quota_expired", 1);
 }
+
+// --------------------------------------------------- recovery (#4683)
+
+use spiral_core::state::{fold as fold_item, ItemState};
+
+fn interrupt_onto(store: &TraceStore, number: u64, run: u64, from: f64) {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    for (offset, kind) in [(0.0, "run_started"), (1.0, "run_finished")] {
+        let at = from + offset;
+        let ts = iso(Some(at)).expect("the stamp");
+        let mut attrs = serde_json::Map::new();
+        if kind == "run_finished" {
+            attrs.insert("status".into(), serde_json::json!("interrupted"));
+        }
+        store
+            .append(&Span::new(
+                span_id("daemon", &format!("recovery-test:{number}:{run}:{offset}")),
+                ts,
+                Some(item.clone()),
+                Some(run),
+                spiral_core::span::Stage::Build,
+                kind,
+                "daemon",
+                "3fa9c1e2b7d0",
+                attrs,
+            ))
+            .expect("the span appends");
+    }
+}
+
+/// The fold's state of one work item, read from the store.
+fn folded_state(store: &TraceStore, number: u64) -> Option<ItemState> {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    fold_item(&store.read_item(&item).spans).state
+}
+
+/// The kinds one work item's trail carries.
+fn trail_kinds(store: &TraceStore, number: u64) -> Vec<String> {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect()
+}
+
+/// The stage's pending count, driven to exhaustion: one directive a
+/// call, the stamp clock reading one step past the last one it took.
+fn drive_recovery(store: &TraceStore, queue: &JobQueue, mut now: f64) -> usize {
+    loop {
+        now += 1.0;
+        let mut stamp = move || {
+            now += 1.0;
+            now
+        };
+        let pending =
+            spiral_exec::runner::recovery_stage(store, queue, &config(&["alpha"]), &mut stamp);
+        if pending == 0 {
+            return 0;
+        }
+    }
+}
+
+/// The recovery stage walks an interrupted batch back, and the queue
+/// runs on: three interrupted items re-queue (the batch, not just the
+/// first run touched), the job behind them keeps its place, and the
+/// fresh projection names no item in interruption (acceptances 5, 8
+/// and 10).
+#[test]
+fn the_recovery_stage_walks_the_interrupted_batch_back() {
+    let store = store("recovery-stage-batch");
+    for (number, run) in [(51, 61), (52, 62), (53, 63)] {
+        interrupt_onto(&store, number, run, 10.0);
+    }
+    // The job behind the interrupted runs - the queue holds it.
+    let queue = JobQueue::new();
+    queue.push(job_for(54, 5.0));
+
+    drive_recovery(&store, &queue, 20.0);
+
+    // The waiting job holds its place ahead of the recovered items; the
+    // recovered ones re-queue behind it, in trace order.
+    let (popped, _) = queue.try_pop().expect("the waiting job still waits");
+    assert_eq!(popped.item.to_string(), format!("{REPO}#54"));
+    for number in [51, 52, 53] {
+        let (popped, _) = queue.try_pop().expect("the recovered item re-queued");
+        assert_eq!(popped.item.to_string(), format!("{REPO}#{number}"));
+    }
+    assert!(queue.is_empty());
+    // The fleet view: every item re-queued - none stuck in interruption
+    // - and each trail carrying its pass and its settled cut.
+    for number in [51, 52, 53] {
+        assert_eq!(folded_state(&store, number), Some(ItemState::Queued));
+        let kinds = trail_kinds(&store, number);
+        assert!(
+            kinds.iter().any(|kind| kind == "recovery_pass"),
+            "{kinds:?}"
+        );
+        assert!(kinds.iter().any(|kind| kind == "recovery_cut"), "{kinds:?}");
+    }
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-batch"));
+}
+
+/// The undefined settled cut is an incomplete pass, never a success
+/// (acceptance 6): a stray `recovery_pass` whose cut never landed is
+/// re-passed by the stage - the trail carries the pass again, and the
+/// cut that was missing.
+#[test]
+fn the_undefined_settled_cut_is_an_incomplete_pass() {
+    let store = store("recovery-stage-undefined-cut");
+    interrupt_onto(&store, 71, 81, 1.0);
+    // The stray: a pass appended without its settled cut - exactly the
+    // record an interrupted writer would leave behind.
+    let item: ItemRef = format!("{REPO}#71").parse().expect("owner/repo#issue");
+    let [stray_pass, _the_cut_that_never_landed] =
+        spiral_core::recover::pass_spans(81, &item, 12.0, 1, "3fa9c1e2b7d0");
+    store.append(&stray_pass).expect("the stray pass appends");
+
+    {
+        let mut at = 20.0;
+        let mut stamp = move || {
+            at += 1.0;
+            at
+        };
+        spiral_exec::runner::recovery_stage(
+            &store,
+            &JobQueue::new(),
+            &config(&["alpha"]),
+            &mut stamp,
+        )
+    };
+
+    // The stage re-passed (the stray was incomplete): the trail now
+    // carries a second pass and the cut, and the item re-queued.
+    let kinds = trail_kinds(&store, 71);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "recovery_pass").count(),
+        2,
+        "the stray pass was never read as success: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "recovery_cut").count(),
+        1,
+        "the missing cut has landed: {kinds:?}"
+    );
+    assert_eq!(folded_state(&store, 71), Some(ItemState::Queued));
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-undefined-cut"));
+}
+
+/// The recovery's spent budget parks the run with its reason (issue
+/// #4683): the trail carries the parked span, the fold names Parked
+/// with the note, and the queue moves on - no run left looking busy.
+#[test]
+fn the_recovery_stage_parks_when_the_projection_never_settles() {
+    let store = store("recovery-stage-park");
+    interrupt_onto(&store, 72, 91, 1.0);
+    // Three passes on the record, no settled cut anywhere: the budget
+    // the projection itself carries.
+    let item: ItemRef = format!("{REPO}#72").parse().expect("owner/repo#issue");
+    for attempt in 1..=3 {
+        let [pass, _cut] = spiral_core::recover::pass_spans(
+            91,
+            &item,
+            10.0 + attempt as f64,
+            attempt,
+            "3fa9c1e2b7d0",
+        );
+        store.append(&pass).expect("the pass span appends");
+    }
+
+    {
+        let mut at = 20.0;
+        let mut stamp = move || {
+            at += 1.0;
+            at
+        };
+        spiral_exec::runner::recovery_stage(
+            &store,
+            &JobQueue::new(),
+            &config(&["alpha"]),
+            &mut stamp,
+        )
+    };
+
+    let kinds = trail_kinds(&store, 72);
+    assert!(
+        kinds.iter().any(|kind| kind == "recovery_parked"),
+        "the park landed: {kinds:?}"
+    );
+    assert_eq!(folded_state(&store, 72), Some(ItemState::Parked));
+    let item_trace = store.read_item(&item);
+    let says = item_trace
+        .spans
+        .iter()
+        .filter(|span| span.kind == "recovery_parked")
+        .any(|span| {
+            span.attrs.get("reason").and_then(|r| r.as_str())
+                == Some(spiral_core::recover::PARK_REASON)
+        });
+    assert!(says, "the park names its reason");
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-park"));
+}
+
+/// The projection mutated between stage calls: a fresh interruption
+/// lands after one run settled. The next call reads it fresh and passes
+/// the re-interrupted surface - never the earlier read trusted
+/// (acceptance 9, #4683's no-cache rule).
+#[test]
+fn the_recovery_stage_re_reads_a_mutated_projection() {
+    let store = store("recovery-stage-mutated");
+    interrupt_onto(&store, 73, 101, 1.0);
+    let queue = JobQueue::new();
+
+    drive_recovery(&store, &queue, 10.0);
+    assert_eq!(
+        folded_state(&store, 73),
+        Some(ItemState::Queued),
+        "run 101 settled with its pass"
+    );
+    assert_eq!(
+        trail_kinds(&store, 73)
+            .iter()
+            .filter(|kind| *kind == "recovery_cut")
+            .count(),
+        1
+    );
+
+    // The mutation lands after the recovery: the same item interrupted
+    // again under a new run.
+    interrupt_onto(&store, 73, 102, 20.0);
+    assert_eq!(
+        folded_state(&store, 73),
+        Some(ItemState::Interrupted),
+        "the mutation interrupted the item again"
+    );
+
+    drive_recovery(&store, &queue, 30.0);
+
+    // The fresh read found the new run and passed it too: a cut on the
+    // trail for the re-interrupted surface as well, the item back in
+    // the queue, nothing pending (the exact cut count is each round's
+    // own: the re-interrupted run re-passes within its budget).
+    assert!(
+        trail_kinds(&store, 73)
+            .iter()
+            .filter(|kind| *kind == "recovery_cut")
+            .count()
+            >= 2,
+        "both surfaces settled on fresh reads"
+    );
+    assert_eq!(folded_state(&store, 73), Some(ItemState::Queued));
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-mutated"));
+}
+
+/// The stall, and the queue that resumes (acceptance 7): a queued job
+/// waits behind an interrupted run; the clock advances while the
+/// recovery holds the pop; when the stage settles the run the queue
+/// drains - the waiting job runs first, the recovered item behind it,
+/// and the fleet view names no interruption.
+#[test]
+fn the_queue_advances_after_the_recovery_settles() {
+    let store = store("recovery-stage-advance");
+    // Three interrupted runs (the multi-interruption case the trivial
+    // path hides, issue #4683).
+    for (number, run) in [(76, 121), (77, 122), (78, 123)] {
+        interrupt_onto(&store, number, run, 5.0);
+    }
+    // The run behind them.
+    let queue = JobQueue::new();
+    queue.push(job_for(79, 3.0));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 400
+    };
+    // The clock advances through the recovery passes and the runs.
+    let steps: Vec<f64> = (1..=400).map(|step| step as f64).collect();
+    let mut now = clock(&steps);
+
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &store,
+        &config(&["alpha"]),
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+
+    // The queue drained: the waiting job and every recovered item ran.
+    assert_eq!(served, 4);
+    assert_eq!(agent.build_calls(), 4);
+    // No run stuck in interruption in the fleet view, and the recovered
+    // items' trails carry their passes and cuts.
+    for (number, run) in [(76, 121), (77, 122), (78, 123)] {
+        let got = folded_state(&store, number);
+        assert_ne!(
+            got,
+            Some(ItemState::Interrupted),
+            "item {number} recovered (run {run})"
+        );
+        let kinds = trail_kinds(&store, number);
+        assert!(
+            kinds.iter().any(|kind| kind == "recovery_pass"),
+            "{kinds:?}"
+        );
+    }
+    // The waiting job ran in its own right (its trail started a run).
+    let kinds = trail_kinds(&store, 79);
+    assert!(kinds.iter().any(|kind| kind == "run_started"), "{kinds:?}");
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-advance"));
+}

@@ -1571,6 +1571,27 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Queued);
                 }
             }
+            "recovery_pass" => {
+                // The turn-start checkpoint recovery's one pass (issue
+                // #4683): the interrupted run's work walks back into the
+                // queue. Only an `Interrupted` item moves - the same
+                // one-gate precedent every status flip follows (the
+                // re-queue shapes `retry_initiated` and `force_started`
+                // keep; the store is append-only, the interrupted run's
+                // spans stay readable in place).
+                if state == Some(ItemState::Interrupted) {
+                    state = Some(ItemState::Queued);
+                }
+            }
+            "recovery_parked" => {
+                // The recovery's pass budget spent and the projection
+                // never confirmed the run settled (issue #4683): the run
+                // parks with its reason - a parked run, never one that
+                // looks busy and is not. The park's own words fold as
+                // the status note (issue #186).
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
             "title_renamed" => {
                 // Owner-side title editing (issue #1595): a rename is a
                 // pure title update - the item's state never moves on a

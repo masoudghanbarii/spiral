@@ -3438,3 +3438,83 @@ fn a_terminal_fold_without_children_is_not_indeterminate() {
     assert!(terminal_childless.children.is_empty());
     assert!(!terminal_childless.indeterminate);
 }
+
+// ------------------------------------------------- recovery (issue #4683)
+
+/// The turn-start checkpoint recovery's pass re-queues an `Interrupted`
+/// item (issue #4683): the interrupted run's work walks back into the
+/// queue.
+#[test]
+fn table_row_recovery_pass_requeues_an_interrupted_item() {
+    let view = fold(&[
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "run_finished",
+            Some(11),
+            json!({"status": "interrupted"}),
+        ),
+        sp(
+            "2026-12-10T21:02:00Z",
+            "recovery_pass",
+            Some(11),
+            json!({"of_run": 11, "attempts": 1}),
+        ),
+    ]);
+    assert_eq!(state_of(&view), Some(ItemState::Queued));
+}
+
+/// The same one-gate precedent every status flip keeps: a recovery pass
+/// on an item that never sat in interruption (or already left it) moves
+/// nothing.
+#[test]
+fn table_row_recovery_pass_only_from_interrupted() {
+    let view = fold(&[sp(
+        "2026-12-10T21:00:00Z",
+        "recovery_pass",
+        Some(11),
+        json!({"of_run": 11}),
+    )]);
+    assert_eq!(state_of(&view), None);
+
+    let again = fold(&[
+        sp("2026-12-10T21:00:00Z", "queued", Some(11), json!({})),
+        sp(
+            "2026-12-10T21:01:00Z",
+            "recovery_pass",
+            Some(11),
+            json!({"of_run": 11}),
+        ),
+    ]);
+    assert_eq!(state_of(&again), Some(ItemState::Queued));
+}
+
+/// The recovery's spent budget parks the item, the park's own reason
+/// folding as the status note: the fleet view shows a parked run, never
+/// one that looks busy and is not.
+#[test]
+fn table_row_recovery_parked_parks_with_its_reason() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "recovery_parked",
+        json!({"of_run": 11, "reason": "turn-start recovery: the run did not settle after 3 recovery passes"}),
+    );
+    assert_eq!(state_of(&view), Some(ItemState::Parked));
+    assert_eq!(
+        view.park_note.as_deref(),
+        Some("turn-start recovery: the run did not settle after 3 recovery passes"),
+        "the park's reason is the status note the view speaks"
+    );
+}
+
+/// The settled cut is a bookkeeping marker: the fold leaves the state
+/// it stands on alone (the recovery protocol reads it, not the fold).
+#[test]
+fn table_row_recovery_cut_is_inert() {
+    let view = one(
+        "2026-12-10T21:00:00Z",
+        "recovery_cut",
+        json!({"of_run": 11}),
+    );
+    assert_eq!(state_of(&view), None);
+}

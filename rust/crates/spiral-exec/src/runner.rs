@@ -4947,6 +4947,113 @@ fn append(store: &TraceStore, span: &spiral_core::span::Span) {
     }
 }
 
+// --------------------------------------------------- recovery (#4683)
+
+/// The fresh projection the recovery stage reads: every work item's
+/// spans, read now - never the last pass's copy (issue #4683: every
+/// pass is followed by a fresh read, and the stage's own head is one).
+fn recovery_spans(store: &TraceStore) -> Vec<spiral_core::span::Span> {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: recovery could not list work items: {e}");
+            return Vec::new();
+        }
+    };
+    let mut spans = Vec::new();
+    for item in &items {
+        spans.extend(store.read_item(item).spans);
+    }
+    spans
+}
+
+/// Whether the run's item waits in this queue or runs right now - the
+/// requeue's own guards, the reconciles' shape (a second entry would
+/// run the item twice).
+fn item_in_flight_or_waiting(queue: &JobQueue, item: &spiral_core::span::ItemRef) -> bool {
+    queue.contains_item(item)
+        || queue.current().is_some_and(|current| {
+            current.repo == format!("{}/{}", item.owner, item.repo) && current.issue == item.issue
+        })
+}
+
+/// The turn-start checkpoint recovery (issue #4683): before the queue
+/// advances, the runs interrupted mid-turn walk back. One directive a
+/// call - a recovery pass, or the park its exhausted budget earns - and
+/// the projection is read fresh at the head and again after the
+/// append: the compare target is the fold as the store holds it right
+/// now, never the earlier effect. The call returns how many runs are
+/// still pending after it; the caller holds the pop while that count
+/// stands, so the queue advances on settled or parked runs only. The
+/// clock rides in `stamp` and is read only when a directive actually
+/// appends - a pass-less sweep consumes no ticks of it.
+pub fn recovery_stage(
+    store: &TraceStore,
+    queue: &JobQueue,
+    config: &RunnerConfig,
+    stamp: &mut dyn FnMut() -> f64,
+) -> usize {
+    let fresh = recovery_spans(store);
+    let pending = spiral_core::recover::pending_runs(&fresh);
+    let Some(first) = pending.first().cloned() else {
+        return 0;
+    };
+    let factory_version = config.factory_version.clone();
+    match spiral_core::recover::decide(&fresh, &first) {
+        spiral_core::recover::Directive::Settled { run } => {
+            // The projection confirmed between directives: this call
+            // spends nothing, the re-read below reports the truth.
+            let _ = run;
+        }
+        spiral_core::recover::Directive::Pass { run } => {
+            let attempts = spiral_core::recover::attempted_passes(&fresh, run) + 1;
+            // The stamp floor: a clock that reads behind the trail (a
+            // skewed or restored host) still stamps the recovery
+            // strictly after the interruption it settles - the
+            // canonical order the fresh read relies on (issue #4683).
+            let epoch = spiral_core::recover::stamp_floor(&fresh, &first)
+                .map(|floor| stamp().max(floor))
+                .unwrap_or_else(&mut *stamp);
+            let [pass, cut] = spiral_core::recover::pass_spans(
+                run,
+                &first.item,
+                epoch,
+                attempts,
+                &factory_version,
+            );
+            // The re-queue first, the spans after: an entry waiting in
+            // this queue already (the guards skip the push) still needs
+            // its pass on the record - the projection carries both.
+            if !item_in_flight_or_waiting(queue, &first.item) {
+                let job = spiral_core::recover::job(&first.item, &pass, epoch);
+                queue.push(job);
+            }
+            append(store, &pass);
+            append(store, &cut);
+        }
+        spiral_core::recover::Directive::Park { run, reason } => {
+            // The same stamp floor the pass keeps: the park lands
+            // strictly after the interruption (the skew guard).
+            let epoch = spiral_core::recover::stamp_floor(&fresh, &first)
+                .map(|floor| stamp().max(floor))
+                .unwrap_or_else(&mut *stamp);
+            let park = spiral_core::recover::parked_span(
+                run,
+                &first.item,
+                epoch,
+                reason,
+                &factory_version,
+            );
+            append(store, &park);
+            eprintln!("spiral runner: run {run} parked: {reason}");
+        }
+    }
+    // The fresh read the pass or the park owes (issue #4683): the count
+    // the caller holds the pop against is the projection as it stands
+    // after the append, never the read the directive decided on.
+    spiral_core::recover::pending_runs(&recovery_spans(store)).len()
+}
+
 // --------------------------------------------------- dispatch denial (#208)
 
 /// The stable reason the mid-queue owner re-validation denies with
@@ -5978,6 +6085,16 @@ pub fn serve(
                 last_request_sweep = tick;
                 sweep_quota_retries(queue, github, store, config, tick);
             }
+        }
+        // The turn-start checkpoint recovery (issue #4683): before the
+        // queue advances, the interrupted runs walk back. One directive
+        // a pass, the projection read fresh at the head and again after
+        // every append; while the count stands the pop holds - the
+        // queue advances on settled or parked runs only, so the line
+        // never runs the job behind a run that was not making progress.
+        // The stamp clock is read only when a directive appends.
+        if recovery_stage(store, queue, config, &mut *now) > 0 {
+            continue;
         }
         // The scheduling pass (issue #242): before the pop, when the
         // configuration arms it. A push re-plans at once; the interval
