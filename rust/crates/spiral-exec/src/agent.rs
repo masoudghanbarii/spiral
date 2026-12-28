@@ -802,40 +802,10 @@ impl AgentRunner for OpenCodeRunner {
     }
 
     fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
-        // The base: what the checkout sits on now - the run's worktrees
-        // forked from it. A checkout without commits (an unborn branch
-        // or an absent repository) is not readable: the gate fails
-        // open rather than fail a run it could not measure.
-        let base = Command::new("git")
-            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
-        let tips = self.worktree_tips(repo_dir, worktree);
-        if tips.is_empty() {
-            // No worktree at all: the builder produced nothing.
-            return Some(0);
-        }
-        let mut total: u64 = 0;
-        for tip in tips {
-            let output = Command::new("git")
-                .args([
-                    "-C",
-                    &repo_dir.to_string_lossy(),
-                    "rev-list",
-                    "--count",
-                    &tip,
-                    "--not",
-                    &base,
-                ])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())?;
-            let count = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            total += count.parse::<u64>().ok()?;
-        }
-        Some(total)
+        // An unreadable piece is `None`: the gate fails open rather than
+        // fail a run it could not measure.
+        let (excluded, tips) = self.run_work(repo_dir, worktree)?;
+        commit_count(repo_dir, &tips, &excluded)
     }
 
     /// The run's observed commit identities (issue #203): per worktree
@@ -850,27 +820,20 @@ impl AgentRunner for OpenCodeRunner {
         repo_dir: &std::path::Path,
         worktree: &str,
     ) -> Option<Vec<spiral_core::commit_attribution::CommitAuthor>> {
-        let base = Command::new("git")
-            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
-        let tips = self.worktree_tips(repo_dir, worktree);
+        let (excluded, tips) = self.run_work(repo_dir, worktree)?;
         if tips.is_empty() {
             // No worktree at all: the builder produced nothing.
             return Some(Vec::new());
         }
         let mut authors = Vec::new();
-        for tip in tips {
+        {
             let output = Command::new("git")
-                .args([
-                    "-C",
-                    &repo_dir.to_string_lossy(),
-                    "log",
-                    "--format=%an%x09%ae%x09%cn%x09%ce",
-                    &format!("{base}..{tip}"),
-                ])
+                .arg("-C")
+                .arg(repo_dir)
+                .args(["log", "--format=%an%x09%ae%x09%cn%x09%ce"])
+                .args(&tips)
+                .arg("--not")
+                .args(&excluded)
                 .output()
                 .ok()
                 .filter(|output| output.status.success())?;
@@ -914,13 +877,7 @@ impl AgentRunner for OpenCodeRunner {
         repo_dir: &std::path::Path,
         worktree: &str,
     ) -> Option<DiffSummary> {
-        let base = Command::new("git")
-            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
-        let tips = self.worktree_tips(repo_dir, worktree);
+        let (excluded, tips) = self.run_work(repo_dir, worktree)?;
         if tips.is_empty() {
             // No worktree: an empty diff. The empty-run gate
             // (issue #177) owns this shape; the anti-churn gate never
@@ -930,6 +887,9 @@ impl AgentRunner for OpenCodeRunner {
         let mut summary = DiffSummary::default();
         let mut added_asserts = 0_u64;
         for tip in tips {
+            let Some(from) = diff_start(repo_dir, &tip, &excluded)? else {
+                continue;
+            };
             // The padding windows begin fresh per branch: a branch's
             // last test never reaches into the next branch's patch.
             let mut pending_window: Option<(u64, bool)> = None;
@@ -940,7 +900,7 @@ impl AgentRunner for OpenCodeRunner {
                     &repo_dir.to_string_lossy(),
                     "diff",
                     "--numstat",
-                    &format!("{base}..{tip}"),
+                    &format!("{from}..{tip}"),
                 ])
                 .output()
                 .ok()
@@ -974,7 +934,7 @@ impl AgentRunner for OpenCodeRunner {
                     &repo_dir.to_string_lossy(),
                     "diff",
                     "-U0",
-                    &format!("{base}..{tip}"),
+                    &format!("{from}..{tip}"),
                 ])
                 .output()
                 .ok()
@@ -1057,13 +1017,7 @@ impl AgentRunner for OpenCodeRunner {
         repo_dir: &std::path::Path,
         worktree: &str,
     ) -> Option<Vec<spiral_core::diff_guard::ChangeRow>> {
-        let base = Command::new("git")
-            .args(["-C", &repo_dir.to_string_lossy(), "rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())?;
-        let tips = self.worktree_tips(repo_dir, worktree);
+        let (excluded, tips) = self.run_work(repo_dir, worktree)?;
         if tips.is_empty() {
             // No worktree at all: the builder produced nothing -
             // an empty changeset, no rows.
@@ -1071,13 +1025,16 @@ impl AgentRunner for OpenCodeRunner {
         }
         let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         for tip in tips {
+            let Some(from) = diff_start(repo_dir, &tip, &excluded)? else {
+                continue;
+            };
             let numstat = Command::new("git")
                 .args([
                     "-C",
                     &repo_dir.to_string_lossy(),
                     "diff",
                     "--numstat",
-                    &format!("{base}..{tip}"),
+                    &format!("{from}..{tip}"),
                 ])
                 .output()
                 .ok()
@@ -1113,6 +1070,56 @@ impl AgentRunner for OpenCodeRunner {
                 .collect(),
         )
     }
+}
+
+/// One line of git's answer in `repo_dir`; `None` when git refuses.
+fn git_line(repo_dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The commits reachable from `tips` and from none of `excluded`, each
+/// counted once however many tips share it.
+fn commit_count(repo_dir: &std::path::Path, tips: &[String], excluded: &[String]) -> Option<u64> {
+    if tips.is_empty() {
+        return Some(0);
+    }
+    let mut args = vec!["rev-list", "--count"];
+    args.extend(tips.iter().map(String::as_str));
+    args.push("--not");
+    args.extend(excluded.iter().map(String::as_str));
+    git_line(repo_dir, &args)?.parse().ok()
+}
+
+/// Where the diff of `tip`'s own work starts: its latest fork from any
+/// of `excluded`, so neither a moved checkout nor merged-in upstream
+/// commits show up in it. `Some(None)` for a tip with nothing of its
+/// own, `None` when git cannot say.
+fn diff_start(
+    repo_dir: &std::path::Path,
+    tip: &str,
+    excluded: &[String],
+) -> Option<Option<String>> {
+    if commit_count(repo_dir, &[tip.to_string()], excluded)? == 0 {
+        return Some(None);
+    }
+    let mut start: Option<String> = None;
+    for rev in excluded {
+        let fork = git_line(repo_dir, &["merge-base", rev, tip])?;
+        let later = start.as_deref().is_none_or(|start| {
+            git_line(repo_dir, &["merge-base", "--is-ancestor", start, &fork]).is_some()
+        });
+        if later {
+            start = Some(fork);
+        }
+    }
+    Some(start)
 }
 
 /// Whether one source line declares a new type (issue #180): the
@@ -1210,6 +1217,31 @@ impl OpenCodeRunner {
             .ok_or_else(|| {
                 AgentError::Spawn("no builder run context was set (set_builder_context)".into())
             })
+    }
+
+    /// What the run itself committed: the revisions to leave out, and
+    /// its tips. Left out are the checkout's HEAD and the remote's
+    /// default branch, so upstream commits a run rebased or merged in
+    /// are never counted as its own. `None` when that hides every
+    /// commit past HEAD: merged work and pulled commits look alike, and
+    /// the gates fail open.
+    fn run_work(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let base = git_line(repo_dir, &["rev-parse", "HEAD"])?;
+        let tips = self.worktree_tips(repo_dir, worktree);
+        let mut excluded = vec![base];
+        let upstream = ["rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD"];
+        if let Some(upstream) = git_line(repo_dir, &upstream) {
+            let past_head = commit_count(repo_dir, &tips, &excluded)?;
+            excluded.push(upstream);
+            if past_head > 0 && commit_count(repo_dir, &tips, &excluded)? == 0 {
+                return None;
+            }
+        }
+        Some((excluded, tips))
     }
 
     /// The run's worktrees as `(path, head sha)`, latest attempt first
@@ -2565,6 +2597,40 @@ mod tests {
             rerun.canonicalize().ok()
         );
         assert_eq!(runner.worktree_commit_count(&repo, name), Some(1));
+    }
+
+    /// Upstream commits a run rebased onto are not its work, and a run
+    /// whose commits are all upstream is unmeasured, not empty.
+    #[test]
+    fn worktree_reads_leave_out_the_remote_default_branch() {
+        let repo = git_repo("upstream");
+        let name = "issue-41-251213120005";
+        let runner = OpenCodeRunner::with_binary("opencode");
+        let git = |args: &[&str]| assert!(git_line(&repo, args).is_some(), "git {args:?}");
+        git(&["checkout", "-q", "-b", "upstream"]);
+        std::fs::write(repo.join("theirs.txt"), "theirs\n").expect("the file");
+        git(&["add", "theirs.txt"]);
+        git(&["commit", "-q", "-m", "theirs"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        git(&["checkout", "-q", "master"]);
+        add_worktree(&repo, name);
+        let dir = repo.join("wt").join(name);
+        let inside = |args: &[&str]| assert!(git_line(&dir, args).is_some(), "git {args:?}");
+        inside(&["reset", "-q", "--hard", "origin/main"]);
+        assert_eq!(runner.worktree_commit_count(&repo, name), None);
+
+        commit_in_worktree(&repo, name);
+        assert_eq!(runner.worktree_commit_count(&repo, name), Some(1));
+        let summary = runner.worktree_diff_summary(&repo, name).expect("a diff");
+        assert_eq!(summary.files_changed, 1);
+        let rows = runner.worktree_numstat(&repo, name).expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "ship.txt");
     }
 
     /// No worktree at all - the builder never created one - is
