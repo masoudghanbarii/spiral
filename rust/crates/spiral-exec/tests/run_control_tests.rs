@@ -583,3 +583,50 @@ fn a_reloaded_queue_does_not_restore_what_it_is_handed() {
     fresh.push(job(2));
     assert_eq!(fresh.len(), 1, "one copy");
 }
+
+/// A reload hands a held line to a fresh runner; once those jobs have run,
+/// a full restart must not run them again. `late` is the daemon's order (the
+/// runner starts, then the jobs arrive), which the intake-off reload uses
+/// before it runs the queue dry and drains.
+#[test]
+fn jobs_handed_over_by_a_reload_never_run_again_after_a_restart() {
+    for late in [false, true] {
+        let f = Fixture::new("adopt");
+        let (old, config) = f.stop_first_run();
+        // The hold ends with the job still queued and the file on disk.
+        f.answer(1, control::CANCEL_KIND, 1, "cancel");
+        let handed = old.drain_pending();
+        assert_eq!(handed.len(), 1);
+        assert!(held_path(&f.store).exists());
+
+        let fresh = JobQueue::new();
+        fresh.expect_handoff();
+        let mut waiting = Some(handed);
+        let mut passes = 0;
+        let mut push = |queue: &JobQueue| {
+            for (job, _) in waiting.take().into_iter().flatten() {
+                queue.push(job);
+            }
+        };
+        if !late {
+            push(&fresh);
+        }
+        f.serve_until(&fresh, &config, Duration::from_secs(30), &mut |f| {
+            passes += 1;
+            if passes == 3 {
+                push(&fresh);
+            }
+            f.argv().len() >= 2 && fresh.is_empty()
+        });
+        assert_eq!(start_order(&f.argv()), [1, 2], "late={late}");
+        assert!(!held_path(&f.store).exists(), "late={late}");
+
+        let restarted = JobQueue::new();
+        let mut passes = 0;
+        f.serve_until(&restarted, &config, Duration::from_secs(20), &mut |_| {
+            passes += 1;
+            passes > 10
+        });
+        assert_eq!(f.argv().len(), 2, "nothing ran twice, late={late}");
+    }
+}

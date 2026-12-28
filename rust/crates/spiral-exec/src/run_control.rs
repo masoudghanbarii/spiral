@@ -81,10 +81,13 @@ pub(crate) fn restore_held(
             .max();
         bump_run_ids(used.unwrap_or(0));
     }
+    let path = held_path(store);
     if queue.expects_handoff() {
+        if path.exists() {
+            queue.adopt_mirror(path);
+        }
         return;
     }
-    let path = held_path(store);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) => {

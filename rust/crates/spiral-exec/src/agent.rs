@@ -1449,6 +1449,9 @@ fn kill_group(pid: u32, term: bool) {
 struct Tree {
     pids: BTreeSet<u32>,
     groups: BTreeSet<u32>,
+    /// `(pid, group)` of the members running at the last look; `None`
+    /// until the process table was read.
+    live: Option<Vec<(u32, u32)>>,
 }
 
 #[cfg(unix)]
@@ -1458,6 +1461,7 @@ impl Tree {
             pids: BTreeSet::from([root]),
             // The builder child leads its own group.
             groups: BTreeSet::from([root]),
+            live: None,
         }
     }
 
@@ -1499,20 +1503,35 @@ impl Tree {
                 break;
             }
         }
-        Some(
-            rows.iter()
-                .filter(|row| !row.3 && self.pids.contains(&row.0))
-                .map(|row| row.0)
-                .collect(),
-        )
+        let live: Vec<(u32, u32)> = rows
+            .iter()
+            .filter(|row| !row.3 && self.pids.contains(&row.0))
+            .map(|row| (row.0, row.2))
+            .collect();
+        self.live = Some(live.clone());
+        Some(live.into_iter().map(|(pid, _)| pid).collect())
     }
 
+    /// Signal what still runs: a dead id is never signalled, since the
+    /// system may hand it to someone else.
     fn signal(&self, term: bool) {
-        for &group in &self.groups {
+        let Some(live) = &self.live else {
+            // No table to go by: the child's own group, at least.
+            for &group in &self.groups {
+                kill_group(group, term);
+            }
+            return;
+        };
+        let groups: BTreeSet<u32> = live
+            .iter()
+            .map(|&(_, group)| group)
+            .filter(|group| self.groups.contains(group))
+            .collect();
+        for &group in &groups {
             kill_group(group, term);
         }
-        for &pid in &self.pids {
-            if !self.groups.contains(&pid) {
+        for &(pid, group) in live {
+            if !groups.contains(&group) {
                 kill_group(pid, term);
             }
         }

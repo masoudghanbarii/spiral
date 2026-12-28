@@ -674,6 +674,26 @@ impl JobQueue {
         self.inner.handoff.load(Ordering::SeqCst)
     }
 
+    /// Take over the held file a reload left behind without reading it:
+    /// the host pushes those jobs itself, and the file must still be
+    /// removed once they are gone, or a restart would run them again.
+    pub(crate) fn adopt_mirror(&self, path: PathBuf) {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *self
+            .inner
+            .mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+        // Empty means the jobs are not pushed yet: leave the file as it is.
+        if !jobs.is_empty() {
+            self.save(&jobs);
+        }
+    }
+
     /// Start or stop writing the waiting line through to `path` (issue
     /// #4678). Stopping removes the file.
     pub(crate) fn set_mirror(&self, path: Option<PathBuf>) {
