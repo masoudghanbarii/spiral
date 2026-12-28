@@ -1340,13 +1340,35 @@ impl Shell {
 
     fn act_on_factory(&mut self, act: factory::Act, cx: &mut Context<Self>) {
         use factory::{Act, Dragged};
+        use spiral_core::factory_line::canvas::{self, Place};
         let Some(line) = self.factory() else {
             return;
         };
         let before = line.draft.picked.clone();
         let done = match act {
-            Act::Drop(Dragged::New(new, _), on) => line.draft.add(new, on.as_ref()),
-            Act::Drop(Dragged::Step(id, _), on) => line.draft.carry(&id, on.as_ref()),
+            Act::Drop(dragged, on, at) => {
+                let shown = canvas::canvas(line.draft.line());
+                let free = shown.cards.iter().any(|card| card.at.is_some());
+                match dragged {
+                    // Onto a card, a block goes before it; anywhere else it
+                    // stands where it was let go.
+                    Dragged::New(new, _) => {
+                        let added = line.draft.add(new, on.as_ref());
+                        match line.draft.picked.clone().filter(|_| free || on.is_none()) {
+                            Some(card) if added.is_ok() => line.draft.put_cards(&[(card, at)]),
+                            _ => added,
+                        }
+                    }
+                    // While the cards stand in the file's order, one dropped on
+                    // another changes that order. Otherwise it moves.
+                    Dragged::Card(card, _, _) => match (&card, &on) {
+                        (Place::Step(id), Some(other)) if !free && *other != card => {
+                            line.draft.carry(id, Some(other))
+                        }
+                        _ => line.draft.put_cards(&[(card, at)]),
+                    },
+                }
+            }
             Act::Append(new) => line.draft.add(new, None),
             Act::Pick(place) => {
                 line.draft.pick(place);
@@ -6033,6 +6055,61 @@ mod tests {
         back("o/b", cx);
         assert_eq!(screen(&shell, cx), Screen::Factory);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A card dragged to an empty place stays there, in the file, and
+    /// under the mouse as its picture showed.
+    #[gpui::test]
+    fn a_card_goes_where_it_is_let_go(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::{canvas, canvas::Place};
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+        });
+        cx.run_until_parked();
+        let origin = shell.update(cx, |shell, _| {
+            shell
+                .factory()
+                .map(|line| line.flow.bounds().origin)
+                .unwrap_or_default()
+        });
+        let at = |x: f32, y: f32| origin + gpui::point(gpui::px(x), gpui::px(y));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        // The second card in the file's order, centred in its row, held
+        // where the drag began.
+        cx.simulate_mouse_down(at(24.0 + 233.0 + 100.0, 60.0), left, none);
+        for to in [at(361.0, 64.0), at(498.0, 298.0), at(500.0, 300.0)] {
+            cx.simulate_mouse_move(to, left, none);
+        }
+        cx.simulate_mouse_up(at(500.0, 300.0), left, none);
+        cx.run_until_parked();
+        let spot = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory()?;
+                let shown = canvas::canvas(line.draft.line());
+                let moved: Vec<_> = shown
+                    .cards
+                    .iter()
+                    .filter_map(|card| Some((card.place.clone(), card.at?)))
+                    .collect();
+                Some((moved, line.draft.text().to_string()))
+            })
+        };
+        let (moved, text) = spot(&shell, cx).unwrap_or_default();
+        assert_eq!(moved, [(Place::Step("build".into()), (372, 244))], "{text}");
+        assert!(text.contains("layout:"), "{text}");
+        // One key takes the move back.
+        cx.simulate_keystrokes("cmd-z");
+        assert!(spot(&shell, cx).is_some_and(|(moved, _)| moved.is_empty()));
     }
 
     /// The file's editor: the keys, the mouse, the Edit menu and the canvas

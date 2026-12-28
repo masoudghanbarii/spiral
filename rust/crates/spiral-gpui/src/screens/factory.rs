@@ -4,7 +4,9 @@
 //! what the cards say and where they stand comes from
 //! `spiral_core::factory_line`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -36,6 +38,11 @@ const ARROW: f32 = 28.0;
 const CARD_RADIUS: f32 = 10.0;
 const CARD_HEIGHT: f32 = 86.0;
 const FLOW_SIDE: f32 = 24.0;
+const FLOW_TOP: f32 = 20.0;
+/// How far apart the rows stand once a card has been moved.
+const ROW_PITCH: f32 = 170.0;
+/// Where a wire meets a card, below the card's top.
+const PORT: f32 = CARD_HEIGHT / 2.0;
 /// Between two rows, and what every further way in it adds.
 const SPACE: f32 = 28.0;
 const TRACK: f32 = 20.0;
@@ -45,8 +52,9 @@ const PANEL_LINES: f32 = 211.0;
 /// What a person can do on this screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
-    /// Drop a block of the palette, or a step, on a card or beside them all.
-    Drop(Dragged, Option<Place>),
+    /// Drop a block of the palette, or a card, on a card or beside them all,
+    /// at this point of the canvas.
+    Drop(Dragged, Option<Place>, (i64, i64)),
     Pick(Place),
     /// Put a palette block at the end, without dragging it.
     Append(New),
@@ -71,12 +79,16 @@ pub enum Act {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dragged {
     New(New, SharedString),
-    Step(String, SharedString),
+    /// A card, and where on it the mouse took hold.
+    Card(Place, SharedString, Grab),
 }
+
+/// Set when the drag starts, read when it ends.
+pub type Grab = Rc<Cell<(i64, i64)>>;
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let (Dragged::New(_, title) | Dragged::Step(_, title)) = &*self;
+        let (Dragged::New(_, title) | Dragged::Card(_, title, _)) = &*self;
         div()
             .px(px(10.0))
             .py(px(4.0))
@@ -132,30 +144,38 @@ pub fn factory(
     file: &ScrollHandle,
     on: &OnAction,
 ) -> impl IntoElement {
+    let free = view.canvas.cards.iter().any(|card| card.at.is_some());
     let rows = view.canvas.rows(view.columns);
     let to_end = on.clone();
+    let under = flow.clone();
     let area = div()
         .id("factory-flow")
         .flex_1()
         .min_h(px(0.0))
         .track_scroll(flow)
-        .overflow_y_scroll()
+        .map(|area| match free {
+            true => area.overflow_scroll(),
+            false => area.overflow_y_scroll(),
+        })
         .on_drop(move |dragged: &Dragged, window, cx| {
-            let act = Act::Drop(dragged.clone(), None);
+            let at = point_of(&under, window, dragged);
+            let act = Act::Drop(dragged.clone(), None, at);
             to_end(ShellAction::Factory(act), window, cx)
         })
-        .child(
-            div()
+        .child(match free {
+            true => moved(view, flow, on).into_any_element(),
+            false => div()
                 .flex()
                 .flex_col()
-                .py(px(20.0))
+                .py(px(FLOW_TOP))
                 .px(px(FLOW_SIDE))
                 .children(rows.into_iter().enumerate().map(|(at, row)| {
                     div()
                         .child(space(at, &row.above, view.columns))
-                        .child(cards(view, row.cards, on))
-                })),
-        )
+                        .child(cards(view, row.cards, flow, on))
+                }))
+                .into_any_element(),
+        })
         // The panel lies over the end of the line; this lets it scroll out.
         .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
     div()
@@ -485,7 +505,138 @@ fn done_block() -> Div {
         )
 }
 
-fn cards(view: &View, row: std::ops::Range<usize>, on: &OnAction) -> impl IntoElement {
+/// Where on the canvas what is dragged would be put.
+fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i64) {
+    let origin = flow.bounds().origin + flow.offset();
+    let at = window.mouse_position() - origin;
+    // A new card has no hold yet: it lands with the mouse in its title.
+    let (x, y) = match dragged {
+        Dragged::Card(_, _, grab) => grab.get(),
+        Dragged::New(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
+    };
+    (
+        (f32::from(at.x) - FLOW_SIDE).round() as i64 - x,
+        (f32::from(at.y) - FLOW_TOP).round() as i64 - y,
+    )
+}
+
+/// Where each card stands: where it was put, or its place in the file's order.
+pub fn spots(canvas: &Canvas, columns: usize) -> Vec<(f32, f32)> {
+    let columns = columns.max(1);
+    let spot = |(index, card): (usize, &Card)| match card.at {
+        Some((x, y)) => (x as f32, y as f32),
+        None => (
+            (index % columns) as f32 * (CARD + ARROW),
+            (index / columns) as f32 * ROW_PITCH,
+        ),
+    };
+    canvas.cards.iter().enumerate().map(spot).collect()
+}
+
+/// A wire's turns, whether it is the failing way, and its name.
+type Drawn = (Vec<(f32, f32)>, bool, String);
+
+/// The turns a wire takes from the right of one card to the left of another.
+fn wire(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    let start = (from.0 + CARD, from.1 + PORT);
+    let end = (to.0, to.1 + PORT);
+    let out = ARROW / 2.0;
+    if end.0 >= start.0 + out {
+        let middle = (start.0 + end.0) / 2.0;
+        vec![start, (middle, start.1), (middle, end.1), end]
+    } else {
+        // Back again: out, under both cards, and in from the left.
+        let under = from.1.max(to.1) + CARD_HEIGHT + SPACE;
+        let (right, left) = (start.0 + out, end.0 - out);
+        vec![
+            start,
+            (right, start.1),
+            (right, under),
+            (left, under),
+            (left, end.1),
+            end,
+        ]
+    }
+}
+
+/// The canvas once cards have been moved: each where it was put, and the
+/// wires following them.
+fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
+    let spots = spots(&view.canvas, view.columns);
+    let far = |of: fn(&(f32, f32)) -> f32| spots.iter().map(of).fold(0.0, f32::max);
+    let (wide, high) = (far(|spot| spot.0) + CARD, far(|spot| spot.1));
+    let wires: Vec<Drawn> = view
+        .canvas
+        .links
+        .iter()
+        .filter_map(|link| {
+            let turns = wire(*spots.get(link.from)?, *spots.get(link.to)?);
+            Some((turns, link.fails, link.name.clone()))
+        })
+        .collect();
+    let color = |fails: bool| rgb(if fails { WARNING } else { TEXT_MUTED });
+    let labels: Vec<_> = wires
+        .iter()
+        .filter(|(_, _, name)| !name.is_empty())
+        .map(|(turns, fails, name)| {
+            let (x, y) = turns[turns.len() / 2];
+            div()
+                .absolute()
+                .left(px(FLOW_SIDE + x + 3.0))
+                .top(px(FLOW_TOP + y - 14.0))
+                .text_size(px(BADGE_SIZE))
+                .text_color(rgb(if *fails { WARNING } else { TEXT_SOFT }))
+                .child(name.clone())
+        })
+        .collect();
+    let lines = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let origin = bounds.origin;
+            let at = |(x, y): (f32, f32)| origin + gpui::point(px(FLOW_SIDE + x), px(FLOW_TOP + y));
+            for (turns, fails, _) in &wires {
+                let mut path = gpui::PathBuilder::stroke(px(1.0));
+                for (step, turn) in turns.iter().enumerate() {
+                    match step {
+                        0 => path.move_to(at(*turn)),
+                        _ => path.line_to(at(*turn)),
+                    }
+                }
+                // The head, into the card's left side.
+                if let Some(&(x, y)) = turns.last() {
+                    path.move_to(at((x - 6.0, y - 4.0)));
+                    path.line_to(at((x, y)));
+                    path.line_to(at((x - 6.0, y + 4.0)));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color(*fails));
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    div()
+        .relative()
+        .w(px(wide + 2.0 * FLOW_SIDE))
+        .h(px(high + ROW_PITCH + 2.0 * FLOW_TOP))
+        .child(lines)
+        .children(labels)
+        .children(spots.iter().enumerate().map(|(at, (x, y))| {
+            div()
+                .absolute()
+                .left(px(FLOW_SIDE + x))
+                .top(px(FLOW_TOP + y))
+                .child(card(view, at, flow, on))
+        }))
+}
+
+fn cards(
+    view: &View,
+    row: std::ops::Range<usize>,
+    flow: &ScrollHandle,
+    on: &OnAction,
+) -> impl IntoElement {
     let last = row.end;
     div()
         .flex()
@@ -497,7 +648,7 @@ fn cards(view: &View, row: std::ops::Range<usize>, on: &OnAction) -> impl IntoEl
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
-                .child(card(view, at, on))
+                .child(card(view, at, flow, on))
                 .when(at + 1 < last, |pair| {
                     pair.child(arrow(&view.canvas.next(at)))
                 })
@@ -538,7 +689,7 @@ fn arrow(ways: &[&Link]) -> impl IntoElement {
         })
 }
 
-fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
+fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
     let card: &Card = &view.canvas.cards[at];
     let live = card.place.step().and_then(|id| view.live.get(id));
     let live = live.filter(|_| matches!(card.place, Place::Step(_)));
@@ -608,6 +759,7 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
         });
     let place = card.place.clone();
     let dropped = on.clone();
+    let under = flow.clone();
     let mut part = div()
         .id(("factory-card", at))
         .relative()
@@ -618,16 +770,20 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
         .on_drop({
             let place = place.clone();
             move |dragged: &Dragged, window, cx| {
-                let what = Act::Drop(dragged.clone(), Some(place.clone()));
+                let at = point_of(&under, window, dragged);
+                let what = Act::Drop(dragged.clone(), Some(place.clone()), at);
                 dropped(act(what), window, cx)
             }
         });
-    if let Place::Step(id) = &card.place {
-        let dragged = Dragged::Step(id.clone(), card.title.clone().into());
-        part = part.on_drag(dragged, |dragged, _, _, cx: &mut App| {
-            cx.new(|_| dragged.clone())
-        });
-    }
+    let grab = Grab::default();
+    let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
+    part = part.on_drag(dragged, |dragged, hold, _, cx: &mut App| {
+        if let Dragged::Card(_, _, grab) = dragged {
+            let (x, y) = (f32::from(hold.x), f32::from(hold.y));
+            grab.set((x.round() as i64, y.round() as i64));
+        }
+        cx.new(|_| dragged.clone())
+    });
     pressed(part, CARD_RADIUS, act(Act::Pick(place)), on)
 }
 

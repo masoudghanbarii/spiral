@@ -17,6 +17,9 @@ pub enum Mode {
     Schedule,
 }
 
+/// The top-level entry that says where moved cards stand.
+pub const LAYOUT: &str = "layout";
+
 /// What a card stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Place {
@@ -35,6 +38,16 @@ impl Place {
             Place::Trigger | Place::Done => None,
         }
     }
+
+    /// The card's name in the file's `layout`. A step id holds no dot.
+    pub fn key(&self) -> String {
+        match self {
+            Place::Trigger => "trigger.card".into(),
+            Place::Step(id) => id.clone(),
+            Place::Made(id) => format!("{id}.made"),
+            Place::Done => "done.card".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +61,8 @@ pub struct Card {
     pub modes: Vec<(Mode, String)>,
     /// The definition of done, on its card: each name, and its words.
     pub criteria: Vec<(String, String)>,
+    /// Where the card was put; `None` while it stands in the file's order.
+    pub at: Option<(i64, i64)>,
 }
 
 /// A way from one card to another.
@@ -104,6 +119,7 @@ pub fn canvas(line: &Line) -> Canvas {
                 about: product.about.into(),
                 modes: Vec::new(),
                 criteria: Vec::new(),
+                at: None,
             });
         }
     }
@@ -127,7 +143,67 @@ pub fn canvas(line: &Line) -> Canvas {
     for edge in edges(line).iter().filter(|edge| edge.from.is_none()) {
         links.push(link(0, edge.to.map_or(end, |to| at[to].0), &Way::Next));
     }
+    for card in &mut cards {
+        card.at = put_at(line, &card.place);
+    }
     Canvas { cards, links }
+}
+
+/// A step that is gone keeps no place for the next one of its name.
+fn forget_places(text: &str, id: &str) -> Result<String, Problem> {
+    let line = read(text)?;
+    let Some(Yaml::Map(cards)) = line.entry(LAYOUT) else {
+        return Ok(text.into());
+    };
+    let gone = [Place::Step(id.into()).key(), Place::Made(id.into()).key()];
+    let mut left = cards.clone();
+    left.retain(|(name, _)| !gone.contains(name));
+    if left.len() == cards.len() {
+        return Ok(text.into());
+    }
+    let value = (!left.is_empty()).then_some(Yaml::Map(left));
+    apply(
+        text,
+        &Edit::Head {
+            key: LAYOUT.into(),
+            value,
+        },
+    )
+}
+
+fn put_at(line: &Line, place: &Place) -> Option<(i64, i64)> {
+    match line.entry(LAYOUT)?.get(&place.key())? {
+        Yaml::Seq(at) => match at.as_slice() {
+            [Yaml::Int(x), Yaml::Int(y)] => Some((*x, *y)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The text with these cards put where `at` says. Nothing else moves.
+pub fn put(text: &str, at: &[(Place, (i64, i64))]) -> Result<String, Problem> {
+    let line = read(text)?;
+    let mut cards = match line.entry(LAYOUT) {
+        Some(Yaml::Map(cards)) => cards.clone(),
+        _ => Vec::new(),
+    };
+    for (place, (x, y)) in at {
+        let key = place.key();
+        let value = Yaml::Seq(vec![Yaml::Int((*x).max(0)), Yaml::Int((*y).max(0))]);
+        match cards.iter_mut().find(|(name, _)| *name == key) {
+            Some(card) => card.1 = value,
+            None => cards.push((key, value)),
+        }
+    }
+    let value = Some(Yaml::Map(cards));
+    apply(
+        text,
+        &Edit::Head {
+            key: LAYOUT.into(),
+            value,
+        },
+    )
 }
 
 fn link(from: usize, to: usize, way: &Way) -> Link {
@@ -224,6 +300,7 @@ fn trigger_card(line: &Line) -> Card {
         about,
         modes: triggers.iter().filter_map(|one| mode_of(one)).collect(),
         criteria: Vec::new(),
+        at: None,
     }
 }
 
@@ -299,6 +376,7 @@ fn step_card(line: &Line, index: usize, step: &Step) -> Card {
         about,
         modes: Vec::new(),
         criteria: Vec::new(),
+        at: None,
     }
 }
 
@@ -317,6 +395,7 @@ fn done_card(line: &Line) -> Card {
             .into_iter()
             .map(|name| (name.to_string(), words(name)))
             .collect(),
+        at: None,
     }
 }
 
@@ -755,7 +834,7 @@ pub fn remove(text: &str, id: &str) -> Result<String, Problem> {
     if !routes && check::read(text).is_ok() {
         same_line(&line, &out, id)?;
     }
-    Ok(out)
+    forget_places(&out, id)
 }
 
 /// The file without the trigger that was added last. A line keeps one.
