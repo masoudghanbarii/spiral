@@ -2,7 +2,7 @@
 
 Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings frames are `SF` (were `S`).
 
-**No row is "works": nothing has been clicked through.** `unverified` means code handles it. `missing` includes menu lines the app does not show. TKEE = tooltip, keyboard path, error state, empty state, each proven per row (`----` none). A row is `works` only with handler, real state, persistence after restart, all four of TKEE, a test and click-through.
+**A row is "works" only after a click-through.** `unverified` means code handles it. `missing` includes menu lines the app does not show. TKEE = tooltip, keyboard path, error state, empty state, each proven per row (`----` none). A row is `works` only with handler, real state, persistence after restart, all four of TKEE, a test and click-through.
 
 ## Rules (owner, binding)
 
@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 66 missing, 41 unverified |
 | C. Settings items | 291 | 8 blocked, 194 fake, 13 missing, 76 unverified |
-| D. Main window controls | 89 | 2 blocked, 16 fake, 34 missing, 37 unverified |
-| **Total** | **547** | 10 blocked, 210 fake, 123 missing, 204 unverified |
+| D. Main window controls | 89 | 2 blocked, 14 fake, 33 missing, 39 unverified, 1 works |
+| **Total** | **547** | 10 blocked, 208 fake, 122 missing, 206 unverified, 1 works |
 
 ## Slices and acceptance scripts
 
@@ -540,8 +540,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | fake | S0: remove |
 | W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | none | none | ---- | missing | S0 |
-| W9 | First run | Empty product, no project inferred from disk | desk::daemon_dir() | none | ---- | fake | S0: branch feat/4959-s0-first-run |
-| W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | none | none | ---- | fake | S0: branch feat/4959-s0-first-run |
+| W9 | First run | Empty product, no project inferred from disk | projects.json | folders | --E- | works | S0 #4964 |
+| W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | TKE- | unverified | S0 #4964: added and kept after restart; tooltip and palette not clicked |
 | W11 | Sidebar > search projects | Filters projects | memory | spiral-gpui | ---- | unverified | S2 |
 | W12 | Sidebar > project row, fold | Opens the project | folder read | spiral-gpui | ---- | unverified | S2 |
 | W13 | Sidebar > session row | Reopens that session | memory only; lost on restart | PR 4960 | ---- | missing | S2: persist |
@@ -589,7 +589,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1 |
 | W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | none | ---- | missing | S4 |
-| W61 | Sidebar > remove project | Takes it off the list | none | none | ---- | missing | S0 |
+| W61 | Sidebar > remove project | Takes it off the list | projects.json | folders | TK-- | unverified | S0 #4964: click removes; tooltip and palette not clicked |
 | W62 | Menu bar > File: New Agent Conversation, Open Terminal, Open Settings File, Close Window | Each acts | menus | none | ---- | unverified | S0 |
 | W63 | Menu bar > Help: Documentation, Keyboard Shortcuts, Changelog, Report an Issue | Each acts | menus | none | ---- | unverified | S0 |
 | W64 | Title bar > side panel buttons (narrow window) | Show and hide the panels | memory | none | ---- | unverified | S0 |
