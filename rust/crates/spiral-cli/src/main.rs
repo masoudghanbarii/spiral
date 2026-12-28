@@ -32,6 +32,7 @@ use spiral_cli::factory;
 use spiral_cli::gate;
 use spiral_cli::governance;
 use spiral_cli::help;
+use spiral_cli::holds;
 use spiral_cli::hooks;
 use spiral_cli::ingest;
 use spiral_cli::intake;
@@ -74,6 +75,7 @@ fn main() {
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("gate") => std::process::exit(gate::run(&argv[1..])),
         Some("governance") => std::process::exit(governance::run(&argv[1..])),
+        Some("holds") => std::process::exit(holds::run(&argv[1..])),
         Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
         Some("retry") => {

@@ -7,13 +7,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window};
+use gpui::{
+    div, px, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
+};
 use spiral_core::factory_line::canvas::{
     palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
 };
 
 use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
+use crate::layout::{Panel, FRAME_WIDTH};
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
@@ -36,7 +39,6 @@ const FLOW_SIDE: f32 = 24.0;
 /// Between two rows, and what every further way in it adds.
 const SPACE: f32 = 28.0;
 const TRACK: f32 = 20.0;
-const PALETTE: f32 = 224.0;
 /// The most of the file the panel shows at once.
 const PANEL_LINES: f32 = 211.0;
 
@@ -96,6 +98,8 @@ pub struct View {
     pub canvas: Canvas,
     /// How many cards stand side by side.
     pub columns: usize,
+    /// The blocks' width, while they stand beside the canvas.
+    pub palette: Option<f32>,
     /// The project follows its shared template.
     pub shared: bool,
     pub origin: SharedString,
@@ -116,11 +120,10 @@ pub struct View {
     pub proven: BTreeSet<String>,
 }
 
-/// How many cards fit beside the sidebar and the palette.
-pub fn columns(window: f32, sidebar: bool) -> usize {
-    let beside = if sidebar { 260.0 } else { 0.0 } + PALETTE + 2.0 * FLOW_SIDE;
+/// How many cards fit on a canvas `width` wide.
+pub fn columns(width: f32) -> usize {
     // The last card needs no arrow after it.
-    (((window - beside + ARROW) / (CARD + ARROW)) as usize).max(1)
+    (((width - 2.0 * FLOW_SIDE + ARROW) / (CARD + ARROW)) as usize).max(1)
 }
 
 pub fn factory(
@@ -162,7 +165,7 @@ pub fn factory(
         .min_w(px(0.0))
         .h_full()
         .font_family(FONT_UI)
-        .child(blocks(on))
+        .children(view.palette.map(|width| blocks(width, on)))
         .child(
             div()
                 .relative()
@@ -172,6 +175,7 @@ pub fn factory(
                 .min_w(px(0.0))
                 .h_full()
                 .bg(rgb(GROUND))
+                .debug_selector(|| "primary".into())
                 .child(header(view, on))
                 .child(modes(view))
                 .child(area)
@@ -327,11 +331,11 @@ fn pill(words: SharedString, size: f32, height: f32) -> Div {
 }
 
 /// The palette. A block is dragged to its place, or clicked to stand last.
-fn blocks(on: &OnAction) -> impl IntoElement {
+pub fn blocks(width: f32, on: &OnAction) -> impl IntoElement {
     div()
         .id("factory-blocks")
         .flex_shrink_0()
-        .w(px(PALETTE))
+        .w(px(width))
         .h_full()
         .overflow_y_scroll()
         .py(px(12.0))
@@ -358,10 +362,16 @@ fn blocks(on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_MUTED))
                 .child("Drag blocks onto the canvas. Any order, review points anywhere."),
         )
-        .children(palette().into_iter().map(|shelf| shelf_of(shelf, on)))
+        .children(
+            palette()
+                .into_iter()
+                .map(|shelf| shelf_of(shelf, width, on)),
+        )
 }
 
-fn shelf_of(shelf: Shelf, on: &OnAction) -> impl IntoElement {
+fn shelf_of(shelf: Shelf, width: f32, on: &OnAction) -> impl IntoElement {
+    // Two flow blocks to a line, inside the palette's padding and border.
+    let half = ((width - 2.0 * 14.0 - 1.0 - 3.0) / 2.0).floor();
     let flow = shelf.title == "FLOW";
     let title = shelf.title;
     let items = shelf
@@ -371,10 +381,13 @@ fn shelf_of(shelf: Shelf, on: &OnAction) -> impl IntoElement {
         .map(|(at, (new, name))| {
             let look = match (new, flow) {
                 (New::Done, _) => done_block(),
-                (_, true) => block_chip(name, 96.0, SMALL_SIZE, SMALL_LINE, (6.0, 5.0))
+                (_, true) => block_chip(name, SMALL_SIZE, SMALL_LINE, (6.0, 5.0))
+                    .w(px(half))
                     .min_h(px(22.0))
                     .h_full(),
-                (_, false) => block_chip(name, 195.0, NOTE_SIZE, NOTE_LINE, (9.0, 7.0)).mb(px(2.0)),
+                (_, false) => block_chip(name, NOTE_SIZE, NOTE_LINE, (9.0, 7.0))
+                    .w_full()
+                    .mb(px(2.0)),
             };
             let part = div().id((title, at)).flex_shrink_0().child(look).on_drag(
                 Dragged::New(new, name.into()),
@@ -416,19 +429,12 @@ fn pressed(part: Stateful<Div>, radius: f32, action: ShellAction, on: &OnAction)
     })
 }
 
-fn block_chip(
-    name: &'static str,
-    width: f32,
-    size: f32,
-    line: f32,
-    (side, gap): (f32, f32),
-) -> Div {
+fn block_chip(name: &'static str, size: f32, line: f32, (side, gap): (f32, f32)) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(gap))
-        .w(px(width))
         .py(px(3.0))
         .px(px(side))
         .border_1()
@@ -844,6 +850,7 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .right(px(31.0))
         .bottom(px(16.0))
         .w(px(560.0))
+        .max_w(relative(0.9))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(CARD_RADIUS))
@@ -958,6 +965,7 @@ impl Render for BusyPreview {
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 3,
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: draft.origin().into(),
             unsaved: true,
             picked: Some(Place::Step("tests".into())),
@@ -994,6 +1002,7 @@ done:
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 4,
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: draft.origin().into(),
             text: draft.text().to_string().into(),
             folded: true,
@@ -1021,7 +1030,10 @@ impl Render for Preview {
         let view = View {
             project: "spiral".into(),
             canvas: spiral_core::factory_line::canvas::canvas(line),
-            columns: columns(1440.0, true),
+            columns: columns(
+                FRAME_WIDTH - Panel::Projects.width(FRAME_WIDTH) - Panel::Blocks.width(FRAME_WIDTH),
+            ),
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: "Started from shared template “Standard ship”. Own line now.".into(),
             text: FRAME_FILE.into(),
             live: BTreeMap::from([("build".into(), "building".into())]),

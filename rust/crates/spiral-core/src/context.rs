@@ -545,6 +545,7 @@ pub fn modes_map(modes: &crate::factory::Modes) -> BTreeMap<String, String> {
     map.insert("delivery".into(), modes.delivery.to_string());
     map.insert("optimize".into(), modes.optimize.to_string());
     map.insert("result_delivery".into(), modes.result_delivery.to_string());
+    map.insert("subagent".into(), modes.subagent.to_string());
     map
 }
 

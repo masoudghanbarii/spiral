@@ -4,7 +4,9 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::run_diff::{Change, CheckState, PullFacts};
 use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
@@ -12,14 +14,38 @@ use spiral_core::span::ItemRef;
 /// New files shown beside the tracked changes.
 const MAX_NEW_FILES: usize = 50;
 
-pub fn read(
-    item: &ItemRef,
-    worktree: Option<&str>,
-    pull: Option<u64>,
-) -> Result<Option<Change>, String> {
-    if let Some(dir) = worktree.map(Path::new).filter(|dir| dir.is_dir()) {
-        return worktree_change(dir).map(Some);
-    }
+/// How long one `git` or `gh` call may take before the read gives up.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// One read of an item's change.
+pub struct Reading {
+    /// The live branch of the run's worktree (issue #4687); `None` when no
+    /// run's worktree was asked about.
+    pub branch: Option<Result<BranchStatus, String>>,
+    /// `None` when the item has neither a worktree nor a pull request.
+    pub change: Result<Option<Change>, String>,
+}
+
+pub fn read(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Reading {
+    let dir = worktree.map(Path::new);
+    let branch = dir.map(spiral_exec::branch_status::read);
+    let change = match (dir, &branch) {
+        (Some(_), Some(Err(e))) => Err(e.clone()),
+        // A folder that is no worktree would show the checkout around it.
+        (Some(dir), Some(Ok(status)))
+            if !matches!(
+                status,
+                BranchStatus::MissingPath | BranchStatus::NotRepository
+            ) =>
+        {
+            worktree_change(dir).map(Some)
+        }
+        _ => pulled_change(item, pull),
+    };
+    Reading { branch, change }
+}
+
+fn pulled_change(item: &ItemRef, pull: Option<u64>) -> Result<Option<Change>, String> {
     let repo = format!("{}/{}", item.owner, item.repo);
     let number = match pull {
         Some(number) => Some(number),
@@ -43,9 +69,7 @@ fn text(mut command: Command) -> Result<String, String> {
 }
 
 fn run(command: &mut Command) -> Result<Output, String> {
-    command
-        .output()
-        .map_err(|e| format!("could not run {}: {e}", command.get_program().display()))
+    spiral_exec::branch_status::output_within(command, LIMIT)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Command {
@@ -85,14 +109,8 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
         // Exit code 1 only says that the two differ.
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
-    let branch = text(git(dir, &["branch", "--show-current"]))?;
-    let branch = branch.trim();
-    let branch = if branch.is_empty() {
-        "detached"
-    } else {
-        branch
-    };
-    Ok(Change::new(Some(branch.to_string()), None, &diff))
+    // The branch is the live read's to tell (`Reading::branch`).
+    Ok(Change::new(None, None, &diff))
 }
 
 fn gh(args: &[&str]) -> Command {
@@ -221,7 +239,6 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "uno\n")?;
         std::fs::write(dir.join("c.txt"), "three\n")?;
         let change = worktree_change(&dir)?;
-        assert_eq!(change.branch.as_deref(), Some("work"));
         assert_eq!(change.summary(), "+3 -1 · 3 files");
         let titles: Vec<&str> = change
             .cards

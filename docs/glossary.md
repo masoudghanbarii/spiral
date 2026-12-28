@@ -37,9 +37,12 @@ serialisation (`snake_case`) and the issue reports all share.
 | Failed | The run exhausted its budget without usable output. | errored |
 | Parked | The loop set the item aside (a gate refusal or the retry budget), waiting for its un-park. | held, side exit |
 | RolledBack | A degradation fired and the release was rolled back to the earlier tag. | rolled back |
-| Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
+| Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. A run whose ownership was taken over or could not be read is interrupted too (issue #4679). | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
 | AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds - the slot is free, an answer resumes it. | paused, checkpoint waiting |
+| Stopped | An operator stopped the run and the runner saw its processes exit (issue #4678); queued work is held until it is resumed, continued or cancelled. | operator stop |
+| Resuming | A resume of the stopped or interrupted run's provider session was accepted and the runner has not acknowledged it yet (issue #4678). | resume in flight |
+| Continued | A new attempt carrying the interrupted run's context was accepted and has not started yet (issue #4678). | continuation |
 | Archived | The operator shelved the item with an explicit archive (issue #189): the fold holds it archived - later ambient spans change nothing - until an explicit restore folds it back to the state it held at the archive moment. | shelved, on hold |
 
 ## Stages and facts (the trace vocabulary)
@@ -77,7 +80,8 @@ operator's single source of policy; unknown keys are errors.
 
 | Canonical | Definition | Known aliases |
 | --- | --- | --- |
-| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966), agent_archive (#2115), outbox (#1594) - each off, shadow or on. | capability modes |
+| Modes | The `[modes]` capability ladder: verify, release, rollback, improve, intake, delivery, optimize, script (#201), scan (#287), result_delivery (#1966), subagent (#4682), agent_archive (#2115), outbox (#1594) - each off, shadow or on. | capability modes |
+| subagent mode | `subagent = "on"`: a parent run spawns subagents - each with an identity, an inbox and a lifecycle state the trace store folds - actions needing approval serialize through one permission permit held only for its action, and the shared child-inbox lookup resolves once per change, outside the permit, serving every finishing subagent with exactly-once per-entry claims; terminal inboxes compact so the active lookup stays bounded (issue #4682). | shared child-inbox lookup |
 | Outbox mode | `outbox = "on"`: the owner-notification outbox delivers resolved owner messages to the configured connector - the durable JSONL store dedupes every post on its deterministic id, so a retry, a replay or a restart posts exactly once; `shadow` records the resolved destination and payload without sending, `off` disables delivery (issue #1594). | owner notification delivery |
 | agent_archive mode | `agent_archive = "on"`: an agent run may archive a work item it created - the ownership guard (the creating run only), the idle-work guards (an active run, an open pull request or an in-flight stage block) and the archived-only result restriction, all under the per-item row lock the manual start shares; `shadow` evaluates the guards and answers the decision without touching the trace, `off` refuses every run's archival (issue #2115). | guarded archival |
 | Off / Shadow / On | The mode ladder (ADR-0001 D10): shadow records the rehearsal, on performs. | dry-run (shadow) |

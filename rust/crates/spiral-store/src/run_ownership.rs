@@ -97,6 +97,32 @@ impl OwnershipStore {
         self.dir().join(QUARANTINE_FILE)
     }
 
+    fn lock(&self) -> io::Result<fs::File> {
+        fs::create_dir_all(self.dir())?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.dir().join("items.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// Can a claim be persisted now? A corrupt ledger can: the claim
+    /// sets it aside.
+    ///
+    /// # Errors
+    /// The ledger cannot be locked, read or written.
+    pub fn writable(&self) -> io::Result<()> {
+        let _lock = self.lock()?;
+        match self.load() {
+            Ok(map) => self.save(&map),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Load the whole map (an absent file is the empty map).
     pub fn load(&self) -> io::Result<OwnershipMap> {
         read_map(&self.items_path())
@@ -130,7 +156,22 @@ impl OwnershipStore {
         reason: Option<&str>,
         now_unix: u64,
     ) -> io::Result<(RunOwnership, ClaimOutcome)> {
-        let mut map = self.load()?;
+        // Held across the load and the save, so a claim of another item
+        // cannot be lost and read back as a takeover (issue #4679).
+        let _lock = self.lock()?;
+        let mut map = match self.load() {
+            Ok(map) => map,
+            // A corrupt ledger is set aside, or every later run would be
+            // interrupted for good. A run it recorded no longer finds
+            // itself in it, so that run stops.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let aside = self.items_path().with_extension("json.unreadable");
+                eprintln!("spiral: the ownership ledger is unreadable ({e})");
+                fs::rename(self.items_path(), aside)?;
+                OwnershipMap::default()
+            }
+            Err(e) => return Err(e),
+        };
         let key = item.to_string();
         let entry = map
             .items

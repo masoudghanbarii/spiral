@@ -365,9 +365,18 @@ pub fn run(flags: &[String]) -> i32 {
             // - the same seam the executor's idempotency check rides -
             // so a pause or cancel takes effect at the next boundary,
             // not the next pass.
-            let lifecycle_command = action
-                .item()
-                .and_then(|item| run_control::latest_command(&store.read_item(item).spans));
+            // A trail that cannot be read holds the item like a pause: a
+            // lost cancel must not let the action run (issue #4679).
+            let lifecycle_command = match action.item() {
+                Some(item) => match lifecycle_command_of(&store, item) {
+                    Ok(command) => command,
+                    Err(e) => {
+                        eprintln!("spiral run: {item}: trail unreadable, held: {e}");
+                        continue;
+                    }
+                },
+                None => None,
+            };
             if lifecycle_command == Some(run_control::RunCommand::Pause) {
                 continue;
             }
@@ -588,6 +597,16 @@ pub fn run(flags: &[String]) -> i32 {
         }
         std::thread::sleep(Duration::from_secs(interval));
     }
+}
+
+/// The item's newest lifecycle command, read strictly with a bounded
+/// retry.
+fn lifecycle_command_of(
+    store: &TraceStore,
+    item: &ItemRef,
+) -> std::io::Result<Option<run_control::RunCommand>> {
+    spiral_exec::run_recheck::retried(|| store.read_item_strict(item))
+        .map(|trace| run_control::latest_command(&trace.spans))
 }
 
 /// The capability's effective mode for this pass: its
@@ -1369,6 +1388,16 @@ mod experiments {
 
     fn kinds(spans: &[Span]) -> Vec<String> {
         spans.iter().map(|span| span.kind.clone()).collect()
+    }
+
+    #[test]
+    fn an_unreadable_trail_is_not_read_as_no_cancel() {
+        let store = temp_store("lifecycle-unreadable");
+        let item = ref_of("octo/sp#1");
+        assert!(matches!(lifecycle_command_of(&store, &item), Ok(None)));
+        // A directory where the trail belongs: every read fails.
+        std::fs::create_dir_all(store.item_file_path(&item)).expect("dir");
+        assert!(lifecycle_command_of(&store, &item).is_err());
     }
 
     #[test]

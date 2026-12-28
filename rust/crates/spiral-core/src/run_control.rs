@@ -13,16 +13,394 @@
 
 use crate::lifecycle;
 use crate::span::{span_id, ItemRef, Span, Stage};
-use crate::state::{fold, ItemState};
+use crate::state::{fold, ItemState, ItemView};
 use serde::{Deserialize, Serialize};
 
 /// The span kinds the server appends on accepted lifecycle commands.
-/// The kinds are open (ADR-0001 D4); the fold currently reads none of
-/// them as state-setting - the commands steer the runner, and the
-/// runner's own `run_finished` closes the item's state.
+/// The kinds are open (ADR-0001 D4). The commands steer the runner, and
+/// the runner's own `run_finished` closes the item's state; the one move
+/// the fold reads off them is a cancel dropping a stopped run's queue
+/// hold (issue #4678).
 pub const PAUSE_KIND: &str = "run_paused";
 pub const RESUME_KIND: &str = "run_resumed";
 pub const CANCEL_KIND: &str = "run_cancelled";
+
+// --------------------------------------- stop, resume, continue (#4678)
+
+/// An operator asked for the in-flight run to stop.
+pub const STOP_REQUESTED_KIND: &str = "stop_requested";
+/// The runner's answer to a stop: see [`StopOutcome`].
+pub const STOP_ACKNOWLEDGED_KIND: &str = "stop_acknowledged";
+/// A native resume of the interrupted run's provider session.
+pub const RESUME_REQUESTED_KIND: &str = "resume_requested";
+/// The runner took the resume, or reports that it could not start.
+pub const RESUME_ACKNOWLEDGED_KIND: &str = "resume_acknowledged";
+/// A fresh attempt carrying the interrupted run's recorded context.
+pub const CONTINUED_KIND: &str = "continued";
+
+/// Set on a `run_started` whose runner holds the run's owner lock, so
+/// another runner can tell whether that owner is gone.
+pub const OWNER_LOCK_ATTR: &str = "owner_lock";
+
+/// The `attrs` key naming the work item.
+pub const WORK_ITEM_ATTR: &str = "work_item";
+/// The `attrs` key naming the interrupted attempt: the item's n-th run.
+pub const ATTEMPT_ATTR: &str = "attempt";
+/// The `attrs` key carrying the caller's idempotency key.
+pub const IDEMPOTENCY_ATTR: &str = "idempotency_key";
+/// The `attrs` key carrying an acknowledgement's outcome.
+pub const OUTCOME_ATTR: &str = "outcome";
+/// The `attrs` key carrying the operator's follow-up for the next attempt.
+pub const FOLLOW_UP_ATTR: &str = "follow_up";
+/// The `attrs` key carrying the provider session a resume re-enters.
+pub const SESSION_ATTR: &str = "session";
+/// The `attrs` key carrying the interrupted run's worktree name.
+pub const WORKTREE_ATTR: &str = "worktree";
+
+/// How a stop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The run's processes are gone and the item is stopped.
+    Stopped,
+    /// The agent had finished before the stop reached it.
+    AlreadyFinished,
+    /// A process outlived the kill: the item is not reported stopped.
+    Unconfirmed,
+}
+
+impl StopOutcome {
+    /// The wire spelling of the outcome.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopOutcome::Stopped => "stopped",
+            StopOutcome::AlreadyFinished => "already_finished",
+            StopOutcome::Unconfirmed => "unconfirmed",
+        }
+    }
+}
+
+fn text<'a>(span: &'a Span, key: &str) -> Option<&'a str> {
+    span.attrs
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// The outcome a `stop_acknowledged` span records.
+#[must_use]
+pub fn stop_outcome(span: &Span) -> Option<StopOutcome> {
+    [
+        StopOutcome::Stopped,
+        StopOutcome::AlreadyFinished,
+        StopOutcome::Unconfirmed,
+    ]
+    .into_iter()
+    .find(|outcome| text(span, OUTCOME_ATTR) == Some(outcome.as_str()))
+}
+
+/// The attempt number a control span names.
+#[must_use]
+pub fn attempt_of(span: &Span) -> Option<u64> {
+    span.attrs
+        .get(ATTEMPT_ATTR)
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// Did this `resume_acknowledged` report a resume that never started?
+#[must_use]
+pub fn resume_failed(span: &Span) -> bool {
+    text(span, OUTCOME_ATTR) == Some("failed")
+}
+
+/// The three operator actions on one work item's run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlAction {
+    /// Stop the in-flight run.
+    Stop,
+    /// Re-enter the interrupted run's provider session.
+    Resume,
+    /// Start a fresh attempt from the interrupted run's context.
+    Continue,
+}
+
+impl ControlAction {
+    /// The route verb.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ControlAction::Stop => "stop",
+            ControlAction::Resume => "resume",
+            ControlAction::Continue => "continue",
+        }
+    }
+
+    /// The span kind an accepted request appends.
+    #[must_use]
+    pub fn kind(self) -> &'static str {
+        match self {
+            ControlAction::Stop => STOP_REQUESTED_KIND,
+            ControlAction::Resume => RESUME_REQUESTED_KIND,
+            ControlAction::Continue => CONTINUED_KIND,
+        }
+    }
+}
+
+/// The run a control action addresses, with what the trail recorded
+/// about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Target {
+    /// The run id.
+    pub run: u64,
+    /// The item's n-th run.
+    pub attempt: u64,
+    /// The provider session, when the run named one: what a native
+    /// resume re-enters.
+    pub session: Option<String>,
+    /// The run's worktree name.
+    pub worktree: Option<String>,
+    /// The run's transcript name.
+    pub transcript: Option<String>,
+    /// The operator's reason for the stop.
+    pub reason: Option<String>,
+}
+
+/// The item's newest run, read off its trail. `None` before any run.
+#[must_use]
+pub fn target(spans: &[Span]) -> Option<Target> {
+    let starts: Vec<(usize, &Span)> = spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| span.kind == "run_started" && span.run.is_some())
+        .collect();
+    let (at, start) = *starts.last()?;
+    let rest = &spans[at..];
+    let run = start.run?;
+    Some(Target {
+        run,
+        attempt: starts.len() as u64,
+        // Attempt spans carry no run number: the window after the start
+        // is the run's own.
+        session: rest
+            .iter()
+            .rev()
+            .filter(|span| span.kind == "agent_exit" || span.kind == "run_finished")
+            .find_map(|span| text(span, SESSION_ATTR))
+            .map(str::to_string),
+        worktree: rest
+            .iter()
+            .filter(|span| span.run == Some(run))
+            .find_map(|span| text(span, WORKTREE_ATTR))
+            .map(str::to_string),
+        transcript: text(start, "log").map(str::to_string),
+        reason: rest
+            .iter()
+            .rev()
+            .filter(|span| span.kind == STOP_REQUESTED_KIND)
+            .find_map(|span| text(span, REASON_ATTR))
+            .map(str::to_string),
+    })
+}
+
+/// Is a stop requested for this run and not yet answered?
+#[must_use]
+pub fn stop_pending(spans: &[Span], run: u64) -> bool {
+    spans
+        .iter()
+        .rev()
+        .filter(|span| span.run == Some(run))
+        .find_map(|span| match span.kind.as_str() {
+            STOP_REQUESTED_KIND => Some(true),
+            STOP_ACKNOWLEDGED_KIND | CANCEL_KIND => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// Does this item hold the queue? While it does, no queued job is
+/// dispatched ahead of its own resume or continuation.
+#[must_use]
+pub fn holds_queue(view: &ItemView) -> bool {
+    matches!(
+        view.state,
+        Some(ItemState::Stopped) | Some(ItemState::Resuming) | Some(ItemState::Continued)
+    ) || view.stop_pending
+}
+
+/// The accepted resume or continuation no run has picked up yet: the
+/// cross-process queue ticket, the shape `retry::pickup` gives.
+#[must_use]
+pub fn pickup(spans: &[Span]) -> Option<&Span> {
+    let at = spans
+        .iter()
+        .rposition(|span| span.kind == RESUME_REQUESTED_KIND || span.kind == CONTINUED_KIND)?;
+    let served = spans[at + 1..].iter().any(|span| {
+        matches!(
+            span.kind.as_str(),
+            "run_started" | RESUME_ACKNOWLEDGED_KIND | STOP_ACKNOWLEDGED_KIND | CANCEL_KIND
+        )
+    });
+    let waiting = matches!(
+        fold(spans).state,
+        Some(ItemState::Resuming) | Some(ItemState::Continued)
+    );
+    (!served && waiting).then(|| &spans[at])
+}
+
+/// Why `action` may not run now: a wire code and a sentence.
+pub type Refused = (&'static str, &'static str);
+
+/// The `run_started` of this run, when the builder runner wrote it.
+fn builder_run(spans: &[Span], run: u64) -> Option<&Span> {
+    spans.iter().find(|span| {
+        span.kind == "run_started"
+            && span.run == Some(run)
+            && span.source == crate::runner::RUNNER_SOURCE
+    })
+}
+
+/// May this action run on the item, given exactly its spans? The
+/// target is always the item's own newest run, never a queued job.
+pub fn check(spans: &[Span], action: ControlAction) -> Result<Target, Refused> {
+    let view = fold(spans);
+    let Some(target) = target(spans) else {
+        return Err(("no_run", "the work item has no run to control"));
+    };
+    match (action, view.state) {
+        (ControlAction::Stop, _) if view.stop_pending => Err((
+            "stop_pending",
+            "a stop of this run is already waiting for the runner",
+        )),
+        (ControlAction::Stop, Some(ItemState::Stopped)) => {
+            Err(("already_stopped", "the run is already stopped"))
+        }
+        (ControlAction::Stop, _) => {
+            let finished = spans
+                .iter()
+                .any(|span| span.kind == "run_finished" && span.run == Some(target.run));
+            // Only the builder runner reads a stop: accepting one for
+            // any other run would leave it, and the queue, waiting.
+            let ours = builder_run(spans, target.run).is_some_and(|span| {
+                span.attrs.get(OWNER_LOCK_ATTR) == Some(&serde_json::Value::Bool(true))
+            });
+            if finished {
+                Err(("run_finished", "the run already finished"))
+            } else if view.state != Some(ItemState::Building) {
+                Err(("not_running", "stop applies to a running run only"))
+            } else if !ours {
+                Err((
+                    "unsupported_runner",
+                    "this run is not the builder runner's: a stop cannot reach it",
+                ))
+            } else {
+                Ok(target)
+            }
+        }
+        (_, Some(ItemState::Resuming)) => Err((
+            "resume_in_flight",
+            "a resume is already waiting for the runner",
+        )),
+        (_, Some(ItemState::Continued)) => Err((
+            "continue_in_flight",
+            "a continuation is already waiting for the runner",
+        )),
+        (_, Some(ItemState::Stopped) | Some(ItemState::Interrupted))
+            if builder_run(spans, target.run).is_none() =>
+        {
+            Err((
+                "unsupported_runner",
+                "this run is not the builder runner's: it cannot be released here",
+            ))
+        }
+        (_, Some(ItemState::Stopped) | Some(ItemState::Interrupted)) => {
+            if action == ControlAction::Resume && target.session.is_none() {
+                Err((
+                    "native_resume_unavailable",
+                    "the run recorded no provider session: use continue",
+                ))
+            } else {
+                Ok(target)
+            }
+        }
+        _ => Err((
+            "not_interrupted",
+            "resume and continue apply to a stopped or interrupted run",
+        )),
+    }
+}
+
+/// The span an already-accepted request with this idempotency key left.
+#[must_use]
+pub fn replay<'a>(spans: &'a [Span], key: &str) -> Option<&'a Span> {
+    spans
+        .iter()
+        .find(|span| text(span, IDEMPOTENCY_ATTR) == Some(key))
+}
+
+/// One run-control record: a request or an acknowledgement, naming the
+/// work item and the attempt it is about.
+#[must_use]
+pub fn record(
+    item: &ItemRef,
+    ts: f64,
+    kind: &str,
+    run: u64,
+    attempt: u64,
+    extra: &[(&str, &str)],
+) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert(WORK_ITEM_ATTR.into(), serde_json::json!(item.to_string()));
+    attrs.insert(ATTEMPT_ATTR.into(), serde_json::json!(attempt));
+    for (key, value) in extra {
+        let value = value.trim();
+        if !value.is_empty() {
+            let capped: String = value.chars().take(2_000).collect();
+            attrs.insert((*key).into(), serde_json::json!(capped));
+        }
+    }
+    Span::new(
+        span_id("spiral", &format!("run-control:{item}:{kind}:{run}:{ts}")),
+        lifecycle::iso(Some(ts)).unwrap_or_else(|| format!("{ts}")),
+        Some(item.clone()),
+        Some(run),
+        Stage::Run,
+        kind.to_string(),
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+/// The three controls' state for one item: each refusal is `None` when
+/// the action would be accepted. The API serves this and both timeline
+/// views render from it, never from their own guess.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ControlStatus {
+    /// A stop waits for the runner's acknowledgement.
+    pub stop_pending: bool,
+    /// The item holds the queue.
+    pub holding: bool,
+    /// Why `stop` is refused.
+    pub stop_reason: Option<&'static str>,
+    /// Why `resume` is refused.
+    pub resume_reason: Option<&'static str>,
+    /// Why `continue` is refused.
+    pub continue_reason: Option<&'static str>,
+}
+
+/// The controls' state (issue #4678). `spans` is one item's trail.
+#[must_use]
+pub fn control_status(spans: &[Span]) -> ControlStatus {
+    let view = fold(spans);
+    let reason = |action| check(spans, action).err().map(|(code, _)| code);
+    ControlStatus {
+        stop_pending: view.stop_pending,
+        holding: holds_queue(&view),
+        stop_reason: reason(ControlAction::Stop),
+        resume_reason: reason(ControlAction::Resume),
+        continue_reason: reason(ControlAction::Continue),
+    }
+}
 
 /// The `attrs` key carrying the command the span records.
 pub const COMMAND_ATTR: &str = "command";
