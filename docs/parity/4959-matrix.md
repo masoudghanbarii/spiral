@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 66 missing, 41 unverified |
 | C. Settings items | 291 | 8 blocked, 194 fake, 13 missing, 76 unverified |
-| D. Main window controls | 89 | 2 blocked, 14 fake, 33 missing, 40 unverified |
-| **Total** | **547** | 10 blocked, 208 fake, 122 missing, 207 unverified |
+| D. Main window controls | 90 | 2 blocked, 14 fake, 33 missing, 41 unverified |
+| **Total** | **548** | 10 blocked, 208 fake, 122 missing, 208 unverified |
 
 ## Slices and acceptance scripts
 
@@ -623,4 +623,5 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W92 | Hill climb > boundary policy: may change, never change | Enforced, editable | governance.rs | none | ---- | unverified | S4 |
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
+| W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 
