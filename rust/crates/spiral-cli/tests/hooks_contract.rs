@@ -453,6 +453,7 @@ fn the_intake_records_a_signed_delivery_on_its_hook_and_none_on_a_rejected_one()
         12.0, // the bad event judged (skipped, recorded nowhere)
         60.0, // the break
         63.0, // the failed reopen
+        66.0, // the script's end, one more failed open
     ];
     let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
     let mut now_fn = {
@@ -758,6 +759,7 @@ fn judge_one_plugin_delivery(
         11.0, // the delivery judged
         60.0, // the break
         63.0, // the failed reopen
+        66.0, // the script's end, one more failed open
     ];
     let epoch_queue = Rc::new(RefCell::new(VecDeque::from(epochs)));
     let mut now_fn = {

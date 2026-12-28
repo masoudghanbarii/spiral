@@ -1675,8 +1675,9 @@ pub struct LoopFrame<'a> {
 /// (issue #127) before anything is queued. A break or a failed open is
 /// a `stream_error` span with a safe class, the wait and the streak; the
 /// [`ReconnectPolicy`] decides the wait - none after the first loss, then
-/// doubling to 60, until a session stays up (issue #4674). The loop returns the intake state it ended with (the tests'
-/// evidence; the shipped command lets it go with the process).
+/// doubling to 60, until a session stays up (issue #4674). The loop
+/// returns the intake state it ended with (the tests' evidence; the
+/// shipped command lets it go with the process).
 pub fn stream_loop<O: SseOpener>(
     opener: &O,
     secret: &str,
