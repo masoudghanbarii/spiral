@@ -194,6 +194,7 @@ fn test_factory() -> Factory {
             intake: Mode::On,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            subagent: Mode::Off,
             desktop: Mode::Off,
         },
         promotion: Promotion { after: 5 },

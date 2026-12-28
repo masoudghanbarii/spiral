@@ -145,7 +145,11 @@ fn a_json_object_surrounded_by_prose_is_found() {
     // A prose brace ahead of the verdict must not eat the real object.
     let with_prose_brace = format!(
         "The map {{a, b}} is not JSON. The real verdict:\n\n{}",
-        output(json!([{"index": 1, "pass": true, "evidence": "a"}]))
+        output(json!([
+            {"index": 1, "pass": true, "evidence": "a"},
+            {"index": 2, "pass": true, "evidence": "b"},
+            {"index": 3, "pass": true, "evidence": "c"}
+        ]))
     );
     let verdict = parse_verdict(
         &with_prose_brace,
@@ -206,6 +210,38 @@ fn a_missing_a_duplicate_and_an_unknown_index_each_give_error() {
 }
 
 #[test]
+fn a_criterion_without_a_result_gives_error_naming_the_indices() {
+    for (results, note) in [
+        (json!([]), "no result for index 1, 2, 3"),
+        (
+            json!([{"index": 2, "pass": true, "evidence": "b"}]),
+            "no result for index 1, 3",
+        ),
+    ] {
+        let verdict = parse_verdict(
+            &output(results),
+            &sample_criteria(),
+            &item(),
+            None,
+            SHA,
+            MODEL,
+        );
+        assert_eq!(verdict.overall, Overall::Error);
+        assert_eq!(verdict.note, note);
+        assert!(verdict.results.is_empty());
+    }
+}
+
+#[test]
+fn an_answered_failure_stands_when_other_criteria_are_unanswered() {
+    let agent = output(json!([{"index": 2, "pass": false, "evidence": "b"}]));
+    let verdict = parse_verdict(&agent, &sample_criteria(), &item(), None, SHA, MODEL);
+    assert_eq!(verdict.overall, Overall::Fail);
+    assert_eq!(verdict.note, "no result for index 1, 3");
+    assert_eq!(verdict.results.len(), 1);
+}
+
+#[test]
 fn no_json_and_invalid_json_give_error() {
     let verdict = parse_verdict(
         "just prose, no JSON at all",
@@ -238,13 +274,15 @@ fn empty_criteria_give_skipped() {
 fn one_failing_result_gives_fail_and_all_passing_gives_pass() {
     let failing = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b is missing"}
+        {"index": 2, "pass": false, "evidence": "b is missing"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&failing, &sample_criteria(), &item(), None, SHA, MODEL);
     assert_eq!(verdict.overall, Overall::Fail);
 
     let passing = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
+        {"index": 2, "pass": true, "evidence": "b"},
         {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&passing, &sample_criteria(), &item(), None, SHA, MODEL);
@@ -254,7 +292,11 @@ fn one_failing_result_gives_fail_and_all_passing_gives_pass() {
 #[test]
 fn the_overall_enum_serialises_in_lowercase() {
     let verdict = parse_verdict(
-        &output(json!([])),
+        &output(json!([
+            {"index": 1, "pass": true, "evidence": "a"},
+            {"index": 2, "pass": true, "evidence": "b"},
+            {"index": 3, "pass": true, "evidence": "c"}
+        ])),
         &sample_criteria(),
         &item(),
         Some(1),
@@ -284,7 +326,8 @@ fn the_overall_enum_serialises_in_lowercase() {
 fn the_verdict_span_carries_the_verdict_and_its_context() {
     let agent = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b"}
+        {"index": 2, "pass": false, "evidence": "b"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&agent, &sample_criteria(), &item(), Some(30), SHA, MODEL);
     let ts = "2026-12-11T00:00:00Z";
@@ -312,7 +355,7 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     // span alone.
     assert_eq!(attrs.get("criteria"), Some(&json!(criteria)));
     let results = attrs.get("results").unwrap().as_array().unwrap();
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     assert_eq!(
         results[0],
         json!({"index": 1, "pass": true, "evidence": "a"})
@@ -336,7 +379,8 @@ fn a_verdict_span_round_trips_through_the_readers() {
     // so the judge and the report comments work from the store alone.
     let agent = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b"}
+        {"index": 2, "pass": false, "evidence": "b"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let criteria = sample_criteria();
     let verdict = parse_verdict(&agent, &criteria, &item(), Some(30), SHA, MODEL);

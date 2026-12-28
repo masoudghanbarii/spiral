@@ -484,6 +484,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             stage: Mode::On,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            subagent: Mode::Off,
             outbox: Mode::Off,
             desktop: Mode::Off,
         },

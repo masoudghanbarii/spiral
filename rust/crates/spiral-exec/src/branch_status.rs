@@ -237,10 +237,17 @@ pub fn find_worktree(
     let Some(newest) = newest else {
         return Ok(None);
     };
-    // The recorded name itself before a collision variant of it.
+    // opencode reruns a taken name as `<name>-2`, `-3`, so the highest
+    // number is the latest attempt. Otherwise the recorded name itself
+    // comes before a collision variant of it.
+    let rerun = |name: &str| name.rsplit_once('-')?.1.parse::<u32>().ok();
+    let base = format!("issue-{issue}-{newest}");
     Ok(found
         .iter()
         .filter(|(name, _)| stamp(name, issue) == Some(newest))
-        .max_by_key(|(name, _)| (recorded.contains(&name.as_str()), name))
+        .max_by_key(|(name, _)| {
+            let number = (*name != base).then(|| rerun(name)).flatten();
+            (number, recorded.contains(&name.as_str()), name)
+        })
         .map(|(_, path)| path.clone()))
 }
