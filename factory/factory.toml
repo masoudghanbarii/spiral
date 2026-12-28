@@ -41,6 +41,15 @@ desktop = "off"
 # batched digest - summaries plus trace-store references - so delivered
 # results cost zero verbatim inline bytes no matter how many arrive.
 result_delivery = "off"
+# issue #4682: the subagent concurrency ladder. `off` spawns no
+# subagents; `shadow` records the supervisor's spawn/finish/claim -
+# the parent's shared child-inbox lookup resolves once per change and
+# serves every finisher - while no gated action runs; `on` runs the
+# subagents, inboxes and permission permits under the parent run: the
+# shared child-inbox lookup refreshes OUTSIDE the permit, per-entry
+# claims land exactly once, and terminal inboxes compact out of the
+# active lookup so a long-lived parent stays bounded.
+subagent = "off"
 
 [promotion]
 after = 5

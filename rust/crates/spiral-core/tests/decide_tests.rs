@@ -103,6 +103,7 @@ fn empty_factory() -> Factory {
             intake: Mode::Off,
             result_delivery: Mode::Off,
             agent_archive: Mode::Off,
+            subagent: Mode::Off,
             desktop: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },

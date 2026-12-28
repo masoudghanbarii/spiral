@@ -571,6 +571,7 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         optimize: Mode::Off,
         result_delivery: Mode::Off,
         agent_archive: Mode::Off,
+        subagent: Mode::Off,
         script: spiral_core::factory::Mode::Off,
         stage: Mode::Off,
         scan: Mode::Off,
@@ -586,10 +587,15 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         Some("off"),
         "the result-delivery capability rides the map like any other"
     );
+    assert_eq!(
+        map.get("subagent").map(String::as_str),
+        Some("off"),
+        "the subagent capability rides the map like any other (issue #4682)"
+    );
     // The map names the dispatch modes only: `script`, the stage
     // verbs and the runner-side scan (issue #287) ride their own
     // gating, not the item context.
-    assert_eq!(map.len(), 8);
+    assert_eq!(map.len(), 9);
     assert_eq!(map.get("scan"), None, "scan stays runner-side");
 }
 

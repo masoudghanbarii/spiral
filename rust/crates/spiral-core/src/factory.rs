@@ -432,6 +432,18 @@ pub struct Modes {
     /// requesting run. Optional key; factories default to off.
     #[serde(default)]
     pub desktop: Mode,
+    /// The subagent concurrency ladder (issue #4682): `off` spawns no
+    /// subagents, `shadow` records the spawn/finish/claim decisions
+    /// the supervisor makes - the parent's shared child-inbox lookup
+    /// resolves once per change and serves every finisher - while no
+    /// gated action runs, `on` runs the subagents, inboxes and
+    /// permission permits under the parent run: the shared child-inbox
+    /// lookup refreshes outside the permit, claims land exactly once,
+    /// and terminal inboxes compact. Optional key; factories default
+    /// to off, so a shipped definition needs no edit before it opts
+    /// in.
+    #[serde(default)]
+    pub subagent: Mode,
 }
 
 /// The `[promotion]` table of `factory.toml` (ADR-0001 D10): how many
