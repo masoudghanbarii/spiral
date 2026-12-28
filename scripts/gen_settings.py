@@ -253,7 +253,7 @@ class PageWriter:
             if "flex" in style:
                 width = "Width::Grow"
             elif "width" in style:
-                width = f"Width::Fixed({lit(number(style['width']))})"
+                raise SystemExit("gen_settings: a field of a set width has no drawing")
             else:
                 width = "Width::Fill"
             return f"Input {{ width: {width}, text: {text_lit(self.label(element).strip())} }}"
@@ -368,9 +368,11 @@ def content_of(root: Element, style: dict[str, str]):
 
 
 def frames() -> list[Path]:
-    """The settings frames, without the earlier About page: the app draws the
-    new one, about.html, by hand."""
-    return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem != "settings-about")
+    """The settings frames, without those the app draws by hand: the earlier
+    About page (about.html replaced it) and Keyboard shortcuts, whose rows
+    come from the bindings in force."""
+    by_hand = {"settings-about", "settings-keyboard-shortcuts"}
+    return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem not in by_hand)
 
 
 def generate() -> str:

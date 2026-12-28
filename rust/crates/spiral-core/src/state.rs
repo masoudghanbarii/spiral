@@ -71,6 +71,16 @@ pub enum ItemState {
     /// expired pause (`checkpoint_cancelled` / `checkpoint_expired`,
     /// the deadline's anti-forever contract) fails it instead.
     AwaitingInput,
+    /// An operator stopped the run and the runner confirmed its
+    /// processes exited (issue #4678). Queued work is held until the
+    /// interrupted run is resumed or continued.
+    Stopped,
+    /// A native resume of the stopped run was accepted and the runner
+    /// has not acknowledged it yet (issue #4678).
+    Resuming,
+    /// A fresh attempt carrying the interrupted run's context was
+    /// accepted and has not started yet (issue #4678).
+    Continued,
     /// The operator's archive (issue #189): the work item is put away -
     /// out of the active boards - until an explicit `restored` span
     /// brings it back. The restore returns the item to the state it
@@ -104,6 +114,9 @@ impl ItemState {
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
+            ItemState::Stopped => "stopped",
+            ItemState::Resuming => "resuming",
+            ItemState::Continued => "continued",
             ItemState::Archived => "archived",
         }
     }
@@ -160,6 +173,9 @@ impl ItemState {
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
+            ItemState::Stopped => "stopped",
+            ItemState::Resuming => "resuming",
+            ItemState::Continued => "continued",
             ItemState::Archived => "archived",
         }
     }
@@ -185,6 +201,9 @@ impl ItemState {
             "interrupted" => Some(ItemState::Interrupted),
             "partial" => Some(ItemState::Partial),
             "awaiting_input" => Some(ItemState::AwaitingInput),
+            "stopped" => Some(ItemState::Stopped),
+            "resuming" => Some(ItemState::Resuming),
+            "continued" => Some(ItemState::Continued),
             "archived" => Some(ItemState::Archived),
             _ => None,
         }
@@ -306,6 +325,11 @@ pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// An operator's stop is on record and the runner has not confirmed
+    /// the run's processes exited (issue #4678). Acceptance is never
+    /// proof of a stop: the state stays where it was until then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_pending: bool,
     /// `owner/repo#issue`, the latest item reference in the spans.
     pub item: Option<ItemRef>,
     /// The folded state; `None` until a state-setting kind arrives -
@@ -670,6 +694,15 @@ pub struct ItemView {
     /// item serialises exactly as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<crate::subagent::SubagentView>,
+    /// The item is paused on a usage limit (issue #4686): why, until
+    /// when, and how many finished children it holds. `None` when it is
+    /// not paused; the state itself stays `AwaitingInput`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pause: Option<crate::quota_hold::QuotaPause>,
+    /// The child results this item held while paused (issue #4686), each
+    /// held, delivered or released. Empty never serialises.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_children: Vec<crate::quota_hold::HeldResult>,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -775,6 +808,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // with its own folded state - updated by the loop, emptied into
     // the view after it.
     let mut subagents = crate::subagent::subagent_book();
+    // The attempt an accepted resume names (issue #4678): only its own
+    // acknowledgement moves the item.
+    let mut resume_attempt: Option<u64> = None;
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -1019,9 +1055,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                         | Some(ItemState::Closed)
                         | Some(ItemState::RolledBack)
                         | Some(ItemState::Archived)
+                        | Some(ItemState::Resuming)
                 ) {
                     state = Some(ItemState::Building);
                 }
+                view.stop_pending = false;
                 // The run's origin (issue #121): the external issue URL
                 // the newest run carried, read straight off the span -
                 // never derived from the run number or the item ref.
@@ -1030,12 +1068,88 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
                 // The run's base branch (issue #224): the checkout's
                 // branch at dispatch - what a rerun builds on, until a
-                // later change span moves it.
-                if let Some(branch) = attr_str(&span.attrs, "base_branch") {
-                    view.base_branch = Some(branch);
-                }
+                // later change span moves it. A run dispatched on no
+                // branch records none: an earlier run's is not its own.
+                // Older traces spell that `HEAD` (issue #4687).
+                view.base_branch =
+                    attr_str(&span.attrs, "base_branch").filter(|branch| branch != "HEAD");
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+            }
+            // Run control (issue #4678). A request alone never says the
+            // run stopped; the runner's acknowledgement does.
+            crate::run_control::STOP_REQUESTED_KIND => view.stop_pending = true,
+            crate::run_control::STOP_ACKNOWLEDGED_KIND => {
+                use crate::run_control::StopOutcome;
+                match crate::run_control::stop_outcome(span) {
+                    Some(StopOutcome::Stopped) => {
+                        view.stop_pending = false;
+                        stop_run = span.run;
+                        if matches!(
+                            state,
+                            None | Some(ItemState::Queued)
+                                | Some(ItemState::Building)
+                                | Some(ItemState::Interrupted)
+                                | Some(ItemState::Failed)
+                                | Some(ItemState::Resuming)
+                                | Some(ItemState::Continued)
+                        ) {
+                            state = Some(ItemState::Stopped);
+                        }
+                    }
+                    Some(StopOutcome::AlreadyFinished) => view.stop_pending = false,
+                    Some(StopOutcome::Unconfirmed) | None => {}
+                }
+            }
+            // Both are appended only for a stopped or interrupted run; an
+            // interrupted one still reads `Building` off the item file,
+            // its finish being a fleet record.
+            crate::run_control::RESUME_REQUESTED_KIND => {
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Interrupted)
+                        | Some(ItemState::Building)
+                ) {
+                    state = Some(ItemState::Resuming);
+                    resume_attempt = crate::run_control::attempt_of(span);
+                }
+            }
+            crate::run_control::RESUME_ACKNOWLEDGED_KIND => {
+                if crate::run_control::attempt_of(span) == resume_attempt {
+                    // A release that never started holds nothing.
+                    if crate::run_control::resume_failed(span) {
+                        if matches!(state, Some(ItemState::Resuming | ItemState::Continued)) {
+                            state = Some(ItemState::Interrupted);
+                        }
+                    } else if state == Some(ItemState::Resuming) {
+                        state = Some(ItemState::Building);
+                    }
+                }
+            }
+            crate::run_control::CONTINUED_KIND => {
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Interrupted)
+                        | Some(ItemState::Building)
+                ) {
+                    state = Some(ItemState::Continued);
+                    resume_attempt = crate::run_control::attempt_of(span);
+                }
+            }
+            // An operator's cancel drops the interrupted run, and with it
+            // the queue hold.
+            crate::run_control::CANCEL_KIND => {
+                view.stop_pending = false;
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Resuming)
+                        | Some(ItemState::Continued)
+                ) {
+                    state = Some(ItemState::Interrupted);
+                }
             }
             "contention" => {
                 // The contention guard's verdict (issue #224): the span
@@ -1051,7 +1165,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // is what the context works from now.
                 view.branch_changes += 1;
                 if let Some(branch) = attr_str(&span.attrs, "new") {
-                    view.base_branch = Some(branch);
+                    view.base_branch = Some(branch).filter(|branch| branch != "HEAD");
                 }
             }
             "ci_completed" => {
@@ -1097,6 +1211,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Building);
                 }
             }
+            // The scored-turn layer (issue #4688): a scoring observation
+            // and an emitted aggregate carry eval facts, not lifecycle
+            // facts - no state flips, no verdict overwrite, no retry
+            // count moves. The aggregation reads them
+            // (`crate::verdict_aggregation`); the fold keeps the state
+            // machine exactly as the unscored world built it, so every
+            // existing consumer parses a store that carries the new
+            // kinds unchanged.
+            "verdict_score" | "verdict_aggregated" => {}
             "run_finished" => {
                 // Per-action mask (issue #151): a successful finish may
                 // only fold to `Answered` when the run's discrete actions
@@ -1572,6 +1695,23 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             state = Some(ItemState::Archived);
         }
 
+        // The queue hold (issue #4678): ambient records (a webhook's
+        // queueing, a drain re-queue, a ping) never release an
+        // interrupted run. Only a release action, a new run or an
+        // operator's own move does.
+        if matches!(
+            before,
+            Some(ItemState::Stopped) | Some(ItemState::Resuming) | Some(ItemState::Continued)
+        ) && matches!(
+            state,
+            Some(ItemState::Seen)
+                | Some(ItemState::Queued)
+                | Some(ItemState::Planning)
+                | Some(ItemState::Answered)
+        ) {
+            state = before;
+        }
+
         // The transition trace (issue #209): a state move gets one
         // record here - the exact span that caused it, before and
         // after. The trace is pure bookkeeping: with no sink the fold
@@ -1743,6 +1883,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // The subagent lifecycle (issue #4682): the children's folded
     // states, in identity order.
     view.subagents = subagents.into_values().collect();
+    // The usage-limit pause and the results it holds (issue #4686).
+    view.held_children = crate::quota_hold::held_children(spans);
+    view.quota_pause = crate::quota_hold::pause_of(spans, &view.held_children);
     view
 }
 

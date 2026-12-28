@@ -5646,6 +5646,146 @@ fn test_item_diff_route_reflects_a_raw_write() {
     );
 }
 
+// ------------------------------------------------ live worktree branch (#4687)
+
+#[test]
+fn test_item_branch_route_reads_head_at_query_time() -> Result<(), Box<dyn std::error::Error>> {
+    let home = diff_home("item-branch");
+    // A run recorded on the checkout's branch: history, not the answer.
+    let trace = TraceStore::open(&home)?;
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("base_branch".into(), "master".into());
+    trace.append(&Span::new(
+        spiral_core::span::span_id("test", "run_started:acme/widget#4711:1"),
+        "2026-12-26T00:00:00Z".into(),
+        Some(ItemRef::parse("acme/widget#4711")?),
+        Some(1),
+        Stage::Run,
+        "run_started",
+        "test",
+        "v1",
+        attrs,
+    ))?;
+    let port = serve_home(&home);
+    let worktree = format!("{home}/repo/wt/issue-4711-261221220000");
+    let read = || {
+        let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/branch");
+        let payload: Value = serde_json::from_slice(&body)?;
+        Ok::<_, serde_json::Error>((status, payload))
+    };
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&worktree)
+            .status()?;
+        assert!(done.success(), "git {args:?}");
+        Ok::<_, std::io::Error>(())
+    };
+    let (status, payload) = read()?;
+    assert_eq!(status, 200, "{payload}");
+    assert_eq!(payload["capability"], "branch.v1");
+    assert_eq!(payload["state"], "on_branch");
+    assert_eq!(payload["branch"], "opencode/issue-4711-261221220000");
+    assert_eq!(payload["recorded"]["base_branch"], "master");
+    assert_eq!(payload["recorded"]["historical"], true);
+    git(&["checkout", "-q", "--detach"])?;
+    let (status, payload) = read()?;
+    assert_eq!(status, 200, "{payload}");
+    assert_eq!(payload["state"], "detached");
+    assert!(payload["branch"].is_null(), "{payload}");
+    assert_eq!(payload["reason"], "detached HEAD");
+    assert_eq!(payload["recorded"]["base_branch"], "master");
+    std::fs::remove_dir_all(&worktree)?;
+    let (status, payload) = read()?;
+    assert_eq!(status, 200, "{payload}");
+    assert_eq!(payload["state"], "missing_path");
+    assert!(payload["branch"].is_null(), "{payload}");
+    // An item that never had one, and one with no checkout.
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%239999/branch");
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    assert!(payload["worktree"].is_null());
+    assert_eq!(get(port, "/api/items/acme%2Fother%231/branch").0, 404);
+    assert_eq!(get(port, "/api/items/%23nope/branch").0, 400);
+    // The newest run's worktree is asked for by name: an older run's, still
+    // there, does not answer for it.
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "-q", "-f"])
+        .arg(&worktree)
+        .arg("opencode/issue-4711-261221220000")
+        .current_dir(format!("{home}/repo"))
+        .status()?;
+    assert!(added.success());
+    assert_eq!(read()?.1["state"], "on_branch");
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("worktree".into(), "issue-4711-261222000000".into());
+    trace.append(&Span::new(
+        spiral_core::span::span_id("test", "run_started:acme/widget#4711:2"),
+        "2026-12-27T00:00:00Z".into(),
+        Some(ItemRef::parse("acme/widget#4711")?),
+        Some(2),
+        Stage::Run,
+        "run_started",
+        "test",
+        "v1",
+        attrs,
+    ))?;
+    let (status, payload) = read()?;
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    assert!(payload["worktree"].is_null(), "{payload}");
+    // A checkout folder that is gone is missing, not a Git failure.
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{home}/nowhere\"\n"),
+    )?;
+    let (status, payload) = read()?;
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    std::fs::write(
+        format!("{home}/local.toml"),
+        format!("[repos]\n\"acme/widget\" = \"{home}/repo\"\n"),
+    )?;
+    // A Git that fails is a 502, never the recorded branch.
+    std::fs::write(format!("{home}/repo/.git/config"), "[\n")?;
+    let (status, payload) = read()?;
+    assert_eq!(status, 502, "{payload}");
+    assert_eq!(payload["error"], "git_read");
+    assert!(payload.get("branch").is_none() && payload.get("recorded").is_none());
+    Ok(())
+}
+
+#[test]
+fn test_item_branch_route_orders_runs_by_stamp_across_restarts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = diff_home("item-branch-restart");
+    let trace = TraceStore::open(&home)?;
+    // Run 5 before a restart, run 1 after it: the number went back.
+    for (run, ts, name) in [
+        (5, "2026-12-01T00:00:00Z", "issue-4711-261221220000"),
+        (1, "2026-12-30T00:00:00Z", "issue-4711-261230000000"),
+    ] {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("worktree".into(), name.into());
+        trace.append(&Span::new(
+            spiral_core::span::span_id("test", &format!("run_started:{run}")),
+            ts.into(),
+            Some(ItemRef::parse("acme/widget#4711")?),
+            Some(run),
+            Stage::Run,
+            "run_started",
+            "test",
+            "v1",
+            attrs,
+        ))?;
+    }
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/branch");
+    let payload: Value = serde_json::from_slice(&body)?;
+    // The newest run's worktree is nowhere: run 5's does not answer for it.
+    assert_eq!((status, &payload["state"]), (200, &"missing_path".into()));
+    assert!(payload["worktree"].is_null(), "{payload}");
+    Ok(())
+}
+
 // ------------------------------------------------------ desktop control (#1695)
 
 /// The desktop-control route permissions (issue #1695): the commands

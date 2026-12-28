@@ -208,6 +208,10 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // An archived item (issue #189) is deliberately shelved: the
         // muted done hue, never a warning or an error.
         ItemState::Archived => t::TEXT_MUTED,
+        // The operator's run control (issue #4678): a stopped run needs
+        // the operator, an accepted release waits for the runner.
+        ItemState::Stopped => t::WARNING,
+        ItemState::Resuming | ItemState::Continued => t::INFO,
     }
 }
 
@@ -296,8 +300,11 @@ mod tests {
             ItemState::RolledBack,
             ItemState::Interrupted,
             ItemState::Partial,
+            ItemState::Stopped,
+            ItemState::Resuming,
+            ItemState::Continued,
         ];
-        let expected: [(&str, Color32); 15] = [
+        let expected: [(&str, Color32); 18] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -313,6 +320,9 @@ mod tests {
             ("RolledBack", t::ERROR),
             ("Interrupted", t::WARNING),
             ("Partial", t::INFO),
+            ("Stopped", t::WARNING),
+            ("Resuming", t::INFO),
+            ("Continued", t::INFO),
         ];
         assert_eq!(
             all_variants.len(),
@@ -336,6 +346,9 @@ mod tests {
                 "RolledBack" => ItemState::RolledBack,
                 "Interrupted" => ItemState::Interrupted,
                 "Partial" => ItemState::Partial,
+                "Stopped" => ItemState::Stopped,
+                "Resuming" => ItemState::Resuming,
+                "Continued" => ItemState::Continued,
                 other => unreachable!("{other} is not an ItemState"),
             };
             assert_eq!(

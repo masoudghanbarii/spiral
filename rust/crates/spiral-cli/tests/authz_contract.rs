@@ -840,6 +840,12 @@ fn test_route_permission_table_covers_every_route_class() {
         ("read", "graph", Some("o/r#1"))
     );
     assert!(!p.field_scope, "the graph route carries no gated fields");
+    // The live worktree branch (issue #4687): a dedicated read scope.
+    let p = check("GET", "/api/items/o%2Fr%231/branch", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "branch", Some("o/r#1"))
+    );
     // The work-session console (issue #1646): the session-centric fleet
     // list - one read scope, item-less (the session id names the
     // session, not an item).

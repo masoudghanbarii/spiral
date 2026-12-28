@@ -78,6 +78,11 @@ pub fn state_rank(state: ItemState) -> u8 {
         ItemState::Interrupted => 15,
         ItemState::Partial => 16,
         ItemState::Archived => 17,
+
+        // Operator run control (issue #4678)
+        ItemState::Stopped => 18,
+        ItemState::Resuming => 19,
+        ItemState::Continued => 20,
     }
 }
 
@@ -138,6 +143,9 @@ pub fn state_name(state: ItemState) -> &'static str {
         ItemState::Interrupted => "interrupted",
         ItemState::Partial => "partial",
         ItemState::Archived => "archived",
+        ItemState::Stopped => "stopped",
+        ItemState::Resuming => "resuming",
+        ItemState::Continued => "continued",
     }
 }
 

@@ -16,8 +16,10 @@ use crate::kit::{
     badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
     ButtonKind, NavItem,
 };
+use crate::layout::Panel;
 use crate::menus::Command;
 use crate::screens::new_agent_conversation::framed_preview;
+use crate::settings_window;
 use crate::shell::{acts, inert, window_bar, Chrome, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE,
@@ -32,6 +34,7 @@ mod connect_sheet;
 pub mod connectors;
 #[rustfmt::skip]
 mod pages;
+pub mod shortcuts;
 
 /// One drawn frame.
 pub struct Page {
@@ -142,7 +145,6 @@ enum Look {
 enum Width {
     Fill,
     Grow,
-    Fixed(f32),
 }
 
 impl Face {
@@ -250,25 +252,30 @@ fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
             &pages::FEATURES_NOTIFICATIONS,
             &pages::FEATURES_TERMINAL_INPUT,
         ],
-        SettingsTab::Shortcuts => &[&pages::KEYBOARD_SHORTCUTS],
         SettingsTab::ShellIntegration => &[&pages::SHELL_INTEGRATION],
         SettingsTab::Referrals => &[&pages::REFERRALS],
         SettingsTab::SharedBlocks => &[&pages::SHARED_BLOCKS],
         SettingsTab::Drive => &[&pages::SPIRAL_DRIVE],
         SettingsTab::Privacy => &[&pages::PRIVACY],
-        // Drawn by hand: [`about`] and [`connectors`].
-        SettingsTab::About | SettingsTab::Connectors => &[],
+        // Drawn by hand: [`about`], [`connectors`] and [`shortcuts`].
+        SettingsTab::About | SettingsTab::Connectors | SettingsTab::Shortcuts => &[],
     }
 }
 
 /// What the screen shows.
 #[derive(Clone)]
 pub struct View {
+    /// The window's width, which the list of pages takes its own from.
+    /// `None` in a picture of the frame.
+    pub width: Option<f32>,
     /// The app's own version; `None` leaves what the frames print.
     pub version: Option<String>,
     pub tab: SettingsTab,
     pub search: SearchText,
     pub connectors: connectors::View,
+    pub shortcuts: shortcuts::View,
+    /// Where the open tab is scrolled to.
+    pub scroll: gpui::ScrollHandle,
 }
 
 /// The whole window: its title bar, and under it the side list and the open
@@ -326,8 +333,10 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                         .min_w(px(0.0))
                         .h_full()
                         .overflow_y_scroll()
+                        .track_scroll(&view.scroll)
                         .map(|page| match view.tab {
                             SettingsTab::Connectors => page.py(px(16.0)).px(px(28.0)),
+                            SettingsTab::Shortcuts => page.py(px(26.0)).px(px(36.0)),
                             _ => page.py(px(36.0)).px(px(56.0)),
                         })
                         .children(
@@ -340,6 +349,9 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                         })
                         .when(view.tab == SettingsTab::Connectors, |page| {
                             page.child(connectors::connectors(&view.connectors, on))
+                        })
+                        .when(view.tab == SettingsTab::Shortcuts, |page| {
+                            page.child(shortcuts::page(&view.shortcuts, on))
                         }),
                 ),
         )
@@ -352,7 +364,9 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .flex_col()
         .flex_shrink_0()
         .gap(px(1.0))
-        .w(px(230.0))
+        .w(px(Panel::SettingsNav.width(
+            view.width.unwrap_or(f32::from(settings_window::SIZE.width)),
+        )))
         .h_full()
         .py(px(SPACE_S2))
         .px(px(SPACE_S3))
@@ -524,7 +538,6 @@ impl Painter<'_> {
                 match width {
                     Width::Fill => place,
                     Width::Grow => place.flex_1().min_w(px(0.0)),
-                    Width::Fixed(width) => place.w(px(*width)),
                 }
                 .child(field)
                 .into_any_element()
@@ -768,10 +781,13 @@ impl Render for Preview {
             .find(|tab| pages_of(*tab).iter().any(|page| page.name == self.0.name))
             .unwrap_or_default();
         let view = View {
+            width: None,
             version: None,
             tab,
             search: SearchText::default(),
             connectors: Default::default(),
+            shortcuts: Default::default(),
+            scroll: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
     }
@@ -787,10 +803,13 @@ impl Render for TabPreview {
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let view = View {
+            width: None,
             version: None,
             tab: self.0,
             search: SearchText::default(),
             connectors: connectors::drawn(),
+            shortcuts: Default::default(),
+            scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }
@@ -806,10 +825,13 @@ impl Render for SheetPreview {
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
         let view = View {
+            width: None,
             version: None,
             tab: SettingsTab::Connectors,
             search: SearchText::default(),
             connectors: connectors::drawn_sheet(),
+            shortcuts: Default::default(),
+            scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }

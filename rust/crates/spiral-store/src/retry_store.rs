@@ -22,13 +22,17 @@
 //! the work item's repository facts, so it stays owner-only.
 
 use crate::trace::spiral_home;
-use spiral_core::quota::{RetryCheckpoint, SCHEMA};
+use spiral_core::quota::{RetryCheckpoint, RetryStatus, SCHEMA};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The retry store's directory under the store home.
 const DIR: &str = "retry";
+
+/// The writer lock's file (issue #4686). Not a `.json`, so no listing
+/// reads it as a record.
+const LOCK_FILE: &str = "lock";
 
 /// The retry store's errors. `Schema` is the fail-closed one: a
 /// record stamped otherwise is never reinterpreted, never reset.
@@ -55,6 +59,18 @@ impl std::fmt::Display for RetryStoreError {
 }
 
 impl std::error::Error for RetryStoreError {}
+
+/// The retry store's writer lock (issue #4686), released on drop or by
+/// the kernel when its holder dies.
+pub struct RetryLock {
+    file: fs::File,
+}
+
+impl Drop for RetryLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
 
 /// The retry store: one JSON document per quota wait under
 /// `<home>/retry/`.
@@ -91,6 +107,45 @@ impl RetryStore {
     /// The one record's path.
     pub fn path(&self, token: &str) -> PathBuf {
         self.dir.join(format!("{token}.json"))
+    }
+
+    /// Takes the store's writer lock, blocking until it is free (issue
+    /// #4686). A read-change-write of a record - and the spans that must
+    /// agree with it: a hold written only while its wait is open, a
+    /// settlement that clears every hold - runs under it, against the
+    /// runner and an operator's `spiral holds` alike. Not reentrant.
+    pub fn lock(&self) -> io::Result<RetryLock> {
+        let mut options = fs::OpenOptions::new();
+        options.create(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(self.dir.join(LOCK_FILE))?;
+        file.lock()?;
+        Ok(RetryLock { file })
+    }
+
+    /// Changes one open record under the writer lock (issue #4686) and
+    /// answers the record as written, or `None` when no open record
+    /// carries the token.
+    pub fn update_open(
+        &self,
+        token: &str,
+        change: impl FnOnce(&mut RetryCheckpoint),
+    ) -> Result<Option<RetryCheckpoint>, RetryStoreError> {
+        let io = |error: io::Error| RetryStoreError::Io(error.to_string());
+        let _lock = self.lock().map_err(io)?;
+        let Some(mut record) = self
+            .load(token)?
+            .filter(|record| record.status == RetryStatus::Open)
+        else {
+            return Ok(None);
+        };
+        change(&mut record);
+        self.save(&record).map_err(io)?;
+        Ok(Some(record))
     }
 
     /// Writes one record atomically: temp file, rename-into-place.

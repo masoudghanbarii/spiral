@@ -52,6 +52,7 @@ use crate::metrics::{by_factory, fleet_metrics, last_n_items, FleetMetrics};
 use crate::observability::IntegrationsView;
 use crate::pipeline::{LiveLoop, PipelineDefinition};
 use crate::plural;
+use crate::run_control::ControlAction;
 use crate::run_liveness::Liveness;
 use crate::run_summary::{self, SnapshotStatus};
 use crate::running::RunningSnapshot;
@@ -173,7 +174,9 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Queued
         | ItemState::ReviewPending
         | ItemState::Partial
-        | ItemState::AwaitingInput => StateGroup::Waiting,
+        | ItemState::AwaitingInput
+        | ItemState::Resuming
+        | ItemState::Continued => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -188,9 +191,11 @@ pub fn group_of(state: ItemState) -> StateGroup {
         // did stop mid-flight with nothing queued after it - the
         // operator decides whether to rerun. Attention, distinct from
         // `Failed` everywhere the state spells itself out.
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted => {
-            StateGroup::Attention
-        }
+        ItemState::Failed
+        | ItemState::Parked
+        | ItemState::RolledBack
+        | ItemState::Interrupted
+        | ItemState::Stopped => StateGroup::Attention,
     }
 }
 
@@ -591,6 +596,8 @@ pub struct ItemDetail {
     /// section's source. Empty when the trace holds no verdict; the
     /// inspector paints "No verdict yet." for it.
     pub criteria_results: Vec<CriterionResult>,
+    /// The stop, resume and continue controls' state (issue #4678).
+    pub control: crate::run_control::ControlStatus,
     /// The trace's raw spans ([A3]'s read): the manual-run button's
     /// source (issue #141) - the desktop asks the very
     /// `force_start::status` read the JSON API answers over the very
@@ -967,6 +974,7 @@ pub fn detail(item: &ItemRef, spans: &[Span]) -> ItemDetail {
         groups: timeline(spans),
         scorecards: scorecards(spans),
         criteria_results: latest_criteria(spans),
+        control: crate::run_control::control_status(spans),
         spans: spans.to_vec(),
     }
 }
@@ -2169,7 +2177,12 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::Interrupted) => HintSet {
+        Some(
+            ItemState::Interrupted
+            | ItemState::Stopped
+            | ItemState::Resuming
+            | ItemState::Continued,
+        ) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -2645,6 +2658,9 @@ pub struct AppState {
     /// The last human action's outcome ([A5], issue #31), held on screen
     /// [`TOAST_SECONDS`] seconds; `None` when nothing to say.
     pub toast: Option<Toast>,
+    /// The item whose run control waits for the API's answer (issue
+    /// #4678): its buttons stay disabled until then.
+    pub control_in_flight: Option<ItemRef>,
     /// Which central panel the window shows ([A6], issue #39). The
     /// default is the work items.
     pub screen: Screen,
@@ -3025,18 +3041,13 @@ pub enum Msg {
         item: ItemRef,
         result: Result<String, String>,
     },
-    /// The operator pressed the Stop button (issue #1570): the fold
-    /// gates on the run being in-flight (`ItemState::Building |
-    /// ItemState::Verifying`) and forwards [`Effect::StopRun`]. The
-    /// Stop control is only visible while the run is live, so the
-    /// gate mirrors the button's own render condition.
-    StopRun(ItemRef),
-    /// [`Effect::StopRun`] finished: the JSON API's answer as the
-    /// toast's words both ways - a success names the item and asks
-    /// for the item's detail re-read (so the trace shows the
-    /// `run_cancelled` span at once); a failure raises the API's
-    /// words (the refusal's message among them).
-    StopRunFinished {
+    /// Stop, resume or continue the item's run (issue #4678): forwards
+    /// [`Effect::RunControl`] when the control is allowed and no other
+    /// request is in flight.
+    RunControl(ItemRef, ControlAction),
+    /// [`Effect::RunControl`] finished: the JSON API's answer as the
+    /// toast's words.
+    RunControlFinished {
         item: ItemRef,
         result: Result<String, String>,
     },
@@ -3291,14 +3302,12 @@ pub enum Effect {
     /// into the elevated queue entry. Answered with
     /// `Msg::ForceStartFinished`.
     ForceStart { item: ItemRef },
-    /// Stop one in-flight run through the serve process's JSON API
-    /// (issue #1570): the app cancels the run the way it performs
-    /// every other human action - through a subprocess edge, here
-    /// `curl` against `spiral serve` - and never writes the trace
-    /// store itself (ADR-0001 D15). The endpoint appends the
-    /// `run_cancelled` span; the fold's re-read shows the settled
-    /// state at once. Answered with `Msg::StopRunFinished`.
-    StopRun { item: ItemRef },
+    /// Post one run control to the JSON API (issue #4678). Answered
+    /// with `Msg::RunControlFinished`.
+    RunControl {
+        item: ItemRef,
+        action: ControlAction,
+    },
     /// Focus the window that owns an open live pane (issue #1516): the
     /// handoff of an open routed to another window. The shell maps
     /// `to` to egui's viewport and focuses it; the fold only routes to
@@ -4966,45 +4975,59 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Vec::new()
             }
         },
-        // The Stop control (issue #1570): the fold gates on the run
-        // being in-flight - the same `selected_live` read the button
-        // renders from - so a press on a settled run is a no-op (the
-        // disabled button never sends it anyway). The effect posts to
-        // the cancel endpoint; `Msg::StopRunFinished` toasts the
-        // answer.
-        Msg::StopRun(item) => {
-            if selected_live(state) {
-                vec![Effect::StopRun { item }]
+        // The run controls (issues #1570, #4678). Stop keeps the
+        // live-run gate; resume and continue go by what the item's
+        // trail allows. One request at a time: a second press while one
+        // is in flight sends nothing.
+        Msg::RunControl(item, action) => {
+            let allowed = match action {
+                ControlAction::Stop => selected_live(state),
+                ControlAction::Resume | ControlAction::Continue => {
+                    state.detail.as_ref().is_some_and(|detail| {
+                        detail.view.item.as_ref() == Some(&item)
+                            && match action {
+                                ControlAction::Resume => detail.control.resume_reason.is_none(),
+                                _ => detail.control.continue_reason.is_none(),
+                            }
+                    })
+                }
+            };
+            if allowed && state.control_in_flight.is_none() {
+                state.control_in_flight = Some(item.clone());
+                vec![Effect::RunControl { item, action }]
             } else {
                 Vec::new()
             }
         }
-        Msg::StopRunFinished { item, result } => match result {
-            Ok(text) => {
-                state.toast = Some(Toast {
-                    ok: true,
-                    text,
-                    since: state.now,
-                });
-                // The span landed in the store: ask for the item's
-                // detail re-read now, so the trace shows the
-                // `run_cancelled` span and the settled state right
-                // away.
-                let token = state.loads.detail.begin();
-                vec![Effect::LoadDetail(token, item)]
+        Msg::RunControlFinished { item, result } => {
+            state.control_in_flight = None;
+            match result {
+                Ok(text) => {
+                    state.toast = Some(Toast {
+                        ok: true,
+                        text,
+                        since: state.now,
+                    });
+                    // The span landed in the store: ask for the item's
+                    // detail re-read now, so the trace shows the
+                    // `run_cancelled` span and the settled state right
+                    // away.
+                    let token = state.loads.detail.begin();
+                    vec![Effect::LoadDetail(token, item)]
+                }
+                Err(text) => {
+                    // The refusal carries the API's words - the
+                    // not-in-flight refusal among them - and the toast
+                    // says so.
+                    state.toast = Some(Toast {
+                        ok: false,
+                        text,
+                        since: state.now,
+                    });
+                    Vec::new()
+                }
             }
-            Err(text) => {
-                // The refusal carries the API's words - the
-                // not-in-flight refusal among them - and the toast
-                // says so.
-                state.toast = Some(Toast {
-                    ok: false,
-                    text,
-                    since: state.now,
-                });
-                Vec::new()
-            }
-        },
+        }
         // -- The sidebar's live-run rows (issue #1516) ----------------------
         Msg::OpenLiveRun { item, window, live } => {
             // The fallback chain (issue #1516): the pane registry says
@@ -6120,7 +6143,9 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Queued
         | ItemState::ReviewPending
         | ItemState::Partial
-        | ItemState::AwaitingInput => "○",
+        | ItemState::AwaitingInput
+        | ItemState::Resuming
+        | ItemState::Continued => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
         ItemState::Archived => "✓",
@@ -6135,7 +6160,9 @@ pub fn glyph(state: ItemState) -> &'static str {
         // the operator an answer - but it is not a failure.
         ItemState::Parked => "🌙",
         // An interrupted run (issue #217) needs the operator.
-        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted => "⚡",
+        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted | ItemState::Stopped => {
+            "⚡"
+        }
     }
 }
 
@@ -6348,7 +6375,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 17] = [
+    const ALL_STATES: [ItemState; 20] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -6366,6 +6393,9 @@ mod tests {
         ItemState::Partial,
         ItemState::AwaitingInput,
         ItemState::Archived,
+        ItemState::Stopped,
+        ItemState::Resuming,
+        ItemState::Continued,
     ];
 
     /// The timestamp the tests that do not care about order carry.
@@ -6563,6 +6593,10 @@ mod tests {
                             // waits the same wait - on the human's answer.
                             | ItemState::Partial
                             | ItemState::AwaitingInput
+                            // An accepted release (issue #4678) waits
+                            // for the runner.
+                            | ItemState::Resuming
+                            | ItemState::Continued
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),
@@ -6585,7 +6619,10 @@ mod tests {
                         state,
                         // An interrupted run (issue #217) needs the
                         // operator the same way a failure does.
-                        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted
+                        ItemState::Stopped
+                            | ItemState::Failed
+                            | ItemState::RolledBack
+                            | ItemState::Interrupted
                     ),
                     "⚡ is only for attention states, saw {state:?}"
                 ),
@@ -8781,8 +8818,12 @@ mod tests {
         }];
         state.selected = Some(subject.clone());
         assert_eq!(
-            update(&mut state, Msg::StopRun(subject.clone())),
-            vec![Effect::StopRun {
+            update(
+                &mut state,
+                Msg::RunControl(subject.clone(), ControlAction::Stop)
+            ),
+            vec![Effect::RunControl {
+                action: ControlAction::Stop,
                 item: subject.clone()
             }],
             "a live run's Stop forwards the cancel"
@@ -8791,20 +8832,64 @@ mod tests {
         // Settled: the press is a no-op.
         state.items[0].state = Some(ItemState::Merged);
         assert!(
-            update(&mut state, Msg::StopRun(subject.clone())).is_empty(),
+            update(
+                &mut state,
+                Msg::RunControl(subject.clone(), ControlAction::Stop)
+            )
+            .is_empty(),
             "a settled run's Stop is a no-op"
         );
 
         // No selection: also a no-op.
         state.selected = None;
         assert!(
-            update(&mut state, Msg::StopRun(subject.clone())).is_empty(),
+            update(
+                &mut state,
+                Msg::RunControl(subject.clone(), ControlAction::Stop)
+            )
+            .is_empty(),
             "an unselected run's Stop is a no-op"
         );
     }
 
     /// The Stop answer toasts both ways and re-reads the detail on
     /// success - the trace shows the `run_cancelled` span at once.
+    /// The pitfall (issue #4678): resume enabled while a resume is in
+    /// flight. A second press sends nothing until the API answers.
+    #[test]
+    fn a_run_control_in_flight_refuses_a_second_dispatch() {
+        let mut state = AppState::default();
+        let subject = item("masoudghanbarii/spiral#11");
+        let spans = [
+            sp("2026-12-01T09:00:00Z", "run_started", Some(1), json!({})),
+            sp(
+                "2026-12-01T09:01:00Z",
+                "run_finished",
+                Some(1),
+                json!({"status": "interrupted"}),
+            ),
+        ];
+        let spans = spans.map(|mut span| {
+            span.source = crate::runner::RUNNER_SOURCE.to_string();
+            span
+        });
+        state.selected = Some(subject.clone());
+        let mut loaded = detail(&subject, &spans);
+        loaded.view.item = Some(subject.clone());
+        state.detail = Some(loaded);
+        let press = Msg::RunControl(subject.clone(), ControlAction::Continue);
+        assert_eq!(update(&mut state, press.clone()).len(), 1);
+        assert!(update(&mut state, press.clone()).is_empty());
+        update(
+            &mut state,
+            Msg::RunControlFinished {
+                item: subject,
+                result: Err("refused".into()),
+            },
+        );
+        assert_eq!(update(&mut state, press).len(), 1);
+    }
+
     #[test]
     fn stop_run_finished_toasts_and_rereads_the_detail() {
         let mut state = AppState::default();
@@ -8820,7 +8905,7 @@ mod tests {
         // queued (the span landed in the store).
         let effects = update(
             &mut state,
-            Msg::StopRunFinished {
+            Msg::RunControlFinished {
                 item: subject.clone(),
                 result: Ok("Stopped masoudghanbarii/spiral#11 - the run was cancelled.".into()),
             },
@@ -8840,7 +8925,7 @@ mod tests {
         // Failure: the toast carries the API's words, not ok.
         update(
             &mut state,
-            Msg::StopRunFinished {
+            Msg::RunControlFinished {
                 item: subject.clone(),
                 result: Err("refresh failed: HTTP 409 - says: not in flight".into()),
             },

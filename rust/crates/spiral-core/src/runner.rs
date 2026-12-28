@@ -306,6 +306,33 @@ pub fn fit(text: String, max_chars: usize) -> String {
 
 // ---------------------------------------------------------------- names
 
+/// The span kind that records a run's worktree name on its own (issue
+/// #4687).
+pub const RUN_WORKTREE_KIND: &str = "run_worktree";
+
+/// A run's worktree name, for when its `run_started` span cannot carry it:
+/// run numbers start over with each daemon process, so that span can read as
+/// a duplicate of an earlier one. The name is part of this span's id.
+pub fn run_worktree_span(
+    item: &ItemRef,
+    run: u64,
+    worktree: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("worktree".into(), json!(worktree));
+    runner_span(
+        format!("{RUN_WORKTREE_KIND}:{}:{worktree}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        RUN_WORKTREE_KIND,
+        attrs,
+        factory_version,
+    )
+}
+
 /// The isolated worktree of one run on one issue (issue #41): the
 /// daemon's `issue-<num>-<yymmddHHMMSS>`, the digits read off the RFC
 /// 3339 UTC `now`. A `now` without a readable key falls back to the

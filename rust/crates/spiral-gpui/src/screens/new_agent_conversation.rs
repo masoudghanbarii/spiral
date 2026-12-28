@@ -5,6 +5,7 @@
 //! preview fills every one, so its picture is the whole frame; the window
 //! leaves out what would be untrue, such as a credit balance.
 
+use crate::shortcuts::Hints;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -44,6 +45,9 @@ pub struct View {
     pub talk: Option<Rc<PaneView>>,
     /// The agent the person chose; `None` is the Spiral Agent.
     pub agent: Option<SharedString>,
+    /// The thinking level asked of it; `None` is its own.
+    pub thinking: Option<SharedString>,
+    pub hints: Hints,
     /// A reply is on its way.
     pub replying: bool,
 }
@@ -207,7 +211,7 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(22.0))
                 .text_color(rgb(TEXT_SOFT))
-                .child(div().child("⌘↵ start a new agent conversation"))
+                .child(div().child(view.hints.send_fresh.clone()))
                 .child(div().child("⌘⇧↵ start a new cloud agent conversation")),
         )
         .when_some(view.notice.clone(), |start, said| {
@@ -284,8 +288,17 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
                 None => "A⌃".into(),
             }),
         ))
+        // How hard it thinks, once the person has said.
+        .when_some(view.thinking.clone(), |chips, level| {
+            chips.child(mono_chip(format!("Thinking: {level}").into()))
+        })
         .when(view.replying, |chips| {
-            chips.child(stop_button("stop-reply", ShellAction::StopReply, on))
+            chips.child(stop_button(
+                "stop-reply",
+                view.hints.stop.clone(),
+                ShellAction::StopReply,
+                on,
+            ))
         })
         .when(view.top_up.is_some(), |chips| {
             chips.child(
@@ -306,10 +319,10 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
         });
     prompt_bar(
         [
-            "? for help",
-            "/ for commands",
-            "& send task to the cloud",
-            "⌘Y open conversation",
+            "? for help".into(),
+            "/ for commands".into(),
+            "& send task to the cloud".into(),
+            view.hints.details.clone(),
         ],
         PLACEHOLDER,
         &view.prompt,
@@ -335,9 +348,28 @@ impl Render for Preview {
     }
 }
 
+/// Snapshot subject: the screen once a thinking level is asked for, which no
+/// frame draws.
+pub struct ThinkingPreview;
+
+impl Render for ThinkingPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        framed(None, Some("high".into()))
+    }
+}
+
 /// The frame's own window. The Settings window's frames stand over it.
 pub(crate) fn framed_preview(status: Option<TitleBarStatus>) -> gpui::Div {
+    framed(status, None)
+}
+
+fn framed(status: Option<TitleBarStatus>, thinking: Option<SharedString>) -> gpui::Div {
     let view = View {
+        thinking,
         tree: Some(WorkingTree {
             path: "~/repositories".into(),
             branch: Some("master".into()),

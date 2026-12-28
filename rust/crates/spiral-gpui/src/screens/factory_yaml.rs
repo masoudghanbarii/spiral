@@ -23,6 +23,7 @@ use spiral_core::factory_line::{Line, Step, FILE_NAME};
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
 use crate::kit::{colored, mixed};
+use crate::layout::{Panel, FRAME_WIDTH};
 use crate::screens::factory::Act;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction, TitleBarStatus};
 use crate::theme::{
@@ -47,6 +48,8 @@ pub const LETTER: f32 = 7.2;
 /// What the screen shows.
 #[derive(Debug, Clone, Default)]
 pub struct View {
+    /// The validation panel's width, while it stands beside the file.
+    pub facts: Option<f32>,
     pub project: SharedString,
     pub text: SharedString,
     pub caret: Caret,
@@ -93,11 +96,12 @@ pub fn factory_yaml(view: &View, scroll: &ScrollHandle, on: &OnAction) -> impl I
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
+                .debug_selector(|| "primary".into())
                 .child(header(view, on))
                 .child(file_head(view))
                 .child(file(view, scroll, on)),
         )
-        .child(facts(view, on))
+        .children(view.facts.map(|width| facts(view, width, on)))
 }
 
 /// What each step may touch, for the list.
@@ -453,7 +457,7 @@ fn mouse(
 }
 
 /// What is known about the file, at its right.
-fn facts(view: &View, on: &OnAction) -> impl IntoElement {
+pub fn facts(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
     let title = |words: &'static str, below: f32| {
         div().mb(px(below)).child(
             Letters {
@@ -566,7 +570,7 @@ fn facts(view: &View, on: &OnAction) -> impl IntoElement {
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(px(308.0))
+        .w(px(width))
         .h_full()
         .py(px(18.0))
         .px(px(16.0))
@@ -794,6 +798,7 @@ impl Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let mut draft = Draft::open(Some(FRAME_FILE.into()));
         let mut view = View {
+            facts: Some(Panel::Facts.width(FRAME_WIDTH)),
             project: "spiral".into(),
             caret_dark: true,
             live_lines: draft.step_lines("build").into_iter().collect(),

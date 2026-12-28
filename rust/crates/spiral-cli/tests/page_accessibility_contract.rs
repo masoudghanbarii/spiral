@@ -203,3 +203,32 @@ fn the_failure_log_viewer_opens_as_a_trapped_dialog_on_the_route() {
         assert!(text.contains(needle), "the page misses {needle}");
     }
 }
+
+/// Stop, resume and continue (issue #4678) are drawn on every row and in
+/// the item timeline whatever the run is doing - disabled with a reason,
+/// never swapped out - and the follow-up composer keeps its own send.
+#[test]
+fn the_run_controls_stay_visible_beside_the_follow_up_composer() {
+    let text = page();
+    for needle in [
+        "['stop','resume','continue'].forEach",
+        "id=\"timelineStop\"",
+        "id=\"timelineResume\"",
+        "id=\"timelineContinue\"",
+        "id=\"timelineFollowUp\"",
+        "id=\"timelineSend\"",
+        "if(controlBusy.has(item))return;",
+        "idempotency_key:newIdempotencyKey()",
+        "function timelineTrap(",
+    ] {
+        assert!(text.contains(needle), "the page misses {needle}");
+    }
+    for id in ["timelineStop", "timelineResume", "timelineSend"] {
+        let tag = text
+            .split("<button")
+            .find(|part| part.contains(&format!("id=\"{id}\"")))
+            .unwrap_or_default();
+        let tag = tag.split('>').next().unwrap_or_default();
+        assert!(!tag.contains("display:none"), "{id} is hidden: {tag}");
+    }
+}
