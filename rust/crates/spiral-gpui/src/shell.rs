@@ -2094,8 +2094,8 @@ pub fn palette_entries(
     entries.push(("Fleet overview", "", PaletteAction::Overview));
     entries.push(("Settings", "⌘,", PaletteAction::Settings));
     entries.push(("Search work items", "⌘F", PaletteAction::Search));
-    entries.push(("Go back", "⌥⌘←", PaletteAction::Back));
-    entries.push(("Go forward", "⌥⌘→", PaletteAction::Forward));
+    entries.push(("Go back", "⌥⌘[", PaletteAction::Back));
+    entries.push(("Go forward", "⌥⌘]", PaletteAction::Forward));
     entries.push(("Add project folder", "", PaletteAction::AddProject));
     entries.push(("Remove current project", "", PaletteAction::RemoveProject));
     entries.push(("Close palette", "esc", PaletteAction::Close));

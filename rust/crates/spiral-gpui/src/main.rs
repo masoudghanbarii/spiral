@@ -354,6 +354,8 @@ struct Shell {
     pending: std::collections::BTreeSet<ItemRef>,
     /// The armed stop: (run, issue issue, click instant unix seconds).
     stop_armed: Option<(u64, u64, u64)>,
+    /// A project whose Remove was chosen once, and when.
+    remove_armed: Option<(String, u64)>,
     /// The newest outcome of a desk action, said beside the Inspector
     /// (issue #3949): `(ok, text, the unix seconds it stops after)` - it
     /// goes away in its own row once its time has passed.
@@ -499,15 +501,15 @@ impl Shell {
     /// is in, now and every so often from here on.
     fn follow_folders(&mut self, cx: &mut Context<Self>) {
         self._tree_task = Some(cx.spawn(async move |this, cx| loop {
-            let Ok((dir, known)) = this.update(cx, |this, _| (this.work_dir(), this.known.clone()))
-            else {
+            let Ok((dir, known, home)) = this.update(cx, |this, _| {
+                (this.work_dir(), this.known.clone(), this.home.clone())
+            }) else {
                 return;
             };
             let (tree, folders) = cx
                 .background_executor()
                 .spawn(async move {
-                    let folders =
-                        folders::added(&spiral_home()).map(|added| folders::read(&added, &known));
+                    let folders = folders::added(&home).map(|added| folders::read(&added, &known));
                     (dir.and_then(|dir| working_tree(&dir)), folders)
                 })
                 .await;
@@ -522,8 +524,8 @@ impl Shell {
                 };
                 let desk = &mut this.state.desk;
                 let changed = this.tree != tree || desk.folders != folders.found;
-                if let Some((old, new)) = projects::take_folders(desk, folders.found, folders.home)
-                {
+                let nowhere = desk.place.is_none();
+                for (old, new) in projects::take_folders(desk, folders.found, folders.home) {
                     if let Some(kept) = this.factories.remove(&old) {
                         this.factories.entry(new.clone()).or_insert(kept);
                     }
@@ -533,6 +535,12 @@ impl Shell {
                     if let Some(kept) = this.away.remove(&old) {
                         this.away.entry(new).or_insert(kept);
                     }
+                }
+                // A Terminal used before there was a project ran elsewhere;
+                // it does not become the project's.
+                if nowhere && this.state.desk.place.is_some() && !this.blocks.running() {
+                    this.blocks = Default::default();
+                    this.folder_tree = None;
                 }
                 this.tree = tree;
                 if changed {
@@ -547,9 +555,27 @@ impl Shell {
         }));
     }
 
+    fn added(&self, item: &spiral_core::span::ItemRef) -> bool {
+        let repo = format!("{}/{}", item.owner, item.repo);
+        self.state
+            .desk
+            .folders
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(&repo))
+    }
+
     /// Show the work items of the added projects.
     fn show_items(&mut self) {
         self.state.items = projects::only_added(&self.every_item, &self.state.desk.folders);
+        // Nothing acts on a work item of a project that is gone.
+        let gone = self
+            .state
+            .selected
+            .as_ref()
+            .is_some_and(|item| !self.added(item));
+        if gone {
+            self.state.selected = None;
+        }
     }
 
     /// Take a project off the list. Nothing on disk is deleted.
@@ -562,7 +588,22 @@ impl Shell {
         let Some(folder) = self.state.desk.folders.get(key) else {
             return;
         };
-        if let Err(why) = folders::remove(&spiral_home(), std::path::Path::new(&folder.path)) {
+        // Its conversations and Terminal live only in the window: a second
+        // click says to lose them.
+        let now = self.now_secs();
+        let armed = matches!(&self.remove_armed, Some((armed, at))
+            if armed == key && now.saturating_sub(*at) <= STOP_CONFIRM_SECONDS);
+        if !armed && own.iter().any(|one| one.project == key) {
+            self.remove_armed = Some((key.to_string(), now));
+            self.toast = Some((
+                format!("{key} has open sessions"),
+                "Choose Remove again to discard them.",
+            ));
+            return cx.notify();
+        }
+        self.remove_armed = None;
+        let folder = std::path::PathBuf::from(&folder.path);
+        if let Err(why) = folders::remove(&self.home, &folder) {
             self.toast = Some((why, "The project was not removed."));
             return;
         }
@@ -572,8 +613,9 @@ impl Shell {
         desk.folders.remove(key);
         desk.open_projects.remove(key);
         if desk.home.as_deref() == Some(key) {
-            (desk.home, desk.home_path) = (None, None);
+            desk.home = None;
         }
+        let next = desk.folders.keys().next().cloned();
         if desk.place.as_deref() == Some(key) {
             desk.place = None;
             self.talks += 1;
@@ -590,6 +632,11 @@ impl Shell {
             self.edits.remove(&Field::Command);
             self.tree = None;
             self._folder_task = None;
+            // Into another project the way a click goes, so that what was
+            // left there comes back.
+            if let Some(next) = next {
+                self.enter(&next, false, cx);
+            }
         }
         self.show_items();
         self.follow_folders(cx);
@@ -610,7 +657,7 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                match folders::add(&spiral_home(), &folder) {
+                match folders::add(&this.home, &folder, &this.known) {
                     // Read again at once.
                     Ok(()) => this.follow_folders(cx),
                     Err(why) => this.toast = Some((why, "The project was not added.")),
@@ -909,6 +956,7 @@ impl Shell {
             facts: DeskFacts::default(),
             pending: std::collections::BTreeSet::new(),
             stop_armed: None,
+            remove_armed: None,
             notice: None,
             desk_gh: None,
             desk_dir: None,
@@ -3091,11 +3139,11 @@ impl Shell {
     }
 
     fn queue_any(&self) -> bool {
-        !self.facts.queue.is_empty()
+        self.facts.queue.iter().any(|item| self.added(item))
     }
 
     fn live_any(&self) -> bool {
-        !self.facts.live.is_empty()
+        self.facts.live.iter().any(|run| self.added(&run.item))
     }
 }
 
@@ -3721,7 +3769,12 @@ impl Render for Shell {
                     return;
                 }
                 // With nothing to type into, Backspace goes back.
-                if key == "backspace" && this.field.is_none() && !this.palette_open {
+                // The factory and its file keep the key for their own.
+                if key == "backspace"
+                    && this.field.is_none()
+                    && !this.palette_open
+                    && !this.screen.is_factory()
+                {
                     this.go(true, window, cx);
                     cx.stop_propagation();
                     return;
@@ -4290,6 +4343,7 @@ mod tests {
                 path: dir.to_string_lossy().into_owned(),
                 branch: None,
                 skills: 0,
+                missing: false,
             };
             shell.state.desk.folders.insert("o/a".into(), folder);
         });
@@ -5597,14 +5651,61 @@ mod tests {
             shell.act(ShellAction::OpenFleet, window, cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-alt-left");
+        cx.simulate_keystrokes("cmd-alt-[");
         assert!(screen(cx) == first, "the back keys go back");
-        cx.simulate_keystrokes("cmd-alt-right");
+        cx.simulate_keystrokes("cmd-alt-]");
         assert!(screen(cx) == Screen::Overview, "the forward keys undo it");
         cx.simulate_keystrokes("backspace");
         assert!(screen(cx) == first, "Backspace outside a field goes back");
         cx.simulate_keystrokes("backspace");
         assert!(screen(cx) == first, "in the prompt it only erases");
+    }
+
+    /// Removing the current project gives back what was left in the next
+    /// one, asks first when there is something to lose, and leaves no work
+    /// item of it selected.
+    #[gpui::test]
+    fn removing_a_project_keeps_the_others_as_they_were(cx: &mut TestAppContext) {
+        use super::{folders, ShellAction};
+        use spiral_core::span::ItemRef;
+        cx.update(gpui_component::init);
+        let dir = std::env::temp_dir().join(format!("spiral-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["a", "b"] {
+            assert!(std::fs::create_dir_all(dir.join(name)).is_ok());
+            assert_eq!(
+                folders::add(&dir.join("home"), &dir.join(name), &[]),
+                Ok(())
+            );
+        }
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.home = dir.join("home");
+            let list = folders::added(&shell.home).unwrap_or_default();
+            shell.state.desk.folders = folders::read(&list, &[]).found;
+            shell.state.desk.folders_read = true;
+            shell.state.desk.place = Some("b".into());
+            shell.command_line = "left in b".into();
+            assert!(shell.enter("a", false, cx));
+            shell.command_line = "typed in a".into();
+            let turn = shell.blocks.start("ls", None, 1);
+            assert!(turn.is_some());
+            shell.blocks.end(turn.unwrap_or_default(), Ok(()), 2);
+            shell.state.selected = Some(ItemRef {
+                owner: "o".into(),
+                repo: "a".into(),
+                issue: 1,
+            });
+            shell.act(ShellAction::RemoveProject("a".into()), window, cx);
+            assert!(shell.state.desk.folders.contains_key("a"), "asked first");
+            shell.act(ShellAction::RemoveProject("a".into()), window, cx);
+            assert!(!shell.state.desk.folders.contains_key("a"));
+            assert_eq!(shell.state.desk.place.as_deref(), Some("b"));
+            assert_eq!(shell.command_line, "left in b");
+            assert!(shell.blocks.is_empty(), "a's Terminal is not b's");
+            assert_eq!(shell.state.selected, None);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A template goes onto the project's canvas, and the project's line

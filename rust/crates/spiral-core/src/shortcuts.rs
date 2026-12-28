@@ -303,14 +303,14 @@ static SECTIONS: [Section; 7] = [
             ),
             bound(
                 Id::Back,
-                "cmd-alt-left",
+                "cmd-alt-[",
                 MAIN,
                 "Go back",
                 "Return to the screen before. Also Backspace outside a field, and the mouse's back button.",
             ),
             bound(
                 Id::Forward,
-                "cmd-alt-right",
+                "cmd-alt-]",
                 MAIN,
                 "Go forward",
                 "Undo going back. Also the mouse's forward button.",

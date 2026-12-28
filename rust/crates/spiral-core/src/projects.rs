@@ -19,6 +19,8 @@ pub struct ProjectFolder {
     /// `None` on a detached head.
     pub branch: Option<String>,
     pub skills: usize,
+    /// The folder is not there any more; nothing can run in it.
+    pub missing: bool,
 }
 
 /// One session, ready to paint.
@@ -75,7 +77,11 @@ pub fn may_enter(desk: &Desk, project: &str) -> Result<(), NoStart> {
 
 /// Whether a session can start in `project`.
 pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
-    match desk.folders.contains_key(project) {
+    match desk
+        .folders
+        .get(project)
+        .is_some_and(|folder| !folder.missing)
+    {
         true => may_enter(desk, project),
         false if desk.folders_read => Err(NoStart::NoFolder),
         false => Err(NoStart::Looking),
@@ -83,34 +89,38 @@ pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
 }
 
 /// Take in the folders found. `home`, the project of the first folder added,
-/// is the place until another is entered. The same folder can get another
-/// key, when its remote changes or the work items spell it otherwise: its old
-/// and new key then come back, for what is kept under them.
+/// is the place until another is entered. A folder can get another key, when
+/// its remote changes or the work items spell it otherwise: the old and new
+/// keys then come back, for what is kept under them.
 pub fn take_folders(
     desk: &mut Desk,
     found: BTreeMap<String, ProjectFolder>,
     home: Option<String>,
-) -> Option<(String, String)> {
-    let path = home
-        .as_ref()
-        .and_then(|home| found.get(home))
-        .map(|folder| folder.path.clone());
+) -> Vec<(String, String)> {
+    let renamed: Vec<(String, String)> = desk
+        .folders
+        .iter()
+        .filter(|(old, _)| !found.contains_key(*old))
+        .filter_map(|(old, folder)| {
+            let same = found.iter().find(|(_, new)| new.path == folder.path)?;
+            Some((old.clone(), same.0.clone()))
+        })
+        .collect();
     desk.folders = found;
     desk.folders_read = true;
-    // A read that finds no home leaves the last one known, so the next one
-    // can still say what became of it.
-    let Some(home) = home else {
-        desk.place = desk.place.take().or_else(|| desk.home.clone());
-        return None;
-    };
-    let old = desk.home.replace(home.clone());
-    // Another folder as the first is another project, not the same one renamed.
-    let same = std::mem::replace(&mut desk.home_path, path.clone()) == path;
-    let renamed = old.filter(|old| same && *old != home);
-    if desk.place.is_none() || (renamed.is_some() && desk.place == renamed) {
-        desk.place = Some(home.clone());
+    for (old, new) in &renamed {
+        if desk.place.as_ref() == Some(old) {
+            desk.place = Some(new.clone());
+        }
+        if let Some(open) = desk.open_projects.remove(old) {
+            desk.open_projects.insert(new.clone(), open);
+        }
     }
-    renamed.map(|old| (old, home))
+    desk.home = home.or_else(|| desk.home.take());
+    if desk.place.is_none() {
+        desk.place = desk.home.clone();
+    }
+    renamed
 }
 
 /// The folder new sessions work in: the one of the project the window is in.
@@ -119,7 +129,11 @@ pub fn take_folders(
 /// window is in no project.
 pub fn work_folder(desk: &Desk, work: Option<String>) -> Option<String> {
     match &desk.place {
-        Some(place) => desk.folders.get(place).map(|folder| folder.path.clone()),
+        Some(place) => desk
+            .folders
+            .get(place)
+            .filter(|folder| !folder.missing)
+            .map(|folder| folder.path.clone()),
         None => work,
     }
 }
@@ -386,6 +400,7 @@ mod tests {
             path: "/work/website".into(),
             branch: Some("main".into()),
             skills: 12,
+            missing: false,
         };
         state.desk.folders = [("o/website".to_string(), folder)].into();
         state.desk.project_query = " WEB".into();
@@ -432,30 +447,30 @@ mod tests {
             BTreeMap::from([(key.to_string(), folder)])
         };
         let home = |key: &str| Some(key.to_string());
-        assert_eq!(
-            take_folders(&mut desk, found("O/Eight"), home("O/Eight")),
-            None
-        );
-        let moved = take_folders(&mut desk, found("o/eight"), home("o/eight"));
-        assert_eq!(moved, Some(("O/Eight".into(), "o/eight".into())));
+        let moved = |from: &str, to: &str| vec![(from.to_string(), to.to_string())];
+        assert!(take_folders(&mut desk, found("O/Eight"), home("O/Eight")).is_empty());
+        let renamed = take_folders(&mut desk, found("o/eight"), home("o/eight"));
+        assert_eq!(renamed, moved("O/Eight", "o/eight"));
         assert_eq!(work_folder(&desk, None), Some("/w".into()));
-        assert!(take_folders(&mut desk, BTreeMap::new(), None).is_none());
-        assert_eq!(desk.place, home("o/eight"));
-        let moved = take_folders(&mut desk, found("o/nine"), home("o/nine"));
-        assert_eq!(moved, home("o/eight").zip(home("o/nine")));
-        assert_eq!(desk.place, home("o/nine"), "one empty read loses nothing");
         desk.place = home("o/other");
-        assert!(take_folders(&mut desk, found("w"), home("w")).is_some());
+        assert!(!take_folders(&mut desk, found("w"), home("w")).is_empty());
         assert_eq!(desk.place, home("o/other"), "entered, so it stays");
         desk.place = home("w");
         let other = ProjectFolder {
             path: "/x".into(),
+            missing: true,
             ..Default::default()
         };
         let next = BTreeMap::from([("x".to_string(), other)]);
-        assert_eq!(take_folders(&mut desk, next, home("x")), None);
+        assert!(take_folders(&mut desk, next, home("x")).is_empty());
         assert_eq!(desk.place, home("w"), "another folder is not a rename");
-        assert_eq!(take_folders(&mut desk, BTreeMap::new(), None), None);
+        desk.place = home("x");
+        assert_eq!(
+            work_folder(&desk, None),
+            None,
+            "nothing runs in a lost folder"
+        );
+        assert_eq!(may_start(&desk, "x"), Err(NoStart::NoFolder));
     }
 
     #[test]
