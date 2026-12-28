@@ -655,7 +655,9 @@ impl Painter<'_> {
             Layout::Flow(gap) => (row(place).gap(px(gap)), true),
             // With a field in the row, its button stretches to the field.
             Layout::FlowCentered(gap) => {
-                let field = nodes.iter().any(|n| matches!(n.part, Part::Input { .. }));
+                let has = |part: fn(&Part) -> bool| nodes.iter().any(|n| part(&n.part));
+                let field = has(|part| matches!(part, Part::Input { .. }))
+                    && has(|part| matches!(part, Part::Button { .. }));
                 let group = row(place).gap(px(gap));
                 (group.when(!field, |group| group.items_center()), true)
             }
