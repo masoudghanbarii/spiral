@@ -5042,7 +5042,7 @@ mod tests {
         assert!(!open(cx));
         cx.simulate_click(logo, Modifiers::default());
         shell.update_in(cx, |shell, window, cx| {
-            shell.act(ShellAction::NotBuilt("Log out".into()), window, cx)
+            shell.act(ShellAction::NotBuilt("Shared agents".into()), window, cx)
         });
         assert!(!open(cx));
     }
