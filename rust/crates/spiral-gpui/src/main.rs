@@ -3177,6 +3177,13 @@ impl Shell {
 /// (The palette gates its command list on these; the buttons use the
 /// per-row facts.)
 impl Shell {
+    /// The stream's health, where there is a stream to speak of: a fresh
+    /// install has none, which is not one gone offline.
+    fn stream(&self) -> Option<bool> {
+        let any = self.unreadable || self.last_ingest.is_some();
+        self.healthy.filter(|healthy| *healthy || any)
+    }
+
     /// What stands in place of the work items while none show.
     fn blank(&self) -> Blank {
         match (self.state.items.is_empty(), self.healthy) {
@@ -3353,7 +3360,7 @@ impl Render for Shell {
         let detail = core_desk::inspector(&self.state).map(|mut detail| {
             for (name, value) in &mut detail.details {
                 if *name == "Stream" {
-                    *value = stream_words(self.healthy, ingest_age);
+                    *value = stream_words(self.stream(), ingest_age);
                 }
             }
             detail
@@ -3591,7 +3598,7 @@ impl Render for Shell {
                         removed: tree.removed,
                     }),
                     Screen::Fleet => self
-                        .healthy
+                        .stream()
                         .map(|healthy| TitleBarStatus::Stream { healthy }),
                 },
                 &search(Field::Items),
@@ -3610,7 +3617,7 @@ impl Render for Shell {
                                 hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
                                 tree: self.terminal_tree().cloned(),
                                 prompt: search(Field::Command),
-                                healthy: self.healthy,
+                                healthy: self.stream(),
                                 blocks: self.blocks_view.clone(),
                                 running: self.blocks.running(),
                             },
@@ -4504,8 +4511,11 @@ mod tests {
                 assert!(!shell.blank().reading(), "healthy: {healthy}");
             }
             // A fresh install has no store yet, which is not a broken one.
+            shell.healthy = Some(false);
+            assert_eq!(shell.stream(), None, "no stream to be offline");
             assert_eq!(shell.blank(), super::Blank::Said("No work items yet"));
             shell.unreadable = true;
+            assert_eq!(shell.stream(), Some(false));
             assert_eq!(
                 shell.blank(),
                 super::Blank::Said("The trace store cannot be read")

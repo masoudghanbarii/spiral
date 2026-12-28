@@ -19,10 +19,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
-| B. Menu items | 107 | 65 missing, 1 removed, 41 unverified |
+| B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 90 | 2 blocked, 13 fake, 32 missing, 1 removed, 42 unverified |
-| **Total** | **548** | 10 blocked, 204 fake, 120 missing, 5 removed, 209 unverified |
+| D. Main window controls | 91 | 2 blocked, 13 fake, 32 missing, 1 removed, 43 unverified |
+| **Total** | **549** | 10 blocked, 204 fake, 114 missing, 5 removed, 216 unverified |
 
 ## Slices and acceptance scripts
 
@@ -181,7 +181,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI53 | Spiral > Invite People… | Does "Invite People…" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI54 | Spiral > ⚙ Settings… (›) | Does "Settings…" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI55 | Spiral > View Latest Changelog (⌥⌘O) | Does "View Latest Changelog" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI56 | Spiral > Services (›) | Does "Services" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI56 | Spiral > Services (›) | Does "Services" | in the native menu | none | ---- | unverified | S0: system submenu |
 | MI57 | Spiral > Privacy Policy… | Does "Privacy Policy…" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI58 | Spiral > Hide Spiral (⌘H) | Does "Hide Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI59 | Spiral > Hide Others (⌥⌘H) | Does "Hide Others" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -224,14 +224,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI97 | Window > Minimize (⌘M) | Does "Minimize" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI98 | Window > Zoom | Does "Zoom" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI99 | Window > Fill (⌃F) | Does "Fill" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI100 | Window > Center (⌃C) | Does "Center" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI101 | Window > Move & Resize (›) | Does "Move & Resize" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI102 | Window > Full Screen Tile (›) | Does "Full Screen Tile" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI99 | Window > Fill (⌃F) | Does "Fill" | in the native menu | none | ---- | unverified | S0: provided by macOS |
+| MI100 | Window > Center (⌃C) | Does "Center" | in the native menu | none | ---- | unverified | S0: provided by macOS |
+| MI101 | Window > Move & Resize (›) | Does "Move & Resize" | in the native menu | none | ---- | unverified | S0: provided by macOS |
+| MI102 | Window > Full Screen Tile (›) | Does "Full Screen Tile" | in the native menu | none | ---- | unverified | S0: provided by macOS |
 | MI103 | Window > Move to Built-in Retina Display | Does "Move to Built-in Retina Display" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI104 | Window > Enter Full Screen (F) | Does "Enter Full Screen" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI105 | Window > Bring All to Front | Does "Bring All to Front" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI106 | Window > Remove Window from Set | Does "Remove Window from Set" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI106 | Window > Remove Window from Set | Does "Remove Window from Set" | in the native menu | none | ---- | unverified | S0: provided by macOS |
 | MI107 | Window > ✓ New agent conversation | Does "New agent conversation" | menus::Command | menus tests | ---- | unverified | S0 |
 
 ## C. Settings items
@@ -624,4 +624,5 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
+| W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
 
