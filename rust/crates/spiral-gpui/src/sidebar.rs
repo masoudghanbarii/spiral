@@ -225,11 +225,12 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             busy: session.busy,
             active: session.active,
         };
+        let project = session.project.clone();
         let opens = match session.kind {
-            OwnKind::Conversation => Command::Conversation,
-            OwnKind::Terminal => Command::FocusTerminal,
+            OwnKind::Conversation => ShellAction::OpenSession(project, session.id),
+            OwnKind::Terminal => ShellAction::OpenOwn(project, Command::FocusTerminal),
         };
-        (ShellAction::OpenOwn(session.project.clone(), opens), row)
+        (opens, row)
     });
     let items = project.sessions.iter().map(|session| {
         let open = ShellAction::OpenItem(session.item.clone());

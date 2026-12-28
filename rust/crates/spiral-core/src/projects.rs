@@ -43,6 +43,8 @@ pub enum OwnKind {
 pub struct OwnSession {
     /// The project it belongs to.
     pub project: String,
+    /// Which of the window's conversations it is.
+    pub id: u64,
     pub kind: OwnKind,
     pub name: String,
     pub busy: bool,
@@ -374,6 +376,7 @@ mod tests {
 
     fn terminal(project: &str, busy: bool) -> OwnSession {
         OwnSession {
+            id: 0,
             project: project.into(),
             kind: OwnKind::Terminal,
             name: "Terminal".into(),
