@@ -1141,9 +1141,12 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#3943, merged tree): the merge with master's #3946 tests counts
 # 6695, so the limit follows that measurement; every other limit is
 # untouched.
+# Ratchet (#4684): panicking_calls 6695 -> 6702 for the turn-finalization
+# projection's regression suite (the pitfall tests and the fold contract
+# on the trace store); every other limit is untouched.
 name = "panicking_calls"
-limit = 6695
-since = "2026-12-26T16:30:00Z"
+limit = 6702
+since = "2026-12-28T10:00:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8

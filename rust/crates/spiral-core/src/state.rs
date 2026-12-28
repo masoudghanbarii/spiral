@@ -660,6 +660,31 @@ pub struct ItemView {
     /// item never saw a reassignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<crate::eligibility::FallbackDecision>,
+    /// The open background work of the item's newest failed turn (issue
+    /// #4684): the finalization a prompt error stamped, the tool and
+    /// subagent rows still outstanding, and whether they may still
+    /// answer. `None` while no turn ever finalized - a pre-#4684 item
+    /// serialises exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_background: Option<TurnBackground>,
+}
+
+/// The turn's open background work, as the newest finalization (issue
+/// #4684) recorded it: the turn that failed, the tool and subagent
+/// rows that were outstanding at the moment of failure, and whether
+/// they may still report back. A later span may carry their answers;
+/// the count stands for the moment of failure.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnBackground {
+    /// The failing turn's identity (`attrs.turn_id`), when the
+    /// producer stamps one - the key its continuations reuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// Tool and subagent rows outstanding at the moment of failure.
+    pub outstanding: u64,
+    /// Whether the background work may still report back after the
+    /// finalization.
+    pub continuation: bool,
 }
 
 /// `skip_serializing_if` for the archive flag (issue #189): a false never
@@ -761,6 +786,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // span's own words, kept by the span loop and attached only while
     // the state it folded to still stands.
     let mut park_note: Option<String> = None;
+    // The turn rows (issue #4684): every tool or subagent observation
+    // this stream carries, open until its own observation settles -
+    // what the finalization reads as its outstanding set at the
+    // moment of failure, and what the background's late answers
+    // resolve. A later observation of the same id wins.
+    let mut turn_rows: BTreeMap<String, &'static str> = BTreeMap::new();
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -885,6 +916,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // span's match arm ran - the move the arm makes (if any) is
         // attributed to exactly this span after the match.
         let before = state;
+
+        // The turn rows (issue #4684): a tool or subagent observation
+        // opens its row while it is unanswered, and its own terminal
+        // observation closes it - a later observation of the same id
+        // wins, so the background's late answer resolves the row.
+        if let Some((id, kind)) = crate::turn_activity::row_of(span) {
+            if crate::turn_activity::classify(std::slice::from_ref(span)).settled() {
+                turn_rows.remove(&id);
+            } else {
+                turn_rows.insert(id, kind);
+            }
+        }
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
@@ -1022,6 +1065,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+                // A new run starts its own turn rows (issue #4684):
+                // what ran before it carries over through the trail,
+                // not through this bookkeeping.
+                turn_rows.clear();
             }
             "contention" => {
                 // The contention guard's verdict (issue #224): the span
@@ -1157,6 +1204,38 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // expiry - each the one-gate move the statuses follow
             // (flip only from the state they name), so a replayed or
             // stale record never drags a delivered or mid-flight item.
+            // The turn-finalization projection (issue #4684): the span
+            // a prompt error stamps closes the turn for new input - a
+            // mid-flight item goes terminal for input - while the
+            // background keeps applying: nothing here blocks a later
+            // span from folding, an unmarked guard would be the
+            // pitfall. A turn that closed without a continuation
+            // heals its rows at the drain; a continuation keeps them
+            // open for their answers until they drain or the window
+            // passes (the projection owns the exact outcomes).
+            "agent_turn_finalized" => {
+                if matches!(state, Some(ItemState::Building) | Some(ItemState::Planning)) {
+                    state = Some(ItemState::Failed);
+                }
+                view.turn_background = Some(TurnBackground {
+                    turn: attr_str(&span.attrs, crate::turn_activity::TURN_ID_ATTR),
+                    outstanding: turn_rows.len() as u64,
+                    continuation: span
+                        .attrs
+                        .get("continuation")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
+                if !view
+                    .turn_background
+                    .as_ref()
+                    .is_some_and(|background| background.continuation)
+                {
+                    // The rows heal with the turn: the projection
+                    // closed them at the drain.
+                    turn_rows.clear();
+                }
+            }
             "checkpoint" => {
                 if state == Some(ItemState::Building) {
                     state = Some(ItemState::AwaitingInput);
