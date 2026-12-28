@@ -184,7 +184,7 @@ fn issue_with_criteria() -> Issue {
 /// The pass answers the verifier gives: a full `pass` on both criteria,
 /// a `fail` on the first, and an answer with no JSON at all.
 const PASS_ANSWER: &str = r#"{"results":[{"index":1,"pass":true,"evidence":"shown"},{"index":2,"pass":true,"evidence":"shown"}]}"#;
-const FAIL_ANSWER: &str = r#"{"results":[{"index":1,"pass":false,"evidence":"not shown"}]}"#;
+const FAIL_ANSWER: &str = r#"{"results":[{"index":1,"pass":false,"evidence":"not shown"},{"index":2,"pass":true,"evidence":"shown"}]}"#;
 const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
 
 /// The factory for the reactor-style pass tests: verify `On`.
