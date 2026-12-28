@@ -4014,11 +4014,15 @@ pub fn run_one(
                             Some(run),
                             &spiral_core::turn_activity::TurnFinalized {
                                 turn_id: None,
-                                reason: Some("prompt error".into()),
+                                reason: None,
                                 outstanding: Vec::new(),
                                 continuation: false,
                             },
-                            &ts,
+                            // One milli after the finish: the turn's
+                            // close stamps after the run's own record,
+                            // the store's canonical order sorts the
+                            // ts-tied close beside the gate spans by id.
+                            &iso(Some(t_end + 0.001)).unwrap_or_default(),
                             version,
                         ),
                     );

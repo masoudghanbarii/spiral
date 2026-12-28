@@ -678,7 +678,10 @@ pub fn finalization_span(
         attrs.insert("drain_secs".into(), json!(BACKGROUND_DRAIN_SECS));
     }
     let mut span = Span::new(
-        crate::span::span_id(crate::runner::RUNNER_SOURCE, TURN_FINALIZE_KIND),
+        crate::span::span_id(
+            crate::runner::RUNNER_SOURCE,
+            &format!("{TURN_FINALIZE_KIND}:{ts}"),
+        ),
         ts.to_string(),
         item.cloned(),
         run,
