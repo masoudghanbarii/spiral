@@ -2626,3 +2626,19 @@ fn the_background_refresh_skips_an_item_without_a_pr() {
         "no pull request: no refresh, no read"
     );
 }
+
+// ---- the verifier's fail-closed mouth (issue #4690) ---------------------
+
+#[test]
+fn an_empty_output_verdict_is_an_error_with_no_criteria_scored() {
+    // The absence-pitfall (issue #4690): a failed run's head carries no
+    // diff. An absence-based criterion ("the diff never touches X")
+    // would pass vacuously on nothing — the verdict is an error with no
+    // criteria results at all, and the note names the missing output.
+    let item = ItemRef::parse("octo/sp#1").expect("a valid item ref");
+    let v = spiral_exec::executor::empty_output_verdict(&item, 4242, "abc123");
+    assert_eq!(v.overall, spiral_core::verify::Overall::Error);
+    assert!(v.results.is_empty(), "no absence criterion is scored");
+    assert!(v.note.contains("no verifiable output"), "the note: {}", v.note);
+    assert_eq!(v.pr, Some(4242));
+}
