@@ -332,8 +332,8 @@ fn first_json_object(text: &str) -> Option<&str> {
 /// prose or a fenced code block; [`first_json_object`] digs it out. With
 /// an empty `criteria` list there is nothing to check: `Skipped`. A
 /// unreadable output - no JSON object, invalid JSON, a missing or
-/// duplicated index, an index outside `criteria` - is `Error`, with the
-/// problem named in the note. Otherwise every passing result gives
+/// duplicated index, an index outside `criteria`, a criterion left without
+/// a result - is `Error`, with the problem named in the note. Otherwise every passing result gives
 /// `Pass`, anything else `Fail`.
 pub fn parse_verdict(
     agent_output: &str,
@@ -415,6 +415,19 @@ pub fn parse_verdict(
                 .unwrap_or_default()
                 .into(),
         });
+    }
+    // `all` over nothing is true, so an unanswered criterion must not reach it.
+    let missing: Vec<String> = criteria
+        .iter()
+        .filter(|criterion| !seen.contains(&criterion.index))
+        .map(|criterion| criterion.index.to_string())
+        .collect();
+    if !missing.is_empty() {
+        return common(
+            Overall::Error,
+            Vec::new(),
+            format!("no result for index {}", missing.join(", ")),
+        );
     }
     let overall = if results.iter().all(|result| result.pass) {
         Overall::Pass
