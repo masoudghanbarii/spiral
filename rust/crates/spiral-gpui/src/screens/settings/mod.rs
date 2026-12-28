@@ -274,6 +274,8 @@ pub struct View {
     pub search: SearchText,
     pub connectors: connectors::View,
     pub shortcuts: shortcuts::View,
+    /// The friend's address on the Referrals tab.
+    pub friend: SearchText,
     /// Where the open tab is scrolled to.
     pub scroll: gpui::ScrollHandle,
 }
@@ -291,6 +293,7 @@ pub fn settings(chrome: Chrome, view: &View, on: &OnAction) -> impl IntoElement 
 
 fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
     let painter = Painter {
+        friend: (view.tab == SettingsTab::Referrals).then_some(&view.friend),
         version: view.version.as_deref(),
         on,
         count: Cell::new(0),
@@ -449,6 +452,16 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         ))
 }
 
+/// A button beside a field starts where the field does, so the two are one
+/// height in their row.
+fn top_of(node: &Node, row: &[Node]) -> f32 {
+    let field = row.iter().find(|n| matches!(n.part, Part::Input { .. }));
+    match (&node.part, field) {
+        (Part::Button { .. }, Some(field)) => field.top,
+        _ => node.top,
+    }
+}
+
 /// The version the frames print.
 const FRAME_VERSION: &str = "v0.2026.12.16.08.18.stable_00";
 
@@ -473,6 +486,8 @@ fn toggle_name(id: &'static str) -> String {
 }
 
 struct Painter<'a> {
+    /// The address field of the Referrals tab, where it is the one shown.
+    friend: Option<&'a SearchText>,
     version: Option<&'a str>,
     on: &'a OnAction,
     /// Counts the pieces that can be clicked, to tell them apart.
@@ -534,7 +549,23 @@ impl Painter<'_> {
                 ))
                 .into_any_element(),
             Part::Input { width, text } => {
-                let field = text_box((*text).into());
+                let field = match self.friend {
+                    // The page's one empty field is the friend's address.
+                    Some(friend) if text.is_empty() => acts(
+                        "settings-friend",
+                        self.on,
+                        ShellAction::TypeFriend,
+                        Feel::Field,
+                        text_box("".into()).child(
+                            div()
+                                .line_height(px(16.0))
+                                .text_color(rgb(TEXT))
+                                .child(friend.element("name@example.com", true)),
+                        ),
+                    )
+                    .into_any_element(),
+                    _ => text_box((*text).into()).into_any_element(),
+                };
                 match width {
                     Width::Fill => place,
                     Width::Grow => place.flex_1().min_w(px(0.0)),
@@ -551,14 +582,24 @@ impl Painter<'_> {
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
-                let button = self.unbuilt(
-                    (*label).into(),
-                    match look {
-                        Look::Primary => Feel::Gold(RADIUS_MD),
-                        _ => Feel::Fitted(RADIUS_MD),
-                    },
-                    button((*label).into()),
-                );
+                let feel = match look {
+                    Look::Primary => Feel::Gold(RADIUS_MD),
+                    _ => Feel::Fitted(RADIUS_MD),
+                };
+                let content = button((*label).into());
+                let button = match self.friend {
+                    Some(_) if *label == "Send" => acts(
+                        "settings-invite",
+                        self.on,
+                        ShellAction::InviteFriend,
+                        feel,
+                        content,
+                    )
+                    .into_any_element(),
+                    _ => self
+                        .unbuilt((*label).into(), feel, content)
+                        .into_any_element(),
+                };
                 if flex {
                     // In a row whose items stretch, the button does too.
                     let place = place.flex().flex_row().flex_shrink_0();
@@ -629,7 +670,7 @@ impl Painter<'_> {
             .children(
                 nodes
                     .iter()
-                    .map(|node| self.node(node, node.top, flex))
+                    .map(|node| self.node(node, top_of(node, nodes), flex))
                     .collect::<Vec<_>>(),
             )
     }
@@ -698,7 +739,11 @@ impl Painter<'_> {
         self.count.set(id + 1);
         let on = self.on.clone();
         link_text(id, text, start..start + label.len(), move |window, cx| {
-            on(ShellAction::NotBuilt(label.into()), window, cx)
+            let action = match label {
+                "Refer a friend" => ShellAction::TypeFriend,
+                _ => ShellAction::NotBuilt(label.into()),
+            };
+            on(action, window, cx)
         })
         .into_any_element()
     }
@@ -787,6 +832,7 @@ impl Render for Preview {
             search: SearchText::default(),
             connectors: Default::default(),
             shortcuts: Default::default(),
+            friend: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
@@ -809,6 +855,7 @@ impl Render for TabPreview {
             search: SearchText::default(),
             connectors: connectors::drawn(),
             shortcuts: Default::default(),
+            friend: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
@@ -831,6 +878,7 @@ impl Render for SheetPreview {
             search: SearchText::default(),
             connectors: connectors::drawn_sheet(),
             shortcuts: Default::default(),
+            friend: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
