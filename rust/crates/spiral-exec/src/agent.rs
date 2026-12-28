@@ -652,7 +652,10 @@ impl AgentRunner for OpenCodeRunner {
                 cmd.arg("--session").arg(session);
             }
             None => {
-                cmd.arg("--worktree").arg(worktree);
+                // The value is optional to opencode, so it must be
+                // attached: a separate argument is read as message text
+                // and the worktree gets a random name (issue #4940).
+                cmd.arg(format!("--worktree={worktree}"));
             }
         }
         cmd.arg("--title")

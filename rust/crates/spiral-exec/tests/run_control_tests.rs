@@ -450,7 +450,7 @@ fn continue_releases_the_queue_without_a_native_session() {
     });
     assert_eq!(start_order(&f.argv()), [1, 1, 2]);
     let continued = &f.argv()[1];
-    assert!(continued.contains("--worktree"), "{continued}");
+    assert!(continued.contains(" --worktree=issue-1-"), "{continued}");
     assert!(!continued.contains("--session"), "{continued}");
     assert!(
         continued.contains("Continuing interrupted run"),
