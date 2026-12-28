@@ -3,11 +3,12 @@
 
 use gpui::prelude::*;
 use gpui::{div, px, rgb, InteractiveText, StyledText, UnderlineStyle};
-use spiral_core::connectors::sheet::{Does, Sheet, Words};
+use spiral_core::connectors::sheet::{Does, Sheet, Step, Words};
 
 use super::connectors::Act;
 use crate::kit::press::Feel;
-use crate::shell::{acts, OnAction, ShellAction};
+use crate::kit::text_box;
+use crate::shell::{acts, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, FONT_DISPLAY, GOLD400, HEADING_WEIGHT,
     LABEL_SIZE, ON_GOLD, RADIUS_LG, RADIUS_MD, SPACE_S2, SPACE_S3, SUCCESS, SURFACE1, SURFACE2,
@@ -23,7 +24,7 @@ fn action(does: Does) -> ShellAction {
 }
 
 /// A click outside closes it.
-pub(super) fn connect_sheet(sheet: &Sheet, on: &OnAction) -> impl IntoElement {
+pub(super) fn connect_sheet(sheet: &Sheet, token: &SearchText, on: &OnAction) -> impl IntoElement {
     let close = on.clone();
     let line = |size: f32, height: f32, color| {
         div()
@@ -134,6 +135,18 @@ pub(super) fn connect_sheet(sheet: &Sheet, on: &OnAction) -> impl IntoElement {
                     )
                     .child(line(LABEL_SIZE, 18.0, TEXT_SOFT).child(paragraph(sheet.words(), on)))
                     .children(scopes)
+                    .children((sheet.step == Step::Key && sheet.takes_token()).then(|| {
+                        acts(
+                            "connect-sheet-token",
+                            on,
+                            action(Does::UseToken),
+                            Feel::Field,
+                            text_box("".into()).child(
+                                line(LABEL_SIZE, 16.0, TEXT)
+                                    .child(token.element("Paste the token", true)),
+                            ),
+                        )
+                    }))
                     .child(
                         line(CAPTION_SIZE, 16.0, if wrong { WARNING } else { TEXT_MUTED })
                             .child(foot),

@@ -9,6 +9,8 @@ pub enum Step {
     Ready,
     /// No sign-in is possible: the person makes a key.
     Key,
+    /// A pasted key is being tried.
+    Checking,
     /// Signing in; with the code to type, where the service wants one.
     Waiting(Option<String>),
     Failed(String),
@@ -23,6 +25,10 @@ pub enum Does {
     /// Go to the page where a key is made.
     MakeKey,
     CopyCommand,
+    /// Paste a key in place of signing in.
+    UseToken,
+    /// Try the pasted key and connect with it.
+    SaveToken,
     Disconnect,
     /// Change which projects may use it.
     Reach,
@@ -66,6 +72,21 @@ impl Sheet {
         auth.is_some_and(|auth| auth.flow == Flow::Local)
     }
 
+    /// Whether a browser can sign in to it at all.
+    fn signs_in(&self) -> bool {
+        let flow = self.manifest.auth().map(|auth| auth.flow);
+        matches!(flow, Some(Flow::Device | Flow::Pkce))
+    }
+
+    /// Whether a key alone connects it. One that also wants a host or an
+    /// account's email is connected from a terminal.
+    pub fn takes_token(&self) -> bool {
+        self.manifest.auth().is_some_and(|auth| {
+            let host_known = self.host().is_some() || auth.host.as_deref() != Some("");
+            auth.flow != Flow::Local && auth.header != super::Header::Basic && host_known
+        })
+    }
+
     fn here(&self) -> bool {
         let Reach::Projects(projects) = &self.reach else {
             return false;
@@ -88,9 +109,7 @@ impl Sheet {
             (_, Some(_)) if self.local() => "Allowed on this computer".to_string(),
             (_, Some(account)) => format!("Connected as {account}"),
             (Step::Key, _) => {
-                format!(
-                    "{name} takes a key you make yourself. Spiral uses it for only these scopes"
-                )
+                format!("You make the key at {name}. Spiral uses it for only these scopes")
             }
             _ if self.local() => {
                 format!("{name} works on this computer, so there is no sign-in. Spiral may do only this")
@@ -178,6 +197,7 @@ impl Sheet {
                 );
                 (words, false)
             }
+            Step::Checking => (format!("Checking the key with {name}."), false),
             Step::Waiting(None) => {
                 let words = "Finish in your browser. Spiral goes on by itself.";
                 (words.to_string(), false)
@@ -198,14 +218,27 @@ impl Sheet {
         let verb = if self.local() { "Allow" } else { "Authorize" };
         match &self.step {
             Step::Ready | Step::Failed(_) => {
-                vec![cancel(), (format!("{verb} {name}"), Does::Authorize)]
+                let token = (self.signs_in() && self.takes_token())
+                    .then(|| ("Use a token".into(), Does::UseToken));
+                // With no sign-in to be had, the token is the way back.
+                let key_only = self.manifest.auth().is_some_and(|a| a.flow == Flow::None);
+                let sign_in = match key_only {
+                    true => ("Try again".into(), Does::Authorize),
+                    false => (format!("{verb} {name}"), Does::Authorize),
+                };
+                let all = [Some(cancel()), token, Some(sign_in)];
+                all.into_iter().flatten().collect()
             }
-            Step::Waiting(_) => vec![cancel()],
+            Step::Waiting(_) | Step::Checking => vec![cancel()],
             Step::Key => {
                 let page = self.page().is_some_and(|page| !page.is_empty());
                 let make = page.then(|| ("Make a key".into(), Does::MakeKey));
-                let copy = ("Copy command".into(), Does::CopyCommand);
-                let all = [Some(cancel()), make, Some(copy)];
+                let last = if self.takes_token() {
+                    ("Connect".into(), Does::SaveToken)
+                } else {
+                    ("Copy command".into(), Does::CopyCommand)
+                };
+                let all = [Some(cancel()), make, Some(last)];
                 all.into_iter().flatten().collect()
             }
             Step::Connected(one) => {
@@ -289,7 +322,7 @@ mod tests {
             );
             assert_eq!(sheet.title(), "Connect GitHub");
             let labels: Vec<String> = sheet.buttons().into_iter().map(|one| one.0).collect();
-            assert_eq!(labels, ["Cancel", "Authorize GitHub"]);
+            assert_eq!(labels, ["Cancel", "Use a token", "Authorize GitHub"]);
         }
     }
 

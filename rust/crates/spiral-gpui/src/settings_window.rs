@@ -13,7 +13,7 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use spiral_core::connectors::sheet::{self, Does, Sheet};
-use spiral_core::connectors::{Connection, Reach};
+use spiral_core::connectors::{Connection, Flow, Reach};
 use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
 use spiral_exec::connect::{self, Connector, Wish};
@@ -67,6 +67,8 @@ enum Search {
     Tabs,
     Connectors,
     Shortcuts,
+    /// The token on the connect sheet.
+    Token,
 }
 
 /// A search's words, with their caret.
@@ -94,6 +96,8 @@ pub struct SettingsWindow {
     query: Line,
     /// The search the keyboard types into.
     typing: Option<Search>,
+    /// The token being pasted on the connect sheet. Never drawn as it is.
+    token: Line,
     blink: Blink<Search>,
     connectors: connectors::View,
     /// The Connectors tab's search.
@@ -137,6 +141,7 @@ impl SettingsWindow {
             tab,
             query: Line::default(),
             typing: None,
+            token: Line::default(),
             blink: Blink::default(),
             connectors: Default::default(),
             wanted: Line::default(),
@@ -174,6 +179,10 @@ impl SettingsWindow {
     }
 
     fn close_sheet(&mut self) {
+        self.token = Line::default();
+        if self.typing == Some(Search::Token) {
+            self.typing = None;
+        }
         self.trip = None;
         self.connectors.sheet = None;
     }
@@ -198,6 +207,8 @@ impl SettingsWindow {
         let folder = (self.outside.folder)(cx);
         let host = connection.as_ref().and_then(|one| one.host.as_deref());
         let signs_in = self.outside.connector.signs_in(&manifest.id, host);
+        let flow = manifest.auth().map(|auth| auth.flow);
+        let flow_signs_in = matches!(flow, Some(Flow::Device | Flow::Pkce));
         self.connectors.sheet = Some(Sheet {
             manifest,
             reach: connection
@@ -206,7 +217,9 @@ impl SettingsWindow {
             was: connection.clone(),
             step: match connection {
                 Some(connection) => sheet::Step::Connected(connection),
-                None if signs_in => sheet::Step::Ready,
+                // Both ways are offered; a sign-in Spiral is not registered
+                // for says so when it is picked.
+                None if signs_in || flow_signs_in => sheet::Step::Ready,
                 None => sheet::Step::Key,
             },
             project: folder.and_then(|dir| connect::project_of(&dir).ok()),
@@ -256,7 +269,23 @@ impl SettingsWindow {
             Does::Authorize if self.outside.connector.signs_in(&id, sheet.host()) => {
                 self.sign_in(String::new(), cx)
             }
+            Does::Authorize
+                if sheet
+                    .manifest
+                    .auth()
+                    .is_some_and(|auth| matches!(auth.flow, Flow::Device | Flow::Pkce)) =>
+            {
+                sheet.step = sheet::Step::Failed(format!(
+                "Signing in needs Spiral registered with {}, which is not done yet. Use a token.",
+                sheet.manifest.name
+            ))
+            }
             Does::Authorize => sheet.step = sheet::Step::Key,
+            Does::UseToken => {
+                sheet.step = sheet::Step::Key;
+                self.typing = Some(Search::Token);
+            }
+            Does::SaveToken => self.save_token(cx),
         }
     }
 
@@ -335,6 +364,36 @@ impl SettingsWindow {
             let made =
                 work.spawn(async move {
                     connector.finish(&wish, trip, &|| stopped.load(Ordering::Relaxed))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.signed_in(made, cx));
+        });
+        self.trip = Some(Trip { stop, _task: task });
+    }
+
+    /// Try the pasted token, off this window's thread.
+    fn save_token(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        let wish = Wish {
+            id: sheet.manifest.id.clone(),
+            scopes: sheet.scopes(),
+            reach: sheet.reach.clone(),
+            host: sheet.host().map(str::to_string),
+            account: String::new(),
+        };
+        let token = std::mem::take(&mut self.token).text;
+        self.typing = None;
+        sheet.step = sheet::Step::Checking;
+        let connector = self.outside.connector.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let work = cx.background_executor();
+            let made = work
+                .spawn(async move {
+                    connector.with_key_unless(&wish, &token, &|| stopped.load(Ordering::Relaxed))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| this.signed_in(made, cx));
@@ -568,6 +627,7 @@ impl SettingsWindow {
             Search::Tabs => Some(&mut self.query),
             Search::Connectors => Some(&mut self.wanted),
             Search::Shortcuts => Some(&mut self.find),
+            Search::Token => Some(&mut self.token),
         }
     }
 
@@ -623,6 +683,11 @@ impl SettingsWindow {
             | Command::Copy
             | Command::Paste
             | Command::SelectAll => {
+                // A token never goes to the clipboard.
+                let hidden = self.typing == Some(Search::Token);
+                if hidden && matches!(command, Command::Cut | Command::Copy) {
+                    return;
+                }
                 if let Some(line) = self.line() {
                     if line.edit.run(command, &mut line.text, cx) {
                         cx.notify();
@@ -652,8 +717,12 @@ impl SettingsWindow {
         match keys.key.as_str() {
             "escape" if had_toast => {}
             "escape" if self.connectors.sheet.is_some() => self.close_sheet(),
-            // The sheet lies over the page and its searches.
-            _ if self.connectors.sheet.is_some() => return false,
+            "enter" if self.typing == Some(Search::Token) => self.save_token(cx),
+            // The sheet lies over the page and its searches; only its own
+            // field takes keys.
+            _ if self.connectors.sheet.is_some() && self.typing != Some(Search::Token) => {
+                return false
+            }
             "escape" if self.typing == Some(Search::Connectors) => {
                 self.typing = None;
                 self.wanted = Line::default();
@@ -696,6 +765,16 @@ impl SettingsWindow {
             }
         }
         true
+    }
+}
+
+impl SettingsWindow {
+    /// The token field as it is drawn: a dot for each letter.
+    fn hidden_token(&self) -> SearchText {
+        let active = self.typing == Some(Search::Token);
+        let mut shown = self.token.shown(active, self.blink.dark());
+        shown.text = "•".repeat(shown.text.chars().count());
+        shown
     }
 }
 
@@ -742,6 +821,7 @@ impl Render for SettingsWindow {
                         .query
                         .shown(self.typing == Some(Search::Tabs), self.blink.dark()),
                     connectors: connectors::View {
+                        token: self.hidden_token(),
                         search: self
                             .wanted
                             .shown(self.typing == Some(Search::Connectors), self.blink.dark()),
@@ -1018,14 +1098,16 @@ mod tests {
                 sheet.map(|sheet| sheet.step.clone())
             };
             // No registration here: a key is the way in.
+            assert_eq!(step(view), Some(sheet::Step::Ready));
+            // Nobody registered it here, so signing in says why it cannot.
+            view.act(act(Act::Sheet(Does::Authorize)), window, cx);
+            assert!(matches!(step(view), Some(sheet::Step::Failed(_))));
+            view.act(act(Act::Sheet(Does::UseToken)), window, cx);
             assert_eq!(step(view), Some(sheet::Step::Key));
-            view.act(act(Act::Sheet(Does::CopyCommand)), window, cx);
-            let held = cx.read_from_clipboard().and_then(|item| item.text());
-            assert_eq!(held.as_deref(), Some("spiral connect github --key-stdin"));
         });
         cx.run_until_parked();
-        // First what was said goes, then the sheet; the window stays.
-        cx.simulate_keystrokes("escape x");
+        // The sheet's field takes the letters, not the page's search.
+        cx.simulate_keystrokes("x");
         view.read_with(cx, |view, _| {
             assert!(view.connectors.sheet.is_some() && view.wanted.text.is_empty());
         });
@@ -1044,5 +1126,28 @@ mod tests {
             });
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_token_is_pasted_hidden_and_never_copied(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let act = |act| ShellAction::Connectors(act);
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Connectors, cx);
+            view.act(act(Act::Connect("GitHub")), window, cx);
+            view.act(act(Act::Sheet(Does::UseToken)), window, cx);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("abc".into()));
+        cx.simulate_keystrokes("cmd-v d cmd-a cmd-c");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.token.text, "abcd");
+            assert_eq!(view.hidden_token().text, "••••");
+        });
+        let held = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(held.as_deref(), Some("abc"), "the token was not copied");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, _| {
+            assert!(view.connectors.sheet.is_none() && view.token.text.is_empty());
+        });
     }
 }

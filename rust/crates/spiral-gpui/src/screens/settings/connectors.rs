@@ -43,6 +43,8 @@ pub struct View {
     pub folds: Folds,
     pub search: SearchText,
     pub sheet: Option<Sheet>,
+    /// The sheet's token field, its letters already hidden.
+    pub token: SearchText,
 }
 
 pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
