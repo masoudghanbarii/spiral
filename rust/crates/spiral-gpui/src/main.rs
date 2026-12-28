@@ -934,6 +934,11 @@ impl Shell {
             ShellAction::CloseNotice => self.conversation_notice = None,
             // The Settings window's own.
             ShellAction::Shortcuts(_) => {}
+            // Over the content, closing only puts the panel away: the item
+            // stays selected, so it can be opened again.
+            ShellAction::CloseInspector if self.overlay == Some(Panel::Inspector) => {
+                self.overlay = None;
+            }
             ShellAction::CloseInspector => {
                 // A pane shows the selected item; without one it has nothing.
                 self.open_pane = None;
@@ -3434,6 +3439,24 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                // Nothing under a dimmed backdrop acts on a key. The panel
+                // keys and the palette still do, and the sidebar's search
+                // still types.
+                if this.overlay.is_some_and(|panel| panel != Panel::Blocks) {
+                    let chord = keys_in_force::chord(&event.keystroke);
+                    let keymap = keys_in_force::keymap(cx);
+                    let own = [Id::Palette, Id::Settings, Id::ToggleSidebar]
+                        .into_iter()
+                        .any(|id| keymap.chord(id) == chord);
+                    let zone = event.keystroke.modifiers.platform && matches!(key, "1" | "2" | "3");
+                    if !own && !zone {
+                        if this.field == Some(Field::Projects) {
+                            this.type_key(Field::Projects, event, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 // The person's bindings go first (issue #4692).
                 if this.shortcut(event, window, cx) {
                     cx.stop_propagation();
@@ -4275,6 +4298,47 @@ mod tests {
         resize(cx, 1440.0);
         assert_eq!(wide(cx, "projects-panel"), None);
         shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
+    }
+
+    #[gpui::test]
+    fn closing_the_inspector_over_the_list_keeps_the_selection(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        resize(cx, 700.0);
+        let selected = target(&shell, cx);
+        click(cx, "open-inspector");
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::CloseInspector, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(wide(cx, "overlay-panel"), None);
+        assert_eq!(target(&shell, cx), selected);
+        assert!(cx.debug_bounds("open-inspector").is_some());
+        resize(cx, 1440.0);
+        assert_eq!(wide(cx, "inspector-panel"), Some(340.0));
+    }
+
+    #[gpui::test]
+    fn no_key_acts_under_a_dimmed_backdrop(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        resize(cx, 700.0);
+        let selected = target(&shell, cx);
+        click(cx, "open-inspector");
+        cx.simulate_keystrokes("down up down");
+        assert_eq!(target(&shell, cx), selected);
+        cx.simulate_keystrokes("escape down");
+        assert_ne!(target(&shell, cx), selected, "closed, the list steps");
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(Screen::Terminal, window, cx)
+        });
+        cx.simulate_input("ls");
+        click(cx, "open-projects");
+        cx.simulate_keystrokes("enter cmd-enter x");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.screen, Screen::Terminal);
+            assert_eq!(shell.command_line, "ls");
+            assert!(shell.blocks.is_empty(), "nothing ran");
+        });
     }
 
     #[gpui::test]
