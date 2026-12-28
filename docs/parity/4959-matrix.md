@@ -20,9 +20,9 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 66 missing, 41 unverified |
-| C. Settings items | 297 | 8 blocked, 194 fake, 13 missing, 82 unverified |
+| C. Settings items | 291 | 8 blocked, 194 fake, 13 missing, 76 unverified |
 | D. Main window controls | 89 | 2 blocked, 16 fake, 34 missing, 37 unverified |
-| **Total** | **553** | 10 blocked, 210 fake, 123 missing, 210 unverified |
+| **Total** | **547** | 10 blocked, 210 fake, 123 missing, 204 unverified |
 
 ## Slices and acceptance scripts
 
@@ -372,8 +372,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI142 | privacy > Link: Read Spiral's privacy policy | Opens "Read Spiral's privacy policy" | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI143 | profiles > Button: + Add Profile | Runs "+ Add Profile" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI144 | profiles > Button: ✎ Edit | Runs "✎ Edit" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI145 | referrals > Input: https://app.spiral.dev/referral/XXXXXX | Takes text for "https://app.spiral.dev/referral/XXXXXX", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI146 | referrals > Button: Copy link | Runs "Copy link" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI145 | referrals > Input: https://app.spiral.dev/referral/XXXXXX | Takes text for "https://app.spiral.dev/referral/XXXXXX", validates and keeps it | none | none | ---- | fake | S3: remove, see B3 |
+| SI146 | referrals > Button: Copy link | Runs "Copy link" and shows the result or the error | none | none | ---- | fake | S3: remove, see B3 |
 | SI147 | referrals > Input: Email | Takes text for "Email", validates and keeps it | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
 | SI148 | referrals > Button: Send | Runs "Send" and shows the result or the error | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
 | SI150 | shell-integration > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -492,30 +492,24 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI263 | Connectors > Webhook out: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
 | SI264 | Connectors > Webhook out: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
 | SI265 | Connectors > Webhook out: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI266 | Connectors > Local Git: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI267 | Connectors > Local Git: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI268 | Connectors > Local Git: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI269 | Connectors > Local Git: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI270 | Connectors > Local tests: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI271 | Connectors > Local tests: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI272 | Connectors > Local tests: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI273 | Connectors > Local tests: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI274 | Connectors > Shell: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI275 | Connectors > Shell: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI276 | Connectors > Shell: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI277 | Connectors > Shell: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI278 | Connectors > Docker: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI279 | Connectors > Docker: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI280 | Connectors > Docker: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI281 | Connectors > Docker: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI282 | Connectors > Folders: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI283 | Connectors > Folders: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI284 | Connectors > Folders: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI285 | Connectors > Folders: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI286 | Connectors > MCP: scopes | Lists its scopes; only those are asked and used | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI287 | Connectors > MCP: secret reference | Keychain reference on record, no secret on disk | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI288 | Connectors > MCP: disconnect | Removes the secret and the grant | keychain | spiral-exec connect | ---- | unverified | S5 |
-| SI289 | Connectors > MCP: reconnect and reach | Connects again, for the projects chosen | keychain | spiral-exec connect | ---- | unverified | S5 |
+| SI266 | Connectors > Local Git: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI268 | Connectors > Local Git: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI269 | Connectors > Local Git: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI270 | Connectors > Local tests: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI272 | Connectors > Local tests: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI273 | Connectors > Local tests: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI274 | Connectors > Shell: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI276 | Connectors > Shell: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI277 | Connectors > Shell: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI278 | Connectors > Docker: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI280 | Connectors > Docker: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI281 | Connectors > Docker: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI282 | Connectors > Folders: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI284 | Connectors > Folders: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI285 | Connectors > Folders: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI286 | Connectors > MCP: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI288 | Connectors > MCP: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
+| SI289 | Connectors > MCP: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI290 | Connectors > catalog TICKETING & ISSUES: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
 | SI291 | Connectors > catalog SOURCE CONTROL: 7 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
 | SI292 | Connectors > catalog CHAT & NOTIFICATIONS: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
@@ -528,8 +522,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
 | SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
 | SI301 | Settings > third-party-cli-agents: 9 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
-| SI302 | Settings > monthly limit pencil (Billing) | Edits the limit | none | none | ---- | fake | S3 |
-| SI303 | Settings > copy glyph beside Env ID | Copies the id | none | none | ---- | fake | S3 |
+| SI302 | Settings > monthly limit pencil (Billing) | Edits the limit | none | none | ---- | fake | S3: remove, see B3 |
+| SI303 | Settings > copy glyph beside Env ID | Copies the id | none | none | ---- | fake | S3: remove, see B3 |
 | SI304 | Shortcuts > rows marked Not built (7 rows) | Each either works or is not listed | none | none | ---- | missing | S3 |
 | SI305 | Shortcuts > grouped, searchable list (#4692) | Groups and search | keybindings file | settings_window | ---- | unverified | S3 |
 | SI306 | Shortcuts > Shift+Up and Shift+Down step the thinking level | Level visibly changes and the agent gets it | keybindings file | settings_window | ---- | unverified | S3 |
