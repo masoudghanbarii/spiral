@@ -10,7 +10,7 @@
 //! dispatches the same command into the window. The keys come from
 //! [`super::keys`], so one table answers for the bar and the keys.
 
-use gpui::{App, Menu, MenuItem};
+use gpui::{App, Menu, MenuItem, SystemMenuType};
 
 use super::{command, menu, MenuCommand};
 
@@ -39,7 +39,7 @@ pub fn bar() -> Vec<Menu> {
         .into_iter()
         .map(|name| {
             let items = match name {
-                "Spiral" => grouped(SPIRAL),
+                "Spiral" => app_menu(),
                 "File" => grouped(FILE),
                 "Help" => grouped(HELP),
                 _ => menu(name)
@@ -53,6 +53,19 @@ pub fn bar() -> Vec<Menu> {
         })
         .filter(|menu| !menu.items.is_empty())
         .collect()
+}
+
+/// The app menu, with the system's Services before the lines that hide.
+fn app_menu() -> Vec<MenuItem> {
+    let mut items = grouped(SPIRAL);
+    let hide = items
+        .iter()
+        .position(|item| matches!(item, MenuItem::Action { name, .. } if name == "Hide Spiral"));
+    if let Some(at) = hide {
+        let services = MenuItem::os_submenu("Services", SystemMenuType::Services);
+        items.splice(at..at, [services, MenuItem::separator()]);
+    }
+    items
 }
 
 fn grouped(groups: &[&[&'static str]]) -> Vec<MenuItem> {
@@ -147,6 +160,18 @@ mod tests {
                 "{wanted} stands on no app menu: {labels:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_app_menu_carries_the_systems_services() {
+        let bar = bar();
+        assert!(bar
+            .iter()
+            .take(1)
+            .any(|menu| menu.items.iter().any(|item| matches!(
+                item,
+                MenuItem::SystemMenu(menu) if menu.name.as_ref() == "Services"
+            ))));
     }
 
     #[test]
