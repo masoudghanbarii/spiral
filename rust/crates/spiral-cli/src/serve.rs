@@ -877,6 +877,19 @@ pub fn collect_payload(options: &Options) -> Value {
     // The finished-run gate (issue #117): a live run has no snapshot key;
     // a finished one says pending / complete / unavailable.
     enrich_run_snapshots(&mut payload, &stats);
+    // The thread-lease map (issue #4689): the fleet stream folds into
+    // per-thread lease views - served next to the work-item states, the
+    // same payload the JSON API and the dashboard read. A home that
+    // cannot open degrades to the empty map, never an error row.
+    if let Ok(store) = TraceStore::open(spiral_home()) {
+        let leases = spiral_core::lease::fold_leases(&store.reader().fleet_spans());
+        if let Some(o) = payload.as_object_mut() {
+            o.insert(
+                "leases".into(),
+                serde_json::to_value(&leases).unwrap_or(Value::Null),
+            );
+        }
+    }
     // Issue #1673: the per-repo display aliases ride on the lifecycle
     // payload next to the raw identities they alias - queue rows, the
     // assignment map, the run snapshots and the work items all gain an

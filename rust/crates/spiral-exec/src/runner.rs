@@ -22,6 +22,7 @@
 
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
+use crate::lease::{epoch_of, epoch_of_iso, thread_of};
 use crate::quota_hold::{Ending, Holds, ResumeEnd};
 use crate::run_control;
 use crate::run_recheck::{self, Recheck};
@@ -2219,6 +2220,8 @@ pub fn run_one(
         // nothing started yet, so what was leased goes back.
         let Some((settled, results)) = holds.deliver(item, &record.token, run, &resume_ts) else {
             finish_run_teardown(
+                store,
+                &mut None,
                 sandbox,
                 &mut sandbox_lease,
                 github,
@@ -2433,6 +2436,35 @@ pub fn run_one(
             now(),
         );
     }
+    // The thread lease (issue #4689): the run reserved its agent thread
+    // at dequeue - the durable hold the fold, the dashboard and the API
+    // serve next to the work-item states, with the renewal scheduler
+    // keeping the deadline ahead of the wall clock while the run lives.
+    // Unpinned runs hold the runner lane's own name, the same record a
+    // later multi-lane fleet reuses. The acquire reads the trail's own
+    // start stamp - the injected clock sequences are contract.
+    let thread = thread_of(pinned);
+    let lease_ts = epoch_of_iso(&ts0);
+    let item_ref_text = item.to_string();
+    append(
+        store,
+        &spiral_core::lease::lease_acquired_span(
+            &thread,
+            run,
+            Some(&item_ref_text),
+            lease_ts,
+            &config.factory_version,
+        ),
+    );
+    let mut thread_lease = Some(crate::lease::ThreadLeaseRenewer::start(
+        store.clone(),
+        &thread,
+        run,
+        Some(item_ref_text.clone()),
+        &config.factory_version,
+        lease_ts,
+        crate::lease::LeaseSchedule::factory_default(),
+    ));
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
     // (and any `credential_divergence_warning`) follow it - and a
@@ -2689,6 +2721,8 @@ pub fn run_one(
             // step registered with its name, every step runs whatever
             // the earlier ones did, the transport releases last.
             finish_run_teardown(
+                store,
+                &mut thread_lease,
                 sandbox,
                 &mut sandbox_lease,
                 github,
@@ -2827,6 +2861,8 @@ pub fn run_one(
             // step registered with its name, every step runs whatever
             // the earlier ones did, the transport releases last.
             finish_run_teardown(
+                store,
+                &mut thread_lease,
                 sandbox,
                 &mut sandbox_lease,
                 github,
@@ -3149,6 +3185,8 @@ pub fn run_one(
             // step registered with its name, every step runs whatever
             // the earlier ones did, the transport releases last.
             finish_run_teardown(
+                store,
+                &mut thread_lease,
                 sandbox,
                 &mut sandbox_lease,
                 github,
@@ -4500,6 +4538,8 @@ pub fn run_one(
     // releases last, whatever failed before - and each step's failure
     // is one log record, never a skipped step or a changed outcome.
     finish_run_teardown(
+        store,
+        &mut thread_lease,
         sandbox,
         &mut sandbox_lease,
         github,
@@ -4783,6 +4823,8 @@ fn round1(seconds: f64) -> (String, f64) {
 // shape run_one's allow carries.
 #[allow(clippy::too_many_arguments)]
 fn finish_run_teardown(
+    store: &TraceStore,
+    thread_lease: &mut Option<crate::lease::ThreadLeaseRenewer>,
     runtime: Option<&dyn SandboxRuntime>,
     sandbox_lease: &mut Option<SandboxLease>,
     github: &dyn GitHub,
@@ -4829,6 +4871,37 @@ fn finish_run_teardown(
     if let Some(rotation) = rotation {
         teardown.named(CleanupPhase::Transport, "token rotation", || {
             rotation.finish();
+            Ok(())
+        });
+    }
+    // The thread lease's release (issue #4689), the walk's last step:
+    // the renewing scheduler stops first - a finished run cannot extend
+    // its hold - and the release span lands after the run's whole trail
+    // is durable. The run's own end is the Finished reason; a paused
+    // checkpoint frees the hold all the same (the resume re-acquires a
+    // fresh hold), and the reconciliation pass names the other ends.
+    if let Some(handle) = thread_lease.take() {
+        let thread = handle.thread_name();
+        let run = handle.run_id();
+        let stamp_ts = epoch_of(t_end);
+        let release_store = store.clone();
+        let release_item = item.to_string();
+        let release_version = config.factory_version.clone();
+        teardown.named(CleanupPhase::Transport, "thread lease", move || {
+            handle.stop();
+            if !thread.trim().is_empty() {
+                append(
+                    &release_store,
+                    &spiral_core::lease::lease_released_span(
+                        &thread,
+                        run,
+                        Some(release_item.as_str()),
+                        stamp_ts,
+                        spiral_core::lease::ReleaseReason::Finished,
+                        &release_version,
+                    ),
+                );
+            }
             Ok(())
         });
     }
@@ -5962,10 +6035,50 @@ pub fn serve(
         // are; the draining host re-homes them (fresh run ids) with
         // the reloaded wiring.
         if queue.is_draining() {
-            // The throttle parks hand over too (issue #205): a drain
-            // never swallows a parked job - requeued with their run
-            // ids, the reloading wiring re-dispatches them.
+            // The thread lease's drain pass (issue #4689, step 6): the
+            // reconciliation runs here, on the scheduling pass - the
+            // leases whose owner is no longer this host's live run (a
+            // takeover's superseded run, a stale startup leftover)
+            // release without a process restart, and every decision is
+            // named. The waiting jobs themselves hand over through the
+            // reload's requeue half - a fresh run id per job is the
+            // 'starts the queued message under a new owner' arm the
+            // lease's trail records there (the intake's requeue span).
             reinject_pull_parked(queue, &mut pull_parked);
+            let span_view = {
+                let read = store.reader();
+                spiral_core::lease::fold_leases(&read.fleet_spans())
+            };
+            let ts = epoch_of(now());
+            let release_spans = spiral_core::lease::reconcile(
+                &span_view,
+                queue.current().map(|current| current.run),
+                |lease| {
+                    spiral_core::lease::lease_released_span(
+                        &lease.thread,
+                        lease.owner,
+                        lease.item.as_deref(),
+                        ts,
+                        spiral_core::lease::ReleaseReason::Reconciled,
+                        &config.factory_version,
+                    )
+                },
+            );
+            for span in &release_spans {
+                append(store, span);
+                append(
+                    store,
+                    &spiral_core::lease::delivery_decided_span(
+                        "runner",
+                        None,
+                        None,
+                        ts,
+                        "released_and_started",
+                        "drain reconciliation released the ended owner's hold",
+                        &config.factory_version,
+                    ),
+                );
+            }
             return served;
         }
         // The pull side line's resume (issue #205): entries whose
@@ -6108,6 +6221,45 @@ pub fn serve(
                 last_pass = tick;
                 last_plan_span =
                     scheduling_pass(queue, store, config, tick, last_plan_span, &mut deferred);
+                // The thread lease's reconciliation (issue #4689, step 6)
+                // rides the same pass: leases whose owner run is no
+                // longer the recorded live owner (a takeover's
+                // superseded run, a stale startup leftover) release
+                // here, without a process restart - the release spans
+                // land in the fleet stream, the deliveries get named.
+                let lease_view = {
+                    let read = store.reader();
+                    spiral_core::lease::fold_leases(&read.fleet_spans())
+                };
+                let release_spans = spiral_core::lease::reconcile(
+                    &lease_view,
+                    queue.current().map(|current| current.run),
+                    |lease| {
+                        spiral_core::lease::lease_released_span(
+                            &lease.thread,
+                            lease.owner,
+                            lease.item.as_deref(),
+                            tick as u64,
+                            spiral_core::lease::ReleaseReason::Reconciled,
+                            &config.factory_version,
+                        )
+                    },
+                );
+                for span in &release_spans {
+                    append(store, span);
+                    append(
+                        store,
+                        &spiral_core::lease::delivery_decided_span(
+                            "runner",
+                            None,
+                            None,
+                            tick as u64,
+                            "released_and_started",
+                            "reconciliation released the ended owner's hold",
+                            &config.factory_version,
+                        ),
+                    );
+                }
             }
         }
         // The operator's controls (issue #4678): accepted resumes and

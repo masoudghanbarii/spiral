@@ -83,6 +83,7 @@ pub mod intake_registry;
 pub mod intake_source;
 pub mod intent;
 pub mod keybindings;
+pub mod lease;
 pub mod lifecycle;
 pub mod linkage;
 pub mod live_runs;
