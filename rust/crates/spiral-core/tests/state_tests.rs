@@ -1787,7 +1787,8 @@ fn refused_spans(item: &ItemRef, reasons: &[String]) -> Vec<Span> {
 fn the_confidence_verdict_rides_the_fold_newest_wins() {
     let item = ITEM.parse::<ItemRef>().unwrap();
     let assessment = spiral_core::confidence::Assessment {
-        score: 75,
+        score: Some(75),
+        error: None,
         level: Level::High,
         risk: 10,
         ci: Some("success".into()),
@@ -1811,7 +1812,8 @@ fn the_confidence_verdict_rides_the_fold_newest_wins() {
     assert_eq!(verdict.verifier.as_deref(), Some("pass"));
     // A later verdict for a fresh assessment supersedes the earlier one.
     let weaker = spiral_core::confidence::Assessment {
-        score: 40,
+        score: Some(40),
+        error: None,
         level: Level::Medium,
         risk: 30,
         ci: Some("failure".into()),
@@ -1846,7 +1848,8 @@ fn a_foreign_sourced_confidence_record_is_inert() {
         FACTORY,
         "abc123",
         &spiral_core::confidence::Assessment {
-            score: 75,
+            score: Some(75),
+            error: None,
             level: Level::High,
             risk: 0,
             ci: None,

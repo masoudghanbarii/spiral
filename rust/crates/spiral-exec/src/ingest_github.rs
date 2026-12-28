@@ -549,15 +549,7 @@ fn ingest_item(
                 // middle, and a trace where neither verifiable signal
                 // has spoken yet is neutral too - no spinner held open,
                 // no fake red, no fake green.
-                let phase = if assessment.ci.is_none() && assessment.verifier.is_none() {
-                    crate::checkrun::Phase::Neutral
-                } else {
-                    match assessment.level {
-                        confidence::Level::High => crate::checkrun::Phase::Succeeded,
-                        confidence::Level::Medium => crate::checkrun::Phase::Neutral,
-                        confidence::Level::Low => crate::checkrun::Phase::Failed,
-                    }
-                };
+                let phase = checkrun_phase(&assessment);
                 let summary = confidence_summary(&assessment);
                 let request = crate::checkrun::Request {
                     repo: &repo,
@@ -1079,13 +1071,39 @@ fn check_names(checks: &[Check]) -> Vec<String> {
 fn confidence_summary(assessment: &confidence::Assessment) -> String {
     let ci = assessment.ci.as_deref().unwrap_or("n/a");
     let verifier = assessment.verifier.as_deref().unwrap_or("n/a");
+    if let Some(error) = assessment.error.as_deref() {
+        // The null rule (issue #4690): an errored run has no verification
+        // score — the summary names the no-data verdict and the error.
+        return format!(
+            "verification score unavailable - run error: {error} (no data; CI {ci}, verifier {verifier})"
+        );
+    }
+    let score = assessment
+        .score
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "n/a".to_string());
     format!(
-        "merge confidence {}/100 ({}) - CI {}, verifier {}",
-        assessment.score,
+        "merge confidence {score}/100 ({}) - CI {}, verifier {}",
         assessment.level.as_str(),
         ci,
         verifier
     )
+}
+
+/// The check-run phase one assessment maps to (issue #211 and the null
+/// rule, issue #4690): an errored run's score is no data — the phase is
+/// `Neutral`, never a fake green, never a fake red; a trace whose
+/// verifiable signals never spoke reads `Neutral` too.
+fn checkrun_phase(assessment: &confidence::Assessment) -> crate::checkrun::Phase {
+    if assessment.error.is_some() || (assessment.ci.is_none() && assessment.verifier.is_none()) {
+        crate::checkrun::Phase::Neutral
+    } else {
+        match assessment.level {
+            confidence::Level::High => crate::checkrun::Phase::Succeeded,
+            confidence::Level::Medium => crate::checkrun::Phase::Neutral,
+            confidence::Level::Low => crate::checkrun::Phase::Failed,
+        }
+    }
 }
 
 /// The timestamp of the item's newest `pr_merged` span - the item's merge,
@@ -4145,5 +4163,36 @@ mod tests {
         assert_eq!(report.considered, 0, "the gate is never reached");
         assert_eq!(gate_spans(&store, &it).len(), 0, "no review_requested");
         assert_eq!(report.errors, 0);
+    }
+}
+
+#[cfg(test)]
+mod confidence_null_tests {
+    use super::*;
+
+    #[test]
+    fn the_checkrun_phase_of_an_errored_run_is_neutral() {
+        // The null rule (issue #4690): the check run never carries a fake
+        // green (or red) for a run whose result is an errored one — the
+        // phase is neutral and the summary names the insufficient data.
+        let errored = confidence::Assessment {
+            score: None,
+            error: Some("real_failure".into()),
+            level: confidence::Level::Low,
+            risk: 0,
+            ci: Some("failure".into()),
+            verifier: None,
+            signals: Vec::new(),
+        };
+        assert_eq!(checkrun_phase(&errored), crate::checkrun::Phase::Neutral);
+        let summary = confidence_summary(&errored);
+        assert!(
+            summary.contains("verification score unavailable"),
+            "the summary names the no-data verdict: {summary}"
+        );
+        assert!(
+            summary.contains("run error: real_failure"),
+            "the error: {summary}"
+        );
     }
 }

@@ -76,9 +76,15 @@ pub struct Signal {
 /// verifier verdict's overall).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assessment {
-    /// The score, 0..=100.
-    pub score: u8,
-    /// The verdict level the score folds into.
+    /// The score, 0..=100 — `None` when the item's newest run result is
+    /// an errored one: a crashed, timed out or killed run yields **no
+    /// verification score** (issue #4690). Consumers treat `None` as no
+    /// data, never as a value.
+    pub score: Option<u8>,
+    /// The run-result error that nullified the score, when set.
+    pub error: Option<String>,
+    /// The verdict level the score folds into; meaningless while the
+    /// score is `None` (readers check [`Assessment::error`] first).
     pub level: Level,
     /// The 0..=100 risk score: retry and action-failure penalties plus a
     /// share for missing readings - beyond a policy risk ceiling the gate
@@ -97,8 +103,15 @@ pub struct Assessment {
 impl Assessment {
     /// The verdict as a check-run conclusion (issue #211): `neutral` when
     /// the signals never spoke (nothing to assess yet), `success` when the
-    /// assessment read passing, `failure` otherwise.
+    /// assessment read passing, `failure` otherwise. An errored run (a
+    /// `None` score, issue #4690) is no data either: the conclusion stays
+    /// `neutral` — never a pass for an errored run, never a fake regression.
     pub fn conclusion(&self) -> &'static str {
+        if self.error.is_some() {
+            // An errored run's score is null (issue #4690): no data, never
+            // a pass, never a numeric regression.
+            return "neutral";
+        }
         if self.ci.is_none() && self.verifier.is_none() {
             return "neutral";
         }
@@ -163,6 +176,30 @@ const MEDIUM_THRESHOLD: u8 = 40;
 /// signal readings to one commit.
 pub fn assess(spans: &[Span]) -> Assessment {
     assess_for_head(spans, None)
+}
+
+/// The newest run's error, as the classified outcome states it (issue
+/// #4690): a run whose result carries a real failure — a crash, a
+/// timeout, a signal kill, the verifier's own refusal — returns why.
+/// A run that shipped, answered, changed nothing or split clears it.
+/// The classified [`crate::scorecard::classify_outcome`] verdict is the
+/// single source of truth the scorer consumes, never a re-derivation.
+pub fn run_error_of(spans: &[Span]) -> Option<String> {
+    let card = crate::scorecard::scorecards(spans).pop()?;
+    if !card.classification.is_failure {
+        return None;
+    }
+    Some(
+        card.failure_reason
+            .clone()
+            .filter(|reason| !reason.trim().is_empty())
+            .or_else(|| {
+                card.failed_step
+                    .clone()
+                    .map(|step| format!("run failed at {step}"))
+            })
+            .unwrap_or_else(|| String::from("run failed")),
+    )
 }
 
 /// Assess the merge confidence of one commit's readings (issue #211):
@@ -244,6 +281,16 @@ pub fn assess_for_head(spans: &[Span], head: Option<&str>) -> Assessment {
     } else {
         Level::Low
     };
+    // The null rule (issue #4690): the item's newest run result carries a
+    // real failure — the run never produced a trustworthy result, so the
+    // signals' arithmetic cannot be a verification score. The error is
+    // attached and the score is no number.
+    let run_error = run_error_of(spans);
+    let score = if run_error.is_some() {
+        None
+    } else {
+        Some(score)
+    };
     let risk = (retries * RISK_PER_RETRY)
         .saturating_add(action_failures * RISK_PER_ACTION_FAILURE)
         .saturating_add(if ci.is_none() { RISK_CI_MISSING } else { 0 })
@@ -254,6 +301,7 @@ pub fn assess_for_head(spans: &[Span], head: Option<&str>) -> Assessment {
         });
     Assessment {
         score,
+        error: run_error,
         level,
         risk,
         ci,
@@ -285,6 +333,8 @@ pub fn verdict_of_span(span: &Span) -> Option<ConfidenceVerdict> {
     if span.source != SOURCE || span.kind != MERGE_CONFIDENCE {
         return None;
     }
+    // A null score (an errored run, issue #4690) reads None too: no
+    // numeric verdict exists for the item to read back.
     let score = span.attrs.get("score")?.as_u64()?;
     if score > 100 {
         return None;
@@ -395,7 +445,11 @@ pub fn span_merge_confidence(
 ) -> Span {
     let id_seed = format!(
         "{MERGE_CONFIDENCE}:{item}:{sha}:{}:{}",
-        assessment.score, assessment.risk
+        assessment
+            .score
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "none".into()),
+        assessment.risk
     );
     record_span(
         ts,
@@ -407,6 +461,7 @@ pub fn span_merge_confidence(
         vec![
             ("sha", json!(sha)),
             ("score", json!(assessment.score)),
+            ("error", json!(assessment.error)),
             ("level", json!(assessment.level.as_str())),
             ("risk", json!(assessment.risk)),
             ("ci", json!(assessment.ci)),
@@ -503,6 +558,92 @@ mod tests {
         ItemRef::parse("octo/sp#1").unwrap()
     }
 
+    // ---- the null rule's regression set (issue #4690) ----------------
+
+    /// The spans of one errored run: the runner stopped it with its own
+    /// failure named and the failing step attached (a crash-then-finish,
+    /// the shape `rust/crates/spiral-core/src/failed_step.rs` reads).
+    /// Each span carries its run number and an ascending ts — the fold's
+    /// window facts.
+    fn failed_run_spans() -> Vec<Span> {
+        let base = |index: usize, kind: &str, attrs: Vec<(&str, Value)>| {
+            let mut s = span("test", kind, attrs);
+            s.run = Some(7);
+            s.ts = format!("2026-12-15T10:00:{:02}Z", index);
+            s
+        };
+        vec![
+            base(1, "run_started", vec![("run", json!(7))]),
+            base(
+                2,
+                "ci_completed",
+                vec![("conclusion", json!("success")), ("sha", json!("a"))],
+            ),
+            base(
+                3,
+                "verdict",
+                vec![("overall", json!("pass")), ("sha", json!("a"))],
+            ),
+            base(
+                4,
+                "action_failed",
+                vec![("status", json!("failed")), ("step", json!("verify"))],
+            ),
+            base(
+                5,
+                "run_finished",
+                vec![
+                    ("run", json!(7)),
+                    ("status", json!("failed")),
+                    ("failed_step", json!("verify")),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_failed_run_yields_a_null_score_with_the_error_attached() {
+        // The run produced no usable output: the signals' arithmetic must
+        // never become a verification score (the average-inflation trap).
+        let a = assess(&failed_run_spans());
+        assert_eq!(
+            a.error.as_deref(),
+            Some("real_failure"),
+            "the reason comes from the classified outcome (issue #212)"
+        );
+        assert_eq!(a.score, None, "a failed run is never scored");
+        assert_eq!(a.conclusion(), "neutral");
+    }
+
+    #[test]
+    fn a_failed_run_then_a_shipping_run_clears_the_error() {
+        // The trajectory carries the failure and the recovery: only the
+        // newest run result decides.
+        let mut spans = failed_run_spans();
+        let recover = |index: usize| {
+            let mut s = span("test", "run_started", vec![("run", json!(8))]);
+            s.run = Some(8);
+            s.ts = format!("2026-12-15T10:00:{:02}Z", index);
+            s
+        };
+        let mut finished = recover(7);
+        finished.kind = "run_finished".into();
+        finished.attrs = {
+            let mut map = serde_json::Map::new();
+            map.insert("run".to_string(), json!(8));
+            map.insert("status".to_string(), json!("success"));
+            map
+        };
+        spans.push(recover(6));
+        spans.push(finished);
+        let a = assess(&spans);
+        assert_eq!(a.error, None, "the newest run result decided");
+        // The score returns to the whole item's signal arithmetic — the
+        // errored run is no longer the newest result (the history keeps
+        // the item-wide retry/action tally: 100 - 5 for the failed action).
+        assert_eq!(a.score, Some(95));
+    }
+
     #[test]
     fn the_head_scopes_the_signal_readings() {
         // Green CI and a passing verdict belong to the abandoned head;
@@ -567,7 +708,7 @@ mod tests {
         let a = assess(&spans);
         assert_eq!(a.ci.as_deref(), Some("success"));
         assert_eq!(a.verifier.as_deref(), Some("pass"));
-        assert_eq!(a.score, CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT);
+        assert_eq!(a.score, Some(CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT));
         assert_eq!(a.level, Level::High);
         assert_eq!(a.risk, 0);
         assert_eq!(a.conclusion(), "success");
@@ -589,7 +730,7 @@ mod tests {
         ];
         let a = assess(&spans);
         assert_eq!(a.ci.as_deref(), Some("failure"));
-        assert_eq!(a.score, VERIFIER_WEIGHT + HISTORY_WEIGHT);
+        assert_eq!(a.score, Some(VERIFIER_WEIGHT + HISTORY_WEIGHT));
         assert_eq!(a.level, Level::Medium);
         assert!(!a
             .signals
@@ -608,7 +749,7 @@ mod tests {
         let a = assess(&spans);
         assert_eq!(a.ci, None);
         assert_eq!(a.verifier, None);
-        assert_eq!(a.score, HISTORY_WEIGHT);
+        assert_eq!(a.score, Some(HISTORY_WEIGHT));
         assert_eq!(a.level, Level::Low);
         assert_eq!(a.conclusion(), "neutral");
         assert_eq!(a.risk, RISK_CI_MISSING + RISK_VERIFIER_MISSING);
@@ -640,7 +781,10 @@ mod tests {
         ];
         let a = assess(&spans);
         // one retry and one action failure lose 10 of the history points
-        assert_eq!(a.score, CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT - 10);
+        assert_eq!(
+            a.score,
+            Some(CI_WEIGHT + VERIFIER_WEIGHT + HISTORY_WEIGHT - 10)
+        );
         assert!(a.risk >= RISK_PER_RETRY + RISK_PER_ACTION_FAILURE);
     }
 
@@ -666,7 +810,8 @@ mod tests {
     fn the_verdict_span_round_trips_through_the_store() {
         let item = item();
         let assessment = Assessment {
-            score: 75,
+            score: Some(75),
+            error: None,
             level: Level::High,
             risk: 10,
             ci: Some("success".into()),
@@ -704,7 +849,8 @@ mod tests {
             "factory-1",
             "abc",
             &Assessment {
-                score: 75,
+                score: Some(75),
+                error: None,
                 level: Level::High,
                 risk: 0,
                 ci: None,

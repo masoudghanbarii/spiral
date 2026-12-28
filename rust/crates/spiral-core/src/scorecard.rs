@@ -497,6 +497,14 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
 /// `has_escaped` is the item's escaped-defect flag (issue #35): when it
 /// holds, the run that carries the item's `pr_merged` span is the one
 /// that shipped a defect.
+///
+/// Trajectory exemption (issue #4690): this fold **describes** the run,
+/// so it deliberately still folds errored runs — `Outcome::Failed` and
+/// `Interrupted` carry their `failure_reason` and `failed_step` here by
+/// design. The confidence scorer's null rule (a failed run produces no
+/// verification score) lives in [`crate::confidence::run_error_of`] and
+/// must never be copied here: blinding the run-level report to failed
+/// runs would hide exactly what the scorecard exists to show.
 fn score_run(
     spans: &[Span],
     run: u64,
@@ -986,4 +994,67 @@ pub(crate) fn attr_arr(attrs: &serde_json::Map<String, Value>, key: &str) -> Opt
                 .join(", ")
         })
         .filter(|joined| !joined.is_empty())
+}
+
+#[cfg(test)]
+mod trajectory_exemption_tests {
+    use super::*;
+
+    // Issue #4690's documented exemption, demonstrated: the trajectory
+    // fold still describes a failed run — the scorecard carries the
+    // failure outcome, the reason and the failed step. The confidence
+    // scorer's null rule (spiral-core/src/confidence.rs::run_error_of)
+    // never copied here.
+    fn span(ts: &str, run: u64, kind: &str, attrs: &[(&str, &str)]) -> Span {
+        let mut map = serde_json::Map::new();
+        for (k, v) in attrs {
+            map.insert((*k).to_string(), serde_json::json!(v));
+        }
+        Span::new(
+            crate::span::span_id("trajectory", "t"),
+            ts.to_string(),
+            None,
+            Some(run),
+            crate::span::Stage::Run,
+            kind.to_string(),
+            "test".to_string(),
+            "f".repeat(12),
+            map,
+        )
+    }
+
+    #[test]
+    fn the_trajectory_fold_describes_a_failed_run() {
+        let spans = vec![
+            span(
+                "2026-12-27T10:00:01Z",
+                3,
+                "run_started",
+                &[("state", "reading")],
+            ),
+            span(
+                "2026-12-27T10:00:02Z",
+                3,
+                "action_failed",
+                &[("status", "failed"), ("step", "verify")],
+            ),
+            span(
+                "2026-12-27T10:00:03Z",
+                3,
+                "run_finished",
+                &[
+                    ("status", "failed"),
+                    ("failed_step", "verify"),
+                    ("why", "real_failure"),
+                ],
+            ),
+        ];
+        let cards = scorecards(&spans);
+        assert_eq!(cards.len(), 1, "the failed run is folded, not skipped");
+        let last = cards.last().expect("the folded card");
+        assert_eq!(last.outcome, Outcome::Failed);
+        assert!(last.classification.is_failure);
+        assert_eq!(last.failure_reason.as_deref(), Some("real_failure"));
+        assert_eq!(last.failed_step.as_deref(), Some("verify"));
+    }
 }
