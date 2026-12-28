@@ -37,7 +37,6 @@ the Settings window at the size "Settings - Pop-up window" gives it.
 | settings-features-general | 1.63% |
 | settings-features-notifications | 1.12% |
 | settings-features-terminal-input | 1.66% |
-| settings-keyboard-shortcuts | 1.21% |
 | settings-knowledge | 0.96% |
 | settings-mcp-servers | 1.24% |
 | settings-privacy | 1.66% |
@@ -76,3 +75,6 @@ from the exported frames by `scripts/gen_settings.py`; `scripts/ci.sh` fails whe
   Kite variables. They are in `design/tokens.json`.
 - Live dots: the Projects sidebar draws gold500, every list gold400. Each is as drawn.
 - The app icon: the frame's spiral is larger and thicker than `design/assets/AppIcon.icns`. Not changed.
+
+settings-shortcuts (frame "Settings - Shortcuts") has no export here yet: it is drawn by hand from the live
+file and held by its own baseline in snapshots/.

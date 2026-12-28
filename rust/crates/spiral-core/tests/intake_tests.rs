@@ -37,6 +37,7 @@ fn test_factory() -> Factory {
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         stuck: None,
+        holds: Default::default(),
         merge_gate: Default::default(),
         flags: None,
         runbook: None,
@@ -1549,4 +1550,80 @@ fn the_flat_queue_stamps_no_stage_metadata() {
     assert!(span.attrs.get("stage").is_none());
     assert!(span.attrs.get("step").is_none());
     assert!(span.validate().is_ok());
+}
+
+#[test]
+fn the_reconnect_phase_follows_the_newest_stream_span() {
+    use spiral_core::intake::{stream_loss_span, stream_reconnect_phase};
+    let classified = spiral_core::error_classification::classify_transport("curl_exit_18", None);
+    // 1970-01-01T00:01:40Z is epoch 100.
+    let at = "1970-01-01T00:01:40Z";
+    let loss = stream_loss_span("curl_exit_18", &classified, 8, 5, 4, at, "v");
+    let spans = [loss];
+    let phase = |now: f64| {
+        stream_reconnect_phase(&spans, now).map(|p| {
+            (
+                p["phase"].as_str().unwrap_or_default().to_string(),
+                p["remaining_s"].as_u64().unwrap_or(u64::MAX),
+            )
+        })
+    };
+    let backing = |s| Some(("backing_off".to_string(), s));
+    let connecting = Some(("connecting".to_string(), 0));
+    assert_eq!(phase(100.0), backing(8));
+    assert_eq!(phase(107.5), backing(1));
+    assert_eq!(phase(108.0), connecting);
+    assert_eq!(phase(168.0), connecting);
+    // Stale, or a clock behind the stamp: nothing is claimed.
+    assert_eq!(phase(169.0), None);
+    assert_eq!(phase(97.0), backing(8));
+    assert_eq!(phase(0.0), None);
+    assert_eq!(phase(f64::NAN), None);
+
+    // A later recovery ends the phase; an older loss without the wait
+    // (recorded before the ladder) never claims one.
+    let later = "1970-01-01T00:01:50Z";
+    let recovered = [spans[0].clone(), stream_recovered_span(1.0, later, "v")];
+    assert_eq!(stream_reconnect_phase(&recovered, 111.0), None);
+    // Within one second, whatever the order the spans are read in: the
+    // highest streak wins, and an immediate reconnect's session ends it.
+    let lost =
+        |retry, streak| stream_loss_span("curl_exit_18", &classified, retry, streak, 0, at, "v");
+    let pair = [lost(4, 4), lost(2, 3)];
+    assert_eq!(
+        stream_reconnect_phase(&pair, 101.0).map(|p| p["retry_in"].as_u64()),
+        Some(Some(4))
+    );
+    let immediate = [lost(0, 1), stream_recovered_span(0.0, at, "v")];
+    assert_eq!(stream_reconnect_phase(&immediate, 101.0), None);
+    let legacy = [stream_error_span("curl_exit_7", at, "v")];
+    assert_eq!(stream_reconnect_phase(&legacy, 101.0), None);
+    assert_eq!(stream_reconnect_phase(&[], 101.0), None);
+}
+
+#[test]
+fn the_supervisor_state_is_the_last_written_one() {
+    use spiral_core::intake::{stream_loss_span, stream_state_span, stream_supervisor_state};
+    let at = "1970-01-01T00:01:40Z";
+    let state = |spans: &[spiral_core::span::Span]| {
+        stream_supervisor_state(spans).map(|s| s["state"].as_str().unwrap_or_default().to_string())
+    };
+    let open = stream_recovered_span(1.0, at, "v");
+    let silent = stream_state_span("silent", Some("curl_exit_7"), 120.4, 1, at, "v");
+    let replacing = stream_state_span("replacing", None, 121.0, 2, at, "v");
+    assert_ne!(silent.id, replacing.id);
+    assert_eq!(state(&[]), None);
+    assert_eq!(state(std::slice::from_ref(&open)).as_deref(), Some("live"));
+    assert_eq!(
+        state(&[open, silent, replacing]).as_deref(),
+        Some("replacing")
+    );
+
+    let refused = spiral_core::error_classification::classify_transport("http_403", None);
+    assert_eq!(refused.status, 403);
+    let mut loss = stream_loss_span("http_403", &refused, 300, 2, 1, at, "v");
+    // A loss leaves the word to the reconnect phase, unless it parked.
+    assert_eq!(state(std::slice::from_ref(&loss)), None);
+    loss.attrs.insert("parked".into(), serde_json::json!(true));
+    assert_eq!(state(&[loss]).as_deref(), Some("parked"));
 }

@@ -12,16 +12,19 @@ use gpui::{
 use gpui_platform::application;
 use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::factory_line::{
     canvas,
     draft::{Draft, TEMPLATES},
     writing, Problem,
 };
+use spiral_core::harness::Program;
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, LogChunk, RunLog};
 use spiral_core::settings_tabs::SettingsTab;
+use spiral_core::shortcuts::{context, Id};
 use spiral_core::state::fold_batch;
 use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::connect::vault::Keychain;
@@ -35,6 +38,7 @@ use spiral_gpui::factory_file;
 use spiral_gpui::fields;
 use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
+use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
@@ -45,10 +49,11 @@ use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
     age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
-    palette_entries, pane_panel, title_bar, toast, window_options, work_items_panel, working_tree,
-    Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll,
-    PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
+    palette_entries, pane_panel, title_bar_with, toast, window_options, work_items_panel,
+    working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction,
+    Pane, PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
+use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
@@ -85,6 +90,9 @@ const REVIEW_EVERY_SECONDS: u64 = 20;
 /// away once its time has passed.
 const NOTICE_SECONDS: u64 = 15;
 
+/// The agent, the level and the folder the thinking chip speaks of.
+type Thought = (Option<String>, &'static str, Option<std::path::PathBuf>);
+
 /// The commands ↑ walks back through, before the oldest one is left.
 const HISTORY_LINES: usize = 100;
 
@@ -111,6 +119,9 @@ struct Review {
     read: Option<u64>,
     /// What was last read; a failed read keeps it.
     change: Option<Change>,
+    /// The live branch of the run's worktree as the last read found it
+    /// (issue #4687); `None` when no worktree was asked about.
+    branch: Option<Result<BranchStatus, String>>,
     /// Counts the reads that changed something: a new list to paint.
     revision: u64,
 }
@@ -250,8 +261,12 @@ struct Shell {
     session: Screen,
     /// What the last click has to say.
     toast: Option<(String, &'static str)>,
-    /// The Projects sidebar shows.
+    /// The Projects sidebar shows where there is room for it: the person's
+    /// own choice, which the window's width never writes (issue #4673).
     left_panel: bool,
+    /// The panel opened over the content, one the window has no room to stand
+    /// beside it.
+    overlay: Option<Panel>,
     /// The logo's menu is open.
     logo_menu: bool,
     /// The sessions of the projects the window is not in.
@@ -296,6 +311,8 @@ struct Shell {
     _reply_task: Option<Task<()>>,
     _tree_task: Option<Task<()>>,
     healthy: Option<bool>,
+    /// The thinking chip's words, and what they were worked out for.
+    thought: Option<(Thought, SharedString)>,
     last_ingest: Option<String>,
     /// The core's state: the ingested items, the filters, the searches, the
     /// open drill-downs and the one selection. The Inspector, every desk
@@ -604,11 +621,63 @@ impl Shell {
         own
     }
 
-    /// Show or hide the Projects sidebar. Keys that went to it go to the
-    /// window once it is gone.
+    /// Show or hide the Projects sidebar. Where it stands beside the content
+    /// this is the person's choice; where it does not, it opens over the
+    /// content for now and the choice stays as it was.
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.left_panel = !self.left_panel;
-        if !self.left_panel {
+        if Panel::Projects.docks(layout::mode(width_of(window))) {
+            self.left_panel = !self.left_panel;
+        } else {
+            self.toggle_overlay(Panel::Projects);
+        }
+        self.reflow(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_overlay(&mut self, panel: Panel) {
+        self.overlay = (self.overlay != Some(panel)).then_some(panel);
+    }
+
+    /// Open a panel over the content where it does not stand beside it.
+    fn reveal(&mut self, panel: Panel, window: &Window) {
+        if !panel.docks(layout::mode(width_of(window))) {
+            self.overlay = Some(panel);
+        }
+    }
+
+    /// Whether the screen has this panel at all.
+    fn has_panel(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Projects => true,
+            Panel::Inspector => self.has_inspector(),
+            Panel::Blocks => self.screen == Screen::Factory,
+            Panel::Facts => self.screen == Screen::FactoryFile,
+            Panel::SettingsNav => false,
+        }
+    }
+
+    /// The panel stands beside the content in a window this wide.
+    fn docked(&self, panel: Panel, width: f32) -> bool {
+        self.has_panel(panel)
+            && panel.docks(layout::mode(width))
+            && (panel != Panel::Projects || self.left_panel)
+    }
+
+    fn panel_shows(&self, panel: Panel, width: f32) -> bool {
+        self.docked(panel, width) || self.overlay == Some(panel)
+    }
+
+    /// Bring what is open in line with the window's width and screen, at every
+    /// paint and so at every resize: an overlay whose panel now stands beside
+    /// the content, or whose screen is gone, closes, and the keys leave a panel
+    /// that no longer shows.
+    fn reflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = width_of(window);
+        let mode = layout::mode(width);
+        self.overlay = self
+            .overlay
+            .filter(|panel| !panel.docks(mode) && self.has_panel(*panel));
+        if !self.panel_shows(Panel::Projects, width) {
             if self.field == Some(Field::Projects) {
                 self.field = self.own_field();
             }
@@ -616,7 +685,53 @@ impl Shell {
                 window.focus(&self.root_focus, cx);
             }
         }
-        cx.notify();
+        if !self.panel_shows(Panel::Inspector, width) && self.inspector_focus.is_focused(window) {
+            window.focus(&self.root_focus, cx);
+        }
+    }
+
+    /// An open panel over the content, against its side of it. A press beside
+    /// it closes it; the blocks have no backdrop, so one can be dragged from
+    /// them to the canvas.
+    fn overlay_layer(
+        &self,
+        panel: Panel,
+        content: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let held = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .flex()
+            .flex_row()
+            .occlude()
+            .debug_selector(|| "overlay-panel".into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(content);
+        let held = match panel {
+            Panel::Projects | Panel::Blocks => held.left_0(),
+            Panel::Inspector | Panel::Facts | Panel::SettingsNav => held.right_0(),
+        };
+        if panel == Panel::Blocks {
+            return held;
+        }
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .occlude()
+            .bg(rgb(GROUND).opacity(0.55))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.overlay = None;
+                    cx.notify();
+                }),
+            )
+            .child(held)
     }
 
     /// The shell before its first ingest, reading nothing.
@@ -626,6 +741,7 @@ impl Shell {
             session: Screen::NewConversation,
             toast: None,
             left_panel: true,
+            overlay: None,
             logo_menu: false,
             away: std::collections::HashMap::new(),
             factories: std::collections::HashMap::new(),
@@ -654,6 +770,7 @@ impl Shell {
             _reply_task: None,
             _tree_task: None,
             healthy: None,
+            thought: None,
             last_ingest: None,
             state: AppState::default(),
             rows: std::rc::Rc::default(),
@@ -726,6 +843,7 @@ impl Shell {
         let menu_was_open = std::mem::take(&mut self.logo_menu);
         cx.notify();
         match action {
+            ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
             ShellAction::ToggleLogoMenu => self.logo_menu = !menu_was_open,
             ShellAction::Menu(command) => self.run_menu(command, window, cx),
             ShellAction::ToggleProject(key) => {
@@ -782,6 +900,7 @@ impl Shell {
                 if field == Field::Items {
                     // The search is over the list, so the list must show.
                     self.screen = Screen::Fleet;
+                    self.overlay = None;
                     self.close_pane(cx);
                 }
                 self.field = Some(field);
@@ -813,6 +932,13 @@ impl Shell {
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
+            // The Settings window's own.
+            ShellAction::Shortcuts(_) => {}
+            // Over the content, closing only puts the panel away: the item
+            // stays selected, so it can be opened again.
+            ShellAction::CloseInspector if self.overlay == Some(Panel::Inspector) => {
+                self.overlay = None;
+            }
             ShellAction::CloseInspector => {
                 // A pane shows the selected item; without one it has nothing.
                 self.open_pane = None;
@@ -1147,12 +1273,7 @@ impl Shell {
             "z" if command => {
                 line.draft.undo();
             }
-            "s" if command => self.save_factory(cx),
             "escape" if writes => self.screen = Screen::Factory,
-            "backspace" | "delete" if !command && !writes => {
-                let done = line.draft.remove().map(|_| ());
-                self.say_problem(done, "The line is as it was.");
-            }
             "escape" => {
                 if line.draft.picked.take().is_none() {
                     self.show(back, window, cx);
@@ -1258,12 +1379,13 @@ impl Shell {
         }
         self.field = self.own_field();
         self.conversation_notice = None;
+        self.overlay = None;
         window.focus(&self.root_focus, cx);
         cx.notify();
     }
 
     /// The file as the draft has it, with where it is scrolled to.
-    fn file_view(&self) -> Option<(factory_yaml::View, gpui::ScrollHandle)> {
+    fn file_view(&self, width: f32) -> Option<(factory_yaml::View, gpui::ScrollHandle)> {
         let place = self.state.desk.place.as_ref()?;
         let line = self.shown_factory()?;
         let draft = &line.draft;
@@ -1275,6 +1397,9 @@ impl Shell {
         let picked = draft.picked.as_ref().and_then(canvas::Place::step);
         let committed = line.committed.as_deref();
         let view = factory_yaml::View {
+            facts: self
+                .docked(Panel::Facts, width)
+                .then(|| Panel::Facts.width(width)),
             project: name.to_string().into(),
             text: draft.text().to_string().into(),
             caret: draft.caret,
@@ -1307,7 +1432,18 @@ impl Shell {
         &self,
         window: &Window,
     ) -> Option<(factory::View, gpui::ScrollHandle, gpui::ScrollHandle)> {
-        let columns = factory::columns(window.viewport_size().width.into(), self.left_panel);
+        let width = width_of(window);
+        let beside = |panel: Panel| {
+            if self.docked(panel, width) {
+                panel.width(width)
+            } else {
+                0.0
+            }
+        };
+        let columns = factory::columns(width - beside(Panel::Projects) - beside(Panel::Blocks));
+        let palette = self
+            .docked(Panel::Blocks, width)
+            .then(|| Panel::Blocks.width(width));
         let place = self.state.desk.place.clone()?;
         let line = self.factories.get(&place)?;
         let draft = &line.draft;
@@ -1324,6 +1460,7 @@ impl Shell {
                 .into(),
             canvas: canvas::canvas(draft.line()),
             columns,
+            palette,
             shared: draft.shared(),
             origin: draft.origin().into(),
             unsaved: draft.unsaved(),
@@ -1511,7 +1648,7 @@ impl Shell {
             if self.blocks.running() {
                 self.toast = Some((
                     "A command is still running".into(),
-                    "Run this when it is done, or stop it with ⌘. first.",
+                    "Run this when it is done, or stop it first.",
                 ));
                 cx.notify();
             }
@@ -1620,31 +1757,12 @@ impl Shell {
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
-            // Ask the agent what stands on the command line. A command
-            // line with nothing on it must keep the draft (issue #3948):
-            // the conversation opens on it, and nothing is sent.
-            "enter" if command => {
-                let line = std::mem::take(&mut self.command_line);
-                let taking = !line.trim().is_empty();
-                if taking {
-                    self.prompt = line;
-                } else {
-                    self.command_line = line;
-                }
-                self.show(Screen::NewConversation, window, cx);
-                if taking {
-                    self.send_prompt(false, cx);
-                }
-            }
-            "enter" => self.run_command(cx),
+            "enter" if !command => self.run_command(cx),
             "escape" => {
                 self.command_line.clear();
                 self.history_at = None;
                 cx.notify();
             }
-            "." if command => self.stop_command(cx),
-            "c" if keys.modifiers.control => self.stop_command(cx),
-            "k" if command => self.run_menu(Command::ClearBlocks, window, cx),
             // ↑ and ↓ walk the commands while one is recalled (issue
             // #3955); with nothing recalled they leave the key to the
             // caller, whose arrows keep the output where it is.
@@ -1676,6 +1794,8 @@ impl Shell {
     /// Send the prompt to the agent; `fresh` starts a new conversation with
     /// it. A prompt that cannot be sent keeps its words.
     fn send_prompt(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        // The config may have changed since the chip was worked out.
+        self.thought = None;
         if self.prompt.trim().is_empty() {
             return;
         }
@@ -1702,7 +1822,7 @@ impl Shell {
         let Some(ask) = self.talk.ask(&self.prompt, fresh, self.now_secs()) else {
             self.say(
                 "The agent is still replying",
-                "Send this when it is done, or stop it with ⌘. first.",
+                "Send this when it is done, or stop it first.",
                 cx,
             );
             return;
@@ -1776,7 +1896,7 @@ impl Shell {
         if !self.talk.choose(next) {
             return self.say(
                 "The agent is still replying",
-                "Choose another when it is done, or stop it with ⌘. first.",
+                "Choose another when it is done, or stop it first.",
                 cx,
             );
         }
@@ -1852,7 +1972,7 @@ impl Shell {
         } else {
             self.say(
                 "The agent is still replying",
-                "Stop it with ⌘. before you start a new conversation.",
+                "Stop it before you start a new conversation.",
                 cx,
             );
         }
@@ -1881,17 +2001,9 @@ impl Shell {
                     "Nothing was sent. Your prompt is still here.",
                     cx,
                 ),
-            "enter" => self.send_prompt(command, cx),
-            "." if command => self.stop_reply(cx),
-            "n" if command => self.new_conversation(window, cx),
+            "enter" if !command => self.send_prompt(false, cx),
             "up" if !command => self.talk_scroll.scroll_by(-SCROLL_STEP),
             "down" if !command => self.talk_scroll.scroll_by(SCROLL_STEP),
-            "y" if command => {
-                self.show(Screen::Fleet, window, cx);
-                if self.open_pane != Some(Pane::Conversation) {
-                    self.toggle_pane(Pane::Conversation, cx);
-                }
-            }
             _ if self.prompt.is_empty()
                 && !command
                 && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
@@ -1928,6 +2040,7 @@ impl Shell {
         match action {
             PaletteAction::Fleet => {
                 self.show(Screen::Fleet, window, cx);
+                self.reveal(Panel::Projects, window);
                 window.focus(&self.fleet_focus, cx);
                 self.close_palette();
             }
@@ -1938,6 +2051,7 @@ impl Shell {
             }
             PaletteAction::Inspector => {
                 self.show(Screen::Fleet, window, cx);
+                self.reveal(Panel::Inspector, window);
                 window.focus(&self.inspector_focus, cx);
                 self.close_palette();
             }
@@ -2062,6 +2176,151 @@ impl Shell {
         (field == Field::Projects)
             .then(|| self.own_field())
             .flatten()
+    }
+
+    /// Run what the person's bindings give this press (issue #4692).
+    /// `false` leaves the press to the screen and its fields.
+    fn shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let place = match self.screen {
+            Screen::NewConversation => context::CONVERSATION,
+            Screen::Terminal => context::TERMINAL,
+            Screen::Factory | Screen::FactoryFile => context::FACTORY,
+            Screen::Fleet => context::WORK,
+            Screen::Overview | Screen::Templates => context::OTHER,
+        };
+        let chord = keys_in_force::chord(&event.keystroke);
+        let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
+            return false;
+        };
+        // A screen's own shortcuts wait while another field is typed in.
+        let prompting = matches!(self.field, None | Some(Field::Prompt));
+        let commanding = matches!(self.field, None | Some(Field::Command));
+        match id {
+            Id::Palette => self.open_palette(window, cx),
+            Id::Settings => open_settings(None, cx),
+            Id::SearchItems => self.act(ShellAction::Edit(Field::Items), window, cx),
+            Id::ToggleSidebar => self.toggle_panel(window, cx),
+            Id::NewConversation => self.new_conversation(window, cx),
+            Id::SwitchSession => self.run_menu(Command::NextTab, window, cx),
+            Id::ClearTerminal if commanding => self.run_menu(Command::ClearBlocks, window, cx),
+            Id::InterruptCommand if commanding => self.stop_command(cx),
+            Id::StopSession if self.screen == Screen::Terminal && commanding => {
+                self.stop_command(cx)
+            }
+            Id::StopSession if self.screen == Screen::NewConversation && prompting => {
+                self.stop_reply(cx)
+            }
+            Id::AskFromTerminal if commanding => self.ask_from_terminal(window, cx),
+            Id::ThinkingUp if prompting => self.step_thinking(true, cx),
+            Id::ThinkingDown if prompting => self.step_thinking(false, cx),
+            Id::SwitchAgent if prompting => self.next_agent(cx),
+            // `&` and ⇧ ask for a cloud agent; the screen says there is none.
+            Id::SendFresh if prompting && !self.prompt.starts_with('&') => {
+                self.send_prompt(true, cx)
+            }
+            Id::ConversationDetails if prompting => {
+                self.show(Screen::Fleet, window, cx);
+                if self.open_pane != Some(Pane::Conversation) {
+                    self.toggle_pane(Pane::Conversation, cx);
+                }
+            }
+            // The canvas and the file are two faces of one line.
+            Id::ToggleYaml if self.field.is_none() => {
+                let act = match self.screen {
+                    Screen::FactoryFile => factory::Act::ShowCanvas,
+                    _ => factory::Act::ShowFile,
+                };
+                self.act_on_factory(act, cx);
+            }
+            Id::DeleteBlock if self.screen == Screen::Factory && self.field.is_none() => {
+                let Some(line) = self.factory() else {
+                    return false;
+                };
+                let done = line.draft.remove().map(|_| ());
+                self.say_problem(done, "The line is as it was.");
+                cx.notify();
+            }
+            Id::SaveLine if self.field.is_none() => self.save_factory(cx),
+            Id::OpenDashboard => self.show(Screen::Overview, window, cx),
+            Id::GoToConversation => self.show(Screen::NewConversation, window, cx),
+            Id::GoToTerminal => self.show(Screen::Terminal, window, cx),
+            Id::GoToFactory => self.open_factory(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Ask the agent what stands on the command line. A command line with
+    /// nothing on it must keep the draft (issue #3948): the conversation
+    /// opens on it, and nothing is sent.
+    fn ask_from_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = std::mem::take(&mut self.command_line);
+        let taking = !line.trim().is_empty();
+        if taking {
+            self.prompt = line;
+        } else {
+            self.command_line = line;
+        }
+        self.show(Screen::NewConversation, window, cx);
+        if taking {
+            self.send_prompt(false, cx);
+        }
+    }
+
+    /// The level the chip says, and whether it can reach the agent: with no
+    /// model to hang it on, OpenCode is sent none. Drawing asks, and the
+    /// answer reads files and may start `git`, so it is kept until the
+    /// agent, the level or the folder changes, or a prompt is sent.
+    fn thinking(&mut self) -> Option<SharedString> {
+        let level = self.talk.effort()?.as_str();
+        if self.talk.program() != Program::OpenCode {
+            return Some(level.into());
+        }
+        let dir = self.work_dir();
+        let key = (self.talk.agent().map(str::to_string), level, dir);
+        if let Some((_, said)) = self.thought.as_ref().filter(|kept| kept.0 == key) {
+            return Some(said.clone());
+        }
+        let heard = key
+            .2
+            .as_ref()
+            .is_some_and(|dir| agent::can_think(&spiral_home(), key.0.as_deref(), dir));
+        let said: SharedString = if heard {
+            level.into()
+        } else {
+            format!("{level} · not applied, no model set").into()
+        };
+        self.thought = Some((key, said.clone()));
+        Some(said)
+    }
+
+    /// Ask the conversation's agent for more or less thought.
+    fn step_thinking(&mut self, up: bool, cx: &mut Context<Self>) {
+        // With no model to hang a level on, OpenCode would not hear it.
+        let able = self
+            .work_dir()
+            .is_some_and(|dir| agent::can_think(&spiral_home(), self.talk.agent(), &dir));
+        if !able && self.talk.program() == Program::OpenCode {
+            return self.say(
+                "No thinking level here",
+                "Set `model` in OpenCode's config to choose how hard it thinks.",
+                cx,
+            );
+        }
+        if !self.talk.step_effort(up) {
+            return self.say(
+                "No thinking level here",
+                "This agent has no levels to choose from.",
+                cx,
+            );
+        }
+        self.conversation_notice = None;
+        cx.notify();
     }
 
     /// One key while a text field is open, as the field means it
@@ -2215,6 +2474,7 @@ impl Shell {
         self.picked_first = true;
         self.open_pane = None;
         self.pane_view = None;
+        self.overlay = None;
         match target {
             Some(item) => {
                 if expand {
@@ -2300,6 +2560,10 @@ impl Shell {
             .live_run(&item)
             .and(self.follow.log.worktree.clone())
             .filter(|_| self.follow.item.as_ref() == Some(&item));
+        // No run's worktree any more, so no live branch of one either.
+        if worktree.is_none() && self.review.branch.take().is_some() {
+            cx.notify();
+        }
         let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
         let now = self.now_secs();
         let due = self
@@ -2313,7 +2577,7 @@ impl Shell {
         self.review.reading = true;
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = cx
+            let reading = cx
                 .background_executor()
                 .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
                 .await;
@@ -2321,7 +2585,9 @@ impl Shell {
                 if this.review.item.as_ref() == Some(&item) {
                     this.review.reading = false;
                     this.review.read = Some(this.now_secs());
-                    match result {
+                    // A failed read keeps the old cards, never the old branch.
+                    this.review.branch = reading.branch;
+                    match reading.change {
                         Ok(change) => {
                             if this.review.change != change {
                                 this.review.change = change;
@@ -2376,6 +2642,8 @@ impl Shell {
 
     /// Show or leave a pane over the Work items list.
     fn toggle_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        // The pane shows in the list's place, so nothing may lie over it.
+        self.overlay = None;
         self.open_pane = if self.open_pane == Some(pane) || self.desk_target().is_none() {
             None
         } else {
@@ -2692,7 +2960,9 @@ impl Render for Shell {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
         }
+        self.reflow(window, cx);
         self.follow_caret(window, cx);
+        let width = width_of(window);
         let weak = cx.weak_entity();
         let on: OnAction = std::rc::Rc::new(move |action, window, cx| {
             // The window may close between the click and its handling.
@@ -2701,6 +2971,7 @@ impl Render for Shell {
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
         self.state.desk.own = self.own_sessions();
+        let thinking = self.thinking();
         let search = |field| {
             let text = self.field_text(field).to_string();
             let length = text.chars().count();
@@ -2722,6 +2993,8 @@ impl Render for Shell {
             talk: self.talk_view.clone(),
             agent: self.talk.agent().map(|name| name.to_string().into()),
             replying: self.talk.replying(),
+            thinking,
+            hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
             notice: self
                 .conversation_notice
                 .map(|(title, body)| (title.into(), body.into())),
@@ -2811,6 +3084,11 @@ impl Render for Shell {
             .change
             .as_ref()
             .filter(|_| self.review.item == desk_target);
+        let branch = self
+            .review
+            .branch
+            .as_ref()
+            .filter(|_| self.review.item == desk_target);
         let log_block: Option<spiral_core::run_log::Card> = self
             .state
             .selected
@@ -2827,10 +3105,11 @@ impl Render for Shell {
         let line = (self.screen == Screen::Factory)
             .then(|| self.factory_view(window))
             .flatten();
-        let sidebar = self.left_panel.then(|| {
+        let sidebar = self.panel_shows(Panel::Projects, width).then(|| {
             div()
                 .relative()
                 .h_full()
+                .debug_selector(|| "projects-panel".into())
                 .track_focus(&self.fleet_focus)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2848,10 +3127,80 @@ impl Render for Shell {
                         search: search(Field::Projects),
                         items_show: self.screen == Screen::Fleet,
                     },
+                    Panel::Projects.width(width),
                     &on,
                 ))
                 .when(fleet_focused, |zone| zone.child(focus_ring()))
         });
+        let inspector_zone = detail
+            .filter(|_| self.panel_shows(Panel::Inspector, width))
+            .map(|view| {
+                div()
+                    .relative()
+                    .h_full()
+                    .debug_selector(|| "inspector-panel".into())
+                    .track_focus(&self.inspector_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.field = None;
+                            window.focus(&this.inspector_focus, cx)
+                        }),
+                    )
+                    .child(
+                        inspector(
+                            &view,
+                            None,
+                            log_block.as_ref(),
+                            change,
+                            branch,
+                            InspectorActions {
+                                conversation: run_conversation,
+                                diff,
+                                stop,
+                            },
+                            &on,
+                        )
+                        .w(px(Panel::Inspector.width(width))),
+                    )
+                    .when(inspector_focused, |zone| zone.child(focus_ring()))
+            });
+        let file = (self.screen == Screen::FactoryFile)
+            .then(|| self.file_view(width))
+            .flatten();
+        let (sidebar, sidebar_over) = match self.docked(Panel::Projects, width) {
+            true => (sidebar, None),
+            false => (None, sidebar),
+        };
+        let (docked_inspector, inspector_over) = match self.docked(Panel::Inspector, width) {
+            true => (inspector_zone, None),
+            false => (None, inspector_zone),
+        };
+        let over = self.overlay.and_then(|panel| {
+            let content = match panel {
+                Panel::Projects => sidebar_over?.into_any_element(),
+                Panel::Inspector => inspector_over?.into_any_element(),
+                Panel::Blocks => {
+                    factory::blocks(Panel::Blocks.width(width), &on).into_any_element()
+                }
+                Panel::Facts => {
+                    let (view, _) = file.as_ref()?;
+                    factory_yaml::facts(view, Panel::Facts.width(width), &on).into_any_element()
+                }
+                Panel::SettingsNav => return None,
+            };
+            Some(self.overlay_layer(panel, content, cx))
+        });
+        // The panels that open over the content, for the bar's buttons.
+        let closed: Vec<Panel> = [
+            Panel::Projects,
+            Panel::Inspector,
+            Panel::Blocks,
+            Panel::Facts,
+        ]
+        .into_iter()
+        .filter(|panel| self.has_panel(*panel) && !panel.docks(layout::mode(width)))
+        .collect();
         div()
             .relative()
             .flex()
@@ -2869,8 +3218,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, action: &MenuCommand, window, cx| {
                 this.run_menu(action.0, window, cx)
             }))
-            .child(title_bar(
+            .child(title_bar_with(
                 spiral_gpui::shell::Chrome::Native,
+                &closed,
                 match self.screen {
                     Screen::NewConversation => {
                         self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
@@ -2892,150 +3242,131 @@ impl Render for Shell {
                 &search(Field::Items),
                 &on,
             ))
-            .child(beside(
-                sidebar,
-                match self.screen {
-                    Screen::NewConversation => {
-                        new_agent_conversation(&conversation, &self.talk_scroll, &on)
-                            .into_any_element()
-                    }
-                    Screen::Terminal => terminal(
-                        &terminal::View {
-                            tree: self.terminal_tree().cloned(),
-                            prompt: search(Field::Command),
-                            healthy: self.healthy,
-                            blocks: self.blocks_view.clone(),
-                            running: self.blocks.running(),
-                        },
-                        &self.blocks_scroll,
-                        &on,
-                    )
-                    .into_any_element(),
-                    Screen::Overview => {
-                        fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
-                    }
-                    Screen::Factory => match &line {
-                        Some((view, flow, file)) => {
-                            factory(view, flow, file, &on).into_any_element()
+            .child(
+                beside(
+                    sidebar,
+                    match self.screen {
+                        Screen::NewConversation => {
+                            new_agent_conversation(&conversation, &self.talk_scroll, &on)
+                                .into_any_element()
                         }
-                        // The project went away under it.
-                        None => div().into_any_element(),
-                    },
-                    Screen::Templates => {
-                        templates::templates(&self.templates_view(), &on).into_any_element()
-                    }
-                    Screen::FactoryFile => match self.file_view() {
-                        Some((view, page)) => factory_yaml(&view, &page, &on).into_any_element(),
-                        None => div().into_any_element(),
-                    },
-                    Screen::Fleet => div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .h_full()
-                                        .track_focus(&self.work_focus)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.field = None;
-                                                window.focus(&this.work_focus, cx)
-                                            }),
-                                        )
-                                        .child(match &self.pane_view {
-                                            Some(view) => pane_panel(
-                                                view.clone(),
-                                                &self.pane_scroll,
-                                                close_pane,
-                                                open_on_github,
-                                            )
-                                            .into_any_element(),
-                                            None => work_items_panel(
-                                                WorkItems {
-                                                    rows: self.rows.clone(),
-                                                    selected: self.state.selected.as_ref(),
-                                                    stage: self.state.desk.stage.label(),
-                                                    sort: self.state.desk.sort.label(),
-                                                    agent: self.state.desk.agent.as_deref(),
-                                                    blank,
-                                                    assigning,
-                                                    scroll: &self.list_scroll,
-                                                },
-                                                assign_label,
-                                                on_assign,
-                                                &on,
-                                            )
-                                            .into_any_element(),
-                                        })
-                                        .when(work_focused, |zone| zone.child(focus_ring())),
-                                )
-                                .when_some(detail, |body, view| {
-                                    body.child(
+                        Screen::Terminal => terminal(
+                            &terminal::View {
+                                hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
+                                tree: self.terminal_tree().cloned(),
+                                prompt: search(Field::Command),
+                                healthy: self.healthy,
+                                blocks: self.blocks_view.clone(),
+                                running: self.blocks.running(),
+                            },
+                            &self.blocks_scroll,
+                            &on,
+                        )
+                        .into_any_element(),
+                        Screen::Overview => {
+                            fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
+                        }
+                        Screen::Factory => match &line {
+                            Some((view, flow, file)) => {
+                                factory(view, flow, file, &on).into_any_element()
+                            }
+                            // The project went away under it.
+                            None => div().into_any_element(),
+                        },
+                        Screen::Templates => {
+                            templates::templates(&self.templates_view(), &on).into_any_element()
+                        }
+                        Screen::FactoryFile => match &file {
+                            Some((view, page)) => factory_yaml(view, page, &on).into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        Screen::Fleet => div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .child(
                                         div()
                                             .relative()
+                                            .flex_1()
+                                            .min_w(px(0.0))
                                             .h_full()
-                                            .track_focus(&self.inspector_focus)
+                                            .debug_selector(|| "primary".into())
+                                            .track_focus(&self.work_focus)
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, window, cx| {
                                                     this.field = None;
-                                                    window.focus(&this.inspector_focus, cx)
+                                                    window.focus(&this.work_focus, cx)
                                                 }),
                                             )
-                                            .child(inspector(
-                                                &view,
-                                                None,
-                                                log_block.as_ref(),
-                                                change,
-                                                InspectorActions {
-                                                    conversation: run_conversation,
-                                                    diff,
-                                                    stop,
-                                                },
-                                                &on,
-                                            ))
-                                            .when(inspector_focused, |zone| {
-                                                zone.child(focus_ring())
-                                            }),
+                                            .child(match &self.pane_view {
+                                                Some(view) => pane_panel(
+                                                    view.clone(),
+                                                    &self.pane_scroll,
+                                                    close_pane,
+                                                    open_on_github,
+                                                )
+                                                .into_any_element(),
+                                                None => work_items_panel(
+                                                    WorkItems {
+                                                        hints: keys_in_force::Hints::of(
+                                                            &keys_in_force::keymap(cx),
+                                                        ),
+                                                        rows: self.rows.clone(),
+                                                        selected: self.state.selected.as_ref(),
+                                                        stage: self.state.desk.stage.label(),
+                                                        sort: self.state.desk.sort.label(),
+                                                        agent: self.state.desk.agent.as_deref(),
+                                                        blank,
+                                                        assigning,
+                                                        scroll: &self.list_scroll,
+                                                    },
+                                                    assign_label,
+                                                    on_assign,
+                                                    &on,
+                                                )
+                                                .into_any_element(),
+                                            })
+                                            .when(work_focused, |zone| zone.child(focus_ring())),
                                     )
-                                }),
-                        )
-                        // What a desk action came to, in its own row (issue
-                        // #3949): a strip under the list and the Inspector,
-                        // never a column between them, and gone once its time
-                        // has passed.
-                        .when_some(
-                            self.notice
-                                .as_ref()
-                                .map(|(ok, text, _)| (*ok, text.clone())),
-                            |body, (ok, text)| {
-                                body.child(
-                                    div()
-                                        .border_t_1()
-                                        .border_color(rgb(BORDER))
-                                        .py(px(8.0))
-                                        .px(px(18.0))
-                                        .font_family(FONT_UI)
-                                        .text_size(px(BODY_SIZE))
-                                        .text_color(rgb(if ok { TEXT } else { GOLD400 }))
-                                        .child(text),
-                                )
-                            },
-                        )
-                        .into_any_element(),
-                },
-            ))
+                                    .children(docked_inspector),
+                            )
+                            // What a desk action came to, in its own row (issue
+                            // #3949): a strip under the list and the Inspector,
+                            // never a column between them, and gone once its time
+                            // has passed.
+                            .when_some(
+                                self.notice
+                                    .as_ref()
+                                    .map(|(ok, text, _)| (*ok, text.clone())),
+                                |body, (ok, text)| {
+                                    body.child(
+                                        div()
+                                            .border_t_1()
+                                            .border_color(rgb(BORDER))
+                                            .py(px(8.0))
+                                            .px(px(18.0))
+                                            .font_family(FONT_UI)
+                                            .text_size(px(BODY_SIZE))
+                                            .text_color(rgb(if ok { TEXT } else { GOLD400 }))
+                                            .child(text),
+                                    )
+                                },
+                            )
+                            .into_any_element(),
+                    },
+                )
+                .relative()
+                .debug_selector(|| "content".into())
+                .children(over),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if std::mem::take(&mut this.logo_menu) {
@@ -3074,10 +3405,8 @@ impl Render for Shell {
                                 this.palette_pick(action, window, cx);
                             }
                         }
-                        "p" if event.keystroke.modifiers.platform
-                            && !event.keystroke.modifiers.shift
-                            && !event.keystroke.modifiers.alt
-                            && !event.keystroke.modifiers.control =>
+                        _ if keys_in_force::keymap(cx).chord(Id::Palette)
+                            == keys_in_force::chord(&event.keystroke) =>
                         {
                             this.close_palette()
                         }
@@ -3104,29 +3433,36 @@ impl Render for Shell {
                         return;
                     }
                 }
-                let command = event.keystroke.modifiers.platform;
+                if key == "escape" && this.overlay.take().is_some() {
+                    this.reflow(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                // Nothing under a dimmed backdrop acts on a key. The panel
+                // keys and the palette still do, and the sidebar's search
+                // still types.
+                if this.overlay.is_some_and(|panel| panel != Panel::Blocks) {
+                    let chord = keys_in_force::chord(&event.keystroke);
+                    let keymap = keys_in_force::keymap(cx);
+                    let own = [Id::Palette, Id::Settings, Id::ToggleSidebar]
+                        .into_iter()
+                        .any(|id| keymap.chord(id) == chord);
+                    let zone = event.keystroke.modifiers.platform && matches!(key, "1" | "2" | "3");
+                    if !own && !zone {
+                        if this.field == Some(Field::Projects) {
+                            this.type_key(Field::Projects, event, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                // The person's bindings go first (issue #4692).
+                if this.shortcut(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let taken = match (key, this.screen) {
-                    (",", _) if command => {
-                        open_settings(None, cx);
-                        true
-                    }
-                    ("\\", _) if command => {
-                        this.toggle_panel(window, cx);
-                        true
-                    }
-                    // In the work items, these move between its zones.
-                    ("1", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::NewConversation, window, cx);
-                        true
-                    }
-                    ("2", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::Terminal, window, cx);
-                        true
-                    }
-                    ("3", screen) if command && screen != Screen::Fleet => {
-                        this.show(Screen::Overview, window, cx);
-                        true
-                    }
                     (_, Screen::NewConversation) => {
                         this.field == Some(Field::Prompt)
                             && this.conversation_key(event, window, cx)
@@ -3187,33 +3523,25 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
-                if key == "n" {
-                    this.show(Screen::NewConversation, window, cx);
-                    cx.stop_propagation();
+                // The zones are the work items' own.
+                if this.screen != Screen::Fleet {
                     return;
                 }
-                if key == "f" {
-                    this.act(ShellAction::Edit(Field::Items), window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "p"
-                    && !event.keystroke.modifiers.shift
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.control
-                {
-                    this.open_palette(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                let handle = match key {
-                    "1" => &this.fleet_focus,
-                    "2" => &this.work_focus,
+                let (handle, panel) = match key {
+                    "1" => (this.fleet_focus.clone(), Some(Panel::Projects)),
+                    "2" => (this.work_focus.clone(), None),
                     // No Inspector node exists while no item is selected.
-                    "3" if this.state.selected.is_some() => &this.inspector_focus,
+                    "3" if this.state.selected.is_some() => {
+                        (this.inspector_focus.clone(), Some(Panel::Inspector))
+                    }
                     _ => return,
                 };
-                window.focus(handle, cx);
+                this.overlay = None;
+                if let Some(panel) = panel {
+                    this.reveal(panel, window);
+                }
+                window.focus(&handle, cx);
+                cx.notify();
                 cx.stop_propagation();
             }))
             .when_some(self.toast.clone(), |root, (title, body)| {
@@ -3224,7 +3552,20 @@ impl Render for Shell {
                 let entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
                         .into_iter()
-                        .map(|(label, shortcut, action)| (label.into(), shortcut.into(), action))
+                        .map(|(label, shortcut, action)| {
+                            // The keys as they are bound now.
+                            let id = match action {
+                                PaletteAction::NewConversation => Some(Id::NewConversation),
+                                PaletteAction::Settings => Some(Id::Settings),
+                                PaletteAction::Search => Some(Id::SearchItems),
+                                _ => None,
+                            };
+                            let shortcut = match id {
+                                Some(id) => keys_in_force::keymap(cx).chord(id).printed().into(),
+                                None => shortcut.into(),
+                            };
+                            (label.into(), shortcut, action)
+                        })
                         .collect();
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
@@ -3247,6 +3588,10 @@ impl Render for Shell {
                 ))
             })
     }
+}
+
+fn width_of(window: &Window) -> f32 {
+    window.viewport_size().width.into()
 }
 
 fn focus_ring() -> impl IntoElement {
@@ -3286,9 +3631,11 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-    let opening = cx.open_window(window_options("Spiral", bounds), |_, cx| {
-        cx.new(|cx| Shell::new(cx, payload))
-    });
+    let options = gpui::WindowOptions {
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        ..window_options("Spiral", bounds)
+    };
+    let opening = cx.open_window(options, |_, cx| cx.new(|cx| Shell::new(cx, payload)));
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
@@ -3490,6 +3837,8 @@ fn main() {
         // one menu of commands, bound once, and the same `MenuCommand` a
         // keystroke and the bar's line both carry.
         native::bind(cx);
+        // Settings says so when the file does not read.
+        let _ = keys_in_force::load(&spiral_home(), cx);
         cx.set_menus(native::bar());
 
         spiral_gpui::fonts::load(cx);
@@ -3521,6 +3870,7 @@ mod tests {
     use spiral_core::serde_json::json;
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
     use spiral_core::state::{ItemState, ItemView};
+    use spiral_gpui::layout::{Panel, COMPACT_BELOW, NARROW_BELOW, PRIMARY_MIN};
     use spiral_store::trace::TraceStore;
 
     /// A window over three items of a repository no issue agent knows. The
@@ -3727,6 +4077,101 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn the_shortcuts_run_as_they_are_bound(cx: &mut TestAppContext) {
+        // Issue #4692.
+        let (shell, cx) = window(cx);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(screen(&shell, cx), Screen::Fleet, "⌘1 is a zone here");
+        shell.update(cx, |shell, _| shell.screen = Screen::Terminal);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        // Shift with an arrow sets how hard the agent thinks.
+        shell.update(cx, |shell, _| {
+            shell.field = Some(Field::Prompt);
+            let claude = ("claude".into(), super::Program::Claude);
+            assert!(shell.talk.choose(Some(claude)));
+        });
+        let level = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                shell.talk.effort().map(|level| level.as_str())
+            })
+        };
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(level(&shell, cx), Some("high"));
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(level(&shell, cx), Some("medium"));
+        // A rebound key answers, and the old one no longer does.
+        let home = std::env::temp_dir().join(format!("spiral-keys-{}", std::process::id()));
+        cx.update(|_, cx| {
+            let keys = spiral_core::shortcuts::Chord::parse("cmd-shift-2");
+            let changed = super::keys_in_force::change(&home, false, cx, |map| {
+                map.rebind(super::Id::GoToTerminal, keys.unwrap_or_default())
+            });
+            assert_eq!(changed, Ok(()));
+        });
+        cx.simulate_keystrokes("cmd-2");
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+        cx.simulate_keystrokes("cmd-shift-2");
+        assert_eq!(screen(&shell, cx), Screen::Terminal);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn a_level_with_no_model_to_carry_it_says_so(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            assert_eq!(shell.thinking(), None);
+            let claude = ("claude".into(), super::Program::Claude);
+            assert!(shell.talk.choose(Some(claude)));
+            shell.step_thinking(true, cx);
+            assert_eq!(shell.thinking().as_deref(), Some("high"));
+            // No work folder here, so OpenCode has no model to name.
+            shell.state.desk.place = Some("no-such-project".into());
+            assert!(shell.talk.choose(None));
+            assert_eq!(
+                shell.thinking().as_deref(),
+                Some("high · not applied, no model set")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_chip_is_worked_out_once_until_something_changes(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.desk.place = Some("no-such-project".into());
+            assert!(shell.talk.step_effort(true));
+            assert!(shell.thinking().is_some());
+            let kept = |shell: &mut Shell| {
+                if let Some(kept) = &mut shell.thought {
+                    kept.1 = "kept".into();
+                }
+                shell.thinking()
+            };
+            // Drawn again: nothing is read.
+            assert_eq!(kept(shell).as_deref(), Some("kept"));
+            // A new level, then a sent prompt, has it worked out afresh.
+            assert!(shell.talk.step_effort(false));
+            assert_ne!(shell.thinking().as_deref(), Some("kept"));
+            assert_eq!(kept(shell).as_deref(), Some("kept"));
+            // An empty prompt: nothing is started.
+            shell.send_prompt(false, cx);
+            assert_ne!(shell.thinking().as_deref(), Some("kept"));
+        });
+    }
+
+    #[test]
+    fn the_hints_print_the_keys_in_force() {
+        let mut keys = spiral_core::shortcuts::Keymap::default();
+        assert_eq!(super::keys_in_force::Hints::of(&keys).stop, "Stop ⌘.");
+        let chord = spiral_core::shortcuts::Chord::parse("cmd-shift-p");
+        let done = keys.rebind(super::Id::Palette, chord.unwrap_or_default());
+        assert_eq!(done, Ok(()));
+        let hints = super::keys_in_force::Hints::of(&keys);
+        assert_eq!(hints.palette, "⌘⇧P command palette");
+    }
+
     /// The Settings window's tab, if it is open.
     fn settings_tab(cx: &mut VisualTestContext) -> Option<super::SettingsTab> {
         cx.run_until_parked();
@@ -3734,6 +4179,233 @@ mod tests {
             let window = cx.default_global::<super::Windows>().settings?;
             window.read_with(cx, |settings, _| settings.tab()).ok()
         })
+    }
+
+    /// Issue #4673. The window is resized as it is when a display goes away.
+    fn resize(cx: &mut VisualTestContext, width: f32) {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.0)));
+        cx.run_until_parked();
+    }
+
+    fn wide(cx: &mut VisualTestContext, part: &'static str) -> Option<f32> {
+        cx.debug_bounds(part).map(|at| f32::from(at.size.width))
+    }
+
+    fn click(cx: &mut VisualTestContext, part: &'static str) {
+        let at = cx.debug_bounds(part).map(|at| at.center());
+        assert!(at.is_some(), "{part} does not show");
+        cx.simulate_click(at.unwrap_or_default(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    const WIDTHS: [f32; 10] = [
+        1920.0, 1440.0, 1201.0, 1200.0, 1199.0, 901.0, 900.0, 899.0, 700.0, 640.0,
+    ];
+
+    #[gpui::test]
+    fn each_breakpoint_collapses_its_panels_and_the_list_keeps_its_width(cx: &mut TestAppContext) {
+        let (_shell, cx) = window(cx);
+        // Down through every breakpoint and back up.
+        for width in WIDTHS.into_iter().chain(WIDTHS.into_iter().rev()) {
+            resize(cx, width);
+            let projects = wide(cx, "projects-panel");
+            let inspector = wide(cx, "inspector-panel");
+            assert_eq!(projects.is_some(), width >= COMPACT_BELOW, "{width}");
+            assert_eq!(inspector.is_some(), width >= NARROW_BELOW, "{width}");
+            assert_eq!(
+                cx.debug_bounds("open-projects").is_some(),
+                width < COMPACT_BELOW,
+                "{width}"
+            );
+            assert_eq!(
+                cx.debug_bounds("open-inspector").is_some(),
+                width < NARROW_BELOW,
+                "{width}"
+            );
+            let list = wide(cx, "primary").unwrap_or_default();
+            assert!(list >= PRIMARY_MIN, "{width}: the list is {list} wide");
+            let beside = projects.unwrap_or(0.0) + inspector.unwrap_or(0.0);
+            assert!((list + beside - width).abs() < 1.0, "{width}: {list}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_narrow_window_opens_panels_over_the_list_and_gives_them_back(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        resize(cx, 1440.0);
+        resize(cx, 700.0);
+        assert_eq!(wide(cx, "primary"), Some(700.0));
+        click(cx, "open-projects");
+        assert_eq!(wide(cx, "projects-panel"), Some(220.0));
+        assert_eq!(wide(cx, "primary"), Some(700.0), "it lies over the list");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(wide(cx, "projects-panel"), None);
+        assert_eq!(screen(&shell, cx), Screen::Fleet, "escape closed it alone");
+        click(cx, "open-inspector");
+        assert_eq!(wide(cx, "inspector-panel"), Some(280.0));
+        // A press beside it closes it.
+        cx.simulate_click(
+            gpui::point(gpui::px(100.0), gpui::px(400.0)),
+            Modifiers::default(),
+        );
+        assert_eq!(wide(cx, "inspector-panel"), None);
+        cx.simulate_keystrokes("cmd-3");
+        assert_eq!(wide(cx, "inspector-panel"), Some(280.0));
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(wide(cx, "inspector-panel"), None, "one at a time");
+        assert_eq!(wide(cx, "projects-panel"), Some(220.0));
+        // What a panel opens shows, not the panel over it.
+        shell.update(cx, |shell, cx| shell.toggle_pane(Pane::Diff, cx));
+        cx.run_until_parked();
+        assert_eq!(wide(cx, "overlay-panel"), None);
+        click(cx, "open-projects");
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(
+                spiral_gpui::shell::ShellAction::OpenItem(item(1)),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(wide(cx, "overlay-panel"), None);
+        cx.simulate_keystrokes("cmd-1");
+        // Wide again: the panels stand as they did, and nothing lies over them.
+        resize(cx, 1440.0);
+        assert_eq!(wide(cx, "projects-panel"), Some(260.0));
+        assert_eq!(wide(cx, "inspector-panel"), Some(340.0));
+        assert_eq!(wide(cx, "overlay-panel"), None);
+        shell.read_with(cx, |shell, _| assert!(shell.overlay.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_hidden_sidebar_stays_hidden_and_an_overlay_never_changes_it(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        resize(cx, 1440.0);
+        // Shown by choice: opening and closing the overlay leaves it so.
+        resize(cx, 800.0);
+        cx.simulate_keystrokes("cmd-\\");
+        assert!(wide(cx, "projects-panel").is_some());
+        cx.simulate_keystrokes("cmd-\\");
+        assert_eq!(wide(cx, "projects-panel"), None);
+        resize(cx, 1440.0);
+        assert!(wide(cx, "projects-panel").is_some());
+        // Hidden by choice: the same trip leaves it hidden.
+        cx.simulate_keystrokes("cmd-\\");
+        assert_eq!(wide(cx, "projects-panel"), None);
+        resize(cx, 800.0);
+        click(cx, "open-projects");
+        assert!(wide(cx, "projects-panel").is_some());
+        resize(cx, 1440.0);
+        assert_eq!(wide(cx, "projects-panel"), None);
+        shell.read_with(cx, |shell, _| assert!(!shell.left_panel));
+    }
+
+    #[gpui::test]
+    fn closing_the_inspector_over_the_list_keeps_the_selection(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        resize(cx, 700.0);
+        let selected = target(&shell, cx);
+        click(cx, "open-inspector");
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::CloseInspector, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(wide(cx, "overlay-panel"), None);
+        assert_eq!(target(&shell, cx), selected);
+        assert!(cx.debug_bounds("open-inspector").is_some());
+        resize(cx, 1440.0);
+        assert_eq!(wide(cx, "inspector-panel"), Some(340.0));
+    }
+
+    #[gpui::test]
+    fn no_key_acts_under_a_dimmed_backdrop(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        resize(cx, 700.0);
+        let selected = target(&shell, cx);
+        click(cx, "open-inspector");
+        cx.simulate_keystrokes("down up down");
+        assert_eq!(target(&shell, cx), selected);
+        cx.simulate_keystrokes("escape down");
+        assert_ne!(target(&shell, cx), selected, "closed, the list steps");
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(Screen::Terminal, window, cx)
+        });
+        cx.simulate_input("ls");
+        click(cx, "open-projects");
+        cx.simulate_keystrokes("enter cmd-enter x");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.screen, Screen::Terminal);
+            assert_eq!(shell.command_line, "ls");
+            assert!(shell.blocks.is_empty(), "nothing ran");
+        });
+    }
+
+    #[gpui::test]
+    fn the_keys_leave_a_panel_the_window_takes_away(cx: &mut TestAppContext) {
+        use spiral_gpui::shell::ShellAction;
+        let (shell, cx) = window(cx);
+        resize(cx, 1440.0);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::Edit(Field::Projects), window, cx)
+        });
+        resize(cx, 800.0);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.field, None));
+        cx.simulate_keystrokes("cmd-3");
+        resize(cx, 1440.0);
+        resize(cx, 800.0);
+        // The arrows still step through the list.
+        let before = target(&shell, cx);
+        cx.simulate_keystrokes("down");
+        assert_ne!(target(&shell, cx), before);
+    }
+
+    #[gpui::test]
+    fn the_factory_keeps_its_canvas_as_the_window_narrows(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        use spiral_gpui::shell::ShellAction;
+        cx.update(gpui_component::init);
+        let dir = std::env::temp_dir().join(format!("spiral-reflow-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(ShellAction::OpenFactory("o/a".into()), window, cx);
+        });
+        for (screen, panel, button) in [
+            (Screen::Factory, Panel::Blocks, "open-blocks"),
+            (Screen::FactoryFile, Panel::Facts, "open-facts"),
+        ] {
+            shell.update_in(cx, |shell, window, cx| shell.show(screen, window, cx));
+            for width in WIDTHS.into_iter().chain(WIDTHS.into_iter().rev()) {
+                resize(cx, width);
+                let canvas = wide(cx, "primary").unwrap_or_default();
+                assert!(canvas >= PRIMARY_MIN, "{width}: {canvas}");
+                assert_eq!(
+                    cx.debug_bounds(button).is_some(),
+                    width < NARROW_BELOW,
+                    "{width}"
+                );
+                let docked = if width >= NARROW_BELOW {
+                    panel.width(width)
+                } else {
+                    0.0
+                };
+                let sidebar = wide(cx, "projects-panel").unwrap_or(0.0);
+                assert!((canvas + sidebar + docked - width).abs() < 1.0, "{width}");
+            }
+            resize(cx, 700.0);
+            click(cx, button);
+            assert_eq!(wide(cx, "overlay-panel"), Some(panel.width(700.0)));
+            cx.simulate_keystrokes("escape");
+            assert_eq!(wide(cx, "overlay-panel"), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

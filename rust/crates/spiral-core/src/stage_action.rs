@@ -675,6 +675,9 @@ pub fn state_spelling(state: ItemState) -> String {
         ItemState::Partial => "partial".into(),
         ItemState::AwaitingInput => "awaiting_input".into(),
         ItemState::Archived => "archived".into(),
+        ItemState::Stopped => "stopped".into(),
+        ItemState::Resuming => "resuming".into(),
+        ItemState::Continued => "continued".into(),
     }
 }
 
@@ -699,6 +702,9 @@ pub fn state_parse(text: &str) -> Option<ItemState> {
         "interrupted" => ItemState::Interrupted,
         "partial" => ItemState::Partial,
         "archived" => ItemState::Archived,
+        "stopped" => ItemState::Stopped,
+        "resuming" => ItemState::Resuming,
+        "continued" => ItemState::Continued,
         _ => return None,
     })
 }

@@ -16,9 +16,12 @@
 //!   the running-desktop disk total under the ceiling (pitfall a).
 //! * **Persistence and reaping.** Every handle the manager hands out
 //!   is written to the store home's `desktop.json`; on the next start
-//!   the manager re-reads it and tears down every handle the provider
-//!   still knows - a daemon killed mid-provision leaves no VM behind
-//!   (pitfall d).
+//!   the manager adopts what it lists before it writes the file again,
+//!   and tears down every handle the provider still knows - a daemon
+//!   killed mid-provision leaves no VM behind (pitfall d). A handle
+//!   leaves the file only once its desktop is gone: one that will not
+//!   stop stays on record, counts against the budgets and is tried
+//!   again.
 //! * **Spans.** `desktop_provisioned`, `desktop_ready`,
 //!   `desktop_torn_down` and `desktop_error` land in the trace store
 //!   with the factory version stamped, exactly like the sandbox
@@ -31,8 +34,8 @@
 //! [`DesktopProvider`] trait object and its domain types.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -258,6 +261,18 @@ impl From<&DesktopHandle> for PersistedHandle {
     }
 }
 
+impl From<&PersistedHandle> for DesktopHandle {
+    fn from(persisted: &PersistedHandle) -> Self {
+        Self {
+            id: persisted.id.clone(),
+            workspace_id: persisted.workspace_id.clone(),
+            run: persisted.run,
+            disk_bytes: persisted.disk_bytes,
+            created_epoch: 0.0,
+        }
+    }
+}
+
 // ----------------------------------------------------------- manager
 
 /// Why a desktop request was refused, in the structured vocabulary the
@@ -294,14 +309,17 @@ pub struct DesktopManager {
     factory_version: String,
     /// The startup detection, verbatim, served by the JSON API.
     support: Mutex<Option<HostSupport>>,
-    /// The live handles, one per running desktop.
+    /// The live handles, one per running desktop, the adopted ones
+    /// included until they are reaped.
     handles: Mutex<Vec<DesktopHandle>>,
     /// The disk the running desktops hold, bytes.
     used_disk: AtomicU64,
     /// The running desktop count.
     running: AtomicUsize,
-    /// Whether `reap_orphans` already ran (once per daemon start).
-    reaped: AtomicBool,
+    /// The handles a previous life left in `desktop.json`, still to be
+    /// stopped. Read once, at construction: every later write of the
+    /// file carries them until they are reaped.
+    orphans: Mutex<Vec<DesktopHandle>>,
 }
 
 impl DesktopManager {
@@ -315,18 +333,13 @@ impl DesktopManager {
         store: TraceStore,
         factory_version: impl Into<String>,
     ) -> Self {
-        Self {
-            provider: backend().expect("a provider backend is always compiled in"),
+        Self::with_provider(
+            backend().expect("a provider backend is always compiled in"),
             budgets,
             home,
             store,
-            factory_version: factory_version.into(),
-            support: Mutex::new(None),
-            handles: Mutex::new(Vec::new()),
-            used_disk: AtomicU64::new(0),
-            running: AtomicUsize::new(0),
-            reaped: AtomicBool::new(false),
-        }
+            factory_version,
+        )
     }
 
     /// A manager over an explicit provider (the tests' seam, mirroring
@@ -339,6 +352,12 @@ impl DesktopManager {
         store: TraceStore,
         factory_version: impl Into<String>,
     ) -> Self {
+        let orphans: Vec<DesktopHandle> = read_state(&home)
+            .map(|state| state.handles.iter().map(DesktopHandle::from).collect())
+            .unwrap_or_default();
+        let used_disk = orphans
+            .iter()
+            .fold(0u64, |sum, handle| sum.saturating_add(handle.disk_bytes));
         Self {
             provider,
             budgets,
@@ -346,10 +365,10 @@ impl DesktopManager {
             store,
             factory_version: factory_version.into(),
             support: Mutex::new(None),
-            handles: Mutex::new(Vec::new()),
-            used_disk: AtomicU64::new(0),
-            running: AtomicUsize::new(0),
-            reaped: AtomicBool::new(false),
+            handles: Mutex::new(orphans.clone()),
+            used_disk: AtomicU64::new(used_disk),
+            running: AtomicUsize::new(orphans.len()),
+            orphans: Mutex::new(orphans),
         }
     }
 
@@ -522,46 +541,44 @@ impl DesktopManager {
         self.provider.status(handle)
     }
 
-    /// Reap every persisted handle the provider still knows (issue
-    /// #1561, pitfall d): a daemon killed mid-provision leaves the
-    /// handle on disk, and the next start tears the VM down. The
-    /// reaping runs once per daemon start and is idempotent.
+    /// Reap every handle a previous life left behind (issue #1561,
+    /// pitfall d): a daemon killed mid-provision leaves the handle on
+    /// disk, and the next start tears the VM down. Each handle is
+    /// forgotten only after its desktop is gone; one that fails to stop
+    /// stays on record and is tried again on the next call or the next
+    /// start. Returns how many are gone. Never touches a desktop this
+    /// manager provisioned itself.
     pub fn reap_orphans(&self) -> usize {
-        if self.reaped.swap(true, Ordering::AcqRel) {
-            return 0;
-        }
-        let Some(state) = read_state(&self.home) else {
-            return 0;
-        };
+        let orphans = std::mem::take(&mut *self.orphans());
         let mut reaped = 0usize;
-        for persisted in &state.handles {
-            let handle = DesktopHandle {
-                id: persisted.id.clone(),
-                workspace_id: persisted.workspace_id.clone(),
-                run: persisted.run,
-                disk_bytes: persisted.disk_bytes,
-                created_epoch: 0.0,
-            };
+        for handle in orphans {
             // A handle the provider no longer knows is already gone;
             // forgetting it is the correct outcome, not an error.
             match self.provider.stop(&handle) {
-                Ok(()) => reaped += 1,
-                Err(DesktopError::Unknown) => reaped += 1,
+                Ok(()) | Err(DesktopError::Unknown) => {
+                    self.forget(&handle);
+                    reaped += 1;
+                }
                 Err(error) => {
                     self.error_span(&spec_of(&handle), handle.run, Some(&handle), &error);
+                    self.orphans().push(handle);
                 }
             }
-        }
-        if reaped > 0 {
-            self.handles.lock().expect("desktop handles lock").clear();
-            self.used_disk.store(0, Ordering::Release);
-            self.running.store(0, Ordering::Release);
-            self.persist();
         }
         reaped
     }
 
+    /// How many desktops of a previous life would not stop yet.
+    pub fn unreaped(&self) -> usize {
+        self.orphans().len()
+    }
+
     // ------------------------------------------------------------ internals
+
+    /// The orphans still to be stopped.
+    fn orphans(&self) -> MutexGuard<'_, Vec<DesktopHandle>> {
+        self.orphans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// The factory's ceilings against the request (issue #1561,
     /// pitfall a): the concurrency cap, the disk total and the boot
@@ -1342,5 +1359,156 @@ mod tests {
         assert_eq!(manager.running(), 0);
         let state = read_state(home.path()).expect("the state persisted");
         assert!(state.handles.is_empty());
+    }
+
+    /// A `desktop.json` a crashed daemon left, with one handle per id.
+    fn leave_behind(home: &Path, ids: &[&str]) -> std::io::Result<()> {
+        let handles = ids
+            .iter()
+            .map(|id| PersistedHandle {
+                id: (*id).to_string(),
+                workspace_id: format!("owner/repo#{id}"),
+                run: Some(1),
+                disk_bytes: 4096,
+                item: None,
+            })
+            .collect();
+        write_state(
+            home,
+            &DesktopStateFile {
+                v: STATE_SCHEMA,
+                support: HostSupport::Unsupported {
+                    reason: UnsupportedReason::NoKvm,
+                },
+                handles,
+            },
+        )
+    }
+
+    /// The ids `desktop.json` lists under `home`.
+    fn recorded(home: &Path) -> Vec<String> {
+        read_state(home)
+            .map(|state| state.handles.into_iter().map(|handle| handle.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// Each stopped id, with the ids on record at that moment.
+    type Stops = Vec<(String, Vec<String>)>;
+
+    /// A provider that stops every desktop but the ids it refuses, and
+    /// notes what the record listed at each stop.
+    struct StubbornProvider {
+        home: PathBuf,
+        refuses: std::sync::Arc<Mutex<Vec<String>>>,
+        stops: std::sync::Arc<Mutex<Stops>>,
+    }
+
+    impl DesktopProvider for StubbornProvider {
+        fn name(&self) -> &'static str {
+            "stubborn"
+        }
+
+        fn host_support(&self) -> HostSupport {
+            HostSupport::Supported(HostCapabilities::none())
+        }
+
+        fn start(&self, spec: &DesktopSpec) -> Result<DesktopHandle, DesktopError> {
+            Ok(DesktopHandle {
+                id: "new".to_string(),
+                workspace_id: spec.workspace_id.clone(),
+                run: None,
+                disk_bytes: spec.disk_bytes,
+                created_epoch: 0.0,
+            })
+        }
+
+        fn stop(&self, handle: &DesktopHandle) -> Result<(), DesktopError> {
+            self.stops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((handle.id.clone(), recorded(&self.home)));
+            let refuses = self.refuses.lock().unwrap_or_else(PoisonError::into_inner);
+            if refuses.contains(&handle.id) {
+                return Err(DesktopError::Unavailable("busy".to_string()));
+            }
+            Ok(())
+        }
+
+        fn status(&self, _handle: &DesktopHandle) -> Result<DesktopStatus, DesktopError> {
+            Err(DesktopError::Unknown)
+        }
+    }
+
+    /// The daemon's own start order, detection and then the reaping: the
+    /// detection keeps the record, every desktop in it is stopped while
+    /// it is still on record, and one that will not stop stays there,
+    /// holds its budget and is tried again.
+    #[test]
+    fn detection_keeps_the_desktops_a_crash_left() -> Result<(), Box<dyn std::error::Error>> {
+        let home = TempHome::new("order");
+        let store = TraceStore::open(home.path())?;
+        leave_behind(home.path(), &["one", "two"])?;
+        let refuses = std::sync::Arc::new(Mutex::new(vec!["one".to_string()]));
+        let stops = std::sync::Arc::new(Mutex::new(Stops::new()));
+        let manager = DesktopManager::with_provider(
+            Box::new(StubbornProvider {
+                home: home.path().to_path_buf(),
+                refuses: refuses.clone(),
+                stops: stops.clone(),
+            }),
+            budgets(1, 0),
+            home.path().to_path_buf(),
+            store,
+            "test",
+        );
+        manager.detect();
+        assert_eq!(recorded(home.path()), ["one", "two"]);
+
+        assert_eq!(manager.reap_orphans(), 1);
+        let both = vec!["one".to_string(), "two".to_string()];
+        assert_eq!(
+            *stops.lock().unwrap_or_else(PoisonError::into_inner),
+            [("one".to_string(), both.clone()), ("two".to_string(), both)]
+        );
+        assert_eq!(recorded(home.path()), ["one"]);
+        assert_eq!((manager.unreaped(), manager.running()), (1, 1));
+        assert_eq!(manager.used_disk(), 4096);
+
+        // It still runs, so it still holds the only slot.
+        let refused = manager.provision(&spec_of_disk("owner/repo#3", 1024), Some(3));
+        assert!(matches!(refused, Err(DesktopRefusal::Budget(_))));
+        assert_eq!(recorded(home.path()), ["one"]);
+
+        // Once it stops, the slot is free; the new desktop is not an orphan.
+        refuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let started = manager.provision(&spec_of_disk("owner/repo#3", 1024), Some(3));
+        assert!(started.is_ok());
+        assert_eq!(recorded(home.path()), ["new"]);
+        assert_eq!(manager.reap_orphans(), 0);
+        assert_eq!((manager.unreaped(), manager.running()), (0, 1));
+        assert_eq!(manager.used_disk(), 1024);
+        Ok(())
+    }
+
+    /// The server's real start: the default build has no backend that
+    /// could stop the desktop, so its record must outlive the start.
+    #[test]
+    #[cfg(not(feature = "desktop-kvm"))]
+    fn a_server_start_keeps_a_desktop_it_cannot_stop() -> std::io::Result<()> {
+        let home = TempHome::new("serve");
+        leave_behind(home.path(), &["one"])?;
+        let folder = home.path().to_string_lossy().into_owned();
+        let options = crate::serve::Options {
+            home: folder.clone(),
+            factory_root: folder,
+            ..crate::serve::Options::empty()
+        };
+        let manager = crate::serve::desktop_manager_for(&options);
+        assert_eq!(manager.unreaped(), 1);
+        assert_eq!(recorded(home.path()), ["one"]);
+        Ok(())
     }
 }

@@ -289,10 +289,54 @@ pub fn mono_chip(label: SharedString) -> impl IntoElement {
     chip(line).child(label)
 }
 
+/// One key of a shortcut.
+pub fn keycap(label: SharedString) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .bg(rgb(SURFACE2))
+        .font_family(FONT_MONO)
+        .text_size(px(KEYCAP_SIZE))
+        .line_height(px(13.0))
+        .text_color(rgb(TEXT_SOFT))
+        .whitespace_nowrap()
+        .child(label)
+}
+
+/// What a thing under the pointer is for.
+pub struct Tip(pub SharedString);
+
+impl gpui::Render for Tip {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .px(px(SPACE_S2))
+            .py(px(SPACE_S1))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(rgb(BORDER_STRONG))
+            .bg(rgb(SURFACE2))
+            .font_family(FONT_UI)
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT))
+            .child(self.0.clone())
+    }
+}
+
 /// [`mono_chip`] around content of its own, such as a two-color diff count.
 pub fn mono_chip_with(content: impl IntoElement) -> impl IntoElement {
     chip(14.0).child(content)
 }
+
+/// A key cap's type has no token; the frame sets it.
+const KEYCAP_SIZE: f32 = 10.5;
 
 fn chip(line: f32) -> gpui::Div {
     div()

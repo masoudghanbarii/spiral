@@ -153,6 +153,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         integrations: None,
         trigger_draft: TriggerDraft::default(),
         toast: None,
+        control_in_flight: None,
         force_start_sent: None,
         rename_target: None,
         rename_draft: String::new(),
@@ -305,6 +306,7 @@ fn inspector_header_paints_the_park_note() {
         groups: Vec::new(),
         scorecards: Vec::new(),
         criteria_results: Vec::new(),
+        control: spiral_core::run_control::control_status(&[]),
         spans: Vec::new(),
     };
     let mut state = state_with(

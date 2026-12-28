@@ -121,6 +121,7 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,
+        hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         image_variant_name: None,

@@ -43,6 +43,7 @@
 //! (ADR-0001 D2); the clock's epoch rides the calls that need it.
 
 use crate::error_classification::quota_marker_in;
+use crate::quota_hold::HoldResume;
 use crate::runner::runner_span;
 use crate::span::{span_id, ItemRef, Span};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,9 @@ pub const WAIT_KIND: &str = "quota_wait";
 pub const RESUMED_KIND: &str = "quota_resumed";
 pub const CANCELLED_KIND: &str = "quota_cancelled";
 pub const EXPIRED_KIND: &str = "quota_expired";
+/// Another run of the item started while the wait was armed (issue
+/// #4686): the resume is invalid, and this span records why.
+pub const SUPERSEDED_KIND: &str = "quota_superseded";
 
 /// The window a pause waits, in seconds, when the attempt's output
 /// named no reset hint: a quarter-hour of grace, the default
@@ -237,6 +241,59 @@ pub enum RetryStatus {
     Cancelled,
     /// The deadline passed with the wait still open.
     Expired,
+    /// Another run of the item replaced the paused one (issue #4686).
+    Superseded,
+}
+
+/// Where the results a resume delivered stand (issue #4686). Present
+/// only on a record whose resume was handed held results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handover {
+    /// The resumed run has them and has not finished. Seen by the sweep,
+    /// which runs between runs, it means the run was lost.
+    InFlight,
+    /// The resumed run ended and its results have their outcome.
+    Settled,
+}
+
+/// The decisions a job was queued with (issue #4686): a resume from the
+/// record keeps its owner, fleet, model and stage.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobPins {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stage: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub step: String,
+}
+
+impl JobPins {
+    pub fn of(job: &crate::intake::IntakeJob) -> Self {
+        JobPins {
+            owner: job.owner.clone(),
+            runner: job.runner.clone(),
+            model: job.model.clone(),
+            stage: job.stage.clone(),
+            step: job.step.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == JobPins::default()
+    }
+}
+
+/// `serde(default)` for [`RetryCheckpoint::reset_known`]: a record
+/// written before the field named its reset like any other.
+fn known() -> bool {
+    true
 }
 
 /// One quota pause's durable checkpoint (issue #158) - one JSON
@@ -303,6 +360,35 @@ pub struct RetryCheckpoint {
     /// expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
+    /// Whether the provider named the reset (issue #4686). `false` is a
+    /// pause on a limit with no known end: `reset_at` is then only the
+    /// next probe.
+    #[serde(default = "known", skip_serializing_if = "Clone::clone")]
+    pub reset_known: bool,
+    /// The wait this run was itself resumed from (issue #4686): results
+    /// delivered to a run that paused again belong to this wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
+    /// `[holds] resume` as read when the pause armed (issue #4686).
+    #[serde(default, skip_serializing_if = "HoldResume::is_auto")]
+    pub hold_resume: HoldResume,
+    /// The window passed and the held results wait for an operator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_confirmation: bool,
+    /// When an operator confirmed the delivery (`spiral holds confirm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<String>,
+    /// When an operator asked for the wait's end (`spiral holds cancel`).
+    /// The runner ends it, so the comment and the release happen once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at: Option<String>,
+    /// What the paused job was queued with, for a resume the record alone
+    /// requeues.
+    #[serde(default, skip_serializing_if = "JobPins::is_empty")]
+    pub job: JobPins,
+    /// Where the results this wait's resume delivered stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<Handover>,
 }
 
 impl RetryCheckpoint {
@@ -346,6 +432,14 @@ impl RetryCheckpoint {
             status: RetryStatus::Open,
             created_at: now.to_string(),
             ended_at: None,
+            reset_known: signal.reset_hint_seconds.is_some(),
+            resumed_from: None,
+            hold_resume: HoldResume::Auto,
+            awaiting_confirmation: false,
+            confirmed_at: None,
+            cancel_requested_at: None,
+            job: JobPins::default(),
+            handover: None,
         }
     }
 
@@ -397,6 +491,8 @@ pub enum Refusal {
     AlreadyResumed,
     /// The pause's deadline passed - expired waits do not resume.
     Expired,
+    /// Another run of the item replaced the paused one (issue #4686).
+    Superseded,
     /// The pause's lineage attempts pass the `[budgets]` maximum -
     /// the hard retry cap says no more waits for this lineage.
     Budget,
@@ -413,6 +509,7 @@ impl Refusal {
             Refusal::Cancelled => "quota_cancelled",
             Refusal::AlreadyResumed => "quota_resumed",
             Refusal::Expired => "quota_expired",
+            Refusal::Superseded => "quota_superseded",
             Refusal::Budget => "quota_budget_exhausted",
             Refusal::Horizon => "quota_horizon",
         }
@@ -456,6 +553,7 @@ pub fn resume_refusal(record: Option<&RetryCheckpoint>, now_epoch: f64) -> Optio
         RetryStatus::Cancelled => Some(Refusal::Cancelled),
         RetryStatus::Resumed => Some(Refusal::AlreadyResumed),
         RetryStatus::Expired => Some(Refusal::Expired),
+        RetryStatus::Superseded => Some(Refusal::Superseded),
         RetryStatus::Open => {
             if record.past_deadline(now_epoch) {
                 Some(Refusal::Expired)
@@ -518,12 +616,12 @@ pub fn requeue_job(record: &RetryCheckpoint, epoch: f64) -> Option<crate::intake
         delivery: record.token.clone(),
         queued_epoch: epoch,
         payload: Some(payload),
-        owner: None,
-        runner: None,
-        model: None,
+        owner: record.job.owner.clone(),
+        runner: record.job.runner.clone(),
+        model: record.job.model.clone(),
         force_start: false,
-        stage: String::new(),
-        step: String::new(),
+        stage: record.job.stage.clone(),
+        step: record.job.step.clone(),
     })
 }
 
@@ -553,6 +651,12 @@ pub fn wait_span(
     attrs.insert("wait_seconds".into(), json!(record.wait_seconds));
     attrs.insert("reset_at".into(), json!(record.reset_at));
     attrs.insert("deadline".into(), json!(record.deadline));
+    if !record.reset_known {
+        attrs.insert("reset_known".into(), json!(false));
+    }
+    if let Some(from) = record.resumed_from.as_deref() {
+        attrs.insert("resumed_from".into(), json!(from));
+    }
     if !record.tried.is_empty() {
         attrs.insert("tried".into(), json!(record.tried));
     }
@@ -638,6 +742,32 @@ pub fn expired_span(
         Some(item.clone()),
         Some(run),
         EXPIRED_KIND,
+        attrs,
+        factory_version,
+    )
+}
+
+/// The `quota_superseded` span (issue #4686): run `replaced_by` of the
+/// same item started while the wait was armed, so the resume it armed is
+/// invalid. The fold moves no state on it - the new run already did.
+pub fn superseded_span(
+    item: &ItemRef,
+    run: u64,
+    token: &str,
+    replaced_by: u64,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("token".into(), json!(token));
+    attrs.insert("reason".into(), json!("parent_run_replaced"));
+    attrs.insert("replaced_by".into(), json!(replaced_by));
+    runner_span(
+        format!("{SUPERSEDED_KIND}:{token}"),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        SUPERSEDED_KIND,
         attrs,
         factory_version,
     )

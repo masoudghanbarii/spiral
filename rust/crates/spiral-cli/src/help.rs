@@ -188,6 +188,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "print the fleet metrics over the finished runs",
             ),
             e(
+                "holds",
+                "spiral holds list|confirm|resume|cancel [<token>] [--home <dir>]",
+                "the runs paused on a usage limit and the child results they hold",
+            ),
+            e(
                 "stage-index",
                 "spiral stage-index up|down [--home <dir>]",
                 "the stage-context index artifact of the trace store",
@@ -337,6 +342,7 @@ mod tests {
             "intake",
             "retry",
             "factory",
+            "holds",
             "hooks",
             "run",
             "analyze",
