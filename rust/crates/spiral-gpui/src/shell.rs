@@ -61,6 +61,10 @@ pub enum ShellAction {
     OpenSettings,
     /// Type into the Settings side list's search.
     SearchSettings,
+    /// Settings: write a friend's address, on the Referrals tab.
+    TypeFriend,
+    /// Settings: invite the friend whose address is written.
+    InviteFriend,
     /// Put words on the clipboard.
     Copy(SharedString),
     /// A control, a line or a switch that has nothing behind it yet.
@@ -72,6 +76,8 @@ pub enum ShellAction {
     ToggleProject(String),
     /// Show a project's own conversation or Terminal.
     OpenOwn(String, menus::Command),
+    /// Show another of the window's conversations: its project and number.
+    OpenSession(String, u64),
     /// Start a session in this project.
     NewSession(String),
     /// Open or close the logo's menu.

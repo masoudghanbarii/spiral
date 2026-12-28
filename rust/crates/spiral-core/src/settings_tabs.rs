@@ -156,6 +156,16 @@ pub fn step(query: &str, from: SettingsTab, step: isize) -> Option<SettingsTab> 
     tabs.get(to).copied()
 }
 
+/// The friend's address in `text`, when it reads as one. It does not say
+/// the address exists.
+pub fn friend_address(text: &str) -> Option<&str> {
+    let address = text.trim();
+    let (name, domain) = address.split_once('@')?;
+    let spaced = address.chars().any(|c| c.is_whitespace() || c == ',');
+    let dotted = domain.contains('.') && domain.split('.').all(|part| !part.is_empty());
+    (!name.is_empty() && !spaced && !domain.contains('@') && dotted).then_some(address)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +208,23 @@ mod tests {
         assert_eq!(step("", SettingsTab::About, 1), Some(SettingsTab::About));
         assert_eq!(step("api", first, 1), Some(SettingsTab::ApiKeys));
         assert_eq!(step("nothing like this", first, 1), None);
+    }
+
+    #[test]
+    fn only_an_address_reads_as_a_friends() {
+        assert_eq!(friend_address(" a@b.co "), Some("a@b.co"));
+        for wrong in [
+            "",
+            "a",
+            "a@b",
+            "@b.co",
+            "a@.co",
+            "a@b.",
+            "a b@c.de",
+            "a@b@c.de",
+            "a@b.co,d@e.fr",
+        ] {
+            assert_eq!(friend_address(wrong), None, "{wrong}");
+        }
     }
 }

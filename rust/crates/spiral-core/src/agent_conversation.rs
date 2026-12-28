@@ -92,6 +92,15 @@ impl AgentConversation {
         })
     }
 
+    /// Another conversation, with the same agent asked the same way.
+    pub fn another(&self) -> Self {
+        Self {
+            agent: self.agent.clone(),
+            effort: self.effort,
+            ..Self::default()
+        }
+    }
+
     /// Leave the conversation for an empty one. `false` while a reply is on
     /// its way: it would go on unseen.
     pub fn clear(&mut self) -> bool {
