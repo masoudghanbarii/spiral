@@ -36,6 +36,7 @@ pub mod ingest;
 pub mod intake;
 pub mod lan_endpoint;
 pub mod line_runs;
+pub mod maintain;
 pub mod metrics;
 pub mod migrate;
 pub mod model_discovery_state;

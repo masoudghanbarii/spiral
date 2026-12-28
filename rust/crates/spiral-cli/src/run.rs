@@ -179,6 +179,14 @@ pub fn run(flags: &[String]) -> i32 {
             eprintln!("spiral run: daemon ingest: {e}");
         }
 
+        // The trace store's maintenance (issue #4680): the scheduler's
+        // pass runs on the store's own recorded cadence, right after the
+        // ingest tail it compacts, before the fold reads. A hiccup is
+        // logged and the pass carries on - the ingest's own contract.
+        if let Err(e) = crate::maintain::tick(&store) {
+            eprintln!("spiral run: trace maintenance: {e}");
+        }
+
         let gh = GhCli::new();
         if let Ok(views) = views_from_store(&store) {
             let report = ingest_github(

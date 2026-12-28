@@ -198,6 +198,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "the stage-context index artifact of the trace store",
             ),
             e(
+                "maintain",
+                "spiral maintain [--budget-secs <secs>] [--home <dir>]",
+                "one bounded maintenance pass of the trace store (compact, reclaim, report)",
+            ),
+            e(
                 "report",
                 "spiral report <issue-number> <phase> [message...]",
                 "post the builder's issue comment for one run phase",
