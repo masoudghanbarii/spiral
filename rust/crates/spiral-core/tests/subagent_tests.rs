@@ -30,7 +30,7 @@ use spiral_core::subagent::{
     InboxEntry, ProcessOutcome, ResolvedEntry, ResolvedView, ScanContext, SubagentError,
     SubagentFrame, SubagentId, SubagentState, SubagentSupervisor, SUBAGENT_MAX_ARCHIVE,
 };
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const RUN: u64 = 42;
@@ -849,4 +849,70 @@ fn foreign_subagent_span() -> Span {
         VERSION,
         attrs,
     )
+}
+
+/// F1 (review of this ship, issue #4682): a compaction can land while
+/// a scan's hook runs - between the scan's snapshot of the child and
+/// its publish. Publishing the compacted child's view back would leak
+/// it into the active lookup forever (nothing prunes it again), so the
+/// pitfall-4 bound (`active_lookup_len` equals `active_children`)
+/// breaks. The hook here parks across one terminal move; the publish
+/// must keep only the live child's view.
+#[test]
+fn a_child_compacted_mid_scan_never_leaks_into_the_active_lookup() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&started);
+    let release = Arc::new(AtomicBool::new(false));
+    let hook_release = Arc::clone(&release);
+    let sup = Arc::new(SubagentSupervisor::with_hook(
+        RUN,
+        Arc::new(move |_context: ScanContext, snapshot| {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            while !hook_release.load(Ordering::SeqCst) {
+                std::hint::spin_loop();
+            }
+            snapshot
+        }),
+    ));
+    sup.spawn(child(1));
+    sup.spawn(child(2));
+    ok(sup.deliver(child(1), entry("e1", "approval_reply")));
+    ok(sup.deliver(child(2), entry("e2", "approval_reply")));
+
+    // The scanner parks in the hook mid-scan.
+    let scanner = {
+        let sup = Arc::clone(&sup);
+        std::thread::spawn(move || ok(sup.resolve(child(1))))
+    };
+    while started.load(Ordering::SeqCst) == 0 {
+        std::hint::spin_loop();
+    }
+    // The compaction lands under the park: child 2 goes terminal, its
+    // record and its view leave the active structures by design.
+    ok(sup.set_state(child(2), SubagentState::Succeeded));
+    release.store(true, Ordering::SeqCst);
+    let _published = joined(scanner);
+
+    // The publish kept the live child and dropped the compacted one:
+    // the bound holds, nothing leaks.
+    let stats = sup.stats();
+    assert_eq!(
+        stats.active_children, 1,
+        "only child 1 stays alive; child 2 compacted"
+    );
+    assert_eq!(
+        stats.active_lookup_len, stats.active_children,
+        "the active lookup must equal the live children (pitfall 4)"
+    );
+    assert_eq!(
+        stats.active_lookup_len, 1,
+        "the compacted child's view must not sit in the lookup"
+    );
+    assert_eq!(stats.archived_len, 1, "child 2 sits in the archive");
+    // The compaction armed `dirty`, so the finisher's flow may rescan
+    // to serve its own fresh view; the parked scan itself is one.
+    assert!(
+        stats.scans_total >= 1,
+        "the flow resolved through the scan path"
+    );
 }

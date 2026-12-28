@@ -964,9 +964,24 @@ impl SubagentSupervisor {
     /// (they are served from this one published view - the shared
     /// resolution's contract).
     fn publish(&self, generation: u64, scans: Vec<ChildScan>) {
+        // F1 (issue #4682): a compaction can land while the scan's hook
+        // runs - between the snapshot this scan took and this publish.
+        // A child that compacted mid-scan left the active structures by
+        // design; re-inserting its view here would leak it into the
+        // active lookup forever (`set_state` of an already-compacted
+        // child refuses before compaction, and no path prunes these),
+        // so the pitfall-4 bound (`active_lookup_len` equals
+        // `active_children`) breaks. Publish only scans whose child is
+        // still alive at publish time; a joiner whose child compacted
+        // mid-flight gets `UnknownChild` from the liveness re-check.
         {
+            let children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+            let scans: Vec<&ChildScan> = scans
+                .iter()
+                .filter(|scan| children.contains_key(&scan.child))
+                .collect();
             let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
-            for scan in &scans {
+            for scan in scans {
                 let entries: Vec<ResolvedEntry> = scan
                     .entries
                     .iter()
