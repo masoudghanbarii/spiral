@@ -64,6 +64,8 @@ pub fn recheck_with(
         }
         Ok((spans, _)) if control::stop_pending(&spans, run) => Recheck::StopRequested,
         Ok(_) if epoch == 0 => Recheck::Unreadable,
+        // A record that is gone (a ledger set aside) names no other owner.
+        Ok((_, None)) => Recheck::Unreadable,
         Ok((_, record)) if fence(record.as_ref(), &run.to_string(), epoch) == Fence::Current => {
             Recheck::Owned
         }
@@ -97,6 +99,11 @@ pub struct ProcessRecord {
     pub pid: u32,
     /// The leader's start time as `ps` spells it: a reused pid differs.
     pub started: String,
+    /// The boot the processes belong to ([`boot_id`]).
+    pub boot: String,
+    /// Survivors of a failed interrupt, each with its start time.
+    #[serde(default)]
+    pub members: Vec<(u32, String)>,
 }
 
 /// Where the records are kept.
@@ -112,35 +119,110 @@ pub fn record_path(store: &TraceStore, item: &ItemRef, run: u64) -> PathBuf {
     ))
 }
 
-/// The start time of `pid`; `None` when no such process exists.
-fn started_at(pid: u32) -> io::Result<Option<String>> {
-    let output = std::process::Command::new("ps")
+fn output_of(program: &str, args: &[&str]) -> io::Result<std::process::Output> {
+    std::process::Command::new(program)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()?;
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((!text.is_empty()).then_some(text))
+        .args(args)
+        .output()
 }
 
-/// Write the record of a child just spawned.
+fn text_of(program: &str, args: &[&str]) -> io::Result<String> {
+    let output = output_of(program, args)?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || text.is_empty() {
+        return Err(io::Error::other(format!("{program} failed")));
+    }
+    Ok(text)
+}
+
+/// An id that changes at every boot.
+///
+/// # Errors
+/// The system did not name one.
+pub fn boot_id() -> io::Result<String> {
+    if cfg!(target_os = "linux") {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        Ok(id.trim().to_string())
+    } else {
+        text_of("sysctl", &["-n", "kern.bootsessionuuid"])
+    }
+}
+
+/// `ps -p`'s answer. It says "no such process" with status 1 and nothing
+/// printed; every other silence is a failure, never an absence.
+fn parse_started(code: Option<i32>, stdout: &str, stderr: &str) -> io::Result<Option<String>> {
+    let (out, err) = (stdout.trim(), stderr.trim());
+    match code {
+        Some(0) if !out.is_empty() => Ok(Some(out.to_string())),
+        Some(1) if out.is_empty() && err.is_empty() => Ok(None),
+        _ => Err(io::Error::other(format!("ps failed ({code:?}): {err}"))),
+    }
+}
+
+/// The start time of `pid`; `None` when no such process exists.
+fn started_at(pid: u32) -> io::Result<Option<String>> {
+    let output = output_of("ps", &["-o", "lstart=", "-p", &pid.to_string()])?;
+    parse_started(
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+/// Does any process still run in group `pgid`?
+fn group_runs(pgid: u32) -> io::Result<bool> {
+    let table = text_of("ps", &["-A", "-o", "pgid=,stat="])?;
+    Ok(table.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next().and_then(|group| group.parse().ok()) == Some(pgid)
+            && !fields.next().is_some_and(|stat| stat.starts_with('Z'))
+    }))
+}
+
+fn write_record(path: &Path, record: &ProcessRecord) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec(record)?)?;
+    std::fs::rename(&temporary, path)
+}
+
+/// Write the record of a child just spawned. A child whose identity or
+/// boot cannot be read is not recorded: nothing could verify it later.
 pub(crate) fn record_process(path: &Path, item: &ItemRef, run: u64, pid: u32) {
     let written = started_at(pid).and_then(|started| {
+        let Some(started) = started else {
+            return Ok(());
+        };
         let record = ProcessRecord {
             item: item.clone(),
             run,
             pid,
-            started: started.unwrap_or_default(),
+            started,
+            boot: boot_id()?,
+            members: Vec::new(),
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, serde_json::to_vec(&record)?)?;
-        std::fs::rename(&temporary, path)
+        write_record(path, &record)
     });
     if let Err(e) = written {
         eprintln!("spiral runner: could not record run {run}'s process: {e}");
+    }
+}
+
+/// Add the processes a failed interrupt left running to the record.
+pub(crate) fn record_survivors(path: &Path, survivors: &[u32]) {
+    let written = std::fs::read(path).and_then(|bytes| {
+        let mut record: ProcessRecord = serde_json::from_slice(&bytes)?;
+        record.members = survivors
+            .iter()
+            .filter_map(|&pid| Some((pid, started_at(pid).ok()??)))
+            .collect();
+        write_record(path, &record)
+    });
+    if let Err(e) = written {
+        eprintln!("spiral runner: could not record surviving processes: {e}");
     }
 }
 
@@ -155,8 +237,9 @@ pub enum Recovered {
     Alive,
 }
 
-/// Stop the group a record names, if it is still the same one. A record
-/// that does not parse is set aside: it can name nothing to stop.
+/// Stop what a record names, signalling only a process whose boot and
+/// start time still match. A record that does not parse is set aside: it
+/// can name nothing to stop.
 pub fn stop_recorded(path: &Path) -> Recovered {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -178,21 +261,49 @@ pub fn stop_recorded(path: &Path) -> Recovered {
         let _ = std::fs::rename(path, path.with_extension("unreadable"));
         return Recovered::NoRecord;
     };
-    let same = match started_at(record.pid) {
-        // A dead leader can leave members behind: the group id stays
-        // taken while one lives.
-        Ok(None) => true,
-        Ok(Some(started)) => started == record.started,
-        Err(e) => {
-            eprintln!("spiral runner: could not list processes: {e}");
-            return Recovered::Alive;
+    match stop_verified(&record) {
+        Ok(true) => {
+            let _ = std::fs::remove_file(path);
+            Recovered::Gone
         }
-    };
-    if same && !crate::agent::stop_tree(record.pid, &mut || Ok(true)) {
-        return Recovered::Alive;
+        Ok(false) => {
+            eprintln!(
+                "spiral runner: run {}'s processes are not confirmed gone",
+                record.run
+            );
+            Recovered::Alive
+        }
+        Err(e) => {
+            eprintln!("spiral runner: could not check processes: {e}");
+            Recovered::Alive
+        }
     }
-    let _ = std::fs::remove_file(path);
-    Recovered::Gone
+}
+
+/// `true` once nothing of the record can still run.
+fn stop_verified(record: &ProcessRecord) -> io::Result<bool> {
+    // Nothing outlives a reboot, and its numbers now name other things.
+    if record.boot != boot_id()? {
+        return Ok(true);
+    }
+    let leader = started_at(record.pid)?;
+    let mut verified = Vec::new();
+    if leader.as_ref() == Some(&record.started) {
+        verified.push(record.pid);
+    }
+    for (pid, started) in &record.members {
+        if *pid > 1 && *pid != record.pid && started_at(*pid)?.as_ref() == Some(started) {
+            verified.push(*pid);
+        }
+    }
+    for pid in verified {
+        if !crate::agent::stop_tree(pid, &mut || Ok(true)) {
+            return Ok(false);
+        }
+    }
+    // Members of a leaderless group that nothing on record identifies are
+    // never signalled. (A reused leader pid proves the group had emptied.)
+    Ok(leader.is_some() || !group_runs(record.pid)?)
 }
 
 #[cfg(test)]
@@ -263,9 +374,59 @@ mod tests {
             Recheck::StopRequested
         );
         assert_eq!(answer(vec![], Some(owned(8, 2)), 1), Recheck::NotOwned);
-        assert_eq!(answer(vec![], None, 1), Recheck::NotOwned);
+        assert_eq!(answer(vec![], None, 1), Recheck::Unreadable);
         // The claim that never persisted is not ownership.
         assert_eq!(answer(vec![], None, 0), Recheck::Unreadable);
+    }
+
+    #[test]
+    fn only_a_positive_answer_from_ps_means_no_process() {
+        assert_eq!(parse_started(Some(1), "", "").expect("absent"), None);
+        assert!(parse_started(Some(0), " Mon \n", "")
+            .expect("runs")
+            .is_some());
+        assert!(parse_started(Some(1), "", "ps: cannot allocate").is_err());
+        assert!(parse_started(Some(2), "", "").is_err());
+        assert!(parse_started(Some(0), "", "").is_err());
+        assert!(parse_started(None, "", "").is_err());
+    }
+
+    /// A shell leading its own group, with one `sleep` that outlives it.
+    #[cfg(unix)]
+    fn leaderless(path: &Path) -> u32 {
+        use std::os::unix::process::CommandExt as _;
+        let pids = path.with_extension("pid");
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", "sleep 60 >/dev/null & echo $! > \"$1\"; sleep 1", "_"])
+            .arg(&pids)
+            .process_group(0)
+            .spawn()
+            .expect("sh");
+        record_process(path, &item(), 7, leader.id());
+        leader.wait().expect("leader");
+        std::fs::read_to_string(pids)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leaderless_group_is_signalled_only_through_a_recorded_member() {
+        let dir = std::env::temp_dir().join(format!("spiral-orphans-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("record.json");
+        let member = leaderless(&path);
+        assert_eq!(stop_recorded(&path), Recovered::Alive);
+        assert!(started_at(member).expect("ps").is_some(), "not signalled");
+
+        record_survivors(&path, &[member]);
+        assert_eq!(stop_recorded(&path), Recovered::Gone);
+        let state = output_of("ps", &["-o", "stat=", "-p", &member.to_string()]).expect("ps");
+        let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+        assert!(state.is_empty() || state.starts_with('Z'), "{state}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
@@ -282,6 +443,12 @@ mod tests {
         record_process(&path, &item(), 7, child.id());
         let mut record: ProcessRecord =
             serde_json::from_slice(&std::fs::read(&path).expect("record")).expect("parses");
+        let boot = std::mem::replace(&mut record.boot, "another boot".into());
+        std::fs::write(&path, serde_json::to_vec(&record).expect("json")).expect("writes");
+        assert_eq!(stop_recorded(&path), Recovered::Gone);
+        assert!(child.try_wait().expect("wait").is_none(), "another boot");
+
+        record.boot = boot;
         let started = std::mem::replace(&mut record.started, "another".into());
         std::fs::write(&path, serde_json::to_vec(&record).expect("json")).expect("writes");
         assert_eq!(stop_recorded(&path), Recovered::Gone);

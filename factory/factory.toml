@@ -1154,11 +1154,11 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#4678): panicking_calls 6729 -> 6762 for the stop, resume and
 # continue tests (the runner-loop file and the fold's refusals); no
 # product code panics; every other limit is untouched.
-# Ratchet (#4679): panicking_calls 6762 -> 6794 for the ownership recheck's
+# Ratchet (#4679): panicking_calls 6762 -> 6810 for the ownership recheck's
 # tests (the recheck module, the runner-loop file and the unreadable-trail
 # case); no product code panics; every other limit is untouched.
 name = "panicking_calls"
-limit = 6794
+limit = 6810
 since = "2026-12-28T03:07:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

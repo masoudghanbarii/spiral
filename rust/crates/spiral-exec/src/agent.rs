@@ -730,8 +730,11 @@ impl AgentRunner for OpenCodeRunner {
                 )
                 .map_err(|e| AgentError::Spawn(e.to_string()))?;
                 let finished = exited && !stopped;
-                let stop_confirmed =
-                    stopped && stop_tree(pid, &mut || child.try_wait().map(|s| s.is_some()));
+                let (stop_confirmed, survivors) = if stopped {
+                    stop_tree_reporting(pid, &mut || child.try_wait().map(|s| s.is_some()))
+                } else {
+                    (false, Vec::new())
+                };
                 if !exited {
                     // TERM the group, one grace pause, then KILL; the
                     // run reports 124, the daemon's timed-out rc.
@@ -748,6 +751,8 @@ impl AgentRunner for OpenCodeRunner {
                 if let Some(path) = context.process_record.as_deref() {
                     if !stopped || stop_confirmed {
                         let _ = std::fs::remove_file(path);
+                    } else {
+                        crate::run_recheck::record_survivors(path, &survivors);
                     }
                 }
                 // Issue #145: a child that died TO A SIGNAL carries its
@@ -1565,6 +1570,15 @@ impl Tree {
 /// listed or in a listed group survives.
 #[cfg(unix)]
 pub(crate) fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
+    stop_tree_reporting(root, reaped).0
+}
+
+/// [`stop_tree`], naming what still ran at the last look.
+#[cfg(unix)]
+fn stop_tree_reporting(
+    root: u32,
+    reaped: &mut dyn FnMut() -> std::io::Result<bool>,
+) -> (bool, Vec<u32>) {
     let mut tree = Tree::of(root);
     let listed = tree.living().is_some();
     let mut gone = false;
@@ -1581,12 +1595,21 @@ pub(crate) fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<b
             break;
         }
     }
-    listed && gone
+    let left = tree.live.iter().flatten().map(|&(pid, _)| pid).collect();
+    (listed && gone, left)
 }
 
 #[cfg(not(unix))]
 pub(crate) fn stop_tree(_root: u32, _reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
     false
+}
+
+#[cfg(not(unix))]
+fn stop_tree_reporting(
+    _root: u32,
+    _reaped: &mut dyn FnMut() -> std::io::Result<bool>,
+) -> (bool, Vec<u32>) {
+    (false, Vec::new())
 }
 
 /// The session id out of the run transcript: its last 20000 bytes, the

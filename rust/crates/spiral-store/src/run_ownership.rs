@@ -109,6 +109,20 @@ impl OwnershipStore {
         Ok(file)
     }
 
+    /// Can a claim be persisted now? A corrupt ledger can: the claim
+    /// sets it aside.
+    ///
+    /// # Errors
+    /// The ledger cannot be locked, read or written.
+    pub fn writable(&self) -> io::Result<()> {
+        let _lock = self.lock()?;
+        match self.load() {
+            Ok(map) => self.save(&map),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Load the whole map (an absent file is the empty map).
     pub fn load(&self) -> io::Result<OwnershipMap> {
         read_map(&self.items_path())

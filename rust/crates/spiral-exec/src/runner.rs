@@ -2402,10 +2402,13 @@ pub fn run_one(
             append(store, &span);
         }
     }
-    started.attrs.insert(
-        spiral_core::run_ownership::EPOCH_ATTR.into(),
-        json!(ownership_epoch),
-    );
+    // Epoch 0 is no claim: stamped, the store would refuse the span.
+    if ownership_epoch != 0 {
+        started.attrs.insert(
+            spiral_core::run_ownership::EPOCH_ATTR.into(),
+            json!(ownership_epoch),
+        );
+    }
     match store.append(&started) {
         // An earlier process used this run number: the span that would name
         // the worktree is dropped, so the name goes in one of its own.
@@ -4881,11 +4884,16 @@ fn fenced_run_finished(
     epoch: u64,
     span: &mut spiral_core::span::Span,
 ) -> bool {
+    // A claim that never persisted was not superseded: its finish lands.
+    if epoch == 0 {
+        return true;
+    }
     span.attrs
         .insert(spiral_core::run_ownership::EPOCH_ATTR.into(), json!(epoch));
+    // Nor was a run whose record is gone with a ledger set aside.
     let record = match ownership.record(item) {
+        Ok(None) | Err(_) => return true,
         Ok(record) => record,
-        Err(_) => return true,
     };
     if spiral_core::run_ownership::fence(record.as_ref(), &run.to_string(), epoch)
         == spiral_core::run_ownership::Fence::Current
@@ -5791,6 +5799,8 @@ pub fn serve(
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
+    let ledger = OwnershipStore::new(store.home());
+    let mut ledger_down = false;
     let mut last_request_sweep = f64::NEG_INFINITY;
     // The loud park's dedupe (issue #210): (item, run, reason) pairs
     // the loop already named on stderr - a spinning park stays silent
@@ -5998,7 +6008,20 @@ pub fn serve(
         // The pop: the scheduler's line skips the plan's deferrals in
         // place (issue #242); without the configuration the pop is
         // exactly the shipped first-in-first-out one.
-        let popped = if holding {
+        // No job leaves the line while its run could not be claimed
+        // (issue #4679): it waits for the ledger, it is not spent.
+        if !queue.is_empty() {
+            let answer = run_recheck::retried(|| ledger.writable());
+            if let Err(e) = &answer {
+                if !ledger_down {
+                    eprintln!("spiral runner: the ownership ledger is unwritable, waiting: {e}");
+                }
+            }
+            ledger_down = answer.is_err();
+        }
+        let popped = if ledger_down {
+            None
+        } else if holding {
             queue.pop_continuation(&control.held)
         } else if scheduling_on {
             queue.pop_scheduled(&deferred)
@@ -6046,7 +6069,9 @@ pub fn serve(
                 }
             }
             if park_idle {
-                if scheduling_on && !queue.is_empty() && !holding {
+                if ledger_down {
+                    std::thread::sleep(CONTROL_POLL);
+                } else if scheduling_on && !queue.is_empty() && !holding {
                     // A fully deferred line (issue #242): a bounded
                     // park that pops nothing - a push or the next
                     // interval's re-plan wakes the line.

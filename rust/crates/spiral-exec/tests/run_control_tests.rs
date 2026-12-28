@@ -708,23 +708,73 @@ fn a_takeover_interrupts_the_superseded_run_and_the_queue_runs_on() {
     assert!(!spans.iter().any(|span| span.kind == "model_retry"));
 }
 
-/// An unreadable ledger interrupts the live run and starts no later one,
-/// holds nothing, and lets work through once it reads again.
+/// An unreadable ledger interrupts the live run and starts no later one.
+/// The waiting job stays in line and runs once the ledger reads again.
 #[test]
 fn an_unreadable_record_interrupts_and_never_wedges_the_queue() {
     let f = Fixture::new("noledger");
-    let queue = during_first_run(&f, break_ledger, &mut |f| finished(f, "interrupted") >= 2);
+    let mut passes = 0;
+    let queue = during_first_run(&f, break_ledger, &mut |f| {
+        passes += u32::from(finished(f, "interrupted") >= 1);
+        passes > 5
+    });
     assert_tree_gone(&f);
     assert_eq!(f.argv().len(), 1, "no builder starts on an unread claim");
     assert_eq!(finished(&f, "success"), 0);
-    assert!(queue.is_empty() && !held_path(&f.store).exists());
+    assert_eq!(queue.len(), 1, "the waiting job is not spent");
+    assert!(!held_path(&f.store).exists());
 
     std::fs::remove_dir(ledger(&f)).expect("repaired");
-    queue.push(job(1));
     f.serve_until(&queue, &f.config(), Duration::from_secs(60), &mut |f| {
         finished(f, "success") >= 1
     });
     assert_eq!(finished(&f, "success"), 1);
+    assert_eq!(start_order(&f.argv()), [1, 2]);
+}
+
+/// Another claim finds the ledger corrupt and resets it: the live run is
+/// interrupted as unreadable, never as taken over.
+#[test]
+fn a_ledger_reset_is_not_reported_as_a_takeover() {
+    let f = Fixture::new("reset");
+    during_first_run(
+        &f,
+        |f| {
+            std::fs::write(ledger(f), "{half").expect("corrupt");
+            spiral_store::run_ownership::OwnershipStore::new(f.store.home())
+                .claim(&item(9), "999", None, None, 1)
+                .expect("claim");
+        },
+        &mut |f| finished(f, "success") >= 1,
+    );
+    assert_eq!(finished(&f, "interrupted"), 1);
+    let spans = f.store.read_item(&item(1)).spans;
+    assert!(!spans.iter().any(|span| span.kind == "superseded_payload"));
+}
+
+/// The ledger lost between the dequeue and the claim: the run is on the
+/// trail as interrupted and no builder starts.
+#[test]
+fn a_claim_that_cannot_persist_is_recorded_as_interrupted() {
+    let f = Fixture::new("noclaim");
+    std::fs::create_dir_all(ledger(&f)).expect("a directory where the file goes");
+    let agent = OpenCodeRunner::from_home(&f.root.join("home"));
+    spiral_exec::runner::run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &f.store,
+        &f.config(),
+        None,
+        None,
+        &job(1),
+        5,
+        None,
+        &mut now,
+    );
+    assert!(f.argv().is_empty());
+    assert_eq!(finished(&f, "interrupted"), 1);
+    let spans = f.store.read_item(&item(1)).spans;
+    assert!(spans.iter().any(|span| span.kind == "run_started"));
 }
 
 #[test]
@@ -762,6 +812,8 @@ fn leftover(f: &Fixture, number: u64, run: u64) -> std::process::Child {
         run,
         pid: child.id(),
         started: String::from_utf8_lossy(&started.stdout).trim().to_string(),
+        boot: spiral_exec::run_recheck::boot_id().expect("boot id"),
+        members: Vec::new(),
     };
     std::fs::write(path, serde_json::to_vec(&record).expect("json")).expect("record");
     child
