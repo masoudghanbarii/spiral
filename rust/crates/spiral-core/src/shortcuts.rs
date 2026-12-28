@@ -146,6 +146,8 @@ impl Chord {
 /// A shortcut a person can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Id {
+    Back,
+    Forward,
     Palette,
     Settings,
     SearchItems,
@@ -174,6 +176,8 @@ impl Id {
     /// Its name in the bindings file.
     pub fn name(self) -> &'static str {
         match self {
+            Id::Back => "back",
+            Id::Forward => "forward",
             Id::Palette => "palette",
             Id::Settings => "settings",
             Id::SearchItems => "search-items",
@@ -296,6 +300,20 @@ static SECTIONS: [Section; 7] = [
                 MAIN,
                 "Toggle sidebar",
                 "Show or hide the Projects sidebar.",
+            ),
+            bound(
+                Id::Back,
+                "cmd-alt-[",
+                MAIN,
+                "Go back",
+                "Return to the screen before. Also Backspace outside a field, and the mouse's back button.",
+            ),
+            bound(
+                Id::Forward,
+                "cmd-alt-]",
+                MAIN,
+                "Go forward",
+                "Undo going back. Also the mouse's forward button.",
             ),
             fixed(
                 &["/", "?"],
@@ -935,7 +953,7 @@ mod tests {
         let all = names.len();
         names.sort_unstable();
         names.dedup();
-        assert_eq!((names.len(), all), (22, 22));
+        assert_eq!((names.len(), all), (24, 24));
         for id in ids() {
             assert!(fits(id, &keys.chord(id)), "{id:?}");
         }

@@ -277,11 +277,12 @@ mod tests {
             // A press by itself is for what is no part to click: the zones
             // that take the focus, the window's drag, and the backdrops of
             // the palette, the logo's menu, the Connect sheet and a panel
-            // opened over the content. A new one is weighed here.
+            // opened over the content, and the mouse's back and forward
+            // buttons. A new one is weighed here.
             let presses =
                 code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
             let known = match path.rsplit('/').next() {
-                Some("main.rs") => 5,
+                Some("main.rs") => 7,
                 Some("shell.rs") => 8,
                 Some("connect_sheet.rs") => 2,
                 _ => 0,

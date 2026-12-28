@@ -7,7 +7,7 @@
 
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
-    ListState, MouseButton, SharedString, Task, Window, WindowHandle,
+    ListState, MouseButton, NavigationDirection, SharedString, Task, Window, WindowHandle,
 };
 use gpui_platform::application;
 use spiral_core::agent_conversation::{AgentConversation, Ask};
@@ -288,6 +288,10 @@ struct Shell {
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
     known: Vec<String>,
+    /// The screen last drawn, and the ones back and forward go to.
+    seen: Screen,
+    behind: Vec<Screen>,
+    ahead: Vec<Screen>,
     /// Every work item read; the window shows those of the added projects.
     every_item: Vec<spiral_core::state::ItemView>,
     blocks: TerminalBlocks,
@@ -928,6 +932,9 @@ impl Shell {
             home: spiral_home(),
             templates: Vec::new(),
             known: Vec::new(),
+            seen: Screen::NewConversation,
+            behind: Vec::new(),
+            ahead: Vec::new(),
             every_item: Vec::new(),
             blocks: TerminalBlocks::default(),
             command: None,
@@ -1674,6 +1681,30 @@ impl Shell {
     }
 
     /// The field the keyboard types into when nothing else asked for it.
+    /// Remember the screen that was left, whatever moved the window.
+    fn note_screen(&mut self) {
+        if self.screen != self.seen {
+            self.behind
+                .push(std::mem::replace(&mut self.seen, self.screen));
+            self.ahead.clear();
+        }
+    }
+
+    /// Go to the screen before this one, or with `back` off, undo that.
+    fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_screen();
+        let (from, to) = match back {
+            true => (&mut self.behind, &mut self.ahead),
+            false => (&mut self.ahead, &mut self.behind),
+        };
+        let Some(screen) = from.pop() else {
+            return;
+        };
+        to.push(self.screen);
+        self.seen = screen;
+        self.show(screen, window, cx);
+    }
+
     fn own_field(&self) -> Option<Field> {
         match self.screen {
             Screen::NewConversation => Some(Field::Prompt),
@@ -2308,6 +2339,14 @@ impl Shell {
                 self.close_palette();
                 self.add_project(cx);
             }
+            PaletteAction::Back => {
+                self.close_palette();
+                self.go(true, window, cx);
+            }
+            PaletteAction::Forward => {
+                self.close_palette();
+                self.go(false, window, cx);
+            }
             PaletteAction::Fleet => {
                 self.show(Screen::Fleet, window, cx);
                 self.reveal(Panel::Projects, window);
@@ -2471,6 +2510,8 @@ impl Shell {
         let prompting = matches!(self.field, None | Some(Field::Prompt));
         let commanding = matches!(self.field, None | Some(Field::Command));
         match id {
+            Id::Back => self.go(true, window, cx),
+            Id::Forward => self.go(false, window, cx),
             Id::Palette => self.open_palette(window, cx),
             Id::Settings => open_settings(None, cx),
             Id::SearchItems => self.act(ShellAction::Edit(Field::Items), window, cx),
@@ -3226,6 +3267,7 @@ fn now_millis() -> u64 {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_screen();
         if !self.focused_once {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
@@ -3485,6 +3527,14 @@ impl Render for Shell {
                 self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile,
                 |root| root.key_context("TextField"),
             )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.go(true, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.go(false, window, cx)),
+            )
             .on_action(cx.listener(|this, action: &MenuCommand, window, cx| {
                 this.run_menu(action.0, window, cx)
             }))
@@ -3732,6 +3782,17 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                // With nothing to type into, Backspace goes back.
+                // The factory and its file keep the key for their own.
+                if key == "backspace"
+                    && this.field.is_none()
+                    && !this.palette_open
+                    && !this.screen.is_factory()
+                {
+                    this.go(true, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let taken = match (key, this.screen) {
                     (_, Screen::NewConversation) => {
                         this.field == Some(Field::Prompt)
@@ -3828,6 +3889,8 @@ impl Render for Shell {
                                 PaletteAction::NewConversation => Some(Id::NewConversation),
                                 PaletteAction::Settings => Some(Id::Settings),
                                 PaletteAction::Search => Some(Id::SearchItems),
+                                PaletteAction::Back => Some(Id::Back),
+                                PaletteAction::Forward => Some(Id::Forward),
                                 _ => None,
                             };
                             let shortcut = match id {
@@ -5589,6 +5652,27 @@ mod tests {
             assert_eq!(shell.history.len(), super::HISTORY_LINES);
             assert_eq!(shell.history.last().map(String::as_str), Some("echo 104"));
         });
+    }
+
+    #[gpui::test]
+    fn back_and_forward_walk_the_screens(cx: &mut TestAppContext) {
+        use super::{Screen, ShellAction};
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let screen = |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.screen);
+        let first = screen(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.act(ShellAction::OpenFleet, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-alt-[");
+        assert!(screen(cx) == first, "the back keys go back");
+        cx.simulate_keystrokes("cmd-alt-]");
+        assert!(screen(cx) == Screen::Overview, "the forward keys undo it");
+        cx.simulate_keystrokes("backspace");
+        assert!(screen(cx) == first, "Backspace outside a field goes back");
+        cx.simulate_keystrokes("backspace");
+        assert!(screen(cx) == first, "in the prompt it only erases");
     }
 
     /// Removing the current project gives back what was left in the next

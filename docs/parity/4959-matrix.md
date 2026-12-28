@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 66 missing, 41 unverified |
 | C. Settings items | 291 | 8 blocked, 194 fake, 13 missing, 76 unverified |
-| D. Main window controls | 89 | 2 blocked, 14 fake, 33 missing, 40 unverified |
-| **Total** | **547** | 10 blocked, 208 fake, 122 missing, 207 unverified |
+| D. Main window controls | 89 | 2 blocked, 14 fake, 32 missing, 41 unverified |
+| **Total** | **547** | 10 blocked, 208 fake, 121 missing, 208 unverified |
 
 ## Slices and acceptance scripts
 
@@ -539,7 +539,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W3 | Title bar > diff counter | Opens the changes sidebar | git, read only | none | ---- | fake | S2 |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | fake | S0: remove |
-| W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | none | none | ---- | missing | S0 |
+| W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not |
 | W9 | First run | Empty product, no project inferred from disk | projects.json | folders | ---E | unverified | S0 #4964: empty state clicked through |
 | W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
 | W11 | Sidebar > search projects | Filters projects | memory | spiral-gpui | ---- | unverified | S2 |
