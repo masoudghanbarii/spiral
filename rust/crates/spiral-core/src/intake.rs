@@ -1881,6 +1881,60 @@ pub fn stream_reconnect_phase(spans: &[Span], now: f64) -> Option<Value> {
     }))
 }
 
+/// `stream_state` (issue #4681): the stream supervisor changed state -
+/// `live`, `silent`, `replacing` or `parked`. The caller numbers the
+/// stream spans (`seq`), which orders the changes of one second.
+pub fn stream_state_span(
+    state: &str,
+    error: Option<&str>,
+    silent_s: f64,
+    seq: u64,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("state".into(), json!(state));
+    attrs.insert("silent_s".into(), json!(silent_s.round()));
+    attrs.insert("seq".into(), json!(seq));
+    if let Some(error) = error {
+        attrs.insert("error".into(), json!(error));
+    }
+    intake_span(
+        format!("stream_state|{ts}|{state}|{seq}"),
+        ts,
+        None,
+        "stream_state",
+        attrs,
+        factory,
+    )
+}
+
+/// The supervisor's state the trace says is current, for the stream
+/// health view: the newest stream span by `ts`, then `seq`. `None` when
+/// that is a loss which did not park: the reconnect phase speaks then.
+pub fn stream_supervisor_state(spans: &[Span]) -> Option<Value> {
+    let last = spans
+        .iter()
+        .filter(|span| {
+            matches!(
+                span.kind.as_str(),
+                "stream_state" | "stream_open" | "stream_recovered" | "stream_error"
+            )
+        })
+        .max_by_key(|span| (&span.ts, span.attrs.get("seq").and_then(Value::as_u64)))?;
+    let state = match last.kind.as_str() {
+        "stream_state" => last.attrs.get("state")?.clone(),
+        "stream_error" if last.attrs.contains_key("parked") => json!("parked"),
+        "stream_error" => return None,
+        _ => json!("live"),
+    };
+    Some(json!({
+        "state": state,
+        "since": last.ts,
+        "error": last.attrs.get("error"),
+    }))
+}
+
 /// `stream_recovered`: after a stream error and the reopen, the gap it
 /// took, in seconds (the issue's acceptance item). Fleet-level.
 pub fn stream_recovered_span(gap_s: f64, ts: &str, factory: &str) -> Span {

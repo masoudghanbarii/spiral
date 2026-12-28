@@ -906,8 +906,8 @@ pub fn collect_payload(options: &Options) -> Value {
             );
         }
     }
-    // The intake's pending reconnect (issue #4674), from the newest fleet
-    // days of its stream spans.
+    // The intake's pending reconnect (issue #4674) and supervisor state
+    // (issue #4681), from the newest fleet days of its stream spans.
     if let Ok(store) = TraceStore::open(spiral_home()) {
         let dates = store.fleet_dates();
         let spans: Vec<Span> = dates
@@ -918,6 +918,11 @@ pub fn collect_payload(options: &Options) -> Value {
         if let Some(phase) = spiral_core::intake::stream_reconnect_phase(&spans, now) {
             if let Some(stream) = payload.get_mut("stream").and_then(Value::as_object_mut) {
                 stream.insert("reconnect".into(), phase);
+            }
+        }
+        if let Some(state) = spiral_core::intake::stream_supervisor_state(&spans) {
+            if let Some(stream) = payload.get_mut("stream").and_then(Value::as_object_mut) {
+                stream.insert("supervisor".into(), state);
             }
         }
     }

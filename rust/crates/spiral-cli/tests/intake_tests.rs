@@ -313,6 +313,60 @@ fn a_missing_or_empty_relay_configuration_exits_two() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_relay_that_refuses_us_is_parked() {
+    let home = temp_dir("parked-home");
+    let root = temp_dir("parked-root");
+    for dir in [&home, &root] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    write_factory(&root, "on");
+    let Ok(store) = TraceStore::open(&home) else {
+        return assert!(home.is_file(), "the trace store did not open");
+    };
+    let refused = FakeEventSource::new_broken(Vec::<String>::new(), "http_403");
+    let opener = FakeEventSourceFactory::new([refused]);
+    let stop_opener = opener.clone();
+    let mut now_fn = || 10.0;
+    let mut sleeps = Vec::new();
+    let mut sleep_fn = |seconds: u64| sleeps.push(seconds);
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+    // The refusal waits the parked interval, not the first ladder step.
+    assert_eq!(sleeps.first(), Some(&300));
+    // Up to the refusal: the scripted end's own failed open comes after.
+    let mut spans = store.fleet_spans();
+    spans.retain(|span| span.attrs.get("error") != Some(&serde_json::json!("open_failed")));
+    let parked = spiral_core::intake::stream_supervisor_state(&spans);
+    assert_eq!(
+        parked.as_ref().and_then(|state| state["state"].as_str()),
+        Some("parked")
+    );
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_loop_judges_events_and_lives_through_a_break() {
     let home = temp_dir("loop-home");
     std::fs::create_dir_all(&home).unwrap();

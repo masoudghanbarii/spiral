@@ -213,6 +213,9 @@ pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==
 if(d.revision!=null)lastRunningRevision=d.revision;
 document.title='issue-agent · '+(n>0?n+' running':'idle');
 }
+function supervisorCell(v){
+if(!v)return '<span class="dim">-</span>';
+return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' since '+shortIso(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
 function reconnectCell(r){
 if(!r)return '<span class="dim">-</span>';
 if(r.phase==='backing_off')return pill('warn','backing off')+' next try in '+esc(r.remaining_s)+'s of '+esc(r.retry_in)+'s (loss '+esc(r.streak)+')';
@@ -250,12 +253,12 @@ rows+=runRow(r,false)+
 '</td></tr>';});
 rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
-st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th><th>intake relay</th></tr>'+
+st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th><th>intake relay</th><th>supervisor</th></tr>'+
 '<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
 '<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">-</span>')+
 '</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
 '</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+
-'</td><td>'+reconnectCell(s.reconnect)+'</td></tr></table>';
+'</td><td>'+reconnectCell(s.reconnect)+'</td><td>'+supervisorCell(s.supervisor)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
 else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+

@@ -1600,3 +1600,30 @@ fn the_reconnect_phase_follows_the_newest_stream_span() {
     assert_eq!(stream_reconnect_phase(&legacy, 101.0), None);
     assert_eq!(stream_reconnect_phase(&[], 101.0), None);
 }
+
+#[test]
+fn the_supervisor_state_is_the_last_written_one() {
+    use spiral_core::intake::{stream_loss_span, stream_state_span, stream_supervisor_state};
+    let at = "1970-01-01T00:01:40Z";
+    let state = |spans: &[spiral_core::span::Span]| {
+        stream_supervisor_state(spans).map(|s| s["state"].as_str().unwrap_or_default().to_string())
+    };
+    let open = stream_recovered_span(1.0, at, "v");
+    let silent = stream_state_span("silent", Some("curl_exit_7"), 120.4, 1, at, "v");
+    let replacing = stream_state_span("replacing", None, 121.0, 2, at, "v");
+    assert_ne!(silent.id, replacing.id);
+    assert_eq!(state(&[]), None);
+    assert_eq!(state(std::slice::from_ref(&open)).as_deref(), Some("live"));
+    assert_eq!(
+        state(&[open, silent, replacing]).as_deref(),
+        Some("replacing")
+    );
+
+    let refused = spiral_core::error_classification::classify_transport("http_403", None);
+    assert_eq!(refused.status, 403);
+    let mut loss = stream_loss_span("http_403", &refused, 300, 2, 1, at, "v");
+    // A loss leaves the word to the reconnect phase, unless it parked.
+    assert_eq!(state(std::slice::from_ref(&loss)), None);
+    loss.attrs.insert("parked".into(), serde_json::json!(true));
+    assert_eq!(state(&[loss]).as_deref(), Some("parked"));
+}

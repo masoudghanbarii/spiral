@@ -16,8 +16,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::OnceLock;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::stream_supervisor::Timing;
 
 /// The reconnect backoff of the relay connection (issue #40): one
 /// second after the first break, doubling from there (`1, 2, 4, 8, 16,
@@ -94,6 +100,17 @@ impl ReconnectPolicy {
     }
 }
 
+/// One bounded read of an [`EventSource`] (issue #4681).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Polled {
+    /// The next line.
+    Line(String),
+    /// Nothing arrived in time; the stream is still open.
+    Idle,
+    /// The stream ended.
+    Closed,
+}
+
 /// One connected event stream (issue #40): [`next_line`](Self::next_line)
 /// yields the stream's lines one by one; `None` means the stream broke
 /// or closed and the runner backs off and reopens. The runner drives
@@ -101,6 +118,13 @@ impl ReconnectPolicy {
 pub trait EventSource {
     /// The next line of the event stream, `None` at the end.
     fn next_line(&mut self) -> Option<String>;
+
+    /// [`next_line`](Self::next_line) that waits at most `wait`. A
+    /// source that never waits answers at once, and is never idle.
+    fn poll_line(&mut self, wait: Duration) -> Polled {
+        let _ = wait;
+        self.next_line().map_or(Polled::Closed, Polled::Line)
+    }
 
     /// A safe error class for the stream that just ended - an exit
     /// code, an error kind. Never the URL, never the secret.
@@ -123,9 +147,28 @@ pub trait SseOpener {
     fn open_error(&self) -> Option<String> {
         None
     }
+
+    /// The seconds the supervisor judges silence by: they only go
+    /// forward.
+    fn clock_s(&self) -> f64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64()
+    }
+
+    /// The supervisor's thresholds.
+    fn timing(&self) -> Timing {
+        Timing::default()
+    }
 }
 
-/// The shipped [`SseOpener`]: `curl -sS -N -H "Accept: text/event-stream"
+/// The line curl appends after the transfer (`-w`), so an HTTP refusal
+/// keeps its status.
+const STATUS_TRAILER: &str = ": spiral-http-status ";
+
+/// The lines a reader thread may hold before it stops reading curl.
+const READ_AHEAD_LINES: usize = 1024;
+
+/// The shipped [`SseOpener`]: `curl -sS --fail -N -H "Accept: text/event-stream"
 /// <url>` per connection (issue #40). `-N` disables curl's own
 /// buffering, so lines arrive as the relay sends them. The URL is held
 /// here and printed nowhere.
@@ -153,40 +196,102 @@ impl SseOpener for CurlEventSourceFactory {
 }
 
 /// The shipped [`EventSource`]: one live `curl` child, its stdout read
-/// line by line. The child is killed and reaped when the source drops;
-/// a stream's end records the child's exit code as the last error
+/// line by line on a thread of its own, so a read can time out. The child
+/// is killed and reaped when the source drops; a stream's end records an
+/// HTTP refusal (`http_<status>`), else the child's exit code
 /// (`curl_exit_<code>`), or `read_failed` for a stdout error. Nothing
 /// else is captured (issue #40: no URL, no secret in any span).
 #[derive(Debug)]
 pub struct CurlEventSource {
     child: Child,
-    reader: BufReader<ChildStdout>,
-    after_cr: bool,
+    lines: Option<Receiver<io::Result<String>>>,
+    reader: Option<JoinHandle<()>>,
+    http_status: Option<u16>,
     last_error: Option<String>,
 }
 
 impl CurlEventSource {
-    /// Spawn one `curl` against `url`; `None` when the process cannot
-    /// start.
+    /// Spawn one `curl` against `url`; `None` when the process or its
+    /// reader cannot start.
     pub fn spawn(url: &str) -> Option<CurlEventSource> {
-        let mut child = Command::new("curl")
-            .arg("-sS")
-            .arg("-N")
-            .arg("-H")
-            .arg("Accept: text/event-stream")
+        let child = Command::new("curl")
+            .args(["-sS", "--fail", "-N", "-H", "Accept: text/event-stream"])
+            .arg("-w")
+            .arg(format!("{STATUS_TRAILER}%{{http_code}}\n"))
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let stdout = child.stdout.take()?;
-        Some(CurlEventSource {
+        // Built first: from here a failure drops it, which reaps curl.
+        let mut source = CurlEventSource {
             child,
-            reader: BufReader::new(stdout),
-            after_cr: false,
+            lines: None,
+            reader: None,
+            http_status: None,
             last_error: None,
-        })
+        };
+        let mut stdout = BufReader::new(source.child.stdout.take()?);
+        let (sender, receiver) = mpsc::sync_channel(READ_AHEAD_LINES);
+        source.lines = Some(receiver);
+        let reader = std::thread::Builder::new()
+            .name("relay-reader".into())
+            .spawn(move || {
+                let mut after_cr = false;
+                while let Some(line) = read_sse_line(&mut stdout, &mut after_cr).transpose() {
+                    let failed = line.is_err();
+                    if sender.send(line).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        source.reader = Some(reader);
+        Some(source)
+    }
+
+    /// The curl child's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// EOF: the stream closed. The HTTP status or the exit code is the
+    /// safe class (7 connect refused, 28 timeout, …); no code is
+    /// "unknown_curl_end".
+    fn end(&mut self) -> Polled {
+        if self.last_error.is_none() {
+            let code = self
+                .child
+                .wait()
+                .ok()
+                .and_then(|status| status.code())
+                .unwrap_or(-1);
+            self.last_error = Some(match self.http_status {
+                Some(status) if status >= 400 => format!("http_{status}"),
+                _ => format!("curl_exit_{code}"),
+            });
+        }
+        Polled::Closed
+    }
+
+    fn accept(&mut self, line: io::Result<String>) -> Option<Polled> {
+        match line {
+            // The trailer follows the body's last byte, so it may share
+            // the line of a body cut mid-line.
+            Ok(mut line) => match line.rfind(STATUS_TRAILER) {
+                Some(at) => {
+                    self.http_status = line[at + STATUS_TRAILER.len()..].parse().ok();
+                    line.truncate(at);
+                    (!line.is_empty()).then_some(Polled::Line(line))
+                }
+                None => Some(Polled::Line(line)),
+            },
+            Err(_) => {
+                self.last_error = Some("read_failed".into());
+                Some(Polled::Closed)
+            }
+        }
     }
 }
 
@@ -227,24 +332,29 @@ fn read_sse_line(reader: &mut impl BufRead, after_cr: &mut bool) -> io::Result<O
 
 impl EventSource for CurlEventSource {
     fn next_line(&mut self) -> Option<String> {
-        match read_sse_line(&mut self.reader, &mut self.after_cr) {
-            Ok(None) => {
-                // EOF: the stream closed. The exit code is the safe
-                // class (7 connect refused, 28 timeout, …); no code is
-                // "unknown_curl_end".
-                let code = self
-                    .child
-                    .wait()
-                    .ok()
-                    .and_then(|status| status.code())
-                    .unwrap_or(-1);
-                self.last_error = Some(format!("curl_exit_{code}"));
-                None
+        loop {
+            match self.poll_line(Duration::from_secs(3600)) {
+                Polled::Line(line) => return Some(line),
+                Polled::Closed => return None,
+                Polled::Idle => {}
             }
-            Ok(Some(line)) => Some(line),
-            Err(_) => {
-                self.last_error = Some("read_failed".into());
-                None
+        }
+    }
+
+    fn poll_line(&mut self, wait: Duration) -> Polled {
+        loop {
+            let received = match &self.lines {
+                Some(lines) => lines.recv_timeout(wait),
+                None => Err(RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok(line) => {
+                    if let Some(polled) = self.accept(line) {
+                        return polled;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Polled::Idle,
+                Err(RecvTimeoutError::Disconnected) => return self.end(),
             }
         }
     }
@@ -256,8 +366,13 @@ impl EventSource for CurlEventSource {
 
 impl Drop for CurlEventSource {
     fn drop(&mut self) {
+        // The receiver first: a reader blocked on a full channel ends.
+        self.lines = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 

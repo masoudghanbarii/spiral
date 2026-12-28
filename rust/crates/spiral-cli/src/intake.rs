@@ -51,8 +51,9 @@ use spiral_core::intake::{
     event_seen_span, factory_reload_rejected_span, factory_reloaded_span, fast_path_span,
     loop_guard_rejection_span, notify_only_span, parse_sse, plugin_check_span, plugin_denied_span,
     queue_full_drop_span, queued_span, run_requeued_span, skipped_span, stream_loss_span,
-    stream_open_span, stream_recovered_span, unmatched_webhook_span, verify_signature_relayed,
-    Admit, IntakeJob, IntakeState, SkipReason, SseEvent, WebhookEvent, HOUR_WINDOW,
+    stream_open_span, stream_recovered_span, stream_state_span, unmatched_webhook_span,
+    verify_signature_relayed, Admit, IntakeJob, IntakeState, SkipReason, SseEvent, WebhookEvent,
+    HOUR_WINDOW,
 };
 use spiral_core::intake_registry::{
     intake_event_key, overlap_warnings, ClaimOutcome, IntakeDefinition,
@@ -70,9 +71,8 @@ use spiral_core::sync::{
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
-use spiral_exec::stream::{
-    CurlEventSourceFactory, EventSource, Reconnect, ReconnectPolicy, SseOpener,
-};
+use spiral_exec::stream::{CurlEventSourceFactory, Reconnect, ReconnectPolicy, SseOpener};
+use spiral_exec::stream_supervisor::{is_blocked, Output, Supervisor, PARK_RETRY_S};
 use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skillset};
 use spiral_store::intake_admissions::{AdmissionOutcome, IntakeAdmissionStore};
 use spiral_store::intake_claims::IntakeClaimStore;
@@ -83,6 +83,7 @@ use spiral_store::trace::{spiral_home, TraceStore};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::serve;
 
@@ -1675,7 +1676,9 @@ pub struct LoopFrame<'a> {
 /// (issue #127) before anything is queued. A break or a failed open is
 /// a `stream_error` span with a safe class, the wait and the streak; the
 /// [`ReconnectPolicy`] decides the wait - none after the first loss, then
-/// doubling to 60, until a session stays up (issue #4674). The loop
+/// doubling to 60, until a session stays up (issue #4674). A relay that
+/// refuses us parks at [`PARK_RETRY_S`]; a silent connection is replaced
+/// by the [`Supervisor`] without a break (issue #4681). The loop
 /// returns the intake state it ended with (the tests' evidence; the
 /// shipped command lets it go with the process).
 pub fn stream_loop<O: SseOpener>(
@@ -1705,7 +1708,8 @@ pub fn stream_loop<O: SseOpener>(
     let mut policy = ReconnectPolicy::default();
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
-    let mut pending: Vec<String> = Vec::new();
+    // Whether this relay has shown a keepalive.
+    let mut armed = false;
 
     // The durable inbox's recovery (issue #182): the pending rows of an
     // interrupted attempt replay exactly once at the start - the durable
@@ -1726,89 +1730,82 @@ pub fn stream_loop<O: SseOpener>(
             return state;
         }
         let reconnect: Reconnect = match opener.open() {
-            Some(mut source) => {
+            Some(source) => {
                 let epoch = (hooks.now)();
                 if !ever_opened {
                     // The first connect of the process: `broken_at` can
                     // only be set after a first open, so None is given.
-                    append(store, &stream_open_span(&stamp(epoch), version));
+                    append_stream(store, stream_open_span(&stamp(epoch), version));
                     ever_opened = true;
                 } else if let Some(since) = broken_at.take() {
                     // A reopen after a break: the gap since it broke.
-                    append(
+                    append_stream(
                         store,
-                        &stream_recovered_span(epoch - since, &stamp(epoch), version),
+                        stream_recovered_span(epoch - since, &stamp(epoch), version),
                     );
                 }
 
-                // Whether the relay sent anything at all: `open` only
-                // starts the transport, so a connect that hangs and times
-                // out is no session however long it took.
-                let mut heard = false;
+                // The supervisor reads the lines into frames and replaces
+                // a silent connection (issue #4681).
+                let clock = || opener.clock_s();
+                let mut link = Supervisor::new(source, opener.timing(), armed, clock());
+                let mut session_from = epoch;
 
-                // The read loop: frame the lines into SSE events.
                 loop {
-                    match source.next_line() {
-                        Some(line) => {
-                            heard = true;
-                            let line = line.trim_end_matches('\r').to_string();
-                            if line.is_empty() {
-                                // A blank line closes a frame - an SSE
-                                // frame with nothing in it is no event.
-                                if !pending.is_empty() {
-                                    let frame_lines = std::mem::take(&mut pending);
-                                    judge_frame(
-                                        &parse_sse(&frame_lines),
-                                        secret,
-                                        frame,
-                                        &mut state,
-                                        hooks,
-                                        runner,
-                                    );
-                                    // A change seen at a judged frame
-                                    // boundary (issue #155): the frame
-                                    // is judged, nothing of the stream
-                                    // is half-read; the cycle returns
-                                    // and drains - no `stream_error`
-                                    // span, the connection was healthy.
-                                    if factory_changed(hooks) {
-                                        return state;
-                                    }
-                                }
-                            } else {
-                                pending.push(line);
+                    match link.next(opener, &clock) {
+                        Output::Frame(lines) => {
+                            judge_frame(
+                                &parse_sse(&lines),
+                                secret,
+                                frame,
+                                &mut state,
+                                hooks,
+                                runner,
+                            );
+                            // A change seen at a judged frame boundary
+                            // (issue #155): the frame is judged, the
+                            // cycle returns and drains - no
+                            // `stream_error` span, the connection was
+                            // healthy.
+                            if factory_changed(hooks) {
+                                return state;
                             }
                         }
-                        None => {
-                            // A last frame without a trailing blank is
-                            // still a frame.
-                            if !pending.is_empty() {
-                                let frame_lines = std::mem::take(&mut pending);
-                                judge_frame(
-                                    &parse_sse(&frame_lines),
-                                    secret,
-                                    frame,
-                                    &mut state,
-                                    hooks,
-                                    runner,
-                                );
-                                // The same frame-boundary check (issue
-                                // #155): judged first, then the cycle's
-                                // clean end - the break of the socket
-                                // itself is never recorded as an error
-                                // when a definition change ends the
-                                // stream.
-                                if factory_changed(hooks) {
-                                    return state;
-                                }
+                        Output::State(change) => {
+                            let at = (hooks.now)();
+                            if change.swapped {
+                                session_from = at;
                             }
+                            append(
+                                store,
+                                &stream_state_span(
+                                    change.state.word(),
+                                    change.error.as_deref(),
+                                    change.silent_s,
+                                    next_stream_seq(),
+                                    &stamp(at),
+                                    version,
+                                ),
+                            );
+                        }
+                        Output::Closed(error) => {
+                            // Whether the relay sent anything at all:
+                            // `open` only starts the transport, so a
+                            // connect that hangs and times out is no
+                            // session however long it took.
+                            armed = link.armed();
                             let lost_at = (hooks.now)();
                             broken_at = Some(lost_at);
-                            let class = source
-                                .last_error()
-                                .unwrap_or_else(|| "stream_closed".into());
-                            let session_s = if heard { lost_at - epoch } else { 0.0 };
-                            let reconnect = policy.session_lost(session_s);
+                            let class = error.unwrap_or_else(|| "stream_closed".into());
+                            let session_s = if link.heard() {
+                                lost_at - session_from
+                            } else {
+                                0.0
+                            };
+                            let mut reconnect = policy.session_lost(session_s);
+                            if is_blocked(&class) {
+                                reconnect.retry_in_s = PARK_RETRY_S;
+                            }
                             append_stream_loss(store, &class, &reconnect, lost_at, version);
                             break reconnect;
                         }
@@ -1818,9 +1815,12 @@ pub fn stream_loop<O: SseOpener>(
             None => {
                 // The open failed before any stream existed. It takes a
                 // ladder step and is recorded with its wait like a loss.
-                let reconnect = policy.open_failed();
+                let mut reconnect = policy.open_failed();
                 let failed_at = (hooks.now)();
                 let error = opener.open_error().unwrap_or_else(|| "open_failed".into());
+                if is_blocked(&error) {
+                    reconnect.retry_in_s = PARK_RETRY_S;
+                }
                 append_stream_loss(store, &error, &reconnect, failed_at, version);
                 reconnect
             }
@@ -1835,6 +1835,18 @@ pub fn stream_loop<O: SseOpener>(
     }
 }
 
+/// The order of this process's stream spans within one second.
+fn next_stream_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Append a stream span with its place in that order.
+fn append_stream(store: &TraceStore, mut span: Span) {
+    span.attrs.insert("seq".into(), json!(next_stream_seq()));
+    append(store, &span);
+}
+
 /// Record one loss or failed open. The break is classified (issue #123):
 /// the transport class stays in `error`; the structured
 /// class/status/message name why it broke - never the relay URL, never a
@@ -1847,18 +1859,19 @@ fn append_stream_loss(
     version: &str,
 ) {
     let classified = classify_transport(error, None);
-    append(
-        store,
-        &stream_loss_span(
-            error,
-            &classified,
-            reconnect.retry_in_s,
-            reconnect.streak,
-            reconnect.ladder_step,
-            &stamp(epoch),
-            version,
-        ),
+    let mut span = stream_loss_span(
+        error,
+        &classified,
+        reconnect.retry_in_s,
+        reconnect.streak,
+        reconnect.ladder_step,
+        &stamp(epoch),
+        version,
     );
+    if is_blocked(error) {
+        span.attrs.insert("parked".into(), json!(true));
+    }
+    append_stream(store, span);
 }
 
 /// Judge every event of one SSE frame (issue #40; the gates run in the

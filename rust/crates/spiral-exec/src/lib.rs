@@ -51,6 +51,7 @@ pub mod sandbox_provider;
 pub mod sandbox_pull;
 pub mod scanner;
 pub mod stream;
+pub mod stream_supervisor;
 pub mod sync_reconcile;
 pub mod tracker;
 /// Windows cmd.exe-safe setup hook script generation (issue #1679).
