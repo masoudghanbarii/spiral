@@ -292,6 +292,8 @@ struct Shell {
     seen: Screen,
     behind: Vec<Screen>,
     ahead: Vec<Screen>,
+    /// Backspace went back and may still be held.
+    backed: bool,
     /// Every work item read; the window shows those of the added projects.
     every_item: Vec<spiral_core::state::ItemView>,
     blocks: TerminalBlocks,
@@ -935,6 +937,7 @@ impl Shell {
             seen: Screen::NewConversation,
             behind: Vec::new(),
             ahead: Vec::new(),
+            backed: false,
             every_item: Vec::new(),
             blocks: TerminalBlocks::default(),
             command: None,
@@ -1690,19 +1693,43 @@ impl Shell {
         }
     }
 
-    /// Go to the screen before this one, or with `back` off, undo that.
+    /// Go to the screen before this one, or with `back` off, undo that. A
+    /// screen that cannot open any more is passed over.
     fn go(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.note_screen();
-        let (from, to) = match back {
-            true => (&mut self.behind, &mut self.ahead),
-            false => (&mut self.ahead, &mut self.behind),
-        };
-        let Some(screen) = from.pop() else {
+        loop {
+            let from = match back {
+                true => &mut self.behind,
+                false => &mut self.ahead,
+            };
+            let Some(screen) = from.pop() else {
+                return;
+            };
+            let left = self.screen;
+            // The factory is read from the project's folder as it is now, and
+            // followed from there on.
+            if screen.is_factory() {
+                if self.state.desk.place.is_none() || self.work_dir().is_none() {
+                    continue;
+                }
+                self.open_factory(window, cx);
+                if self.screen != Screen::Factory {
+                    continue;
+                }
+            }
+            if screen != self.screen {
+                self.show(screen, window, cx);
+            }
+            if screen == left {
+                continue;
+            }
+            match back {
+                true => self.ahead.push(left),
+                false => self.behind.push(left),
+            }
+            self.seen = screen;
             return;
-        };
-        to.push(self.screen);
-        self.seen = screen;
-        self.show(screen, window, cx);
+        }
     }
 
     fn own_field(&self) -> Option<Field> {
@@ -3689,6 +3716,13 @@ impl Render for Shell {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
+                // A Backspace held after it went back must not go on to erase
+                // what is typed where it landed.
+                if key == "backspace" && event.is_held && this.backed {
+                    cx.stop_propagation();
+                    return;
+                }
+                this.backed = false;
                 if std::mem::take(&mut this.logo_menu) {
                     cx.notify();
                     if key == "escape" {
@@ -3790,6 +3824,7 @@ impl Render for Shell {
                     && !this.screen.is_factory()
                 {
                     this.go(true, window, cx);
+                    this.backed = true;
                     cx.stop_propagation();
                     return;
                 }
@@ -5758,6 +5793,41 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn history_passes_over_what_cannot_open_and_a_held_key_stops(cx: &mut TestAppContext) {
+        use super::{Screen, ShellAction};
+        use gpui::{KeyDownEvent, Keystroke};
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| {
+            // A factory left behind, and no project to open it in.
+            shell.act(ShellAction::OpenFleet, window, cx);
+            shell.note_screen();
+            shell.behind = vec![Screen::Templates, Screen::Factory];
+            shell.go(true, window, cx);
+            assert!(shell.screen == Screen::Templates, "the factory is passed");
+            shell.prompt = "a long prompt".into();
+            shell.behind = vec![Screen::NewConversation];
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("backspace");
+        let mut held = KeyDownEvent {
+            keystroke: Keystroke::parse("backspace").unwrap_or_default(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        cx.simulate_event(held.clone());
+        cx.simulate_event(held.clone());
+        shell.update(cx, |shell, _| {
+            assert!(shell.screen == Screen::NewConversation);
+            assert_eq!(shell.prompt, "a long prompt", "held, it erases nothing");
+        });
+        held.is_held = false;
+        cx.simulate_event(held);
+        shell.update(cx, |shell, _| assert_eq!(shell.prompt, "a long promp"));
+    }
+
     /// A template goes onto the project's canvas, and the project's line
     /// into the templates. Neither writes over anything.
     #[gpui::test]
@@ -5908,6 +5978,35 @@ mod tests {
         assert_eq!(screen(&shell, cx), Screen::Factory);
         cx.simulate_keystrokes("escape");
         assert_eq!(screen(&shell, cx), Screen::Terminal);
+        // Away, the file changes; coming back reads it and follows it again.
+        cx.simulate_keystrokes("cmd-2");
+        cx.executor().advance_clock(super::FACTORY_EVERY * 2);
+        cx.run_until_parked();
+        let away = saved.replace("id: release", "id: ship-it");
+        assert!(std::fs::write(dir.join(FILE_NAME), away).is_ok());
+        let back = |place: &str, cx: &mut VisualTestContext| {
+            shell.update_in(cx, |shell, window, cx| {
+                let folder = ProjectFolder {
+                    path: dir.to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
+                shell.state.desk.folders.insert(place.into(), folder);
+                shell.state.desk.folders_read = true;
+                shell.note_screen();
+                shell.state.desk.place = Some(place.into());
+                shell.behind = vec![Screen::Factory];
+                shell.go(true, window, cx);
+                assert!(shell.factory().is_some(), "{place} has its line");
+            });
+            cx.run_until_parked();
+        };
+        back("o/a", cx);
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        assert!(steps(&shell, cx).contains(&"ship-it".to_string()));
+        // In another project, going back opens that project's line.
+        cx.simulate_keystrokes("cmd-2");
+        back("o/b", cx);
+        assert_eq!(screen(&shell, cx), Screen::Factory);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
