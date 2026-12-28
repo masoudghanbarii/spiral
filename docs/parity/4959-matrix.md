@@ -624,5 +624,5 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
-| W96 | Title bar > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
+| W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
 

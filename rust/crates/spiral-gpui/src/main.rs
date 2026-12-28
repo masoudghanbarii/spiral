@@ -3617,7 +3617,7 @@ impl Render for Shell {
                                 hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
                                 tree: self.terminal_tree().cloned(),
                                 prompt: search(Field::Command),
-                                healthy: self.healthy,
+                                healthy: self.stream(),
                                 blocks: self.blocks_view.clone(),
                                 running: self.blocks.running(),
                             },
