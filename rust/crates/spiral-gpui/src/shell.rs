@@ -509,26 +509,11 @@ pub fn logo_menu(on: &OnAction) -> impl IntoElement {
                         inset: false,
                     }])
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        menu_panel()
-                            .child(line(
-                                "menu-settings",
-                                ShellAction::OpenSettings,
-                                "⚙ Settings",
-                            ))
-                            .child(
-                                div()
-                                    .my(px(6.0))
-                                    .mx(px(10.0))
-                                    .border_t_1()
-                                    .border_color(rgb(BORDER)),
-                            )
-                            .child(line(
-                                "menu-log-out",
-                                ShellAction::NotBuilt("Log out".into()),
-                                "Log out",
-                            )),
-                    ),
+                    .child(menu_panel().child(line(
+                        "menu-settings",
+                        ShellAction::OpenSettings,
+                        "⚙ Settings",
+                    ))),
             ),
     )
 }

@@ -19,10 +19,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
-| B. Menu items | 107 | 60 missing, 47 unverified |
-| C. Settings items | 291 | 8 blocked, 194 fake, 13 missing, 76 unverified |
-| D. Main window controls | 91 | 2 blocked, 14 fake, 32 missing, 43 unverified |
-| **Total** | **549** | 10 blocked, 208 fake, 115 missing, 216 unverified |
+| B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
+| C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
+| D. Main window controls | 91 | 2 blocked, 13 fake, 32 missing, 1 removed, 43 unverified |
+| **Total** | **549** | 10 blocked, 204 fake, 114 missing, 5 removed, 216 unverified |
 
 ## Slices and acceptance scripts
 
@@ -187,7 +187,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI59 | Spiral > Hide Others (⌥⌘H) | Does "Hide Others" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI60 | Spiral > Show All | Does "Show All" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | removed | B3: no server, left out |
 | MI63 | Spiral > Quit Spiral (⌘Q) | Does "Quit Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI64 | Tab > Rename the Current Tab | Does "Rename the Current Tab" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -244,10 +244,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI4 | About > Copy version | Copies the version | clipboard | settings_window | ---- | unverified | S3 |
 | SI5 | Shortcuts > Search, record, reset, reset all | Changes a key binding | keybindings file | settings_window | ---- | unverified | S3 |
 | SI6 | Connectors > Search, filter, fold | Narrows the list | memory | settings_window | ---- | unverified | S3 |
-| SI17 | account > Toggle: settings sync | Switches "settings sync" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
+| SI17 | account > Toggle: settings sync | Switches "settings sync" and the app obeys it after restart | none | none | ---- | removed | B3: no server, left out |
 | SI18 | account > Link: Refer a friend | Opens "Refer a friend" | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
-| SI19 | account > Link: Check for updates | Opens "Check for updates" | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI20 | account > Button: Log out | Runs "Log out" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
+| SI19 | account > Link: Check for updates | Opens "Check for updates" | none | none | ---- | removed | B3: no server, left out |
+| SI20 | account > Button: Log out | Runs "Log out" and shows the result or the error | none | none | ---- | removed | B3: no server, left out |
 | SI21 | api-keys > Button: + Create API Key | Runs "+ Create API Key" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
 | SI22 | api-keys > Link: Documentation | Opens "Documentation" | none | none | ---- | fake | S3: remove (no backend), see B3 |
 | SI23 | appearance-input > Select: Pin to the bottom (Spiral mode) | Picks a value for "Pin to the bottom (Spiral mode)"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -538,7 +538,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
 | W3 | Title bar > diff counter | Opens the changes sidebar | git, read only | none | ---- | fake | S2 |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
-| W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | fake | S0: remove |
+| W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | removed | B3: no server, left out |
 | W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not |
 | W9 | First run | Empty product, no project inferred from disk | projects.json | folders | ---E | unverified | S0 #4964: empty state clicked through |
 | W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |

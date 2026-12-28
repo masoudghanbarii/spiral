@@ -357,6 +357,33 @@ class PageWriter:
         return out
 
 
+# Controls of the frames with no server behind them, which the app leaves out
+# (#4959, B3): per page, a control's words and how many elements around them
+# go with it.
+REMOVED = {
+    "account": [("Settings sync", 2), ("Check for updates", 0), ("Log out", 0)],
+}
+
+
+def trail_to(element: Element, words: str) -> list[Element] | None:
+    """The elements from `element` down to the one that says just `words`."""
+    if [k.strip() for k in element.kids if isinstance(k, str) and k.strip()] == [words]:
+        return [element]
+    for kid in element.kids:
+        if isinstance(kid, Element) and (found := trail_to(kid, words)):
+            return [element, *found]
+    return None
+
+
+def remove(root: Element, page: str) -> None:
+    for words, around in REMOVED.get(page, []):
+        trail = trail_to(root, words)
+        if not trail or len(trail) < around + 2:
+            raise SystemExit(f"gen_settings: {page} has no {words!r} to leave out")
+        gone = trail[-1 - around]
+        trail[-2 - around].kids.remove(gone)
+
+
 def content_of(root: Element, style: dict[str, str]):
     own = inherit(root.style, style)
     if root.style.get("padding") == "36px 56px":
@@ -386,6 +413,7 @@ def generate() -> str:
         if not found or not frame:
             raise SystemExit(f"gen_settings: {path.name} has no content area")
         name = path.stem.removeprefix("settings-")
+        remove(found[0], name)
         nodes = PageWriter(name).children(*found, False, 1)
         body = "".join(f"\n    {node}," for node in nodes)
         out.append(

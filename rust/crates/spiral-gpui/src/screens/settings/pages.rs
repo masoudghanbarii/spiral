@@ -10,12 +10,6 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Account")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Settings sync")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "account/settings-sync", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Earn rewards by sharing Spiral with friends & colleagues")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Link, "Refer a friend")]] } },
@@ -25,9 +19,7 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Version")]] } },
             Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "v0.2026.12.16.08.18.stable_00")]] } },
         ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Link, "Check for updates")], &[Run(Small, Muted, "Up to date")]] } },
     ] } },
-    Node { top: 20.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: true, label: "Log out" } },
 ] };
 
 /// Settings - API keys (c126bba3-4429-4cc8-8c17-24fc690fda1b)
