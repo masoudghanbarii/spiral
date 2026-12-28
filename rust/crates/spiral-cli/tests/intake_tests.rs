@@ -323,8 +323,8 @@ fn a_relay_that_refuses_us_is_parked() {
     let Ok(store) = TraceStore::open(&home) else {
         return assert!(home.is_file(), "the trace store did not open");
     };
-    let refused = FakeEventSource::new_broken(Vec::<String>::new(), "http_403");
-    let opener = FakeEventSourceFactory::new([refused]);
+    let refused = || FakeEventSource::new_broken(Vec::<String>::new(), "http_403");
+    let opener = FakeEventSourceFactory::new([refused(), refused(), refused(), refused()]);
     let stop_opener = opener.clone();
     let mut now_fn = || 10.0;
     let mut sleeps = Vec::new();
@@ -352,8 +352,12 @@ fn a_relay_that_refuses_us_is_parked() {
         plugins: None,
     };
     stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
-    // The refusal waits the parked interval, not the first ladder step.
-    assert_eq!(sleeps.first(), Some(&300));
+    // Two refusals climb the ladder; the next two park, five seconds at
+    // a time. The script's end is no refusal and ends the parking.
+    let mut expected = vec![0, 1];
+    expected.extend([5; 120]);
+    expected.push(8);
+    assert_eq!(sleeps, expected);
     // Up to the refusal: the scripted end's own failed open comes after.
     let mut spans = store.fleet_spans();
     spans.retain(|span| span.attrs.get("error") != Some(&serde_json::json!("open_failed")));
@@ -362,6 +366,52 @@ fn a_relay_that_refuses_us_is_parked() {
         parked.as_ref().and_then(|state| state["state"].as_str()),
         Some("parked")
     );
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_definition_change_ends_a_parked_wait() {
+    let home = temp_dir("parked-reload-home");
+    let root = temp_dir("parked-reload-root");
+    for dir in [&home, &root] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    write_factory(&root, "on");
+    let Ok(store) = TraceStore::open(&home) else {
+        return assert!(home.is_file(), "the trace store did not open");
+    };
+    let refused = || FakeEventSource::new_broken(Vec::<String>::new(), "http_404");
+    let opener = FakeEventSourceFactory::new([refused(), refused(), refused(), refused()]);
+    let mut now_fn = || 10.0;
+    let sleeps = RefCell::new(Vec::new());
+    let mut sleep_fn = |seconds: u64| sleeps.borrow_mut().push(seconds);
+    let mut stop_fn = || false;
+    // The change lands during the parked wait's first slice.
+    let mut changed = || sleeps.borrow().contains(&5);
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: Some(&mut changed),
+    };
+    let factory = factory_of(&root);
+    let claims = claims_of(&home);
+    let admissions = admissions_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "loop-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, None);
+    assert_eq!(*sleeps.borrow(), [0, 1, 5]);
     let _ = std::fs::remove_dir_all(home);
     let _ = std::fs::remove_dir_all(root);
 }

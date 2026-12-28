@@ -72,7 +72,9 @@ use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::runner as builder_runner;
 use spiral_exec::stream::{CurlEventSourceFactory, Reconnect, ReconnectPolicy, SseOpener};
-use spiral_exec::stream_supervisor::{is_blocked, Output, Supervisor, PARK_RETRY_S};
+use spiral_exec::stream_supervisor::{
+    is_blocked, Output, Supervisor, PARK_AFTER_REFUSALS, PARK_RETRY_S,
+};
 use spiral_store::factory_files::{load_builder_prompt, load_factory, load_skillset};
 use spiral_store::intake_admissions::{AdmissionOutcome, IntakeAdmissionStore};
 use spiral_store::intake_claims::IntakeClaimStore;
@@ -1677,7 +1679,7 @@ pub struct LoopFrame<'a> {
 /// a `stream_error` span with a safe class, the wait and the streak; the
 /// [`ReconnectPolicy`] decides the wait - none after the first loss, then
 /// doubling to 60, until a session stays up (issue #4674). A relay that
-/// refuses us parks at [`PARK_RETRY_S`]; a silent connection is replaced
+/// keeps refusing us parks at [`PARK_RETRY_S`]; a silent connection is replaced
 /// by the [`Supervisor`] without a break (issue #4681). The loop
 /// returns the intake state it ended with (the tests' evidence; the
 /// shipped command lets it go with the process).
@@ -1708,8 +1710,10 @@ pub fn stream_loop<O: SseOpener>(
     let mut policy = ReconnectPolicy::default();
     let mut ever_opened = false;
     let mut broken_at: Option<f64> = None;
-    // Whether this relay has shown a keepalive.
+    // Whether this relay has shown a keepalive, and how many times in a
+    // row it has refused us.
     let mut armed = false;
+    let mut refusals = 0u64;
 
     // The durable inbox's recovery (issue #182): the pending rows of an
     // interrupted attempt replay exactly once at the start - the durable
@@ -1771,6 +1775,13 @@ pub fn stream_loop<O: SseOpener>(
                                 return state;
                             }
                         }
+                        // A silent or parked stream sends no frame to
+                        // look for a definition change at.
+                        Output::Idle => {
+                            if factory_changed(hooks) {
+                                return state;
+                            }
+                        }
                         Output::State(change) => {
                             let at = (hooks.now)();
                             if change.swapped {
@@ -1803,10 +1814,8 @@ pub fn stream_loop<O: SseOpener>(
                                 0.0
                             };
                             let mut reconnect = policy.session_lost(session_s);
-                            if is_blocked(&class) {
-                                reconnect.retry_in_s = PARK_RETRY_S;
-                            }
-                            append_stream_loss(store, &class, &reconnect, lost_at, version);
+                            let parked = park(&mut refusals, &class, &mut reconnect);
+                            append_stream_loss(store, &class, &reconnect, parked, lost_at, version);
                             break reconnect;
                         }
                     }
@@ -1818,21 +1827,53 @@ pub fn stream_loop<O: SseOpener>(
                 let mut reconnect = policy.open_failed();
                 let failed_at = (hooks.now)();
                 let error = opener.open_error().unwrap_or_else(|| "open_failed".into());
-                if is_blocked(&error) {
-                    reconnect.retry_in_s = PARK_RETRY_S;
-                }
-                append_stream_loss(store, &error, &reconnect, failed_at, version);
+                let parked = park(&mut refusals, &error, &mut reconnect);
+                append_stream_loss(store, &error, &reconnect, parked, failed_at, version);
                 reconnect
             }
         };
 
-        // The wait between (re)connects…
-        (hooks.sleep)(reconnect.retry_in_s);
-        // …and the loop's only exit.
-        if (hooks.stop)() {
-            return state;
+        // The wait between (re)connects, and the loop's only exit. A
+        // parked wait is taken in slices, so it holds back neither a
+        // definition change nor a stop.
+        let mut left = reconnect.retry_in_s;
+        loop {
+            let slice = if refusals >= PARK_AFTER_REFUSALS {
+                left.min(PARK_SLICE_S)
+            } else {
+                left
+            };
+            (hooks.sleep)(slice);
+            left -= slice;
+            if (hooks.stop)() {
+                return state;
+            }
+            if left == 0 {
+                break;
+            }
+            if factory_changed(hooks) {
+                return state;
+            }
         }
     }
+}
+
+/// The longest single sleep of a parked wait, in seconds.
+const PARK_SLICE_S: u64 = 5;
+
+/// Count the refusals in a row; from [`PARK_AFTER_REFUSALS`] on, the
+/// wait is the parked one and the answer is true.
+fn park(refusals: &mut u64, error: &str, reconnect: &mut Reconnect) -> bool {
+    *refusals = if is_blocked(error) {
+        refusals.saturating_add(1)
+    } else {
+        0
+    };
+    let parked = *refusals >= PARK_AFTER_REFUSALS;
+    if parked {
+        reconnect.retry_in_s = PARK_RETRY_S;
+    }
+    parked
 }
 
 /// The order of this process's stream spans within one second.
@@ -1855,6 +1896,7 @@ fn append_stream_loss(
     store: &TraceStore,
     error: &str,
     reconnect: &Reconnect,
+    parked: bool,
     epoch: f64,
     version: &str,
 ) {
@@ -1868,7 +1910,7 @@ fn append_stream_loss(
         &stamp(epoch),
         version,
     );
-    if is_blocked(error) {
+    if parked {
         span.attrs.insert("parked".into(), json!(true));
     }
     append_stream(store, span);

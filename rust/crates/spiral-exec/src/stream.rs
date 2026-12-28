@@ -20,7 +20,6 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::stream_supervisor::Timing;
@@ -161,9 +160,9 @@ pub trait SseOpener {
     }
 }
 
-/// The line curl appends after the transfer (`-w`), so an HTTP refusal
-/// keeps its status.
-const STATUS_TRAILER: &str = ": spiral-http-status ";
+/// What curl writes to stderr after the transfer (`-w`), so an HTTP
+/// refusal keeps its status. Never stdout: that is the relay's bytes.
+const STATUS_MARK: &str = "spiral-http-status ";
 
 /// The lines a reader thread may hold before it stops reading curl.
 const READ_AHEAD_LINES: usize = 1024;
@@ -204,50 +203,80 @@ impl SseOpener for CurlEventSourceFactory {
 #[derive(Debug)]
 pub struct CurlEventSource {
     child: Child,
-    lines: Option<Receiver<io::Result<String>>>,
-    reader: Option<JoinHandle<()>>,
+    lines: Option<Receiver<Read>>,
     http_status: Option<u16>,
     last_error: Option<String>,
+}
+
+/// What the reader thread sends.
+#[derive(Debug)]
+enum Read {
+    Line(String),
+    Failed,
+    Status(u16),
+}
+
+/// The status in curl's stderr. The text is dropped: it may name the URL.
+fn status_in(stderr: &[u8]) -> Option<u16> {
+    let text = String::from_utf8_lossy(stderr);
+    let (_, after) = text.rsplit_once(STATUS_MARK)?;
+    after.get(..3)?.parse().ok()
 }
 
 impl CurlEventSource {
     /// Spawn one `curl` against `url`; `None` when the process or its
     /// reader cannot start.
     pub fn spawn(url: &str) -> Option<CurlEventSource> {
-        let child = Command::new("curl")
-            .args(["-sS", "--fail", "-N", "-H", "Accept: text/event-stream"])
+        let mut curl = Command::new("curl");
+        curl.args(["-sS", "--fail", "-N", "-H", "Accept: text/event-stream"])
             .arg("-w")
-            .arg(format!("{STATUS_TRAILER}%{{http_code}}\n"))
-            .arg(url)
+            .arg(format!("%{{stderr}}\\n{STATUS_MARK}%{{http_code}}\\n"))
+            .arg(url);
+        CurlEventSource::start(curl)
+    }
+
+    /// Run `command` and read it. The reader thread is never joined: a
+    /// process that inherited the pipes would hold the drop with it.
+    fn start(mut command: Command) -> Option<CurlEventSource> {
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .ok()?;
         // Built first: from here a failure drops it, which reaps curl.
         let mut source = CurlEventSource {
             child,
             lines: None,
-            reader: None,
             http_status: None,
             last_error: None,
         };
         let mut stdout = BufReader::new(source.child.stdout.take()?);
+        let stderr = source.child.stderr.take()?;
         let (sender, receiver) = mpsc::sync_channel(READ_AHEAD_LINES);
         source.lines = Some(receiver);
-        let reader = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("relay-reader".into())
             .spawn(move || {
                 let mut after_cr = false;
-                while let Some(line) = read_sse_line(&mut stdout, &mut after_cr).transpose() {
-                    let failed = line.is_err();
-                    if sender.send(line).is_err() || failed {
-                        break;
+                loop {
+                    let read = match read_sse_line(&mut stdout, &mut after_cr) {
+                        Ok(Some(line)) => Read::Line(line),
+                        Ok(None) => break,
+                        Err(_) => Read::Failed,
+                    };
+                    let failed = matches!(read, Read::Failed);
+                    if sender.send(read).is_err() || failed {
+                        return;
                     }
+                }
+                let mut said = Vec::new();
+                let _ = io::Read::read_to_end(&mut io::Read::take(stderr, 4096), &mut said);
+                if let Some(status) = status_in(&said) {
+                    let _ = sender.send(Read::Status(status));
                 }
             })
             .ok()?;
-        source.reader = Some(reader);
         Some(source)
     }
 
@@ -275,19 +304,14 @@ impl CurlEventSource {
         Polled::Closed
     }
 
-    fn accept(&mut self, line: io::Result<String>) -> Option<Polled> {
-        match line {
-            // The trailer follows the body's last byte, so it may share
-            // the line of a body cut mid-line.
-            Ok(mut line) => match line.rfind(STATUS_TRAILER) {
-                Some(at) => {
-                    self.http_status = line[at + STATUS_TRAILER.len()..].parse().ok();
-                    line.truncate(at);
-                    (!line.is_empty()).then_some(Polled::Line(line))
-                }
-                None => Some(Polled::Line(line)),
-            },
-            Err(_) => {
+    fn accept(&mut self, read: Read) -> Option<Polled> {
+        match read {
+            Read::Line(line) => Some(Polled::Line(line)),
+            Read::Status(status) => {
+                self.http_status = Some(status);
+                None
+            }
+            Read::Failed => {
                 self.last_error = Some("read_failed".into());
                 Some(Polled::Closed)
             }
@@ -348,8 +372,8 @@ impl EventSource for CurlEventSource {
                 None => Err(RecvTimeoutError::Disconnected),
             };
             match received {
-                Ok(line) => {
-                    if let Some(polled) = self.accept(line) {
+                Ok(read) => {
+                    if let Some(polled) = self.accept(read) {
                         return polled;
                     }
                 }
@@ -370,9 +394,6 @@ impl Drop for CurlEventSource {
         self.lines = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
     }
 }
 
@@ -477,6 +498,21 @@ impl SseOpener for FakeEventSourceFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_drop_does_not_wait_for_a_process_that_inherited_the_pipes() {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "sleep 20 & echo $!; wait"]);
+        let Some(mut source) = CurlEventSource::start(shell) else {
+            return assert_eq!("sh", "did not start");
+        };
+        let sleeper = source.next_line().unwrap_or_default();
+        let before = Instant::now();
+        drop(source);
+        assert!(before.elapsed() < Duration::from_secs(10));
+        let _ = Command::new("kill").arg(sleeper).status();
+    }
 
     #[test]
     fn the_wire_reader_returns_the_same_lines_as_the_fake() -> io::Result<()> {

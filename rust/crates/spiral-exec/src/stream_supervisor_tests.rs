@@ -151,7 +151,7 @@ fn run(current: Script, candidates: Vec<Option<(Script, &'static str)>>, until: 
                     .filter_map(|line| line.strip_prefix("data: "))
                     .map(str::to_string),
             ),
-            Output::Frame(_) => {}
+            Output::Frame(_) | Output::Idle => {}
             Output::State(change) => {
                 seen.changes
                     .push((opener.clock.get(), change.state, change.swapped))
@@ -277,11 +277,21 @@ fn a_replacement_that_is_ready_after_its_deadline_is_not_used() {
 #[test]
 fn a_refused_replacement_parks_and_keeps_the_current_connection() {
     let current = [ping(0.0), end(1e9)].concat();
-    let refused = || Some((end(0.0), "http_403"));
-    let seen = run(current, vec![refused(), refused()], 500.0);
-    assert_eq!(states(&seen)[..2], [Replacing, Parked]);
-    assert_eq!(seen.opened_at, [90.0, 390.0]);
-    assert_eq!(seen.dropped, [1, 2]);
+    let refused = || Some((end(0.0), "http_404"));
+    let seen = run(
+        current,
+        vec![refused(), refused(), refused(), refused()],
+        500.0,
+    );
+    // Two refusals back off like any failure; the third parks.
+    assert_eq!(
+        states(&seen)[..6],
+        [Replacing, Silent, Replacing, Silent, Replacing, Parked]
+    );
+    assert_eq!(seen.opened_at.len(), 4);
+    assert!(seen.opened_at[2] - seen.opened_at[1] < 10.0);
+    assert!(seen.opened_at[3] - seen.opened_at[2] >= 300.0);
+    assert_eq!(seen.dropped, [1, 2, 3, 4]);
 }
 
 #[test]
@@ -334,7 +344,8 @@ fn a_current_connection_that_ends_hands_over_to_the_one_connecting() {
         vec![Some((replacement.clone(), "curl_exit_56"))],
         200.0,
     );
-    assert_eq!(states(&seen), [Replacing, Replacing, Live]);
+    // Handed over unconfirmed, it reads as live, not replacing.
+    assert_eq!(states(&seen), [Replacing, Live]);
     assert_eq!(seen.events, ["next"]);
     assert_eq!(seen.closed_at, Some(130.0));
     // ... while a line from the current one drops it first.
@@ -484,7 +495,7 @@ mod real_curl {
             match link.next(&opener, &clock) {
                 Output::State(change) => swapped |= change.swapped,
                 Output::Frame(lines) if lines.iter().any(|l| l == "data: x") => break,
-                Output::Frame(_) => {}
+                Output::Frame(_) | Output::Idle => {}
                 Output::Closed(error) => {
                     return Err(io::Error::other(format!("closed: {error:?}")))
                 }
@@ -505,6 +516,8 @@ mod real_curl {
         let url = relay(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno",
             "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\ndata: one\ncut!",
+            // A webhook that quotes the mark is the relay's data.
+            "HTTP/1.1 200 OK\r\nContent-Length: 34\r\n\r\ndata: a : spiral-http-status 403\n\n",
             OPEN,
         ])?;
         let drain = |url: &str| -> io::Result<(Vec<String>, Option<String>)> {
@@ -522,6 +535,13 @@ mod real_curl {
             drain(&url)?,
             (
                 vec!["data: one".into(), "cut!".into()],
+                Some("curl_exit_0".into())
+            )
+        );
+        assert_eq!(
+            drain(&url)?,
+            (
+                vec!["data: a : spiral-http-status 403".into(), String::new()],
                 Some("curl_exit_0".into())
             )
         );

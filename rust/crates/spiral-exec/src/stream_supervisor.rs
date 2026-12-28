@@ -24,6 +24,13 @@ use crate::stream::{reconnect_backoff_s, EventSource, Polled, SseOpener};
 /// The wait before another try at a relay that refuses us.
 pub const PARK_RETRY_S: u64 = 300;
 
+/// The consecutive refusals that park: one 403 or 404 may be a deploy.
+pub const PARK_AFTER_REFUSALS: u64 = 3;
+
+/// How often a stream that is not live hands control back, so the caller
+/// can look for a definition change.
+const IDLE_EVERY_S: f64 = 5.0;
+
 /// The supervisor's thresholds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timing {
@@ -109,6 +116,8 @@ pub enum Output {
     Frame(Vec<String>),
     /// The state changed.
     State(StreamChange),
+    /// The stream is not live and nothing arrived for a while.
+    Idle,
     /// The stream is gone and nothing replaces it: reconnect.
     Closed(Option<String>),
 }
@@ -187,6 +196,8 @@ pub struct Supervisor<S: EventSource> {
     state: StreamState,
     armed: bool,
     failures: u64,
+    refusals: u64,
+    idle_at: f64,
     retry_at: f64,
     connections: u64,
     /// Who delivered each event of an overlap, by connection id.
@@ -207,6 +218,8 @@ impl<S: EventSource> Supervisor<S> {
             state: StreamState::Live,
             armed,
             failures: 0,
+            refusals: 0,
+            idle_at: now,
             retry_at: now,
             connections: 0,
             ledger: HashMap::new(),
@@ -251,7 +264,15 @@ impl<S: EventSource> Supervisor<S> {
             match self.current.source.poll_line(self.timing.tick) {
                 Polled::Line(line) => self.current_line(line, now()),
                 Polled::Closed => self.current_closed(now()),
-                Polled::Idle => self.judge(opener, now()),
+                Polled::Idle => {
+                    let now = now();
+                    self.judge(opener, now);
+                    if self.out.is_empty() && self.state != StreamState::Live && now >= self.idle_at
+                    {
+                        self.idle_at = now + IDLE_EVERY_S;
+                        self.out.push_back(Output::Idle);
+                    }
+                }
             }
         }
     }
@@ -310,6 +331,7 @@ impl<S: EventSource> Supervisor<S> {
         self.armed |= is_keepalive(&line);
         // A line from the current connection: it was quiet, not dead.
         self.failures = 0;
+        self.refusals = 0;
         self.retry_at = now;
         if let Some(candidate) = self.candidate.take() {
             self.retire(candidate, now);
@@ -335,7 +357,7 @@ impl<S: EventSource> Supervisor<S> {
             Some(candidate) => {
                 self.ledger_until = now + self.timing.overlap_grace_s;
                 self.current = candidate;
-                self.change(StreamState::Replacing, None, now, true);
+                self.change(StreamState::Live, None, now, true);
             }
             None => self.ended = Some(error),
         }
@@ -377,6 +399,7 @@ impl<S: EventSource> Supervisor<S> {
         let first = std::mem::take(&mut candidate.pending);
         let id = candidate.id;
         self.failures = 0;
+        self.refusals = 0;
         self.ledger_until = now + self.timing.overlap_grace_s;
         // Whatever the current one sent in the meantime is read first;
         // one such line keeps it and drops the replacement.
@@ -406,7 +429,12 @@ impl<S: EventSource> Supervisor<S> {
     }
 
     fn failed(&mut self, error: String, now: f64) {
-        let (state, wait) = if is_blocked(&error) {
+        self.refusals = if is_blocked(&error) {
+            self.refusals.saturating_add(1)
+        } else {
+            0
+        };
+        let (state, wait) = if self.refusals >= PARK_AFTER_REFUSALS {
             (StreamState::Parked, PARK_RETRY_S)
         } else {
             let wait = reconnect_backoff_s(self.failures);
