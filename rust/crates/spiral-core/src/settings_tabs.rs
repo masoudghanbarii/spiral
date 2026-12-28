@@ -213,7 +213,17 @@ mod tests {
     #[test]
     fn only_an_address_reads_as_a_friends() {
         assert_eq!(friend_address(" a@b.co "), Some("a@b.co"));
-        for wrong in ["", "a", "a@b", "@b.co", "a@.co", "a@b.", "a b@c.de", "a@b@c.de", "a@b.co,d@e.fr"] {
+        for wrong in [
+            "",
+            "a",
+            "a@b",
+            "@b.co",
+            "a@.co",
+            "a@b.",
+            "a b@c.de",
+            "a@b@c.de",
+            "a@b.co,d@e.fr",
+        ] {
             assert_eq!(friend_address(wrong), None, "{wrong}");
         }
     }
