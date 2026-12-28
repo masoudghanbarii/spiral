@@ -1163,7 +1163,6 @@ impl SubagentSupervisor {
     // ------------------------------------------------------- observability
 
     /// The supervisor's counters and structure sizes (issue #4682).
-    /// The supervisor's counters and structure sizes (issue #4682).
     /// The locks are taken in the same order the module's other
     /// multi-lock path takes (`resolving` first, then the children,
     /// the views and the archive), so a live scan can never deadlock a
