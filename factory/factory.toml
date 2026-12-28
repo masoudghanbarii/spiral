@@ -1166,8 +1166,10 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#4679): panicking_calls 6762 -> 6810 for the ownership recheck's
 # tests (the recheck module, the runner-loop file and the unreadable-trail
 # case); no product code panics; every other limit is untouched.
+# Ratchet (#4951): panicking_calls 6810 -> 6814 for the worktree
+# readers' tests; no product code panics; every other limit is untouched.
 name = "panicking_calls"
-limit = 6810
+limit = 6814
 since = "2026-12-28T03:07:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
