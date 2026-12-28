@@ -37,7 +37,7 @@ serialisation (`snake_case`) and the issue reports all share.
 | Failed | The run exhausted its budget without usable output. | errored |
 | Parked | The loop set the item aside (a gate refusal or the retry budget), waiting for its un-park. | held, side exit |
 | RolledBack | A degradation fired and the release was rolled back to the earlier tag. | rolled back |
-| Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
+| Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. A run whose ownership was taken over or could not be read is interrupted too (issue #4679). | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
 | AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds - the slot is free, an answer resumes it. | paused, checkpoint waiting |
 | Stopped | An operator stopped the run and the runner saw its processes exit (issue #4678); queued work is held until it is resumed, continued or cancelled. | operator stop |

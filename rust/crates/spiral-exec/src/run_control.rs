@@ -4,6 +4,7 @@
 //! continuation still needs a queue entry, and the acknowledgements the
 //! runner writes back. The rules are `spiral_core::run_control`'s.
 
+use crate::run_recheck::{self, ProcessRecord, Recovered};
 use crate::runner::{bump_run_ids, run_finished_for, JobQueue, RunOutcome, RunnerConfig};
 use serde_json::{json, Value};
 use spiral_core::archive::ts_after;
@@ -334,6 +335,21 @@ pub(crate) fn settle_orphan_stop(
     if answered != Some(false) || !ours || !owner_gone(store, item, target.run) {
         return;
     }
+    // A group still on record is stopped first: a stop is never reported
+    // over a turn that may still be running (issue #4679).
+    let recovered = run_recheck::stop_recorded(&run_recheck::record_path(store, item, target.run));
+    if recovered == Recovered::Alive {
+        acknowledge(
+            store,
+            item,
+            control::STOP_ACKNOWLEDGED_KIND,
+            target.run,
+            target.attempt,
+            &[(control::OUTCOME_ATTR, StopOutcome::Unconfirmed.as_str())],
+            now,
+        );
+        return;
+    }
     let finished = spans
         .iter()
         .any(|span| span.kind == "run_finished" && span.run == Some(target.run));
@@ -368,10 +384,77 @@ pub(crate) fn settle_orphan_stop(
         target.attempt,
         &[
             (control::OUTCOME_ATTR, outcome.as_str()),
-            ("process", "not_observed"),
+            (
+                "process",
+                if recovered == Recovered::Gone {
+                    "stopped_on_recovery"
+                } else {
+                    "not_observed"
+                },
+            ),
         ],
         now,
     );
+}
+
+/// End every recorded process group whose runner is gone (issue #4679),
+/// and close a stop that was left unconfirmed once its group is.
+pub(crate) fn recover_unstopped(store: &TraceStore, now: &mut dyn FnMut() -> f64) {
+    let entries = match std::fs::read_dir(run_recheck::records_dir(store)) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("spiral runner: could not list unstopped runs: {e}");
+            }
+            return;
+        }
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let record = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ProcessRecord>(&bytes).ok());
+        if let Some(record) = &record {
+            if !owner_gone(store, &record.item, record.run) {
+                continue;
+            }
+        }
+        let recovered = run_recheck::stop_recorded(&path);
+        let Some(record) = record else { continue };
+        if recovered != Recovered::Gone {
+            continue;
+        }
+        eprintln!(
+            "spiral runner: stopped run {}'s leftover processes",
+            record.run
+        );
+        let spans = store.read_item(&record.item).spans;
+        let unconfirmed = spans
+            .iter()
+            .rev()
+            .find(|span| {
+                span.run == Some(record.run) && span.kind == control::STOP_ACKNOWLEDGED_KIND
+            })
+            .filter(|span| control::stop_outcome(span) == Some(StopOutcome::Unconfirmed));
+        if let Some(ack) = unconfirmed {
+            if fold(&spans).stop_pending {
+                acknowledge(
+                    store,
+                    &record.item,
+                    control::STOP_ACKNOWLEDGED_KIND,
+                    record.run,
+                    control::attempt_of(ack).unwrap_or(0),
+                    &[
+                        (control::OUTCOME_ATTR, StopOutcome::Stopped.as_str()),
+                        ("process", "stopped_on_recovery"),
+                    ],
+                    now(),
+                );
+            }
+        }
+    }
 }
 
 /// The queue entry one accepted ticket becomes. `material` is the issue's

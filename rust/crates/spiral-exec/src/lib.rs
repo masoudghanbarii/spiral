@@ -39,6 +39,7 @@ pub mod recovery;
 pub mod review_refresh;
 pub mod rotation;
 pub mod run_control;
+pub mod run_recheck;
 /// Run resource isolation and lifecycle management (issue #159):
 /// process-group isolation, incremental usage reporting via heartbeat
 /// spans, and full process-tree cancellation on signal with verified

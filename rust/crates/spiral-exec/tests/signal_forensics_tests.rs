@@ -101,6 +101,7 @@ fn call_tuned(
         command_deadline_seconds: 300,
         stop: None,
         resume_session: None,
+        process_record: None,
     });
     runner
         .run_build(

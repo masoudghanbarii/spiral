@@ -166,6 +166,9 @@ pub struct BuilderContext {
     /// The provider session a native resume re-enters (issue #4678).
     /// The session keeps its own directory, so no worktree is asked for.
     pub resume_session: Option<String>,
+    /// Where the child's process group is recorded while it may be alive
+    /// (issue #4679). `None` records nothing.
+    pub process_record: Option<PathBuf>,
 }
 
 /// "Has an operator asked this run to stop?" (issue #4678).
@@ -232,6 +235,7 @@ impl Default for BuilderContext {
             command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
             stop: None,
             resume_session: None,
+            process_record: None,
         }
     }
 }
@@ -697,6 +701,15 @@ impl AgentRunner for OpenCodeRunner {
             Err(e) => Err(AgentError::Spawn(e.to_string())),
             Ok(mut child) => {
                 let pid = child.id();
+                if let (Some(path), Ok(item)) = (
+                    context.process_record.as_deref(),
+                    spiral_core::span::ItemRef::parse(&format!(
+                        "{}#{}",
+                        context.repo, context.issue
+                    )),
+                ) {
+                    crate::run_recheck::record_process(path, &item, context.run, pid);
+                }
                 let mut stopped = false;
                 let mut last_look = std::time::Instant::now();
                 let exited = wait_for(
@@ -730,6 +743,13 @@ impl AgentRunner for OpenCodeRunner {
                     kill_group(pid, false);
                 }
                 let status = child.wait().map_err(|e| AgentError::Spawn(e.to_string()))?;
+                // A process that outlived an interrupt stays on record for
+                // the next start to stop.
+                if let Some(path) = context.process_record.as_deref() {
+                    if !stopped || stop_confirmed {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
                 // Issue #145: a child that died TO A SIGNAL carries its
                 // terminating signal in the POSIX status (`WIFSIGNALED`) -
                 // the forensic record of how the attempt ended when the
@@ -1544,7 +1564,7 @@ impl Tree {
 /// TERM, a grace, KILL. `true` only when the child was reaped and nothing
 /// listed or in a listed group survives.
 #[cfg(unix)]
-fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
+pub(crate) fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
     let mut tree = Tree::of(root);
     let listed = tree.living().is_some();
     let mut gone = false;
@@ -1565,7 +1585,7 @@ fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bo
 }
 
 #[cfg(not(unix))]
-fn stop_tree(_root: u32, _reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
+pub(crate) fn stop_tree(_root: u32, _reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
     false
 }
 
@@ -2168,6 +2188,7 @@ mod tests {
             command_deadline_seconds: 300,
             stop: None,
             resume_session: None,
+            process_record: None,
         }
     }
 
