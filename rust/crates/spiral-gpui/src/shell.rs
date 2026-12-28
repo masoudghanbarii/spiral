@@ -65,6 +65,8 @@ pub enum ShellAction {
     Copy(SharedString),
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
+    /// Pick a folder to add as a project.
+    AddProject,
     Menu(menus::Command),
     /// Show a session of the Projects sidebar: its work item.
     OpenItem(ItemRef),
@@ -2044,6 +2046,8 @@ pub enum PaletteAction {
     RunNext,
     /// End the Inspector issue's live run (second click within the window).
     StopRun,
+    /// Pick a folder to add as a project.
+    AddProject,
 }
 
 /// The palette's commands for the current shell state. The Inspector row is
@@ -2074,6 +2078,7 @@ pub fn palette_entries(
         "⌘N",
         PaletteAction::NewConversation,
     ));
+    entries.push(("Add project folder", "", PaletteAction::AddProject));
     entries.push(("Terminal", "", PaletteAction::Terminal));
     entries.push(("Fleet overview", "", PaletteAction::Overview));
     entries.push(("Settings", "⌘,", PaletteAction::Settings));

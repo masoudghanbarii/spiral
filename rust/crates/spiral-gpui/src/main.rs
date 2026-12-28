@@ -288,6 +288,8 @@ struct Shell {
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
     known: Vec<String>,
+    /// Every work item read; the window shows those of the added projects.
+    every_item: Vec<spiral_core::state::ItemView>,
     blocks: TerminalBlocks,
     /// The Terminal's command under way.
     command: Option<Reply>,
@@ -459,6 +461,8 @@ impl Shell {
                         this.last_ingest = last;
                         this.state.items = views;
                         let known = projects::known(&this.state);
+                        this.every_item = std::mem::take(&mut this.state.items);
+                        this.show_items();
                         if this.known != known {
                             this.known = known;
                             this.follow_folders(cx);
@@ -498,13 +502,20 @@ impl Shell {
             let (tree, folders) = cx
                 .background_executor()
                 .spawn(async move {
-                    let folders = desk::daemon_dir()
-                        .and_then(|daemon| Some(folders::read(daemon.parent()?, &known)));
+                    let folders =
+                        folders::added(&spiral_home()).map(|added| folders::read(&added, &known));
                     (dir.and_then(|dir| working_tree(&dir)), folders)
                 })
                 .await;
             let updated = this.update(cx, |this, cx| {
-                let folders = folders.unwrap_or_default();
+                let folders = match folders {
+                    Ok(folders) => folders,
+                    Err(why) => {
+                        this.toast =
+                            Some((why, "Put the list of projects right; it is left as it is."));
+                        return cx.notify();
+                    }
+                };
                 let desk = &mut this.state.desk;
                 let changed = this.tree != tree || desk.folders != folders.found;
                 if let Some((old, new)) = projects::take_folders(desk, folders.found, folders.home)
@@ -521,6 +532,7 @@ impl Shell {
                 }
                 this.tree = tree;
                 if changed {
+                    this.show_items();
                     cx.notify();
                 }
             });
@@ -531,11 +543,40 @@ impl Shell {
         }));
     }
 
+    /// Show the work items of the added projects.
+    fn show_items(&mut self) {
+        self.state.items = projects::only_added(&self.every_item, &self.state.desk.folders);
+    }
+
+    /// Pick a folder and keep it as a project.
+    fn add_project(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add project".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await.ok().and_then(Result::ok).flatten();
+            let Some(folder) = chosen.and_then(|all| all.into_iter().next()) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match folders::add(&spiral_home(), &folder) {
+                    // Read again at once.
+                    Ok(()) => this.follow_folders(cx),
+                    Err(why) => this.toast = Some((why, "The project was not added.")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The folder new sessions work in. `None` when the project the window is
     /// in has none any more.
     fn work_dir(&self) -> Option<std::path::PathBuf> {
-        let work = || Some(desk::daemon_dir()?.parent()?.to_string_lossy().into_owned());
-        projects::work_folder(&self.state.desk, work()).map(Into::into)
+        projects::work_folder(&self.state.desk, None).map(Into::into)
     }
 
     /// Say why no session can start in a project.
@@ -548,7 +589,7 @@ impl Shell {
             ),
             NoStart::NoFolder => (
                 format!("No folder for {name} on this Mac"),
-                "Clone it into the folder that holds the issue agent.",
+                "Add its folder with + in the sidebar.",
             ),
             NoStart::Busy => (
                 "A session is still at work".into(),
@@ -782,6 +823,7 @@ impl Shell {
             home: spiral_home(),
             templates: Vec::new(),
             known: Vec::new(),
+            every_item: Vec::new(),
             blocks: TerminalBlocks::default(),
             command: None,
             command_line: String::new(),
@@ -933,6 +975,7 @@ impl Shell {
             ShellAction::Copy(words) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.to_string()))
             }
+            ShellAction::AddProject => self.add_project(cx),
             ShellAction::NotBuilt(what) => {
                 self.toast = Some(not_built(&what));
             }
@@ -1844,7 +1887,7 @@ impl Shell {
         let Some(dir) = self.work_dir() else {
             self.say(
                 "No folder to work in",
-                "The project has no folder on this Mac, or Spiral found no issue agent.",
+                "Add a project with + in the sidebar.",
                 cx,
             );
             return;
@@ -2142,6 +2185,10 @@ impl Shell {
     /// item share the desk actions.
     fn palette_pick(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            PaletteAction::AddProject => {
+                self.close_palette();
+                self.add_project(cx);
+            }
             PaletteAction::Fleet => {
                 self.show(Screen::Fleet, window, cx);
                 self.reveal(Panel::Projects, window);

@@ -234,6 +234,20 @@ pub fn known(state: &AppState) -> Vec<String> {
     keys.into_iter().collect()
 }
 
+/// The work items of the projects a person added. A project nobody added does
+/// not show, whatever the store holds.
+pub fn only_added(
+    items: &[crate::state::ItemView],
+    folders: &BTreeMap<String, ProjectFolder>,
+) -> Vec<crate::state::ItemView> {
+    let added = |item: &ItemRef| {
+        let repo = repo_of(item);
+        folders.keys().any(|key| key.eq_ignore_ascii_case(&repo))
+    };
+    let kept = items.iter().filter(|view| view.item.as_ref().is_some_and(added));
+    kept.cloned().collect()
+}
+
 fn name_of(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
 }
