@@ -2078,11 +2078,11 @@ pub fn palette_entries(
         "⌘N",
         PaletteAction::NewConversation,
     ));
-    entries.push(("Add project folder", "", PaletteAction::AddProject));
     entries.push(("Terminal", "", PaletteAction::Terminal));
     entries.push(("Fleet overview", "", PaletteAction::Overview));
     entries.push(("Settings", "⌘,", PaletteAction::Settings));
     entries.push(("Search work items", "⌘F", PaletteAction::Search));
+    entries.push(("Add project folder", "", PaletteAction::AddProject));
     entries.push(("Close palette", "esc", PaletteAction::Close));
     entries
 }

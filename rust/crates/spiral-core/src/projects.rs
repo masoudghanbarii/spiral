@@ -244,7 +244,9 @@ pub fn only_added(
         let repo = repo_of(item);
         folders.keys().any(|key| key.eq_ignore_ascii_case(&repo))
     };
-    let kept = items.iter().filter(|view| view.item.as_ref().is_some_and(added));
+    let kept = items
+        .iter()
+        .filter(|view| view.item.as_ref().is_some_and(added));
     kept.cloned().collect()
 }
 
