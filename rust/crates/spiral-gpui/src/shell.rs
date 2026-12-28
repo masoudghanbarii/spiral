@@ -2052,6 +2052,10 @@ pub enum PaletteAction {
     RunNext,
     /// End the Inspector issue's live run (second click within the window).
     StopRun,
+    /// The screen before this one.
+    Back,
+    /// Undo going back.
+    Forward,
     /// Pick a folder to add as a project.
     AddProject,
     /// Take the project the window is in off the list.
@@ -2090,6 +2094,8 @@ pub fn palette_entries(
     entries.push(("Fleet overview", "", PaletteAction::Overview));
     entries.push(("Settings", "⌘,", PaletteAction::Settings));
     entries.push(("Search work items", "⌘F", PaletteAction::Search));
+    entries.push(("Go back", "⌥⌘[", PaletteAction::Back));
+    entries.push(("Go forward", "⌥⌘]", PaletteAction::Forward));
     entries.push(("Add project folder", "", PaletteAction::AddProject));
     entries.push(("Remove current project", "", PaletteAction::RemoveProject));
     entries.push(("Close palette", "esc", PaletteAction::Close));
