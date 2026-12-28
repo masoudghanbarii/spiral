@@ -33,6 +33,7 @@ use spiral_core::app::{
     StreamHealth, TriggersCounts, TriggersView, WorktreeDiff, FAILURE_SLICE_BYTES, TAIL_MAX_BYTES,
 };
 use spiral_core::pipeline::{live_loops, PipelineDefinition};
+use spiral_core::run_control::ControlAction;
 use spiral_core::running::RunningSnapshot;
 use spiral_core::scorecard::{scorecards, Scorecard};
 use spiral_core::span::{ts_key, ItemRef, Span};
@@ -252,13 +253,13 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                 });
             }
             // The Stop control (issue #1570): one POST against the serve
-            // process's cancel endpoint - the same subprocess edge as the
-            // manual run - and the trace store is never touched from
-            // here. The endpoint appends the `run_cancelled` span; one
-            // StopRunFinished answer, the toast's words both ways.
-            Effect::StopRun { item } => {
-                let _ = out.send(Msg::StopRunFinished {
-                    result: stop_run(serve_base().as_str(), &item),
+            // process's run-control endpoint - the same subprocess edge as
+            // the manual run - and the trace store is never touched from
+            // here. The endpoint appends the request span; one
+            // RunControlFinished answer, the toast's words both ways.
+            Effect::RunControl { item, action } => {
+                let _ = out.send(Msg::RunControlFinished {
+                    result: run_control(serve_base().as_str(), &item, action),
                     item,
                 });
             }
@@ -507,15 +508,15 @@ fn force_start(base: &str, item: &ItemRef) -> Result<String, String> {
     }
 }
 
-/// One Stop request (issue #1570): POST the item to the serve process's
-/// cancel endpoint with `curl` - the same subprocess edge as the manual
-/// run, no credential headers, exactly the loopback trust the shipped
-/// dashboard keeps. The endpoint appends the `run_cancelled` span; this
-/// function only carries the answer's words: a cancelled run names the
-/// item, a refusal carries the API's own message (the not-in-flight
-/// refusal among them), an unreachable serve says so in plain text.
-fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
-    let path = format!("/api/runs/{item}/cancel");
+/// One stop, resume or continue request (issues #1570, #4678): POST the
+/// item to the serve process's endpoint with `curl` - the same
+/// subprocess edge as the manual run, no credential headers, exactly the
+/// loopback trust the shipped dashboard keeps. This function only
+/// carries the answer's words: an accepted request names the item, a
+/// refusal carries the API's own message, an unreachable serve says so
+/// in plain text.
+fn run_control(base: &str, item: &ItemRef, action: ControlAction) -> Result<String, String> {
+    let path = format!("/api/runs/{item}/{}", action.as_str());
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let output = match std::process::Command::new("curl")
         .args([
@@ -535,7 +536,7 @@ fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
         .output()
     {
         Ok(output) => output,
-        Err(e) => return Err(format!("running curl for the stop control: {e}")),
+        Err(e) => return Err(format!("running curl for the run control: {e}")),
     };
     let text = String::from_utf8_lossy(&output.stdout).to_string();
     // `curl -w` appends the status as the last line; the body is all
@@ -546,7 +547,7 @@ fn stop_run(base: &str, item: &ItemRef) -> Result<String, String> {
         None => ("", None),
     };
     match code {
-        Some(status) => stop_run_answer(status, body, &path),
+        Some(status) => run_control_answer(status, body, &path, action),
         None => Err(format!(
             "spiral serve on {base} did not answer: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -967,12 +968,16 @@ fn force_start_answer(status: u16, body: &str, endpoint: &str) -> Result<String,
     }
 }
 
-/// The stop control's answer (issue #1570): the same words both ways -
-/// a cancelled run names the item, a refusal carries the API's own
-/// message (the not-in-flight refusal among them), and the JSON
-/// vocabulary stays the API's (`normalize_response` owns it). Pure, so
-/// the tests can cover the words without a server.
-fn stop_run_answer(status: u16, body: &str, endpoint: &str) -> Result<String, String> {
+/// The run control's answer: an accepted request names the item and
+/// what was asked - never that the run already stopped or restarted - and
+/// a refusal carries the API's own message. Pure, so the tests can cover
+/// the words without a server.
+fn run_control_answer(
+    status: u16,
+    body: &str,
+    endpoint: &str,
+    action: ControlAction,
+) -> Result<String, String> {
     if status == 200 {
         let value: spiral_core::serde_json::Value =
             spiral_core::serde_json::from_str(body).unwrap_or_default();
@@ -980,7 +985,12 @@ fn stop_run_answer(status: u16, body: &str, endpoint: &str) -> Result<String, St
             .get("item")
             .and_then(|item| item.as_str())
             .unwrap_or("");
-        Ok(format!("Stopped {item} - the run was cancelled."))
+        let asked = match action {
+            ControlAction::Stop => "Stop requested",
+            ControlAction::Resume => "Resume requested",
+            ControlAction::Continue => "Continuation requested",
+        };
+        Ok(format!("{asked} for {item}."))
     } else {
         Err(
             spiral_core::refresh::normalize_response(status, None, body.as_bytes(), endpoint)
@@ -1240,7 +1250,16 @@ impl FoldCache {
 /// detail (the item named, nothing else), never a panic.
 fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
     match open_if_present(home) {
-        Some(store) => detail(item, store.read_item(item).spans.as_slice()),
+        Some(store) => {
+            let spans = store.read_item(item).spans;
+            let mut loaded = detail(item, &spans);
+            // A run's finish is on the fleet file: the controls read it,
+            // the timeline shows the item's own trail.
+            loaded.control = spiral_core::run_control::control_status(
+                &spiral_exec::run_control::with_finish(spans, item, &store.fleet_spans()),
+            );
+            loaded
+        }
         None => detail(item, &[]),
     }
 }
@@ -2101,19 +2120,20 @@ mod tests {
     // -- The Stop control's answer shapes (issue #1570) ----------------
 
     /// The stop endpoint, as the toast's records name it.
-    const STOP_ENDPOINT: &str = "/api/runs/octo/widget#7/cancel";
+    const STOP_ENDPOINT: &str = "/api/runs/octo/widget#7/stop";
 
-    /// The cancelled answer names the item, the toast's ok line
-    /// (issue #1570).
+    /// The accepted answer names the item and claims only the request
+    /// (issues #1570, #4678).
     #[test]
-    fn a_cancelled_answer_names_the_item() {
+    fn an_accepted_stop_answer_claims_the_request_only() {
         assert_eq!(
-            stop_run_answer(
+            run_control_answer(
                 200,
                 r#"{"ok":true,"item":"octo/widget#7","span":"s1","run":7}"#,
                 STOP_ENDPOINT,
+                ControlAction::Stop,
             ),
-            Ok("Stopped octo/widget#7 - the run was cancelled.".into()),
+            Ok("Stop requested for octo/widget#7.".into()),
         );
     }
 
@@ -2123,13 +2143,14 @@ mod tests {
     #[test]
     fn a_stop_refusal_carries_the_apis_words() {
         assert_eq!(
-            stop_run_answer(
+            run_control_answer(
                 409,
                 r#"{"error":"not_in_flight","message":"the run is not in flight - nothing to stop"}"#,
                 STOP_ENDPOINT,
+                ControlAction::Stop,
             ),
             Err(concat!(
-                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/cancel - ",
+                "refresh failed: HTTP 409 from /api/runs/octo/widget#7/stop - ",
                 "says: the run is not in flight - nothing to stop"
             )
             .into()),
@@ -2142,10 +2163,11 @@ mod tests {
     /// unparseable-answer path).
     #[test]
     fn a_gateway_502_page_becomes_one_structured_line_for_stop() {
-        let words = stop_run_answer(
+        let words = run_control_answer(
             502,
             "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
             STOP_ENDPOINT,
+            ControlAction::Stop,
         )
         .expect_err("a 502 is refused");
         assert!(words.contains("HTTP 502"), "{words:?}");

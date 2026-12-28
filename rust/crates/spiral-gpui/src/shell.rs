@@ -756,7 +756,9 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         | ItemState::Queued
         | ItemState::ReviewPending
         | ItemState::Partial
-        | ItemState::AwaitingInput => TEXT_MUTED,
+        | ItemState::AwaitingInput
+        | ItemState::Resuming
+        | ItemState::Continued => TEXT_MUTED,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -764,7 +766,7 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         | ItemState::Answered
         | ItemState::Archived => SUCCESS,
         ItemState::Failed | ItemState::RolledBack => ERROR,
-        ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
+        ItemState::Parked | ItemState::Interrupted | ItemState::Stopped => crate::theme::WARNING,
     };
     // The Fleet frames draw a parked item with the attention glyph; the
     // core's moon (issue #1579) stays in the egui app.

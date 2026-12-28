@@ -40,6 +40,9 @@ serialisation (`snake_case`) and the issue reports all share.
 | Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
 | AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds - the slot is free, an answer resumes it. | paused, checkpoint waiting |
+| Stopped | An operator stopped the run and the runner saw its processes exit (issue #4678); queued work is held until it is resumed, continued or cancelled. | operator stop |
+| Resuming | A resume of the stopped or interrupted run's provider session was accepted and the runner has not acknowledged it yet (issue #4678). | resume in flight |
+| Continued | A new attempt carrying the interrupted run's context was accepted and has not started yet (issue #4678). | continuation |
 | Archived | The operator shelved the item with an explicit archive (issue #189): the fold holds it archived - later ambient spans change nothing - until an explicit restore folds it back to the state it held at the archive moment. | shelved, on hold |
 
 ## Stages and facts (the trace vocabulary)

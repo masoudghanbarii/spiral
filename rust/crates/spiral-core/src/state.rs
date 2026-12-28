@@ -71,6 +71,16 @@ pub enum ItemState {
     /// expired pause (`checkpoint_cancelled` / `checkpoint_expired`,
     /// the deadline's anti-forever contract) fails it instead.
     AwaitingInput,
+    /// An operator stopped the run and the runner confirmed its
+    /// processes exited (issue #4678). Queued work is held until the
+    /// interrupted run is resumed or continued.
+    Stopped,
+    /// A native resume of the stopped run was accepted and the runner
+    /// has not acknowledged it yet (issue #4678).
+    Resuming,
+    /// A fresh attempt carrying the interrupted run's context was
+    /// accepted and has not started yet (issue #4678).
+    Continued,
     /// The operator's archive (issue #189): the work item is put away -
     /// out of the active boards - until an explicit `restored` span
     /// brings it back. The restore returns the item to the state it
@@ -104,6 +114,9 @@ impl ItemState {
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
+            ItemState::Stopped => "stopped",
+            ItemState::Resuming => "resuming",
+            ItemState::Continued => "continued",
             ItemState::Archived => "archived",
         }
     }
@@ -160,6 +173,9 @@ impl ItemState {
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
+            ItemState::Stopped => "stopped",
+            ItemState::Resuming => "resuming",
+            ItemState::Continued => "continued",
             ItemState::Archived => "archived",
         }
     }
@@ -185,6 +201,9 @@ impl ItemState {
             "interrupted" => Some(ItemState::Interrupted),
             "partial" => Some(ItemState::Partial),
             "awaiting_input" => Some(ItemState::AwaitingInput),
+            "stopped" => Some(ItemState::Stopped),
+            "resuming" => Some(ItemState::Resuming),
+            "continued" => Some(ItemState::Continued),
             "archived" => Some(ItemState::Archived),
             _ => None,
         }
@@ -306,6 +325,11 @@ pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// An operator's stop is on record and the runner has not confirmed
+    /// the run's processes exited (issue #4678). Acceptance is never
+    /// proof of a stop: the state stays where it was until then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_pending: bool,
     /// `owner/repo#issue`, the latest item reference in the spans.
     pub item: Option<ItemRef>,
     /// The folded state; `None` until a state-setting kind arrives -
@@ -770,6 +794,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // span's own words, kept by the span loop and attached only while
     // the state it folded to still stands.
     let mut park_note: Option<String> = None;
+    // The attempt an accepted resume names (issue #4678): only its own
+    // acknowledgement moves the item.
+    let mut resume_attempt: Option<u64> = None;
 
     for span in spans {
         // last_ts: the newest span's ts. Ties (same key) pick the later
@@ -1014,9 +1041,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                         | Some(ItemState::Closed)
                         | Some(ItemState::RolledBack)
                         | Some(ItemState::Archived)
+                        | Some(ItemState::Resuming)
                 ) {
                     state = Some(ItemState::Building);
                 }
+                view.stop_pending = false;
                 // The run's origin (issue #121): the external issue URL
                 // the newest run carried, read straight off the span -
                 // never derived from the run number or the item ref.
@@ -1032,6 +1061,79 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     attr_str(&span.attrs, "base_branch").filter(|branch| branch != "HEAD");
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+            }
+            // Run control (issue #4678). A request alone never says the
+            // run stopped; the runner's acknowledgement does.
+            crate::run_control::STOP_REQUESTED_KIND => view.stop_pending = true,
+            crate::run_control::STOP_ACKNOWLEDGED_KIND => {
+                use crate::run_control::StopOutcome;
+                match crate::run_control::stop_outcome(span) {
+                    Some(StopOutcome::Stopped) => {
+                        view.stop_pending = false;
+                        stop_run = span.run;
+                        if matches!(
+                            state,
+                            None | Some(ItemState::Queued)
+                                | Some(ItemState::Building)
+                                | Some(ItemState::Interrupted)
+                                | Some(ItemState::Failed)
+                                | Some(ItemState::Resuming)
+                                | Some(ItemState::Continued)
+                        ) {
+                            state = Some(ItemState::Stopped);
+                        }
+                    }
+                    Some(StopOutcome::AlreadyFinished) => view.stop_pending = false,
+                    Some(StopOutcome::Unconfirmed) | None => {}
+                }
+            }
+            // Both are appended only for a stopped or interrupted run; an
+            // interrupted one still reads `Building` off the item file,
+            // its finish being a fleet record.
+            crate::run_control::RESUME_REQUESTED_KIND => {
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Interrupted)
+                        | Some(ItemState::Building)
+                ) {
+                    state = Some(ItemState::Resuming);
+                    resume_attempt = crate::run_control::attempt_of(span);
+                }
+            }
+            crate::run_control::RESUME_ACKNOWLEDGED_KIND => {
+                if state == Some(ItemState::Resuming)
+                    && crate::run_control::attempt_of(span) == resume_attempt
+                {
+                    state = Some(if crate::run_control::resume_failed(span) {
+                        ItemState::Stopped
+                    } else {
+                        ItemState::Building
+                    });
+                }
+            }
+            crate::run_control::CONTINUED_KIND => {
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Interrupted)
+                        | Some(ItemState::Building)
+                ) {
+                    state = Some(ItemState::Continued);
+                }
+            }
+            // An operator's cancel drops the interrupted run, and with it
+            // the queue hold.
+            crate::run_control::CANCEL_KIND => {
+                view.stop_pending = false;
+                if matches!(
+                    state,
+                    Some(ItemState::Stopped)
+                        | Some(ItemState::Resuming)
+                        | Some(ItemState::Continued)
+                ) {
+                    state = Some(ItemState::Interrupted);
+                }
             }
             "contention" => {
                 // The contention guard's verdict (issue #224): the span
@@ -1559,6 +1661,23 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // restore spans are the only transitions of an archived item.
         if archived {
             state = Some(ItemState::Archived);
+        }
+
+        // The queue hold (issue #4678): ambient records (a webhook's
+        // queueing, a drain re-queue, a ping) never release an
+        // interrupted run. Only a release action, a new run or an
+        // operator's own move does.
+        if matches!(
+            before,
+            Some(ItemState::Stopped) | Some(ItemState::Resuming) | Some(ItemState::Continued)
+        ) && matches!(
+            state,
+            Some(ItemState::Seen)
+                | Some(ItemState::Queued)
+                | Some(ItemState::Planning)
+                | Some(ItemState::Answered)
+        ) {
+            state = before;
         }
 
         // The transition trace (issue #209): a state move gets one

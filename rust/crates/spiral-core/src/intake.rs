@@ -565,7 +565,7 @@ fn write_string(out: &mut String, text: &str, ascii: bool) {
 // ---------------------------------------------------------------------------
 
 /// One admitted run, waiting in the queue for the runner (snapshot §9).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IntakeJob {
     /// `owner/repo#issue`, the work item the run is about.
     pub item: ItemRef,

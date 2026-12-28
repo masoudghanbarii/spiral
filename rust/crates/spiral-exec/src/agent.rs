@@ -22,6 +22,7 @@ use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The verifier's per-run limit: an agent run still going after this long
@@ -159,7 +160,54 @@ pub struct BuilderContext {
     /// agent reads it through `SPIRAL_COMMAND_TIMEOUT_SECONDS` so its
     /// own `timeout` wraps agree with the guard's contract.
     pub command_deadline_seconds: u64,
+    /// The operator's stop (issue #4678): polled while the child runs,
+    /// and once before it spawns. `None` runs unstoppable.
+    pub stop: Option<StopSignal>,
+    /// The provider session a native resume re-enters (issue #4678).
+    /// The session keeps its own directory, so no worktree is asked for.
+    pub resume_session: Option<String>,
 }
+
+/// "Has an operator asked this run to stop?" (issue #4678).
+#[derive(Clone)]
+pub struct StopSignal(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl StopSignal {
+    /// Wrap the read that answers.
+    pub fn new(requested: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(requested))
+    }
+
+    /// Is a stop requested now?
+    pub fn requested(&self) -> bool {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for StopSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StopSignal")
+    }
+}
+
+impl PartialEq for StopSignal {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StopSignal {}
+
+/// The terminator of an attempt an operator's stop ended with every
+/// process confirmed gone (issue #4678).
+pub const TERMINATOR_OPERATOR: &str = "operator";
+/// The same stop, with a process that outlived the kill.
+pub const TERMINATOR_UNCONFIRMED: &str = "operator_unconfirmed";
+
+/// How often a running child's stop signal is read.
+const STOP_POLL: Duration = Duration::from_millis(500);
+/// What a stopped tree gets to exit on TERM before KILL.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// A context without the loop's values is still complete: every field
 /// an identity carries its zero or empty value - except the command
@@ -182,6 +230,8 @@ impl Default for BuilderContext {
             attribution: None,
             identity_committer: None,
             command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
+            stop: None,
+            resume_session: None,
         }
     }
 }
@@ -590,10 +640,18 @@ impl AgentRunner for OpenCodeRunner {
             None => prompt.to_string(),
         };
         let mut cmd = Command::new(&self.binary);
-        cmd.args(["run", "--auto", "--archived", "--format", "json"])
-            .arg("--worktree")
-            .arg(worktree)
-            .arg("--title")
+        cmd.args(["run", "--auto", "--archived", "--format", "json"]);
+        match context.resume_session.as_deref() {
+            // The native resume (issue #4678): the session continues in
+            // the directory it was started in.
+            Some(session) => {
+                cmd.arg("--session").arg(session);
+            }
+            None => {
+                cmd.arg("--worktree").arg(worktree);
+            }
+        }
+        cmd.arg("--title")
             .arg(format!("agent {} #{}", context.repo, context.issue));
         if !tuned_model.is_empty() {
             cmd.arg("-m").arg(&tuned_model);
@@ -624,18 +682,44 @@ impl AgentRunner for OpenCodeRunner {
         }
 
         let started = std::time::Instant::now();
+        let stop = context.stop.clone();
+        // A stop that arrived before the spawn starts nothing.
+        if stop.as_ref().is_some_and(StopSignal::requested) {
+            return Ok(AgentExit {
+                code: -1,
+                terminator: Some(TERMINATOR_OPERATOR.into()),
+                log: log_path.to_string_lossy().into_owned(),
+                ..AgentExit::default()
+            });
+        }
         let spawn = cmd.spawn().map_err(|e| AgentError::Spawn(e.to_string()));
         let outcome = match spawn {
             Err(e) => Err(AgentError::Spawn(e.to_string())),
             Ok(mut child) => {
                 let pid = child.id();
-                let finished = wait_for(
+                let mut stopped = false;
+                let mut last_look = std::time::Instant::now();
+                let exited = wait_for(
                     Duration::from_secs(timeout_s),
-                    &mut || child.try_wait().map(|status| status.is_some()),
+                    &mut || {
+                        if child.try_wait()?.is_some() {
+                            return Ok(true);
+                        }
+                        if let Some(stop) = &stop {
+                            if last_look.elapsed() >= STOP_POLL {
+                                last_look = std::time::Instant::now();
+                                stopped = stop.requested();
+                            }
+                        }
+                        Ok(stopped)
+                    },
                     &mut WallClock::new(),
                 )
                 .map_err(|e| AgentError::Spawn(e.to_string()))?;
-                if !finished {
+                let finished = exited && !stopped;
+                let stop_confirmed =
+                    stopped && stop_tree(pid, &mut || child.try_wait().map(|s| s.is_some()));
+                if !exited {
                     // TERM the group, one grace pause, then KILL; the
                     // run reports 124, the daemon's timed-out rc.
                     // (Issue #145: this kill is recorded as the runner
@@ -655,7 +739,16 @@ impl AgentRunner for OpenCodeRunner {
                 let terminating_signal = std::os::unix::process::ExitStatusExt::signal(&status);
                 #[cfg(not(unix))]
                 let terminating_signal: Option<i32> = None;
-                let terminator: Option<String> = if !finished {
+                let terminator: Option<String> = if stopped {
+                    Some(
+                        if stop_confirmed {
+                            TERMINATOR_OPERATOR
+                        } else {
+                            TERMINATOR_UNCONFIRMED
+                        }
+                        .into(),
+                    )
+                } else if !finished {
                     Some("runner".into())
                 } else if terminating_signal.is_some() {
                     // The runner never sent this one: an operator, an
@@ -667,7 +760,7 @@ impl AgentRunner for OpenCodeRunner {
                 } else {
                     None
                 };
-                let code: i64 = if !finished {
+                let code: i64 = if !exited {
                     124
                 } else {
                     i64::from(status.code().unwrap_or(-1))
@@ -1349,6 +1442,99 @@ fn kill_group(pid: u32, term: bool) {
     }
 }
 
+/// Every live process below `root`, read off `ps`. `None` when the
+/// table cannot be read.
+#[cfg(unix)]
+fn descendants(root: u32) -> Option<Vec<u32>> {
+    let table = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,stat="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let rows: Vec<(u32, u32, bool)> = String::from_utf8_lossy(&table.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let parent = fields.next()?.parse().ok()?;
+            Some((pid, parent, fields.next()?.starts_with('Z')))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut at = 0;
+    while at < found.len() {
+        let parent = found[at];
+        at += 1;
+        for &(pid, ppid, _) in &rows {
+            if ppid == parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    found.retain(|pid| *pid != root && rows.iter().any(|&(row, _, zombie)| row == *pid && !zombie));
+    Some(found)
+}
+
+/// Is this process still running (a zombie has already exited)?
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .map(|output| {
+            let stat = String::from_utf8_lossy(&output.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
+        // An unreadable table proves nothing: fail closed.
+        .unwrap_or(true)
+}
+
+/// Stop the child and everything below it (issue #4678). The builder
+/// spawns helpers in process groups of their own, so the tree is listed
+/// while it is still connected, then each member is signalled: TERM, a
+/// grace, KILL. `true` only when the child was reaped and no listed
+/// process survives.
+#[cfg(unix)]
+fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
+    let before = descendants(root);
+    let listed = before.is_some();
+    let mut tree = before.unwrap_or_default();
+    kill_group(root, true);
+    for &pid in &tree {
+        kill_group(pid, true);
+    }
+    let asked = std::time::Instant::now();
+    let mut gone = false;
+    while asked.elapsed() < STOP_GRACE && !gone {
+        std::thread::sleep(Duration::from_millis(100));
+        gone = matches!(reaped(), Ok(true)) && !tree.iter().any(|&pid| alive(pid));
+    }
+    if !gone {
+        // Members started since the first look join the kill.
+        for pid in descendants(root).unwrap_or_default() {
+            if !tree.contains(&pid) {
+                tree.push(pid);
+            }
+        }
+        kill_group(root, false);
+        for &pid in &tree {
+            kill_group(pid, false);
+        }
+        let killed = std::time::Instant::now();
+        while killed.elapsed() < STOP_GRACE && !gone {
+            std::thread::sleep(Duration::from_millis(100));
+            gone = matches!(reaped(), Ok(true)) && !tree.iter().any(|&pid| alive(pid));
+        }
+    }
+    listed && gone
+}
+
+#[cfg(not(unix))]
+fn stop_tree(_root: u32, _reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
+    false
+}
+
 /// The session id out of the run transcript: its last 20000 bytes, the
 /// lines walked newest-first, the first JSON object whose
 /// `sessionID`/`session_id`/`id` value starts with `ses` wins.
@@ -1910,6 +2096,8 @@ mod tests {
             attribution: None,
             identity_committer: None,
             command_deadline_seconds: 300,
+            stop: None,
+            resume_session: None,
         }
     }
 

@@ -23,6 +23,7 @@
 use crate::agent::AgentRunner;
 use crate::github::GitHub;
 use crate::quota_hold::{Ending, Holds, ResumeEnd};
+use crate::run_control;
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
@@ -52,6 +53,7 @@ use spiral_store::run_ownership::{now_unix, takeover_span, OwnershipStore, Takeo
 use spiral_store::trace::{AppendStatus, TraceStore};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 // The fleet sandbox's pieces the runner (and its tests) name: the
@@ -582,6 +584,9 @@ struct QueueInner {
     /// re-plans the waiting line at once, without waiting out the
     /// scheduler's interval.
     pushed: Mutex<bool>,
+    /// Where the waiting line is written through while the queue is held
+    /// (issue #4678), so held jobs survive a restart.
+    mirror: Mutex<Option<PathBuf>>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -617,6 +622,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_back((job, run));
+        self.save(&jobs);
         self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
@@ -636,6 +642,7 @@ impl JobQueue {
             Err(poisoned) => poisoned.into_inner(),
         };
         jobs.push_front((job, run));
+        self.save(&jobs);
         self.mark_pushed();
         self.inner.available.notify_one();
         (run, jobs.len())
@@ -653,6 +660,93 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.iter().any(|(job, _)| job.item == *item)
+    }
+
+    /// Start or stop writing the waiting line through to `path` (issue
+    /// #4678). Stopping removes the file.
+    pub(crate) fn set_mirror(&self, path: Option<PathBuf>) {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut mirror = self
+            .inner
+            .mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(old), None) = (mirror.as_ref(), path.as_ref()) {
+            if let Err(e) = std::fs::remove_file(old) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("spiral runner: could not remove the held queue: {e}");
+                }
+            }
+        }
+        let changed = *mirror != path;
+        *mirror = path;
+        drop(mirror);
+        if changed {
+            self.save(&jobs);
+        }
+    }
+
+    /// Write the waiting line to the mirror, when one is set. A release
+    /// job is left out: its request span recreates it.
+    fn save(&self, jobs: &VecDeque<(IntakeJob, u64)>) {
+        let mirror = self
+            .inner
+            .mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(path) = mirror.as_ref() else {
+            return;
+        };
+        let waiting: Vec<(&IntakeJob, u64)> = jobs
+            .iter()
+            .filter(|(job, _)| !run_control::is_continuation(job))
+            .map(|(job, run)| (job, *run))
+            .collect();
+        if let Err(e) = run_control::write_held(path, &waiting) {
+            eprintln!("spiral runner: could not save the held queue: {e}");
+        }
+    }
+
+    /// Whether this item's resume or continuation waits (issue #4678).
+    pub fn contains_continuation(&self, item: &ItemRef) -> bool {
+        let jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.iter()
+            .any(|(job, _)| job.item == *item && run_control::is_continuation(job))
+    }
+
+    /// Every waiting job with its run id, in order.
+    pub fn snapshot(&self) -> Vec<(IntakeJob, u64)> {
+        self.inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Pop the first resume or continuation of a held item (issue
+    /// #4678): the only jobs a held queue dispatches.
+    pub fn pop_continuation(&self, held: &BTreeSet<ItemRef>) -> Option<(IntakeJob, u64)> {
+        let mut jobs = self
+            .inner
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let index = jobs
+            .iter()
+            .position(|(job, _)| held.contains(&job.item) && run_control::is_continuation(job))?;
+        let popped = jobs.remove(index);
+        self.save(&jobs);
+        popped
     }
 
     /// The run id of the oldest waiting job for one item (issue #224):
@@ -684,8 +778,13 @@ impl JobQueue {
             .jobs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let index = jobs.iter().position(|(job, _)| job.item == *item)?;
+        // A release of an interrupted run (issue #4678) is never the
+        // wait a newer event replaces.
+        let index = jobs
+            .iter()
+            .position(|(job, _)| job.item == *item && !run_control::is_continuation(job))?;
         let (_, run) = jobs.remove(index)?;
+        self.save(&jobs);
         Some(run)
     }
 
@@ -744,7 +843,9 @@ impl JobQueue {
             .jobs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        jobs.pop_front()
+        let popped = jobs.pop_front();
+        self.save(&jobs);
+        popped
     }
 
     /// Release a reserved run (issue #114): a dequeued job whose token
@@ -759,6 +860,7 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.push_front((job, run));
+        self.save(&jobs);
         self.mark_pushed();
         self.inner.available.notify_one();
         jobs.len()
@@ -892,6 +994,7 @@ impl JobQueue {
                 true
             }
         });
+        self.save(&jobs);
         removed.into_iter().collect()
     }
 
@@ -932,7 +1035,9 @@ impl JobQueue {
         let index = jobs
             .iter()
             .position(|(job, _)| !deferred.contains(&job.item.to_string()))?;
-        jobs.remove(index)
+        let popped = jobs.remove(index);
+        self.save(&jobs);
+        popped
     }
 
     /// A bounded wait for the next push that pops nothing (issue #242):
@@ -953,14 +1058,63 @@ impl JobQueue {
     }
 }
 
+/// How often an idle or held line looks for an operator's request.
+const CONTROL_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a release whose issue read failed waits for its next try.
+const CONTROL_RETRY_S: f64 = 30.0;
+
+/// Turn every accepted resume and continuation (issue #4678) into a job
+/// at the head of the line, once.
+fn reconcile_control(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    control: &run_control::Scan,
+    read_failed: &mut BTreeMap<ItemRef, f64>,
+    now: f64,
+) {
+    for (item, ticket) in &control.tickets {
+        if run_control::already_queued(queue, item)
+            || read_failed
+                .get(item)
+                .is_some_and(|at| now < at + CONTROL_RETRY_S)
+        {
+            continue;
+        }
+        let repo_full = format!("{}/{}", item.owner, item.repo);
+        let fetched = match github.issue(&repo_full, item.issue) {
+            Ok(issue) => issue,
+            Err(e) => {
+                eprintln!("spiral runner: run control {item}: the issue read failed ({e})");
+                read_failed.insert(item.clone(), now);
+                continue;
+            }
+        };
+        read_failed.remove(item);
+        let material = retry_payload(&fetched, &repo_full, None);
+        if let Some(job) = run_control::continuation_job(store, item, ticket, material, now) {
+            let (run, _) = queue.push_elevated(job);
+            eprintln!("spiral runner: run control {item}: queued as run {run}");
+        }
+    }
+}
+
 /// A per-process counter for run ids, seeded at 1 (`run_started`
 /// spans, the daemon's ledger seed except per process; a restarted
 /// runner reuses the store's trail and folds by time window, so an id
 /// collision across restarts does not blend two runs' spans).
 pub fn next_run_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::SeqCst)
+    NEXT_RUN_ID.fetch_add(1, Ordering::SeqCst)
+}
+
+static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Move the counter past `used`, a run id already on a trail (issue
+/// #4678): a restarted runner that reused one would have its
+/// `run_started` dropped as a duplicate, and a stop could not name it.
+pub(crate) fn bump_run_ids(used: u64) {
+    NEXT_RUN_ID.fetch_max(used.saturating_add(1), Ordering::SeqCst);
 }
 
 /// The run's finish, stamped for the RSI runbook (issue #231): a run on
@@ -970,7 +1124,7 @@ pub fn next_run_id() -> u64 {
 /// measures the loop's consumed minutes straight off the trace without
 /// any other bookkeeping (see `spiral_core::runbook::rsi_state_from_spans`).
 #[allow(clippy::too_many_arguments)]
-fn run_finished_for(
+pub(crate) fn run_finished_for(
     labels: &[String],
     run: u64,
     status: &str,
@@ -1202,6 +1356,18 @@ pub fn run_one(
     // compares against it. A check that reads not runs branchless (the
     // span's attr is simply absent), never blocked.
     let base_branch = checkout_base_branch(repo_dir);
+    // The release of an interrupted run (issue #4678): a ticket that was
+    // withdrawn while the job waited starts nothing.
+    let release = run_control::continuation(job);
+    if release.is_some() && spiral_core::run_control::pickup(&store.read_item(item).spans).is_none()
+    {
+        return RunOutcome::Denied {
+            repo: repo_full,
+            reason: "run_control_withdrawn".to_string(),
+        };
+    }
+    let native_resume =
+        release.filter(|block| run_control::field(block, "action") == Some("resume"));
 
     // The subscription-runner flag gate (issue #162): the dispatch
     // layer resolves the canonical flag itself. When the job's resolved
@@ -1744,6 +1910,12 @@ pub fn run_one(
         None => None,
     };
 
+    // A release's run sorts after the request it serves (issue #4678):
+    // request stamps run up to a second ahead of the clock, so wait the
+    // clock past them - every span of the run then sorts after.
+    if release.is_some() {
+        run_control::wait_past(store, item, now);
+    }
     let t0 = now();
     let ts0 = iso(Some(t0)).unwrap_or_default();
     let log_name = run_log_name(item, run, &ts0);
@@ -1760,6 +1932,13 @@ pub fn run_one(
             quota_resume
                 .as_ref()
                 .and_then(|record| record.worktree.as_deref().filter(|wt| !wt.is_empty()))
+                .map(str::to_string)
+        })
+        // A native resume (issue #4678) stays in the interrupted run's
+        // worktree.
+        .or_else(|| {
+            native_resume
+                .and_then(|block| run_control::field(block, "worktree"))
                 .map(str::to_string)
         })
         .unwrap_or_else(|| worktree_name(item, &ts0));
@@ -2185,6 +2364,20 @@ pub fn run_one(
         Ok(_) => {}
         Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
     }
+    // The resume is acknowledged only once its run is on the trail
+    // (issue #4678); a continuation's `run_started` speaks for itself.
+    if let Some(block) = native_resume {
+        let number = |key: &str| block.get(key).and_then(Value::as_u64).unwrap_or(0);
+        run_control::acknowledge(
+            store,
+            item,
+            spiral_core::run_control::RESUME_ACKNOWLEDGED_KIND,
+            number("run"),
+            number("attempt"),
+            &[(spiral_core::run_control::OUTCOME_ATTR, "resumed")],
+            now(),
+        );
+    }
     // The resolution's own spans (issue #357) ride behind the start:
     // `run_started` still leads the trail, the `credential_resolved`
     // (and any `credential_divergence_warning`) follow it - and a
@@ -2260,6 +2453,16 @@ pub fn run_one(
         .min(config.run_minutes.saturating_mul(60).max(1));
     let guard = spiral_core::cmd_safety::contract_block(deadline);
     let guard_chars = guard.chars().count();
+    let control_section = release
+        .map(|block| {
+            let previous = run_control::field(block, "worktree")
+                .and_then(|name| agent.worktree_path(std::path::Path::new(repo_dir), name));
+            let tail = run_control::field(block, "transcript")
+                .map(|name| store.home().join("runs").join(name))
+                .and_then(|path| attempt_transcript_tail(&path.to_string_lossy()));
+            run_control::prompt_section(block, previous.as_deref(), tail.as_deref())
+        })
+        .unwrap_or_default();
     let prompt = render_builder_prompt(
         &config.template,
         &material,
@@ -2267,9 +2470,10 @@ pub fn run_one(
         // are delivered once, so the cap never cuts them.
         RUNNER_PROMPT_MAX_CHARS
             .saturating_sub(guard_chars + 1)
-            .saturating_sub(held_section.chars().count()),
+            .saturating_sub(held_section.chars().count())
+            .saturating_sub(control_section.chars().count()),
     );
-    let prompt = format!("{prompt}\n{guard}");
+    let prompt = format!("{prompt}{control_section}\n{guard}");
     // The resume's prompt (issue #160): the pause's record rides its
     // own block - the position the agent paused at, the question and
     // the human's answer - so the agent stands at the recorded
@@ -2689,7 +2893,22 @@ pub fn run_one(
     // never enters a span or a comment - the taxonomy's marker word,
     // the parsed window and the chain entry are all that ride.
     let mut quota_signal: Option<spiral_core::quota::QuotaExhausted> = None;
+    // The operator's stop (issue #4678): read by the agent while its
+    // child runs, and here before each attempt. `Some(confirmed)` once
+    // the stop ended the walk.
+    let mut operator_stop: Option<bool> = None;
+    let stop_signal = {
+        let store = store.clone();
+        let item = item.clone();
+        crate::agent::StopSignal::new(move || {
+            spiral_core::run_control::stop_pending(&store.read_item(&item).spans, run)
+        })
+    };
     while let Some(model) = next_model(&config.chain, attempts) {
+        if stop_signal.requested() {
+            operator_stop = Some(true);
+            break;
+        }
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
         // 60% of its TTL - before it can expire - and a failed renewal
@@ -2916,6 +3135,10 @@ pub fn run_one(
             ),
         );
         agent.set_builder_context(crate::agent::BuilderContext {
+            stop: Some(stop_signal.clone()),
+            resume_session: native_resume
+                .and_then(|block| run_control::field(block, "session"))
+                .map(str::to_string),
             run,
             repo: repo_full.clone(),
             issue: item.issue,
@@ -3164,6 +3387,17 @@ pub fn run_one(
             mark += WARN_MINUTES_STEP;
         }
 
+        // A stopped attempt is neither a success nor a model to fall
+        // back from, whatever code the child left with.
+        if let Some(by) = terminator.as_deref() {
+            if by == crate::agent::TERMINATOR_OPERATOR || by == crate::agent::TERMINATOR_UNCONFIRMED
+            {
+                operator_stop = Some(by == crate::agent::TERMINATOR_OPERATOR);
+                was_killed = true;
+                break;
+            }
+        }
+
         if code == 0 {
             started = Some((model.to_string(), session));
             started_effort = applied;
@@ -3221,6 +3455,11 @@ pub fn run_one(
     // validates the window - a refusal (budget or horizon) is the
     // clean failure the pre-#158 walk always returned, a daemon-log
     // line naming why, never a silent loop.
+    if operator_stop.is_some() {
+        // A stopped run waits for the operator, never for a quota window.
+        quota_signal = None;
+        was_killed = true;
+    }
     let quota_pause = quota_pause_decision(
         quota_signal.as_ref(),
         quota_resume
@@ -3515,6 +3754,20 @@ pub fn run_one(
     });
 
     match (&started, empty_run, rejection.as_ref()) {
+        _ if operator_stop.is_some() => {
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    "none",
+                    "An operator stopped this run. Queued work is held until \
+                     it is resumed, continued or cancelled.",
+                    &config.home.marker,
+                ),
+            );
+        }
         _ if budget_refused.is_some() => {
             // The dispatch budget's refusal (issue #284): the park's
             // own span and the finish's `interrupted` spelling are the
@@ -4173,8 +4426,33 @@ pub fn run_one(
     }
     if budget_refused.is_some() {
         holds.intercept(item, run, "budget_refused", &ts);
-    } else if status != STATUS_CHECKPOINT {
+    } else if status != STATUS_CHECKPOINT && operator_stop.is_none() {
+        // A stop is a pause, not this run's result.
         holds.intercept(item, run, &status, &ts);
+    }
+
+    // The stop's answer (issue #4678), after the run's own record: the
+    // item reads stopped only when the processes were seen to exit.
+    {
+        use spiral_core::run_control::{self as control, StopOutcome};
+        let spans = store.read_item(item).spans;
+        if control::stop_pending(&spans, run) {
+            let outcome = match operator_stop {
+                Some(true) => StopOutcome::Stopped,
+                Some(false) => StopOutcome::Unconfirmed,
+                None => StopOutcome::AlreadyFinished,
+            };
+            let attempt = control::target(&spans).map_or(0, |target| target.attempt);
+            run_control::acknowledge(
+                store,
+                item,
+                control::STOP_ACKNOWLEDGED_KIND,
+                run,
+                attempt,
+                &[(control::OUTCOME_ATTR, outcome.as_str())],
+                t_end,
+            );
+        }
     }
 
     // The quota pause's outcome (issue #158): the serve loop parks the
@@ -5392,6 +5670,11 @@ pub fn serve(
     park_idle: bool,
 ) -> u64 {
     let mut served = 0u64;
+    // Run control (issue #4678): the store look, the held queue a
+    // restart left behind, and run ids past every one on a trail.
+    let mut watch = run_control::Watch::default();
+    let mut read_failed: BTreeMap<ItemRef, f64> = BTreeMap::new();
+    run_control::restore_held(queue, store, config, now);
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;
@@ -5587,14 +5870,32 @@ pub fn serve(
                     scheduling_pass(queue, store, config, tick, last_plan_span, &mut deferred);
             }
         }
+        // The operator's controls (issue #4678): accepted resumes and
+        // continuations join the line, and while an interrupted run
+        // holds the queue only they are dispatched.
+        let control = watch.scan(store);
+        // The clock is read only when there is a ticket to serve.
+        if pull_parked.is_empty() && !control.tickets.is_empty() {
+            reconcile_control(queue, github, store, &control, &mut read_failed, now());
+        }
+        let holding = !control.held.is_empty();
+        if holding {
+            queue.set_mirror(Some(run_control::held_path(store)));
+        }
         // The pop: the scheduler's line skips the plan's deferrals in
         // place (issue #242); without the configuration the pop is
         // exactly the shipped first-in-first-out one.
-        let popped = if scheduling_on {
+        let popped = if holding {
+            queue.pop_continuation(&control.held)
+        } else if scheduling_on {
             queue.pop_scheduled(&deferred)
         } else {
             queue.try_pop()
         };
+        // Released and drained: nothing is left to keep.
+        if !holding && queue.is_empty() {
+            queue.set_mirror(None);
+        }
         let Some((job, run)) = popped else {
             // The queue is empty (or every waiting job is deferred):
             // the reconciles look once per idle window
@@ -5605,6 +5906,11 @@ pub fn serve(
             // next pass's re-plan wakes the line, and a pop here would
             // run a job the plan holds.
             let tick = now();
+            // Nothing is running here, so a stop still unanswered has
+            // no run to reach.
+            for item in &control.pending_stops {
+                run_control::settle_orphan_stop(store, config, item, tick);
+            }
             if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
                 last_reconcile = tick;
                 reconcile_manual_runs(queue, github, store, config, tick);
@@ -5624,16 +5930,21 @@ pub fn serve(
                 }
             }
             if park_idle {
-                if scheduling_on && !queue.is_empty() {
+                if scheduling_on && !queue.is_empty() && !holding {
                     // A fully deferred line (issue #242): a bounded
                     // park that pops nothing - a push or the next
                     // interval's re-plan wakes the line.
                     queue.wait_for_push(std::time::Duration::from_millis(ALL_DEFERRED_PARK_MS));
+                } else if holding && !queue.is_empty() {
+                    // A held line (issue #4678) waits on the operator,
+                    // whose request arrives through the store.
+                    std::thread::sleep(CONTROL_POLL);
                 } else {
                     // A wait that pops nothing (issue #4686): the job a
                     // reconcile just queued, or a push that ends the
-                    // wait, is the next pass's to take.
-                    queue.wait_for_push(std::time::Duration::from_secs(30));
+                    // wait, is the next pass's to take. Bounded short:
+                    // an operator's request arrives through the store.
+                    queue.wait_for_push(CONTROL_POLL);
                 }
             }
             continue;
@@ -5737,6 +6048,9 @@ pub fn serve(
             pinned.as_ref(),
             now,
         );
+        // A release whose run started is an ordinary job from here (issue
+        // #4678): a later requeue of it must not read as withdrawn.
+        let job = run_control::after_dispatch(store, queue, job, &outcome, now);
         // The throttled pull (issue #205): a 429 the begin hit after
         // the gate passed - the window opened under the run's own ask.
         // The serve loop parks the job exactly as the dequeue-time
