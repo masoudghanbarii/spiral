@@ -1587,6 +1587,11 @@ pub struct Factory {
     /// pre-#224 queueing behavior, its contention now spanned.
     #[serde(default)]
     pub contention: ContentionConfig,
+    /// The `[holds]` table (issue #4686): whether child results held for
+    /// a parent paused on a usage limit deliver on their own or wait for
+    /// a confirmation. Absent is `auto`.
+    #[serde(default)]
+    pub holds: crate::quota_hold::HoldsConfig,
     /// The `[outbox]` table (issue #1594): the owner-notification
     /// channel and endpoint. Absent means no owner notification is
     /// configured - every delivery is unresolved, nothing is queued.

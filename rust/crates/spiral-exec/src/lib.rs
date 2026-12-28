@@ -12,6 +12,7 @@ pub mod agent;
 pub mod artifact_guard;
 pub mod audit;
 pub mod backend;
+pub mod branch_status;
 pub mod checkrun;
 /// Signing in to a service, keeping its key, and asking it things (issue #3997).
 pub mod connect;
@@ -33,9 +34,12 @@ pub mod mcp;
 pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;
+pub mod quota_hold;
 pub mod recovery;
 pub mod review_refresh;
 pub mod rotation;
+pub mod run_control;
+pub mod run_recheck;
 /// Run resource isolation and lifecycle management (issue #159):
 /// process-group isolation, incremental usage reporting via heartbeat
 /// spans, and full process-tree cancellation on signal with verified
@@ -49,6 +53,7 @@ pub mod sandbox_provider;
 pub mod sandbox_pull;
 pub mod scanner;
 pub mod stream;
+pub mod stream_supervisor;
 pub mod sync_reconcile;
 pub mod tracker;
 /// Windows cmd.exe-safe setup hook script generation (issue #1679).

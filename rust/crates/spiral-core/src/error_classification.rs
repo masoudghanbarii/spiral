@@ -438,6 +438,13 @@ fn message(base: String, target: Option<&str>) -> String {
 /// `stream_closed`, …). No HTTP answer existed - the classification
 /// carries `status = 0`.
 pub fn classify_transport(transport_class: &str, target: Option<&str>) -> ClassifiedError {
+    // An HTTP refusal of the relay (issue #4681) did get an answer.
+    if let Some(status) = transport_class
+        .strip_prefix("http_")
+        .and_then(|status| status.parse().ok())
+    {
+        return classify(status, None, b"", target);
+    }
     let class = match transport_class {
         "curl_exit_7" => ErrorClass::ConnectionRefused,
         "curl_exit_28" => ErrorClass::Timeout,

@@ -2,6 +2,7 @@
 //! stream-health slot), the logo's menu, the work items and Inspector zones,
 //! and the command palette.
 
+use crate::shortcuts::Hints;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
+use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
@@ -20,6 +22,7 @@ use crate::kit::{
     block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
     BlockLine, ButtonKind,
 };
+use crate::layout::{Panel, FRAME_WIDTH};
 use crate::menus;
 use crate::sidebar::{self, projects_sidebar};
 use crate::theme::{
@@ -49,6 +52,8 @@ pub enum ShellAction {
     CycleStage,
     CycleSort,
     CloseInspector,
+    /// Open or close a side panel the window has no room to stand beside.
+    TogglePanel(Panel),
     /// Go to the next agent for the conversation.
     NextAgent,
     /// Leave the New agent conversation screen (← ESC).
@@ -88,6 +93,8 @@ pub enum ShellAction {
     Factory(crate::screens::factory::Act),
     /// Something on the Connectors tab.
     Connectors(crate::screens::settings::connectors::Act),
+    /// Something on the Shortcuts tab.
+    Shortcuts(crate::screens::settings::shortcuts::Act),
     StopCommand,
     OpenChangelog,
     CloseNotice,
@@ -354,11 +361,52 @@ pub fn title_bar(
     search: &SearchText,
     on: &OnAction,
 ) -> impl IntoElement {
+    title_bar_with(chrome, &[], status, search, on)
+}
+
+/// [`title_bar`] with a button for each panel in `closed`: the panels that
+/// open over the content. The Projects sidebar's stands at the left, where the
+/// panel opens, and the others' at the right.
+pub fn title_bar_with(
+    chrome: Chrome,
+    closed: &[Panel],
+    status: Option<TitleBarStatus>,
+    search: &SearchText,
+    on: &OnAction,
+) -> impl IntoElement {
+    let opener = |panel: Panel| {
+        let (id, label) = match panel {
+            Panel::Projects => ("open-projects", "☰ Projects"),
+            Panel::Inspector => ("open-inspector", "Inspector"),
+            Panel::Blocks => ("open-blocks", "Blocks"),
+            Panel::Facts => ("open-facts", "Validation"),
+            Panel::SettingsNav => return None,
+        };
+        let button = compact_button(label.into(), ButtonKind::Secondary, 10.0, 4.0);
+        Some(
+            div()
+                .flex_shrink_0()
+                .debug_selector(move || id.into())
+                // A press here opens; it never drags the window.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(acts(
+                    id,
+                    on,
+                    ShellAction::TogglePanel(panel),
+                    Feel::Fitted(RADIUS_MD),
+                    button,
+                )),
+        )
+    };
+    let (left, right): (Vec<Panel>, Vec<Panel>) =
+        closed.iter().partition(|panel| **panel == Panel::Projects);
     window_bar(chrome)
+        .children(left.into_iter().filter_map(opener))
         .child(
             div()
                 .ml_auto()
                 .mr_auto()
+                .min_w(px(0.0))
                 // A press here types; it never drags the window.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(acts(
@@ -370,9 +418,9 @@ pub fn title_bar(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(340.0))
+                        .w(px(SEARCH_WIDTH))
+                        .max_w_full()
                         .h(px(28.0))
-                        .flex_shrink_0()
                         .rounded(px(RADIUS_MD))
                         .border_1()
                         .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
@@ -386,6 +434,7 @@ pub fn title_bar(
         )
         // The frames keep the slot when it is empty, and with it its gap.
         .child(div().flex_shrink_0().children(status.map(status_slot)))
+        .children(right.into_iter().filter_map(opener))
         .child(
             // Like the search: a press here never drags the window.
             div()
@@ -411,6 +460,7 @@ pub fn title_bar(
 }
 
 const TITLE_BAR: f32 = 44.0;
+const SEARCH_WIDTH: f32 = 340.0;
 const LOGO_BUTTON: f32 = 28.0;
 
 /// The logo's menu, over whatever the window shows. A click outside closes it.
@@ -487,6 +537,7 @@ pub fn toast(title: SharedString, body: SharedString, on: &OnAction) -> impl Int
             .right(px(24.0))
             .bottom(px(24.0))
             .w(px(380.0))
+            .max_w_full()
             .occlude()
             .child(notice((title, body), on)),
     )
@@ -623,7 +674,11 @@ pub(crate) fn framed_screen(
             &inert(),
         ))
         .child(beside(
-            Some(projects_sidebar(&sidebar::preview(), &inert())),
+            Some(projects_sidebar(
+                &sidebar::preview(),
+                Panel::Projects.width(FRAME_WIDTH),
+                &inert(),
+            )),
             content,
         ))
 }
@@ -752,7 +807,9 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         | ItemState::Queued
         | ItemState::ReviewPending
         | ItemState::Partial
-        | ItemState::AwaitingInput => TEXT_MUTED,
+        | ItemState::AwaitingInput
+        | ItemState::Resuming
+        | ItemState::Continued => TEXT_MUTED,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -760,7 +817,7 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         | ItemState::Answered
         | ItemState::Archived => SUCCESS,
         ItemState::Failed | ItemState::RolledBack => ERROR,
-        ItemState::Parked | ItemState::Interrupted => crate::theme::WARNING,
+        ItemState::Parked | ItemState::Interrupted | ItemState::Stopped => crate::theme::WARNING,
     };
     // The Fleet frames draw a parked item with the attention glyph; the
     // core's moon (issue #1579) stays in the egui app.
@@ -1154,6 +1211,7 @@ pub struct WorkItems<'a> {
     pub agent: Option<&'a str>,
     /// Stands in place of the rows while there are none.
     pub blank: Blank,
+    pub hints: Hints,
     /// The assign button's action is on its way.
     pub assigning: bool,
     /// Holds one entry per row; [`items_list`] and [`keep_place`] make it so.
@@ -1301,8 +1359,9 @@ pub fn work_items_panel(
             .line_height(px(14.0))
             .text_color(rgb(TEXT_MUTED))
             .child(format!(
-                "{count} {} · queue → building → verifying → review → merged → released · ⌘P command palette",
-                if count == 1 { "item" } else { "items" }
+                "{count} {} · queue → building → verifying → review → merged → released · {}",
+                if count == 1 { "item" } else { "items" },
+                view.hints.palette
             )),
     )
 }
@@ -1372,8 +1431,13 @@ pub struct InspectorActions {
 }
 
 /// The core's Details rows with what was last read of the item's change
-/// (issue #3787) put in their places.
-fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'static str, String)> {
+/// (issue #3787) put in their places. `branch` is the live read of the run's
+/// worktree; without one, only a pull request's branch is shown, as such.
+fn inspector_details(
+    view: &InspectorView,
+    change: Option<&Change>,
+    branch: Option<&Result<BranchStatus, String>>,
+) -> Vec<(&'static str, String)> {
     let mut details = view.details.clone();
     let mut put = |name: &'static str, value: Option<String>| {
         if value.is_none() {
@@ -1384,7 +1448,17 @@ fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'st
             None => details.push((name, value)),
         }
     };
-    put("Branch", change.and_then(|change| change.branch.clone()));
+    put(
+        "Branch",
+        match branch {
+            Some(Ok(status)) => Some(status.label()),
+            Some(Err(_)) => Some("unknown (Git failed)".into()),
+            None => change
+                .filter(|change| change.pull.is_some())
+                .and_then(|change| change.branch.as_ref())
+                .map(|branch| format!("{branch} (pull request)")),
+        },
+    );
     put("Diff", change.map(Change::summary));
     put(
         "Pull request",
@@ -1398,18 +1472,21 @@ fn inspector_details(view: &InspectorView, change: Option<&Change>) -> Vec<(&'st
         .collect()
 }
 
-/// Inspector zone (340px): the selected item's lifecycle and real details.
+/// Inspector zone: the selected item's lifecycle and real details. The caller
+/// gives it its width.
 /// It is only composed while an item is selected.
 /// `log_block` is the followed log's newest card, shown in place of the
-/// recorded `block`; `change` is what was last read of the item's change.
+/// recorded `block`; `change` is what was last read of the item's change and
+/// `branch` the live branch of its run's worktree.
 pub fn inspector(
     view: &InspectorView,
     block: Option<&LatestBlock>,
     log_block: Option<&Card>,
     change: Option<&Change>,
+    branch: Option<&Result<BranchStatus, String>>,
     actions: InspectorActions,
     on: &OnAction,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     let InspectorActions {
         conversation,
         diff,
@@ -1417,7 +1494,7 @@ pub fn inspector(
     } = actions;
     let (glyph, label, color) = state_parts(view.state);
     let item = &view.item;
-    let details = inspector_details(view, change);
+    let details = inspector_details(view, change, branch);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
     if let Some(rank) = stage_rank(view.state) {
         let assigned = match &view.agent {
@@ -1498,7 +1575,6 @@ pub fn inspector(
         .id("inspector")
         .flex()
         .flex_col()
-        .w(px(340.0))
         .h_full()
         .p(px(16.0))
         .flex_shrink_0()
@@ -1833,6 +1909,7 @@ impl Render for ThreeZonePreview {
                 .h_full()
                 .child(work_items_panel(
                     WorkItems {
+                        hints: Default::default(),
                         scroll: &items_list(rows.len()),
                         rows: Rc::new(rows),
                         selected: Some(if self.detail {
@@ -1850,14 +1927,18 @@ impl Render for ThreeZonePreview {
                     Some(Rc::new(|_, _, _| {})),
                     &inert(),
                 ))
-                .child(inspector(
-                    &detail,
-                    Some(&block),
-                    None,
-                    None,
-                    InspectorActions::default(),
-                    &inert(),
-                )),
+                .child(
+                    inspector(
+                        &detail,
+                        Some(&block),
+                        None,
+                        None,
+                        None,
+                        InspectorActions::default(),
+                        &inert(),
+                    )
+                    .w(px(Panel::Inspector.width(FRAME_WIDTH))),
+                ),
         )
     }
 }
@@ -2086,6 +2167,7 @@ pub fn command_palette(
             div()
                 .mt(px(96.0))
                 .w(px(560.0))
+                .max_w_full()
                 .rounded(px(crate::theme::RADIUS_LG))
                 .border_1()
                 .border_color(rgb(BORDER_STRONG))
@@ -2249,6 +2331,7 @@ mod tests {
 
     #[test]
     fn a_read_change_fills_the_inspectors_dashes() -> Result<(), Box<dyn std::error::Error>> {
+        use spiral_core::branch_status::BranchStatus;
         use spiral_core::desk::InspectorView;
         use spiral_core::run_diff::Change;
         let view = InspectorView {
@@ -2260,16 +2343,29 @@ mod tests {
             agent: None,
             details: vec![("Branch", None), ("Pull request", Some("#7".into()))],
         };
-        let dashes = super::inspector_details(&view, None);
+        let dashes = super::inspector_details(&view, None, None);
         assert_eq!(dashes[0], ("Branch", "-".to_string()));
         let change = Change {
             branch: Some("fix/gate".into()),
             ..Default::default()
         };
-        let filled = super::inspector_details(&view, Some(&change));
-        assert_eq!(filled[0], ("Branch", "fix/gate".to_string()));
-        // The change names no pull request, so the trace's one stays.
-        assert_eq!(filled[1], ("Pull request", "#7".to_string()));
+        let filled = super::inspector_details(&view, Some(&change), None);
+        // A worktree's branch comes from the live read alone.
+        assert_eq!(filled[0], ("Branch", "-".to_string()));
+        let detached = Ok(BranchStatus::Detached);
+        let live = super::inspector_details(&view, Some(&change), Some(&detached));
+        assert_eq!(live[0], ("Branch", "unknown (detached HEAD)".to_string()));
+        let failed = Err("bad config".to_string());
+        let live = super::inspector_details(&view, None, Some(&failed));
+        assert_eq!(live[0], ("Branch", "unknown (Git failed)".to_string()));
+        let pulled = Change {
+            pull: Some(Default::default()),
+            ..change
+        };
+        let filled = super::inspector_details(&view, Some(&pulled), None);
+        assert_eq!(filled[0], ("Branch", "fix/gate (pull request)".to_string()));
+        // The read change names no pull request here, so the trace's one stays.
+        assert_eq!(live[1], ("Pull request", "#7".to_string()));
         Ok(())
     }
 

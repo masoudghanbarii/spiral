@@ -32,7 +32,7 @@ pub struct View {
     pub items_show: bool,
 }
 
-pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
+pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
     let rule = |top, bottom| {
         div()
             .flex_shrink_0()
@@ -84,7 +84,7 @@ pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .w(px(260.0))
+        .w(px(width))
         .h_full()
         .py(px(14.0))
         .px(px(12.0))

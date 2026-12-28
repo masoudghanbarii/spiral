@@ -221,7 +221,24 @@ const REGISTRY: &[RouteSchema] = &[
     RouteSchema {
         route: "/api/runs/resume",
         version: 1,
-        fields: &["command", "actor", "reason", "lease_id"],
+        fields: &[
+            "command",
+            "actor",
+            "reason",
+            "lease_id",
+            "idempotency_key",
+            "follow_up",
+        ],
+    },
+    RouteSchema {
+        route: "/api/runs/stop",
+        version: 1,
+        fields: &["actor", "reason", "idempotency_key"],
+    },
+    RouteSchema {
+        route: "/api/runs/continue",
+        version: 1,
+        fields: &["actor", "reason", "idempotency_key", "follow_up"],
     },
     RouteSchema {
         route: "/api/runs/cancel",

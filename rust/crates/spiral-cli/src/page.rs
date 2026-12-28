@@ -8,7 +8,7 @@
 //! the pill is always mounted (pitfall 3) - `…` until the first fold
 //! lands, never removed.
 
-pub const PAGE: &str = r#"""
+pub const PAGE: &str = r#"
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>issue-agent · lifecycle</title>
@@ -60,6 +60,17 @@ timeline{font-size:11px}
 <h2>Pipelines</h2><div class="panel" id="pipelines"></div>
 <h2>Automations</h2><div class="panel" id="automations"></div>
 <h2>Model providers</h2><div class="panel" id="providers"></div>
+<div id="timelineBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
+aria-labelledby="timelineTitle" aria-describedby="timelineMeta" tabindex="-1">
+<div><b id="timelineTitle"></b> <span class="dim" id="timelineMeta"></span>
+<button id="timelineStop" type="button" class="rbtn" data-ctl="stop" disabled>stop</button>
+<button id="timelineResume" type="button" class="rbtn" data-ctl="resume" disabled>resume run</button>
+<button id="timelineContinue" type="button" class="rbtn" data-ctl="continue" disabled>continue</button>
+<button id="timelineClose" type="button" class="lens">✕ close</button></div>
+<div id="timelineAlert" role="alert" aria-live="assertive" style="margin-top:4px"></div>
+<div id="timelineRows" style="margin-top:4px;max-height:300px;overflow:auto"></div>
+<textarea id="timelineFollowUp" rows="3" style="width:100%;margin-top:4px" aria-label="follow-up" placeholder="follow-up: send it to the task chat, or resume / continue the run with it"></textarea>
+<button id="timelineSend" type="button" class="lens">send</button></div>
 <div id="stageBox" class="panel" style="display:none;margin-top:6px" role="dialog" aria-modal="true"
 aria-labelledby="stageTitle" aria-describedby="stageMeta" tabindex="-1">
 <div><b id="stageTitle"></b> <span class="dim" id="stageMeta"></span>
@@ -85,7 +96,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Trace maintenance</h2><div class="panel" id="maintenance"></div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
-const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;}[c]));
+const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
 const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
@@ -171,12 +182,12 @@ const d=await res.json();render(d);
 // read returns to the fast cadence so a transient fault cannot hide a
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
-document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);}
+document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);
 // The running-agents poll rides the lifecycle poll's cadence (issue
 // #1709): one fetch of /api/running_agents per poll tick drives the
 // header count pill, so the pill and the in-flight table always read
 // the same snapshot revision (pitfall 1).
-pollRunning();
+pollRunning();}
 catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
@@ -214,6 +225,13 @@ pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==
 if(d.revision!=null)lastRunningRevision=d.revision;
 document.title='issue-agent · '+(n>0?n+' running':'idle');
 }
+function supervisorCell(v){
+if(!v)return '<span class="dim">-</span>';
+return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' since '+shortIso(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
+function reconnectCell(r){
+if(!r)return '<span class="dim">-</span>';
+if(r.phase==='backing_off')return pill('warn','backing off')+' next try in '+esc(r.remaining_s)+'s of '+esc(r.retry_in)+'s (loss '+esc(r.streak)+')';
+return pill('warn','connecting')+' (loss '+esc(r.streak)+')';}
 function render(d){
 document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
@@ -247,11 +265,12 @@ rows+=runRow(r,false)+
 '</td></tr>';});
 rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
-st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th></tr>'+
+st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th><th>intake relay</th><th>supervisor</th></tr>'+
 '<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
 '<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">-</span>')+
 '</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
-'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+'</td></tr></table>';
+'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+
+'</td><td>'+reconnectCell(s.reconnect)+'</td><td>'+supervisorCell(s.supervisor)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
 else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
@@ -302,6 +321,16 @@ return pill('ok','fast path · '+esc(String(it.intent).replace('_',' ')));}
 function allocationPill(it){const a=it&&it.sandbox_allocation;if(!a)return '';
 const cls=a==='warm'?'ok':(a==='cold'?'warn':'dim');
 return pill(cls,'sandbox '+esc(String(a).replace('_',' ')));}
+// The usage-limit pause (issue #4686): why the item waits, until when and
+// how many finished children it holds; on a held child's own row, that
+// its result is held. Three distinct pauses, so a limit with no known
+// reset never reads like one that ends by itself.
+function holdPill(it){if(!it)return '';const p=it.quota_pause,out=[];
+if(p){const when=p.state==='no_reset'?'no reset time, next try '+shortIso(p.next_attempt_at)
+:p.state==='awaiting_confirmation'?'needs confirmation by '+shortIso(p.deadline):'resets '+shortIso(p.reset_at);
+out.push(pill('warn','paused on limit · '+when+(p.held?' · '+p.held+' held':'')));}
+if(it.result_delivery==='held')out.push(pill('dim','held for parent'));
+return out.join(' ');}
 // The task-to-run provenance (issue #113): the automation that executed
 // the creating run and a copyable `run N` reference, one cell in the
 // source panel. Nothing stamped renders the neutral placeholder - a
@@ -349,6 +378,104 @@ function lifecycleCell(it){const l=it.lifecycle||{};
   (l.pause_reason?' disabled':'')+
   ' title="'+esc(l.pause_reason?'pause unavailable: '+String(l.pause_reason).replace(/_/g,' '):'pause the run at its next turn boundary')+
   '">pause</button>';}
+// Stop, resume and continue (issue #4678). The three are always drawn,
+// disabled with the server's reason; their state is the payload's
+// `control` fold. One request per item at a time: a button stays
+// disabled from the click until the server's state says otherwise.
+const controlBusy=new Set();
+let lastItems=[];
+const CONTROL_LABEL={stop:'stop',resume:'resume run',continue:'continue'};
+function controlReason(it,verb){const c=it&&it.control;
+ if(!c)return 'no_run';
+ return c[verb+'_reason']||null;}
+function controlState(it,verb){const busy=it&&controlBusy.has(it.item);
+ const why=busy?'request_in_flight':controlReason(it,verb);
+ return {disabled:!!why,title:why?verb+' unavailable: '+String(why).replace(/_/g,' '):CONTROL_LABEL[verb]+' the run'};}
+function controlCell(it){let out='';
+ ['stop','resume','continue'].forEach(function(verb){const s=controlState(it,verb);
+  out+=' <button type="button" class="rbtn" data-ctl="'+verb+'" data-ctl-item="'+esc(it.item)+'"'+
+  (s.disabled?' disabled':'')+' title="'+esc(s.title)+'">'+CONTROL_LABEL[verb]+'</button>';});
+ if(it.control&&it.control.stop_pending)out+=' '+pill('warn','stop pending');
+ if(it.control&&it.control.holding)out+=' '+pill('warn','holding queue');
+ return out+' <button type="button" class="rbtn" data-timeline="'+esc(it.item)+'">timeline</button>';}
+function newIdempotencyKey(){return window.crypto&&crypto.randomUUID?crypto.randomUUID()
+ :String(Date.now())+'-'+String(Math.random()).slice(2);}
+async function postControl(item,verb){if(controlBusy.has(item))return;
+ if(!confirm(CONTROL_LABEL[verb]+' the run of '+item+'?'))return;
+ const box=document.getElementById('timelineFollowUp');
+ const inDrawer=timelineItem===item;
+ const body={idempotency_key:newIdempotencyKey()};
+ if(verb!=='stop'&&inDrawer&&box.value.trim())body.follow_up=box.value.trim();
+ controlBusy.add(item);renderTimelineControls();pollItems();
+ try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/'+verb,
+  {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await res.json().catch(function(){return null;});
+  if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
+   controlAlert(item,verb+' refused ('+res.status+'): '+msg);}
+  else{if(data&&data.control)lastItems.forEach(function(it){if(it.item===item)it.control=data.control;});
+   if(body.follow_up)box.value='';}
+ }catch(e){controlAlert(item,verb+' failed: '+e);}
+ finally{await pollItems();controlBusy.delete(item);renderTimelineControls();pollItems();
+  if(timelineItem===item)loadTimeline();}}
+function controlAlert(item,msg){const html='<div class="warnbar" role="alert">run control: '+esc(String(msg))+'</div>';
+ document.getElementById(timelineItem===item?'timelineAlert':'retryAlert').innerHTML=html;}
+let timelineItem=null;
+let timelineLastFocus=null;
+function renderTimelineControls(){if(!timelineItem)return;
+ const it=lastItems.find(function(x){return x.item===timelineItem;})||{item:timelineItem};
+ [['timelineStop','stop'],['timelineResume','resume'],['timelineContinue','continue']].forEach(function(pair){
+  const btn=document.getElementById(pair[0]);const s=controlState(it,pair[1]);
+  btn.disabled=s.disabled;btn.title=s.title;});
+ document.getElementById('timelineMeta').textContent='state '+(it.state||'-')
+  +(it.control&&it.control.stop_pending?' · stop pending':'')
+  +(it.control&&it.control.holding?' · holding the queue':'');}
+function timelineRow(span){const a=span.attrs||{};
+ const note=[a.status,a.outcome,a.reason].filter(Boolean).join(' · ');
+ return '<div><span class="dim">'+esc(shortIso(span.ts))+'</span> '+esc(span.kind)+
+  (span.run!=null?' <span class="dim">run '+esc(span.run)+'</span>':'')+
+  (note?' <span class="dim">'+esc(note)+'</span>':'')+'</div>';}
+async function loadTimeline(){const item=timelineItem;if(!item)return;
+ const rows=document.getElementById('timelineRows');
+ try{const res=await fetch('/api/items/'+encodeURIComponent(item)+'/trace',{cache:'no-store'});
+  if(!res.ok)throw new Error('HTTP '+res.status);
+  const text=await res.text();if(item!==timelineItem)return;
+  rows.innerHTML=text.split('\n').filter(Boolean).map(function(line){return timelineRow(JSON.parse(line));}).join('');}
+ catch(e){rows.textContent='timeline fetch failed: '+e;}}
+function openTimeline(item){stopStage();stopFailLog();
+ timelineItem=item;timelineLastFocus=document.activeElement;
+ document.getElementById('timelineTitle').textContent='timeline · '+item;
+ document.getElementById('timelineAlert').innerHTML='';
+ document.getElementById('timelineRows').innerHTML='<span class="dim">loading…</span>';
+ document.getElementById('timelineFollowUp').value='';
+ const box=document.getElementById('timelineBox');
+ box.style.display='';renderTimelineControls();issueFocus(box);loadTimeline();}
+function stopTimeline(){document.getElementById('timelineBox').style.display='none';timelineItem=null;
+ if(timelineLastFocus){timelineLastFocus.focus();timelineLastFocus=null;}}
+function timelineTrap(ev){const box=document.getElementById('timelineBox');
+ if(box.style.display==='none')return;
+ if(ev.key==='Escape'){stopTimeline();return;}
+ if(ev.key!=='Tab')return;
+ const els=focusablesIn(box);if(!els.length)return;
+ const first=els[0],last=els[els.length-1];
+ if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus();}
+ else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus();}
+ else if(!box.contains(document.activeElement)){ev.preventDefault();first.focus();}}
+async function sendFollowUp(){const item=timelineItem;const box=document.getElementById('timelineFollowUp');
+ const text=box.value.trim();if(!item||!text)return;
+ try{const res=await fetch('/api/items/'+encodeURIComponent(item)+'/chat',
+  {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:text})});
+  const data=await res.json().catch(function(){return null;});
+  if(!res.ok)throw new Error((data&&(data.message||data.error))||('HTTP '+res.status));
+  box.value='';document.getElementById('timelineAlert').textContent='sent to the task chat';loadTimeline();}
+ catch(e){controlAlert(item,'send failed: '+e.message);}}
+function initControlEvents(){document.addEventListener('click',function(e){
+ const btn=e.target&&e.target.closest?e.target.closest('button[data-ctl],button[data-timeline]'):null;if(!btn)return;
+ if(btn.hasAttribute('data-timeline'))openTimeline(btn.getAttribute('data-timeline'));
+ else{const item=btn.getAttribute('data-ctl-item')||timelineItem;
+  if(item)postControl(item,btn.getAttribute('data-ctl'));}});
+ document.getElementById('timelineClose').addEventListener('click',stopTimeline);
+ document.getElementById('timelineSend').addEventListener('click',sendFollowUp);
+ document.getElementById('timelineBox').addEventListener('keydown',timelineTrap);}
 function lifecycleAlert(msg){document.getElementById('retryAlert').innerHTML=
  '<div class="warnbar" role="alert">run lifecycle: '+esc(String(msg))+'</div>';}
 async function postLifecycleAction(item,verb){if(lifecycleBusy)return;
@@ -382,6 +509,7 @@ function initRetryEvents(){const el=document.getElementById('workitems');
  el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
  if(btn&&btn.hasAttribute('data-faillog'))return; // the failure-log viewer's own button (issue #193)
  if(btn&&(btn.hasAttribute('data-pause')||btn.hasAttribute('data-resume')))return; // the run-lifecycle buttons (issue #339)
+ if(btn&&(btn.hasAttribute('data-ctl')||btn.hasAttribute('data-timeline')))return; // stop, resume, continue (issue #4678)
  if(btn&&!btn.hasAttribute('data-archive')&&!btn.hasAttribute('data-restore'))retryItem(btn.getAttribute('data-item'));});}
 // The archive/restore actions (issue #189): shelve a work item out of
 // the active boards - the archive carries the confirmation the API
@@ -429,15 +557,16 @@ rows='';archived.forEach(function(it){rows+='<tr tabindex="0" data-row="1"><td><
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>last activity</th><th>restore</th></tr>'+rows+'</table>';}
 function renderItems(d){const el=document.getElementById('workitems');
 const items=d.items||[];
+lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(diag?' '+diag:'')+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>';
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
-const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve'};
+const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 // The run-status pill (issue #217): ok = success, bad = failed, warn =
@@ -476,6 +605,7 @@ document.getElementById('stageMore').style.display=d.next_cursor?'':'none';}
 function openStageDrawer(stage,status){stageState.stage=stage;stageState.status=status||'';
 stageState.filter='';stageState.cursor=null;stageState.items=[];
 document.getElementById('stageFilter').value='';document.getElementById('stageStatus').value=stageState.status;
+stopTimeline();
 document.getElementById('stageTitle').textContent='stage · '+stage;
 document.getElementById('stageRows').innerHTML='<span class="dim">loading…</span>';
 document.getElementById('stageMore').style.display='none';
@@ -542,7 +672,7 @@ async function loadFailLog(){const item=failLogState.item;if(!item)return;
   '<div class="warnbar" role="alert">failure-log fetch failed: '+esc(String(e))+'</div>';
   document.getElementById('failLogBody').textContent='';}}
 function openFailLogDrawer(item){
- stopStage(); // one drawer at a time - the stage drawer's trap and this one cannot fight (issue #236 pattern)
+ stopTimeline();stopStage(); // one drawer at a time - the stage drawer's trap and this one cannot fight (issue #236 pattern)
  failLogState={item,end:null};failLogLastWindow=null;
  document.getElementById('failLogTitle').textContent='failure log · '+item;
  document.getElementById('failLogMeta').textContent='';
@@ -627,7 +757,7 @@ out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
 cols[stage].forEach(function(it){var ip=intentPill(it);
-out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+
+out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});
@@ -788,6 +918,7 @@ initStageEvents();
 initFailLogEvents();
 initRetryEvents();
 initLifecycleEvents();
+initControlEvents();
 initArchiveEvents();
 pollScorecards();setInterval(pollScorecards,5000);
 pollMetrics();setInterval(pollMetrics,5000);
@@ -796,4 +927,4 @@ pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
 </script></body></html>
-"""#;
+"#;

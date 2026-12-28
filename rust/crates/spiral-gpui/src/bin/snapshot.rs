@@ -29,7 +29,9 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 24] = [
+const PIECES: [&str; 26] = [
+    "new-agent-conversation-thinking",
+    "settings-shortcuts",
     "settings-connect-github",
     "settings-connectors",
     "factory-yaml",
@@ -103,6 +105,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "inspector-detail" => open(cx, zones(false, true)),
         "conversation" => open(cx, ConversationPreview),
         "new-agent-conversation" => open(cx, new_agent_conversation::Preview),
+        "new-agent-conversation-thinking" => open(cx, new_agent_conversation::ThinkingPreview),
         "command-palette" => open(cx, PalettePreview),
         "main-terminal-blocks" => open(cx, terminal::Preview),
         "fleet" => open(cx, fleet::Preview),
@@ -131,6 +134,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
             },
         ),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
+        "settings-shortcuts" => open(cx, settings::TabPreview(SettingsTab::Shortcuts)),
         "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),
         _ => {

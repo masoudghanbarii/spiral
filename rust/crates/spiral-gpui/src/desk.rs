@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::change::Reading;
 use spiral_core::desk::{DaemonSnapshot, LiveRun};
-use spiral_core::run_diff::Change;
 use spiral_core::run_log::LogChunk;
 use spiral_core::serde_json::{json, Value};
 use spiral_core::span::ItemRef;
@@ -125,12 +125,8 @@ pub fn read_log(item: &ItemRef, file: &str, next: u64) -> Option<LogChunk> {
 }
 
 /// Read what the item changed (issue #3787): in `worktree` while its run
-/// works there, else in its pull request. `None` when the item has neither.
-pub fn read_change(
-    item: &ItemRef,
-    worktree: Option<&str>,
-    pull: Option<u64>,
-) -> Result<Option<Change>, String> {
+/// works there, else in its pull request, with the worktree's live branch.
+pub fn read_change(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Reading {
     crate::change::read(item, worktree, pull)
 }
 

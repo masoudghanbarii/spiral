@@ -16,8 +16,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use crate::stream_supervisor::Timing;
 
 /// The reconnect backoff of the relay connection (issue #40): one
 /// second after the first break, doubling from there (`1, 2, 4, 8, 16,
@@ -31,6 +36,80 @@ pub fn reconnect_backoff_s(attempt: u64) -> u64 {
     }
 }
 
+/// How long a session must stay up before its loss starts a new streak
+/// (issue #4674). Opening is no proof of health: a half-alive relay
+/// accepts, then drops.
+pub const STABLE_SESSION_S: f64 = 30.0;
+
+/// What the loop does after one loss or one failed open (issue #4674).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reconnect {
+    /// Seconds to wait before the next open; 0 reconnects at once.
+    pub retry_in_s: u64,
+    /// Consecutive losses and failed opens, this one included.
+    pub streak: u64,
+    /// The ladder step the wait came from, 1-based; 0 for the immediate
+    /// reconnect.
+    pub ladder_step: u64,
+}
+
+/// The reconnect policy (issue #4674), free of I/O. The first loss of a
+/// streak reconnects at once; every later loss, and every failed open,
+/// takes the next [`reconnect_backoff_s`] step. Only a session that
+/// stayed up for [`STABLE_SESSION_S`] ends the streak.
+#[derive(Debug, Default, Clone)]
+pub struct ReconnectPolicy {
+    streak: u64,
+    rungs: u64,
+}
+
+impl ReconnectPolicy {
+    /// An open session ended after `session_s` seconds. A length that is
+    /// no proof of health (negative after a clock step, not a number)
+    /// keeps the streak.
+    pub fn session_lost(&mut self, session_s: f64) -> Reconnect {
+        if session_s.is_finite() && session_s >= STABLE_SESSION_S {
+            *self = ReconnectPolicy::default();
+        }
+        if self.streak == 0 {
+            self.streak = 1;
+            return Reconnect {
+                retry_in_s: 0,
+                streak: 1,
+                ladder_step: 0,
+            };
+        }
+        self.climb()
+    }
+
+    /// The open itself failed: there was no session, so never at once.
+    pub fn open_failed(&mut self) -> Reconnect {
+        self.climb()
+    }
+
+    fn climb(&mut self) -> Reconnect {
+        let retry_in_s = reconnect_backoff_s(self.rungs);
+        self.rungs = self.rungs.saturating_add(1);
+        self.streak = self.streak.saturating_add(1);
+        Reconnect {
+            retry_in_s,
+            streak: self.streak,
+            ladder_step: self.rungs,
+        }
+    }
+}
+
+/// One bounded read of an [`EventSource`] (issue #4681).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Polled {
+    /// The next line.
+    Line(String),
+    /// Nothing arrived in time; the stream is still open.
+    Idle,
+    /// The stream ended.
+    Closed,
+}
+
 /// One connected event stream (issue #40): [`next_line`](Self::next_line)
 /// yields the stream's lines one by one; `None` means the stream broke
 /// or closed and the runner backs off and reopens. The runner drives
@@ -38,6 +117,13 @@ pub fn reconnect_backoff_s(attempt: u64) -> u64 {
 pub trait EventSource {
     /// The next line of the event stream, `None` at the end.
     fn next_line(&mut self) -> Option<String>;
+
+    /// [`next_line`](Self::next_line) that waits at most `wait`. A
+    /// source that never waits answers at once, and is never idle.
+    fn poll_line(&mut self, wait: Duration) -> Polled {
+        let _ = wait;
+        self.next_line().map_or(Polled::Closed, Polled::Line)
+    }
 
     /// A safe error class for the stream that just ended - an exit
     /// code, an error kind. Never the URL, never the secret.
@@ -60,9 +146,28 @@ pub trait SseOpener {
     fn open_error(&self) -> Option<String> {
         None
     }
+
+    /// The seconds the supervisor judges silence by: they only go
+    /// forward.
+    fn clock_s(&self) -> f64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64()
+    }
+
+    /// The supervisor's thresholds.
+    fn timing(&self) -> Timing {
+        Timing::default()
+    }
 }
 
-/// The shipped [`SseOpener`]: `curl -sS -N -H "Accept: text/event-stream"
+/// What curl writes to stderr after the transfer (`-w`), so an HTTP
+/// refusal keeps its status. Never stdout: that is the relay's bytes.
+const STATUS_MARK: &str = "spiral-http-status ";
+
+/// The lines a reader thread may hold before it stops reading curl.
+const READ_AHEAD_LINES: usize = 1024;
+
+/// The shipped [`SseOpener`]: `curl -sS --fail -N -H "Accept: text/event-stream"
 /// <url>` per connection (issue #40). `-N` disables curl's own
 /// buffering, so lines arrive as the relay sends them. The URL is held
 /// here and printed nowhere.
@@ -90,40 +195,127 @@ impl SseOpener for CurlEventSourceFactory {
 }
 
 /// The shipped [`EventSource`]: one live `curl` child, its stdout read
-/// line by line. The child is killed and reaped when the source drops;
-/// a stream's end records the child's exit code as the last error
+/// line by line on a thread of its own, so a read can time out. The child
+/// is killed and reaped when the source drops; a stream's end records an
+/// HTTP refusal (`http_<status>`), else the child's exit code
 /// (`curl_exit_<code>`), or `read_failed` for a stdout error. Nothing
 /// else is captured (issue #40: no URL, no secret in any span).
 #[derive(Debug)]
 pub struct CurlEventSource {
     child: Child,
-    reader: BufReader<ChildStdout>,
-    after_cr: bool,
+    lines: Option<Receiver<Read>>,
+    http_status: Option<u16>,
     last_error: Option<String>,
 }
 
+/// What the reader thread sends.
+#[derive(Debug)]
+enum Read {
+    Line(String),
+    Failed,
+    Status(u16),
+}
+
+/// The status in curl's stderr. The text is dropped: it may name the URL.
+fn status_in(stderr: &[u8]) -> Option<u16> {
+    let text = String::from_utf8_lossy(stderr);
+    let (_, after) = text.rsplit_once(STATUS_MARK)?;
+    after.get(..3)?.parse().ok()
+}
+
 impl CurlEventSource {
-    /// Spawn one `curl` against `url`; `None` when the process cannot
-    /// start.
+    /// Spawn one `curl` against `url`; `None` when the process or its
+    /// reader cannot start.
     pub fn spawn(url: &str) -> Option<CurlEventSource> {
-        let mut child = Command::new("curl")
-            .arg("-sS")
-            .arg("-N")
-            .arg("-H")
-            .arg("Accept: text/event-stream")
-            .arg(url)
+        let mut curl = Command::new("curl");
+        curl.args(["-sS", "--fail", "-N", "-H", "Accept: text/event-stream"])
+            .arg("-w")
+            .arg(format!("%{{stderr}}\\n{STATUS_MARK}%{{http_code}}\\n"))
+            .arg(url);
+        CurlEventSource::start(curl)
+    }
+
+    /// Run `command` and read it. The reader thread is never joined: a
+    /// process that inherited the pipes would hold the drop with it.
+    fn start(mut command: Command) -> Option<CurlEventSource> {
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .ok()?;
-        let stdout = child.stdout.take()?;
-        Some(CurlEventSource {
+        // Built first: from here a failure drops it, which reaps curl.
+        let mut source = CurlEventSource {
             child,
-            reader: BufReader::new(stdout),
-            after_cr: false,
+            lines: None,
+            http_status: None,
             last_error: None,
-        })
+        };
+        let mut stdout = BufReader::new(source.child.stdout.take()?);
+        let stderr = source.child.stderr.take()?;
+        let (sender, receiver) = mpsc::sync_channel(READ_AHEAD_LINES);
+        source.lines = Some(receiver);
+        std::thread::Builder::new()
+            .name("relay-reader".into())
+            .spawn(move || {
+                let mut after_cr = false;
+                loop {
+                    let read = match read_sse_line(&mut stdout, &mut after_cr) {
+                        Ok(Some(line)) => Read::Line(line),
+                        Ok(None) => break,
+                        Err(_) => Read::Failed,
+                    };
+                    let failed = matches!(read, Read::Failed);
+                    if sender.send(read).is_err() || failed {
+                        return;
+                    }
+                }
+                let mut said = Vec::new();
+                let _ = io::Read::read_to_end(&mut io::Read::take(stderr, 4096), &mut said);
+                if let Some(status) = status_in(&said) {
+                    let _ = sender.send(Read::Status(status));
+                }
+            })
+            .ok()?;
+        Some(source)
+    }
+
+    /// The curl child's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// EOF: the stream closed. The HTTP status or the exit code is the
+    /// safe class (7 connect refused, 28 timeout, …); no code is
+    /// "unknown_curl_end".
+    fn end(&mut self) -> Polled {
+        if self.last_error.is_none() {
+            let code = self
+                .child
+                .wait()
+                .ok()
+                .and_then(|status| status.code())
+                .unwrap_or(-1);
+            self.last_error = Some(match self.http_status {
+                Some(status) if status >= 400 => format!("http_{status}"),
+                _ => format!("curl_exit_{code}"),
+            });
+        }
+        Polled::Closed
+    }
+
+    fn accept(&mut self, read: Read) -> Option<Polled> {
+        match read {
+            Read::Line(line) => Some(Polled::Line(line)),
+            Read::Status(status) => {
+                self.http_status = Some(status);
+                None
+            }
+            Read::Failed => {
+                self.last_error = Some("read_failed".into());
+                Some(Polled::Closed)
+            }
+        }
     }
 }
 
@@ -164,24 +356,29 @@ fn read_sse_line(reader: &mut impl BufRead, after_cr: &mut bool) -> io::Result<O
 
 impl EventSource for CurlEventSource {
     fn next_line(&mut self) -> Option<String> {
-        match read_sse_line(&mut self.reader, &mut self.after_cr) {
-            Ok(None) => {
-                // EOF: the stream closed. The exit code is the safe
-                // class (7 connect refused, 28 timeout, …); no code is
-                // "unknown_curl_end".
-                let code = self
-                    .child
-                    .wait()
-                    .ok()
-                    .and_then(|status| status.code())
-                    .unwrap_or(-1);
-                self.last_error = Some(format!("curl_exit_{code}"));
-                None
+        loop {
+            match self.poll_line(Duration::from_secs(3600)) {
+                Polled::Line(line) => return Some(line),
+                Polled::Closed => return None,
+                Polled::Idle => {}
             }
-            Ok(Some(line)) => Some(line),
-            Err(_) => {
-                self.last_error = Some("read_failed".into());
-                None
+        }
+    }
+
+    fn poll_line(&mut self, wait: Duration) -> Polled {
+        loop {
+            let received = match &self.lines {
+                Some(lines) => lines.recv_timeout(wait),
+                None => Err(RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok(read) => {
+                    if let Some(polled) = self.accept(read) {
+                        return polled;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Polled::Idle,
+                Err(RecvTimeoutError::Disconnected) => return self.end(),
             }
         }
     }
@@ -193,6 +390,8 @@ impl EventSource for CurlEventSource {
 
 impl Drop for CurlEventSource {
     fn drop(&mut self) {
+        // The receiver first: a reader blocked on a full channel ends.
+        self.lines = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -300,6 +499,21 @@ impl SseOpener for FakeEventSourceFactory {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_drop_does_not_wait_for_a_process_that_inherited_the_pipes() {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "sleep 20 & echo $!; wait"]);
+        let Some(mut source) = CurlEventSource::start(shell) else {
+            return assert_eq!("sh", "did not start");
+        };
+        let sleeper = source.next_line().unwrap_or_default();
+        let before = Instant::now();
+        drop(source);
+        assert!(before.elapsed() < Duration::from_secs(10));
+        let _ = Command::new("kill").arg(sleeper).status();
+    }
+
     #[test]
     fn the_wire_reader_returns_the_same_lines_as_the_fake() -> io::Result<()> {
         for ending in ["\n", "\r\n", "\r"] {
@@ -364,6 +578,54 @@ mod tests {
         for (attempt, seconds) in expected.iter().enumerate() {
             assert_eq!(reconnect_backoff_s(attempt as u64), *seconds);
         }
+    }
+
+    fn waits(policy: &mut ReconnectPolicy, sessions: &[f64]) -> Vec<u64> {
+        sessions
+            .iter()
+            .map(|s| policy.session_lost(*s).retry_in_s)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_first_loss_of_a_streak_reconnects_at_once() {
+        let mut policy = ReconnectPolicy::default();
+        assert_eq!(
+            waits(&mut policy, &[0.0; 10]),
+            [0, 1, 2, 4, 8, 16, 32, 60, 60, 60]
+        );
+        let next = policy.session_lost(0.0);
+        assert_eq!((next.streak, next.ladder_step), (11, 10));
+    }
+
+    #[test]
+    fn a_session_that_stayed_up_starts_the_ladder_over() {
+        let mut policy = ReconnectPolicy::default();
+        waits(&mut policy, &[1.0; 5]);
+        assert_eq!(waits(&mut policy, &[STABLE_SESSION_S, 1.0, 1.0]), [0, 1, 2]);
+        // One second short is not stable.
+        assert_eq!(waits(&mut policy, &[STABLE_SESSION_S - 1.0]), [4]);
+    }
+
+    #[test]
+    fn a_broken_clock_never_clears_the_streak() {
+        let mut policy = ReconnectPolicy::default();
+        assert_eq!(
+            waits(&mut policy, &[0.0, -3600.0, f64::NAN, f64::INFINITY]),
+            [0, 1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn a_failed_open_always_waits() {
+        let mut cold = ReconnectPolicy::default();
+        let waited: Vec<u64> = (0..3).map(|_| cold.open_failed().retry_in_s).collect();
+        assert_eq!(waited, [1, 2, 4]);
+
+        let mut lost = ReconnectPolicy::default();
+        assert_eq!(lost.session_lost(0.0).retry_in_s, 0);
+        assert_eq!(lost.open_failed().retry_in_s, 1);
+        assert_eq!(lost.session_lost(0.0).retry_in_s, 2);
     }
 
     #[test]

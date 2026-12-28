@@ -2,6 +2,7 @@
 //! hints, the prompt, and chips that tell where it runs.
 
 use gpui::prelude::*;
+use gpui::SharedString;
 use gpui::{div, px, rgb};
 
 use crate::kit::press::Feel;
@@ -13,7 +14,7 @@ use crate::theme::{
 };
 
 pub(super) fn prompt_bar(
-    hints: [&'static str; 4],
+    hints: [SharedString; 4],
     placeholder: &'static str,
     prompt: &SearchText,
     field: Field,
@@ -79,6 +80,7 @@ pub(super) fn tree_chips(tree: Option<&WorkingTree>) -> gpui::Div {
 
 pub(super) fn stop_button(
     id: &'static str,
+    label: SharedString,
     action: ShellAction,
     on: &OnAction,
 ) -> impl IntoElement {
@@ -87,6 +89,6 @@ pub(super) fn stop_button(
         on,
         action,
         Feel::Fitted(RADIUS_MD),
-        compact_button("Stop ⌘.".into(), ButtonKind::Secondary, 12.0, 4.0),
+        compact_button(label, ButtonKind::Secondary, 12.0, 4.0),
     ))
 }
