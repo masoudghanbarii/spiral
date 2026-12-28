@@ -1,7 +1,7 @@
 ---
 issue: 4690
 pr: 4690
-area: verification
+area: core
 status: shipped
 date: 2026-12-27
 ---
