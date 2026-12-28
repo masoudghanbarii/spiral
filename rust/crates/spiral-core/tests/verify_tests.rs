@@ -233,6 +233,15 @@ fn a_criterion_without_a_result_gives_error_naming_the_indices() {
 }
 
 #[test]
+fn an_answered_failure_stands_when_other_criteria_are_unanswered() {
+    let agent = output(json!([{"index": 2, "pass": false, "evidence": "b"}]));
+    let verdict = parse_verdict(&agent, &sample_criteria(), &item(), None, SHA, MODEL);
+    assert_eq!(verdict.overall, Overall::Fail);
+    assert_eq!(verdict.note, "no result for index 1, 3");
+    assert_eq!(verdict.results.len(), 1);
+}
+
+#[test]
 fn no_json_and_invalid_json_give_error() {
     let verdict = parse_verdict(
         "just prose, no JSON at all",
