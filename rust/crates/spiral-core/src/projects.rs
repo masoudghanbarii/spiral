@@ -88,6 +88,16 @@ pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
     }
 }
 
+/// Move what is kept under each old key to its new one, all at once, so that
+/// two keys that changed places do not write over each other.
+pub fn rekey<T>(kept: &mut BTreeMap<String, T>, renamed: &[(String, String)]) {
+    let moved: Vec<_> = renamed
+        .iter()
+        .filter_map(|(old, new)| Some((new.clone(), kept.remove(old)?)))
+        .collect();
+    kept.extend(moved);
+}
+
 /// Take in the folders found. `home`, the project of the first folder added,
 /// is the place until another is entered. A folder can get another key, when
 /// its remote changes or the work items spell it otherwise: the old and new
@@ -97,25 +107,24 @@ pub fn take_folders(
     found: BTreeMap<String, ProjectFolder>,
     home: Option<String>,
 ) -> Vec<(String, String)> {
+    // By folder: a key can pass from one folder to another.
     let renamed: Vec<(String, String)> = desk
         .folders
         .iter()
-        .filter(|(old, _)| !found.contains_key(*old))
         .filter_map(|(old, folder)| {
             let same = found.iter().find(|(_, new)| new.path == folder.path)?;
-            Some((old.clone(), same.0.clone()))
+            (same.0 != old).then(|| (old.clone(), same.0.clone()))
         })
         .collect();
     desk.folders = found;
     desk.folders_read = true;
-    for (old, new) in &renamed {
-        if desk.place.as_ref() == Some(old) {
-            desk.place = Some(new.clone());
-        }
-        if let Some(open) = desk.open_projects.remove(old) {
-            desk.open_projects.insert(new.clone(), open);
-        }
+    if let Some((_, new)) = renamed
+        .iter()
+        .find(|(old, _)| desk.place.as_ref() == Some(old))
+    {
+        desk.place = Some(new.clone());
     }
+    rekey(&mut desk.open_projects, &renamed);
     desk.home = home.or_else(|| desk.home.take());
     if desk.place.is_none() {
         desk.place = desk.home.clone();
@@ -471,6 +480,28 @@ mod tests {
             "nothing runs in a lost folder"
         );
         assert_eq!(may_start(&desk, "x"), Err(NoStart::NoFolder));
+    }
+
+    #[test]
+    fn keys_that_change_places_take_their_folders_work_with_them() {
+        let mut desk = Desk::default();
+        let at = |path: &str| ProjectFolder {
+            path: path.into(),
+            ..Default::default()
+        };
+        let found = |one: &str, two: &str| {
+            BTreeMap::from([(one.to_string(), at("/a")), (two.to_string(), at("/b"))])
+        };
+        take_folders(&mut desk, found("a", "b"), None);
+        desk.place = Some("b".into());
+        let renamed = take_folders(&mut desk, found("b", "/b"), None);
+        assert_eq!(desk.place.as_deref(), Some("/b"), "still in its folder");
+        let mut kept = BTreeMap::from([("a".to_string(), 1), ("b".to_string(), 2)]);
+        rekey(&mut kept, &renamed);
+        assert_eq!(
+            kept,
+            BTreeMap::from([("b".to_string(), 1), ("/b".to_string(), 2)])
+        );
     }
 
     #[test]

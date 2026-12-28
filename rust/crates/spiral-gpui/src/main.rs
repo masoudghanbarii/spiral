@@ -278,9 +278,9 @@ struct Shell {
     /// The logo's menu is open.
     logo_menu: bool,
     /// The sessions of the projects the window is not in.
-    away: std::collections::HashMap<String, Away>,
+    away: BTreeMap<String, Away>,
     /// The factory lines opened so far, by project; what is not saved stays.
-    factories: std::collections::HashMap<String, Factory>,
+    factories: BTreeMap<String, Factory>,
     /// Where Spiral keeps its own, and the person's templates there.
     home: std::path::PathBuf,
     templates: Vec<(String, String)>,
@@ -518,26 +518,8 @@ impl Shell {
                         return cx.notify();
                     }
                 };
-                let desk = &mut this.state.desk;
-                let changed = this.tree != tree || desk.folders != folders.found;
-                let nowhere = desk.place.is_none();
-                for (old, new) in projects::take_folders(desk, folders.found, folders.home) {
-                    if let Some(kept) = this.factories.remove(&old) {
-                        this.factories.entry(new.clone()).or_insert(kept);
-                    }
-                    for parked in this.parked.iter_mut().filter(|one| one.project == old) {
-                        parked.project = new.clone();
-                    }
-                    if let Some(kept) = this.away.remove(&old) {
-                        this.away.entry(new).or_insert(kept);
-                    }
-                }
-                // A Terminal used before there was a project ran elsewhere;
-                // it does not become the project's.
-                if nowhere && this.state.desk.place.is_some() && !this.blocks.running() {
-                    this.blocks = Default::default();
-                    this.folder_tree = None;
-                }
+                let changed = this.tree != tree || this.state.desk.folders != folders.found;
+                this.take(folders);
                 this.tree = tree;
                 if changed {
                     this.show_items();
@@ -549,6 +531,31 @@ impl Shell {
             }
             cx.background_executor().timer(TREE_EVERY).await;
         }));
+    }
+
+    /// Take in the folders just read, and move what is kept under a key that
+    /// changed.
+    fn take(&mut self, folders: folders::Folders) {
+        let nowhere = self.state.desk.place.is_none();
+        let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
+        projects::rekey(&mut self.factories, &renamed);
+        projects::rekey(&mut self.away, &renamed);
+        for parked in &mut self.parked {
+            if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == parked.project) {
+                parked.project = new.clone();
+            }
+        }
+        // A Terminal used before there was a project ran elsewhere; it does
+        // not become the project's. One still running keeps the window out
+        // of any project until it ends.
+        if nowhere && self.state.desk.place.is_some() {
+            if self.blocks.running() {
+                self.state.desk.place = None;
+            } else {
+                self.blocks = Default::default();
+                self.folder_tree = None;
+            }
+        }
     }
 
     fn added(&self, item: &spiral_core::span::ItemRef) -> bool {
@@ -563,12 +570,14 @@ impl Shell {
     /// Show the work items of the added projects.
     fn show_items(&mut self) {
         self.state.items = projects::only_added(&self.every_item, &self.state.desk.folders);
-        // Nothing acts on a work item of a project that is gone.
-        let gone = self
-            .state
-            .selected
-            .as_ref()
-            .is_some_and(|item| !self.added(item));
+        // Nothing acts on a work item of a project that is gone. Before the
+        // folders are read, nobody knows what is.
+        let gone = self.state.desk.folders_read
+            && self
+                .state
+                .selected
+                .as_ref()
+                .is_some_and(|item| !self.added(item));
         if gone {
             self.state.selected = None;
         }
@@ -908,8 +917,8 @@ impl Shell {
             left_panel: true,
             overlay: None,
             logo_menu: false,
-            away: std::collections::HashMap::new(),
-            factories: std::collections::HashMap::new(),
+            away: BTreeMap::new(),
+            factories: BTreeMap::new(),
             _factory_task: None,
             home: spiral_home(),
             templates: Vec::new(),
@@ -5622,6 +5631,40 @@ mod tests {
             assert_eq!(shell.state.selected, None);
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_running_command_keeps_the_window_out_of_the_first_project(cx: &mut TestAppContext) {
+        use super::folders::Folders;
+        use spiral_core::projects::ProjectFolder;
+        use spiral_core::span::ItemRef;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update(cx, |shell, _| {
+            let item = ItemRef {
+                owner: "o".into(),
+                repo: "a".into(),
+                issue: 1,
+            };
+            shell.state.selected = Some(item.clone());
+            shell.show_items();
+            assert_eq!(shell.state.selected, Some(item), "not read yet");
+            let folder = ProjectFolder {
+                path: "/a".into(),
+                ..Default::default()
+            };
+            let found = Folders {
+                found: [("o/a".to_string(), folder)].into(),
+                home: Some("o/a".into()),
+            };
+            let turn = shell.blocks.start("sleep 9", None, 1).unwrap_or_default();
+            shell.take(found.clone());
+            assert_eq!(shell.state.desk.place, None);
+            shell.blocks.end(turn, Ok(()), 2);
+            shell.take(found);
+            assert_eq!(shell.state.desk.place.as_deref(), Some("o/a"));
+            assert!(shell.blocks.is_empty(), "what ran elsewhere is gone");
+        });
     }
 
     /// A template goes onto the project's canvas, and the project's line
