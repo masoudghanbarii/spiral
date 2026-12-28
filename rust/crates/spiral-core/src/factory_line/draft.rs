@@ -298,6 +298,28 @@ impl Draft {
         Ok(())
     }
 
+    /// Add a block at a point of the canvas, with every other card held where
+    /// `held` says it is drawn. One step back takes it all.
+    pub fn add_at(
+        &mut self,
+        new: New,
+        on: Option<&Place>,
+        held: &[(Place, (i64, i64))],
+        at: (i64, i64),
+    ) -> Result<(), Problem> {
+        let (text, id) = canvas::add(&self.text, new, on)?;
+        let mut cards = held.to_vec();
+        let new = id.clone().map(Place::Step);
+        cards.extend(new.clone().map(|card| (card, at)));
+        // A line that cannot take places keeps the block all the same.
+        let placed = canvas::put(&text, &cards).unwrap_or(text);
+        self.change(placed);
+        if new.is_some() {
+            self.picked = new;
+        }
+        Ok(())
+    }
+
     /// Take the picked card out. True when there was one to take.
     pub fn remove(&mut self) -> Result<bool, Problem> {
         let text = match &self.picked {

@@ -4,7 +4,7 @@
 //! what the cards say and where they stand comes from
 //! `spiral_core::factory_line`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -41,6 +41,10 @@ const FLOW_SIDE: f32 = 24.0;
 const FLOW_TOP: f32 = 20.0;
 /// How far apart the rows stand once a card has been moved.
 const ROW_PITCH: f32 = 170.0;
+/// How far apart cards with no place of their own stand, below the rest, and
+/// how many to a row: no window's size moves them.
+const BELOW: f32 = 200.0;
+const BELOW_COLUMNS: usize = 4;
 /// Where a wire meets a card, below the card's top.
 const PORT: f32 = CARD_HEIGHT / 2.0;
 /// Between two rows, and what every further way in it adds.
@@ -86,6 +90,9 @@ pub enum Dragged {
 /// Set when the drag starts, read when it ends.
 pub type Grab = Rc<Cell<(i64, i64)>>;
 
+/// Where each card was drawn last, by its name in the file's `layout`.
+pub type Spots = Rc<RefCell<BTreeMap<String, (i64, i64)>>>;
+
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let (Dragged::New(_, title) | Dragged::Card(_, title, _)) = &*self;
@@ -107,6 +114,8 @@ impl Render for Dragged {
 #[derive(Debug, Clone, Default)]
 pub struct View {
     pub project: SharedString,
+    /// Filled as the cards are drawn.
+    pub drawn: Spots,
     pub canvas: Canvas,
     /// How many cards stand side by side.
     pub columns: usize,
@@ -520,17 +529,28 @@ fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i6
     )
 }
 
-/// Where each card stands: where it was put, or its place in the file's order.
-pub fn spots(canvas: &Canvas, columns: usize) -> Vec<(f32, f32)> {
-    let columns = columns.max(1);
-    let spot = |(index, card): (usize, &Card)| match card.at {
+/// Where each card stands once one has been moved: where it was put, and a
+/// card with no place of its own below them all.
+pub fn spots(canvas: &Canvas) -> Vec<(f32, f32)> {
+    let low = canvas
+        .cards
+        .iter()
+        .filter_map(|card| card.at)
+        .map(|at| at.1);
+    let below = low.max().map_or(0.0, |low| low as f32 + BELOW);
+    let mut loose = 0;
+    let spot = |card: &Card| match card.at {
         Some((x, y)) => (x as f32, y as f32),
-        None => (
-            (index % columns) as f32 * (CARD + ARROW),
-            (index / columns) as f32 * ROW_PITCH,
-        ),
+        None => {
+            let (column, row) = (loose % BELOW_COLUMNS, loose / BELOW_COLUMNS);
+            loose += 1;
+            (
+                column as f32 * (CARD + ARROW),
+                below + row as f32 * ROW_PITCH,
+            )
+        }
     };
-    canvas.cards.iter().enumerate().map(spot).collect()
+    canvas.cards.iter().map(spot).collect()
 }
 
 /// A wire's turns, whether it is the failing way, and its name.
@@ -562,7 +582,7 @@ fn wire(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
 /// The canvas once cards have been moved: each where it was put, and the
 /// wires following them.
 fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
-    let spots = spots(&view.canvas, view.columns);
+    let spots = spots(&view.canvas);
     let far = |of: fn(&(f32, f32)) -> f32| spots.iter().map(of).fold(0.0, f32::max);
     let (wide, high) = (far(|spot| spot.0) + CARD, far(|spot| spot.1));
     let wires: Vec<Drawn> = view
@@ -775,6 +795,20 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
                 dropped(act(what), window, cx)
             }
         });
+    // Note where it is drawn, to hold it there when another card moves.
+    let (drawn, within, name) = (view.drawn.clone(), flow.clone(), place.key());
+    let noted = gpui::canvas(
+        move |bounds, _, _| {
+            let at = bounds.origin - (within.bounds().origin + within.offset());
+            let at = (
+                (f32::from(at.x) - FLOW_SIDE).round() as i64,
+                (f32::from(at.y) - FLOW_TOP).round() as i64,
+            );
+            drawn.borrow_mut().insert(name, at);
+        },
+        |_, _, _, _| {},
+    );
+    part = part.child(noted.absolute().top_0().left_0().size_full());
     let grab = Grab::default();
     let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
     part = part.on_drag(dragged, |dragged, hold, _, cx: &mut App| {
@@ -1118,6 +1152,7 @@ impl Render for BusyPreview {
         let draft = spiral_core::factory_line::draft::Draft::open(Some(BUSY.into()));
         let problem = draft.problems().first();
         let view = View {
+            drawn: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 3,
@@ -1155,6 +1190,7 @@ done:
 ";
         let draft = spiral_core::factory_line::draft::Draft::open(Some(LINE.into()));
         let view = View {
+            drawn: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 4,
@@ -1184,6 +1220,7 @@ impl Render for Preview {
         let draft = spiral_core::factory_line::draft::Draft::open(None);
         let line = draft.line();
         let view = View {
+            drawn: Default::default(),
             project: "spiral".into(),
             canvas: spiral_core::factory_line::canvas::canvas(line),
             columns: columns(

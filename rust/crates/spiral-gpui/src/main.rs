@@ -193,6 +193,8 @@ struct Factory {
     /// The file's panel is folded to its head.
     folded: bool,
     flow: gpui::ScrollHandle,
+    /// Where the canvas drew each card.
+    drawn: factory::Spots,
     file: gpui::ScrollHandle,
     /// Where the editor is scrolled to.
     page: gpui::ScrollHandle,
@@ -1184,6 +1186,7 @@ impl Shell {
                     draft: Draft::open(disk),
                     folded: false,
                     flow: Default::default(),
+                    drawn: Default::default(),
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
@@ -1349,23 +1352,40 @@ impl Shell {
             Act::Drop(dragged, on, at) => {
                 let shown = canvas::canvas(line.draft.line());
                 let free = shown.cards.iter().any(|card| card.at.is_some());
+                // Every card as it is drawn now, so that only the one in
+                // hand moves.
+                let drawn = line.drawn.borrow().clone();
+                let held: Vec<(Place, (i64, i64))> = shown
+                    .cards
+                    .iter()
+                    .filter_map(|card| Some((card.place.clone(), *drawn.get(&card.place.key())?)))
+                    .collect();
                 match dragged {
                     // Onto a card, a block goes before it; anywhere else it
                     // stands where it was let go.
-                    Dragged::New(new, _) => {
-                        let added = line.draft.add(new, on.as_ref());
-                        match line.draft.picked.clone().filter(|_| free || on.is_none()) {
-                            Some(card) if added.is_ok() => line.draft.put_cards(&[(card, at)]),
-                            _ => added,
-                        }
+                    Dragged::New(new, _) if free || on.is_none() => {
+                        line.draft.add_at(new, on.as_ref(), &held, at)
                     }
+                    Dragged::New(new, _) => line.draft.add(new, on.as_ref()),
                     // While the cards stand in the file's order, one dropped on
                     // another changes that order. Otherwise it moves.
+                    // A click with a shaky hand is no move.
+                    Dragged::Card(card, _, _)
+                        if drawn.get(&card.key()).is_some_and(|was| {
+                            (was.0 - at.0).abs() < 8 && (was.1 - at.1).abs() < 8
+                        }) =>
+                    {
+                        Ok(())
+                    }
                     Dragged::Card(card, _, _) => match (&card, &on) {
                         (Place::Step(id), Some(other)) if !free && *other != card => {
                             line.draft.carry(id, Some(other))
                         }
-                        _ => line.draft.put_cards(&[(card, at)]),
+                        _ => {
+                            let mut cards = held;
+                            cards.push((card, at));
+                            line.draft.put_cards(&cards)
+                        }
                     },
                 }
             }
@@ -1683,6 +1703,7 @@ impl Shell {
             None => SharedString::from(problem.message.clone()),
         });
         let view = factory::View {
+            drawn: line.drawn.clone(),
             project: place
                 .rsplit('/')
                 .next()
@@ -6105,11 +6126,86 @@ mod tests {
             })
         };
         let (moved, text) = spot(&shell, cx).unwrap_or_default();
-        assert_eq!(moved, [(Place::Step("build".into()), (372, 244))], "{text}");
+        let build = (Place::Step("build".into()), (372, 244));
+        assert!(moved.contains(&build), "{moved:?}: {text}");
+        assert!(moved.len() > 1, "the others are held: {text}");
         assert!(text.contains("layout:"), "{text}");
         // One key takes the move back.
         cx.simulate_keystrokes("cmd-z");
         assert!(spot(&shell, cx).is_some_and(|(moved, _)| moved.is_empty()));
+    }
+
+    /// Moving one card moves no other, whatever the window's size, and a
+    /// shaky click moves none at all.
+    #[gpui::test]
+    fn the_other_cards_stay_where_they_are(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1800.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+        });
+        cx.run_until_parked();
+        let seen = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory()?;
+                let drawn = line.drawn.borrow().clone();
+                Some((
+                    line.flow.bounds().origin,
+                    drawn,
+                    line.draft.text().to_string(),
+                ))
+            })
+        };
+        let (origin, before, text) = seen(&shell, cx).unwrap_or_default();
+        let held = before.get("build").copied().unwrap_or_default();
+        let at = |x: i64, y: i64| {
+            origin + gpui::point(gpui::px(24.0 + x as f32), gpui::px(20.0 + y as f32))
+        };
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let drag = |from: (i64, i64), by: (i64, i64), cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at(from.0, from.1), left, none);
+            cx.simulate_mouse_move(at(from.0 + 3, from.1), left, none);
+            let to = at(from.0 + by.0, from.1 + by.1);
+            cx.simulate_mouse_move(to, left, none);
+            cx.simulate_mouse_up(to, left, none);
+            cx.run_until_parked();
+        };
+        let on_build = (held.0 + 100, held.1 + 30);
+        drag(on_build, (5, 2), cx);
+        assert_eq!(seen(&shell, cx).map(|seen| seen.2), Some(text), "no move");
+        // To an empty place beside the last row.
+        drag(on_build, (467, 264), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(900.0)));
+        cx.run_until_parked();
+        let (_, after, text) = seen(&shell, cx).unwrap_or_default();
+        for (card, was) in &before {
+            if card != "build" {
+                assert_eq!(after.get(card), Some(was), "{card} stayed: {text}");
+            }
+        }
+        assert_eq!(
+            after.get("build"),
+            Some(&(held.0 + 464, held.1 + 264)),
+            "{text}"
+        );
+        // A block added without a place stands below, and moves no other.
+        shell.update(cx, |shell, cx| {
+            let new = spiral_core::factory_line::canvas::New::Block("agent.review");
+            shell.act_on_factory(super::factory::Act::Append(new), cx);
+        });
+        cx.run_until_parked();
+        let (_, grown, _) = seen(&shell, cx).unwrap_or_default();
+        for (card, was) in &after {
+            assert_eq!(grown.get(card), Some(was), "{card} stayed");
+        }
     }
 
     /// The file's editor: the keys, the mouse, the Edit menu and the canvas
