@@ -713,6 +713,8 @@ impl SettingsWindow {
                 }
             }
             "enter" if self.typing == Some(Search::Friend) => self.invite(cx),
+            // An address has no tab in it.
+            "tab" if self.typing == Some(Search::Friend) => {}
             "enter" => self.typing = None,
             _ => {
                 let Some(Line { text, edit }) = self.line() else {
@@ -1086,7 +1088,7 @@ mod tests {
         });
         assert_eq!(tab(&view, cx), SettingsTab::Referrals);
         cx.simulate_input("sam");
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("tab enter");
         let said = |view: &SettingsWindow| view.toast.as_ref().map(|toast| toast.0.clone());
         view.read_with(cx, |view, _| {
             assert_eq!(said(view).as_deref(), Some("Enter one email address"));

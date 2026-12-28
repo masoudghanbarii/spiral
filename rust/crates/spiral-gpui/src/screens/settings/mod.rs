@@ -653,7 +653,12 @@ impl Painter<'_> {
             Layout::Split => (row(place).justify_between(), true),
             Layout::SplitCentered => (row(place).items_center().justify_between(), true),
             Layout::Flow(gap) => (row(place).gap(px(gap)), true),
-            Layout::FlowCentered(gap) => (row(place).items_center().gap(px(gap)), true),
+            // With a field in the row, its button stretches to the field.
+            Layout::FlowCentered(gap) => {
+                let field = nodes.iter().any(|n| matches!(n.part, Part::Input { .. }));
+                let group = row(place).gap(px(gap));
+                (group.when(!field, |group| group.items_center()), true)
+            }
             Layout::Grow(share) => (place.flex_grow(share).flex_basis(px(0.0)), false),
             Layout::Fixed(width) => (place.w(px(width)).flex_shrink_0(), false),
         };
