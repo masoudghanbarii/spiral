@@ -520,6 +520,7 @@ impl Shell {
                 };
                 let changed = this.tree != tree || this.state.desk.folders != folders.found;
                 this.take(folders);
+                this.refresh_blocks(cx);
                 this.tree = tree;
                 if changed {
                     this.show_items();
@@ -710,6 +711,10 @@ impl Shell {
         } else {
             projects::may_enter(desk, key)
         };
+        // A command run before there was any project has no place to be
+        // kept in; it ends before the window goes into one.
+        let loose = desk.place.is_none() && self.blocks.running();
+        let may = if loose { Err(NoStart::Busy) } else { may };
         if let Err(why) = may {
             self.refuse(key, why);
             return false;
@@ -5640,7 +5645,7 @@ mod tests {
         use spiral_core::span::ItemRef;
         cx.update(gpui_component::init);
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
-        shell.update(cx, |shell, _| {
+        shell.update(cx, |shell, cx| {
             let item = ItemRef {
                 owner: "o".into(),
                 repo: "a".into(),
@@ -5660,6 +5665,8 @@ mod tests {
             let turn = shell.blocks.start("sleep 9", None, 1).unwrap_or_default();
             shell.take(found.clone());
             assert_eq!(shell.state.desk.place, None);
+            assert!(!shell.enter("o/a", true, cx), "it would be lost");
+            assert!(shell.blocks.running());
             shell.blocks.end(turn, Ok(()), 2);
             shell.take(found);
             assert_eq!(shell.state.desk.place.as_deref(), Some("o/a"));
