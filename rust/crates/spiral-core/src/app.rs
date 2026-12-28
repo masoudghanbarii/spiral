@@ -8869,6 +8869,10 @@ mod tests {
                 json!({"status": "interrupted"}),
             ),
         ];
+        let spans = spans.map(|mut span| {
+            span.source = crate::runner::RUNNER_SOURCE.to_string();
+            span
+        });
         state.selected = Some(subject.clone());
         let mut loaded = detail(&subject, &spans);
         loaded.view.item = Some(subject.clone());

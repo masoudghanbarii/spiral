@@ -1102,14 +1102,15 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 }
             }
             crate::run_control::RESUME_ACKNOWLEDGED_KIND => {
-                if state == Some(ItemState::Resuming)
-                    && crate::run_control::attempt_of(span) == resume_attempt
-                {
-                    state = Some(if crate::run_control::resume_failed(span) {
-                        ItemState::Stopped
-                    } else {
-                        ItemState::Building
-                    });
+                if crate::run_control::attempt_of(span) == resume_attempt {
+                    // A release that never started holds nothing.
+                    if crate::run_control::resume_failed(span) {
+                        if matches!(state, Some(ItemState::Resuming | ItemState::Continued)) {
+                            state = Some(ItemState::Interrupted);
+                        }
+                    } else if state == Some(ItemState::Resuming) {
+                        state = Some(ItemState::Building);
+                    }
                 }
             }
             crate::run_control::CONTINUED_KIND => {
@@ -1120,6 +1121,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                         | Some(ItemState::Building)
                 ) {
                     state = Some(ItemState::Continued);
+                    resume_attempt = crate::run_control::attempt_of(span);
                 }
             }
             // An operator's cancel drops the interrupted run, and with it

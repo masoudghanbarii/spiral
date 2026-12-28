@@ -587,6 +587,8 @@ struct QueueInner {
     /// Where the waiting line is written through while the queue is held
     /// (issue #4678), so held jobs survive a restart.
     mirror: Mutex<Option<PathBuf>>,
+    /// Set when the host hands this queue the held jobs itself.
+    handoff: std::sync::atomic::AtomicBool,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -660,6 +662,16 @@ impl JobQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         jobs.iter().any(|(job, _)| job.item == *item)
+    }
+
+    /// The host will push the waiting jobs itself (a factory reload), so
+    /// the runner must not restore them from the held file as well.
+    pub fn expect_handoff(&self) {
+        self.inner.handoff.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn expects_handoff(&self) -> bool {
+        self.inner.handoff.load(Ordering::SeqCst)
     }
 
     /// Start or stop writing the waiting line through to `path` (issue
@@ -1064,6 +1076,9 @@ const CONTROL_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a release whose issue read failed waits for its next try.
 const CONTROL_RETRY_S: f64 = 30.0;
 
+/// How many failed issue reads make a release one that cannot start.
+const CONTROL_READ_TRIES: u32 = 3;
+
 /// Turn every accepted resume and continuation (issue #4678) into a job
 /// at the head of the line, once.
 fn reconcile_control(
@@ -1071,14 +1086,14 @@ fn reconcile_control(
     github: &dyn GitHub,
     store: &TraceStore,
     control: &run_control::Scan,
-    read_failed: &mut BTreeMap<ItemRef, f64>,
+    read_failed: &mut BTreeMap<ItemRef, (f64, u32)>,
     now: f64,
 ) {
     for (item, ticket) in &control.tickets {
         if run_control::already_queued(queue, item)
             || read_failed
                 .get(item)
-                .is_some_and(|at| now < at + CONTROL_RETRY_S)
+                .is_some_and(|(at, _)| now < at + CONTROL_RETRY_S)
         {
             continue;
         }
@@ -1087,7 +1102,15 @@ fn reconcile_control(
             Ok(issue) => issue,
             Err(e) => {
                 eprintln!("spiral runner: run control {item}: the issue read failed ({e})");
-                read_failed.insert(item.clone(), now);
+                let failed = read_failed.entry(item.clone()).or_default();
+                *failed = (now, failed.1 + 1);
+                if failed.1 >= CONTROL_READ_TRIES {
+                    read_failed.remove(item);
+                    let attempt = spiral_core::run_control::attempt_of(ticket).unwrap_or(0);
+                    let run = ticket.run.unwrap_or(0);
+                    let why = "the issue could not be read";
+                    run_control::release_failed(store, item, run, attempt, why, now);
+                }
                 continue;
             }
         };
@@ -2225,6 +2248,15 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    // Held until this function returns: while it is, no other runner on
+    // this home may answer for the run (issue #4678).
+    let owner_lock = run_control::own(store, item, run);
+    if owner_lock.is_some() {
+        started.attrs.insert(
+            spiral_core::run_control::OWNER_LOCK_ATTR.into(),
+            Value::Bool(true),
+        );
+    }
     // The worktree this run works in (issue #4687): a reader asks for it by
     // name, so a removed one is never answered with an earlier run's.
     started
@@ -2457,7 +2489,10 @@ pub fn run_one(
         .map(|block| {
             let previous = run_control::field(block, "worktree")
                 .and_then(|name| agent.worktree_path(std::path::Path::new(repo_dir), name));
+            // The span names it `spiral/runs/<name>`; the file is
+            // `<home>/runs/<name>`.
             let tail = run_control::field(block, "transcript")
+                .and_then(|name| std::path::Path::new(name).file_name())
                 .map(|name| store.home().join("runs").join(name))
                 .and_then(|path| attempt_transcript_tail(&path.to_string_lossy()));
             run_control::prompt_section(block, previous.as_deref(), tail.as_deref())
@@ -5673,7 +5708,7 @@ pub fn serve(
     // Run control (issue #4678): the store look, the held queue a
     // restart left behind, and run ids past every one on a trail.
     let mut watch = run_control::Watch::default();
-    let mut read_failed: BTreeMap<ItemRef, f64> = BTreeMap::new();
+    let mut read_failed: BTreeMap<ItemRef, (f64, u32)> = BTreeMap::new();
     run_control::restore_held(queue, store, config, now);
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
@@ -5910,6 +5945,9 @@ pub fn serve(
             // no run to reach.
             for item in &control.pending_stops {
                 run_control::settle_orphan_stop(store, config, item, tick);
+            }
+            for item in &control.stranded {
+                run_control::settle_stranded(store, item, tick);
             }
             if tick >= last_reconcile + FORCE_START_RECONCILE_INTERVAL_S {
                 last_reconcile = tick;

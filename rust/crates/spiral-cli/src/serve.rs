@@ -96,7 +96,7 @@ use std::io::{Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::Duration;
 
 pub const DEFAULT_PORT: i64 = 8321;
@@ -3053,7 +3053,7 @@ pub fn workitems_payload(home: &str) -> Value {
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    add_run_controls(&mut rows, &spans_by_item, &reader);
+    add_run_controls(&mut rows, &spans_by_item, &home, &reader);
     let mut items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
     mark_held_children(&mut items);
     serde_json::json!({
@@ -7915,34 +7915,118 @@ fn api_agent_archive(
 /// collide.
 pub const LIFECYCLE_GUARD_WINDOW_S: f64 = 300.0;
 
+/// Every run's `run_finished` off the fleet files, read once per change:
+/// a day's file is append-only, so an unchanged length is unchanged.
+#[derive(Default)]
+struct FleetFinishes {
+    days: BTreeMap<PathBuf, (u64, Vec<Span>)>,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl FleetFinishes {
+    fn by_run(&mut self, home: &Path, reader: &TraceStoreReader) -> HashMap<u64, Vec<Span>> {
+        let mut by_run: HashMap<u64, Vec<Span>> = HashMap::new();
+        for date in reader.fleet_dates() {
+            let path = home
+                .join("traces")
+                .join("_fleet")
+                .join(format!("{date}.jsonl"));
+            let length = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+            let day = self.days.entry(path).or_default();
+            if day.0 != length {
+                let mut spans = reader.read_fleet(&date).spans;
+                spans.retain(|span| span.kind == "run_finished");
+                *day = (length, spans);
+                #[cfg(test)]
+                {
+                    self.reads += 1;
+                }
+            }
+            for span in &day.1 {
+                if let Some(run) = span.run {
+                    by_run.entry(run).or_default().push(span.clone());
+                }
+            }
+        }
+        by_run
+    }
+}
+
+/// One row's control state, kept while its trail and finish are unchanged.
+struct ControlEntry {
+    signature: (usize, String, usize),
+    value: Value,
+}
+
+#[derive(Default)]
+struct ControlCache {
+    fleet: FleetFinishes,
+    rows: BTreeMap<(PathBuf, ItemRef), ControlEntry>,
+}
+
+static CONTROL_CACHE: LazyLock<Mutex<ControlCache>> = LazyLock::new(Mutex::default);
+
 /// The stop, resume and continue buttons' state (issue #4678), on every
 /// row with a run. Outside the row cache: a run's finish is recorded on
 /// the fleet file, which the cache's signature does not cover.
 fn add_run_controls(
     rows: &mut [(Option<TsKey>, String, Value)],
     spans_by_item: &BTreeMap<ItemRef, Vec<Span>>,
+    home: &Path,
     reader: &TraceStoreReader,
 ) {
-    let has_run = |spans: &[Span]| spans.iter().any(|span| span.kind == "run_started");
-    if !spans_by_item.values().any(|spans| has_run(spans)) {
+    let latest_run = |spans: &[Span]| {
+        spans
+            .iter()
+            .rev()
+            .find(|span| span.kind == "run_started")
+            .and_then(|span| span.run)
+    };
+    if !spans_by_item
+        .values()
+        .any(|spans| latest_run(spans).is_some())
+    {
         return;
     }
-    let mut fleet = reader.fleet_spans();
-    fleet.retain(|span| span.kind == "run_finished");
+    let mut cache = CONTROL_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let finishes = cache.fleet.by_run(home, reader);
+    if cache.rows.len() > WORKITEMS_CACHE_CAP {
+        cache.rows.clear();
+    }
     for (_, label, row) in rows {
         let Ok(item) = ItemRef::parse(label) else {
             continue;
         };
-        let Some(spans) = spans_by_item.get(&item).filter(|spans| has_run(spans)) else {
+        let Some(spans) = spans_by_item.get(&item) else {
             continue;
         };
-        let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, &fleet);
+        let Some(run) = latest_run(spans) else {
+            continue;
+        };
+        let finished = finishes.get(&run).map_or(&[][..], Vec::as_slice);
+        let signature = (
+            spans.len(),
+            spans.last().map(|span| span.id.clone()).unwrap_or_default(),
+            finished.len(),
+        );
+        let entry = cache
+            .rows
+            .entry((home.to_path_buf(), item.clone()))
+            .or_insert_with(|| ControlEntry {
+                signature: (0, String::new(), 0),
+                value: Value::Null,
+            });
+        if entry.signature != signature {
+            let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, finished);
+            entry.value = serde_json::to_value(spiral_core::run_control::control_status(&spans))
+                .unwrap_or(Value::Null);
+            entry.signature = signature;
+        }
         if let Some(object) = row.as_object_mut() {
-            object.insert(
-                "control".into(),
-                serde_json::to_value(spiral_core::run_control::control_status(&spans))
-                    .unwrap_or(Value::Null),
-            );
+            object.insert("control".into(), entry.value.clone());
         }
     }
 }
@@ -7964,8 +8048,14 @@ fn resumes_interrupted_run(options: &Options, item_text: &str, request: &Request
         return false;
     };
     let spans = spiral_exec::run_control::trail(&store, &item, &store.fleet_spans());
-    if spiral_core::run_control::latest_command(&spans)
-        == Some(spiral_core::run_control::RunCommand::Pause)
+    let held = matches!(
+        state::fold(&spans).state,
+        Some(state::ItemState::Stopped | state::ItemState::Resuming | state::ItemState::Continued)
+    );
+    // A pause on a run since stopped is cleared by the release itself.
+    if !held
+        && spiral_core::run_control::latest_command(&spans)
+            == Some(spiral_core::run_control::RunCommand::Pause)
     {
         return false;
     }
@@ -8121,6 +8211,25 @@ fn api_interrupted_control(
     }
     let id = span.id.clone();
     spans.push(span);
+    // Releasing a paused and then stopped run takes one request.
+    if action != ControlAction::Stop
+        && control::latest_command(&spans) == Some(control::RunCommand::Pause)
+    {
+        let resumed = control::control_span(
+            &item,
+            spiral_core::archive::ts_after(&spans, system_now_f64()),
+            control::RunCommand::Resume,
+            Some(target.run),
+            None,
+            None,
+            None,
+        );
+        if let Err(e) = store.append(&resumed) {
+            eprintln!("spiral serve: trace store append failed: {e}");
+        } else {
+            spans.push(resumed);
+        }
+    }
     answer(&spans, &id, target.attempt, Some(target.run), false)
 }
 
@@ -15431,5 +15540,48 @@ mod run_stream_tests {
             pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 2 }), false),
             spiral_core::run_events::PublishOutcome::Buffered
         );
+    }
+}
+
+#[cfg(test)]
+mod fleet_finish_tests {
+    use super::*;
+
+    /// The work-items controls read a fleet day again only once it grew.
+    #[test]
+    fn an_unchanged_fleet_day_is_not_read_again() -> std::io::Result<()> {
+        use std::io::Write as _;
+        let home = std::env::temp_dir().join(format!("spiral-fleet-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let day = home.join("traces").join("_fleet");
+        std::fs::create_dir_all(&day)?;
+        let finish = |run: u64| {
+            let span = Span::new(
+                spiral_core::span::span_id("spiral", &format!("finish-{run}")),
+                "2026-01-01T00:00:01+00:00".to_string(),
+                None,
+                Some(run),
+                spiral_core::span::Stage::Run,
+                "run_finished",
+                "spiral",
+                "test",
+                Default::default(),
+            );
+            format!("{}\n", spiral_core::span::to_line(&span))
+        };
+        let path = day.join("2026-01-01.jsonl");
+        std::fs::write(&path, finish(1))?;
+        let reader = TraceStoreReader::open(&home);
+        let mut cache = FleetFinishes::default();
+        assert!(cache.by_run(&home, &reader).contains_key(&1));
+        assert!(cache.by_run(&home, &reader).contains_key(&1));
+        assert_eq!(cache.reads, 1);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(finish(2).as_bytes())?;
+        assert!(cache.by_run(&home, &reader).contains_key(&2));
+        assert_eq!(cache.reads, 2);
+        std::fs::remove_dir_all(&home)
     }
 }

@@ -163,7 +163,12 @@ fn running(tag: &str) -> (PathBuf, TraceStore) {
     let store = ck("store", TraceStore::open(&home));
     ck(
         "append",
-        store.append(&record("run_started", Some(7), 1, json!({}))),
+        store.append(&record(
+            "run_started",
+            Some(7),
+            1,
+            json!({"owner_lock": true}),
+        )),
     );
     (home, store)
 }
@@ -267,4 +272,31 @@ fn resume_still_unpauses_a_paused_item() {
     let (status, body) = post(port, &format!("{PATH}/resume"), "{}");
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["command"], "resume");
+}
+
+/// Pause, then stop: one resume releases the run and clears the pause.
+#[test]
+fn a_paused_then_stopped_run_takes_one_resume() {
+    let (home, store) = running("pause-stop");
+    for span in [
+        record(spiral_core::run_control::PAUSE_KIND, Some(7), 2, json!({})),
+        record("agent_exit", Some(7), 3, json!({"session": "ses_1"})),
+        record(
+            "stop_acknowledged",
+            Some(7),
+            4,
+            json!({"outcome": "stopped"}),
+        ),
+    ] {
+        ck("append", store.append(&span));
+    }
+    let port = spawn(&home);
+    let (status, body) = post(port, &format!("{PATH}/resume"), "{}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["state"], "resuming");
+    let spans = store.read_item(&ck("item", ITEM.parse::<ItemRef>())).spans;
+    assert_eq!(
+        spiral_core::run_control::latest_command(&spans),
+        Some(spiral_core::run_control::RunCommand::Resume)
+    );
 }

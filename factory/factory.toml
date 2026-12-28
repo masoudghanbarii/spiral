@@ -1151,11 +1151,11 @@ since = "2026-12-26T10:00:34Z"
 # results' tests (the parent and children driver, the projection and
 # command contracts); no product code panics; every other limit is
 # untouched.
-# Ratchet (#4678): panicking_calls 6729 -> 6751 for the stop, resume and
+# Ratchet (#4678): panicking_calls 6729 -> 6762 for the stop, resume and
 # continue tests (the runner-loop file and the fold's refusals); no
 # product code panics; every other limit is untouched.
 name = "panicking_calls"
-limit = 6751
+limit = 6762
 since = "2026-12-27T22:28:00Z"
 [[quality_budget.metrics]]
 name = "todo_marks"

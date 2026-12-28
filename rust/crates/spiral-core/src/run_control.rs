@@ -38,6 +38,10 @@ pub const RESUME_ACKNOWLEDGED_KIND: &str = "resume_acknowledged";
 /// A fresh attempt carrying the interrupted run's recorded context.
 pub const CONTINUED_KIND: &str = "continued";
 
+/// Set on a `run_started` whose runner holds the run's owner lock, so
+/// another runner can tell whether that owner is gone.
+pub const OWNER_LOCK_ATTR: &str = "owner_lock";
+
 /// The `attrs` key naming the work item.
 pub const WORK_ITEM_ATTR: &str = "work_item";
 /// The `attrs` key naming the interrupted attempt: the item's n-th run.
@@ -246,6 +250,15 @@ pub fn pickup(spans: &[Span]) -> Option<&Span> {
 /// Why `action` may not run now: a wire code and a sentence.
 pub type Refused = (&'static str, &'static str);
 
+/// The `run_started` of this run, when the builder runner wrote it.
+fn builder_run(spans: &[Span], run: u64) -> Option<&Span> {
+    spans.iter().find(|span| {
+        span.kind == "run_started"
+            && span.run == Some(run)
+            && span.source == crate::runner::RUNNER_SOURCE
+    })
+}
+
 /// May this action run on the item, given exactly its spans? The
 /// target is always the item's own newest run, never a queued job.
 pub fn check(spans: &[Span], action: ControlAction) -> Result<Target, Refused> {
@@ -267,10 +280,8 @@ pub fn check(spans: &[Span], action: ControlAction) -> Result<Target, Refused> {
                 .any(|span| span.kind == "run_finished" && span.run == Some(target.run));
             // Only the builder runner reads a stop: accepting one for
             // any other run would leave it, and the queue, waiting.
-            let ours = spans.iter().any(|span| {
-                span.kind == "run_started"
-                    && span.run == Some(target.run)
-                    && span.source == crate::runner::RUNNER_SOURCE
+            let ours = builder_run(spans, target.run).is_some_and(|span| {
+                span.attrs.get(OWNER_LOCK_ATTR) == Some(&serde_json::Value::Bool(true))
             });
             if finished {
                 Err(("run_finished", "the run already finished"))
@@ -293,6 +304,14 @@ pub fn check(spans: &[Span], action: ControlAction) -> Result<Target, Refused> {
             "continue_in_flight",
             "a continuation is already waiting for the runner",
         )),
+        (_, Some(ItemState::Stopped) | Some(ItemState::Interrupted))
+            if builder_run(spans, target.run).is_none() =>
+        {
+            Err((
+                "unsupported_runner",
+                "this run is not the builder runner's: it cannot be released here",
+            ))
+        }
         (_, Some(ItemState::Stopped) | Some(ItemState::Interrupted)) => {
             if action == ControlAction::Resume && target.session.is_none() {
                 Err((

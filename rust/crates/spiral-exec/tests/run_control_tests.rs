@@ -11,7 +11,7 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::{fold, ItemState};
 use spiral_exec::agent::OpenCodeRunner;
 use spiral_exec::github::{FakeGitHub, Issue};
-use spiral_exec::run_control::{held_path, trail};
+use spiral_exec::run_control::{held_path, owner_path, trail};
 use spiral_exec::runner::{serve, JobQueue, RunnerConfig};
 use spiral_store::trace::TraceStore;
 use std::collections::BTreeMap;
@@ -29,6 +29,7 @@ dir="$(cd "$(dirname "$0")" && pwd)"
 printf '%s\n' "$*" | tr '\n' ' ' >> "$dir/argv.log"
 printf '\n' >> "$dir/argv.log"
 [ -f "$dir/session" ] && printf '{"sessionID":"ses_stub1"}\n'
+[ -f "$dir/block" ] && echo halfway-through-the-parser
 if [ -f "$dir/block" ]; then
   rm "$dir/block"
   set -m
@@ -124,6 +125,52 @@ impl Fixture {
 
     fn state(&self, number: u64) -> Option<ItemState> {
         fold(&self.store.read_item(&item(number)).spans).state
+    }
+
+    /// A builder run's start on the trail.
+    fn started(&self, number: u64, run: u64) {
+        let spans = self.store.read_item(&item(number)).spans;
+        let ts = spiral_core::archive::ts_after(&spans, now());
+        let mut span = spiral_core::runner::run_started_span(
+            &item(number),
+            run,
+            "issues",
+            "opened",
+            &[],
+            "gone.log",
+            &spiral_core::lifecycle::iso(Some(ts)).unwrap_or_default(),
+            "test-factory",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        span.attrs
+            .insert(control::OWNER_LOCK_ATTR.into(), true.into());
+        self.store.append(&span).expect("appends");
+    }
+
+    fn answer(&self, number: u64, kind: &str, run: u64, outcome: &str) {
+        let spans = self.store.read_item(&item(number)).spans;
+        let span = control::record(
+            &item(number),
+            spiral_core::archive::ts_after(&spans, now()),
+            kind,
+            run,
+            1,
+            &[(control::OUTCOME_ATTR, outcome)],
+        );
+        self.store.append(&span).expect("appends");
+    }
+
+    /// The lock a live runner holds on its run.
+    fn owner(&self, number: u64, run: u64) -> std::fs::File {
+        let path = owner_path(&self.store, &item(number), run);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        let file = std::fs::File::create(path).expect("lock file");
+        file.try_lock().expect("free");
+        file
     }
 
     /// What `POST /api/runs/{item}/{verb}` appends.
@@ -411,10 +458,14 @@ fn continue_releases_the_queue_without_a_native_session() {
     );
     assert!(continued.contains("wrong branch"), "{continued}");
     assert!(continued.contains("keep the old flag"), "{continued}");
+    assert!(
+        continued.contains("halfway-through-the-parser"),
+        "the interrupted run's transcript rides: {continued}"
+    );
 }
 
 #[test]
-fn a_release_that_cannot_start_goes_back_to_stopped() {
+fn a_release_that_cannot_start_frees_the_queue() {
     let f = Fixture::new("unstarted");
     f.flag("session");
     let (queue, config) = f.stop_first_run();
@@ -428,35 +479,61 @@ fn a_release_that_cannot_start_goes_back_to_stopped() {
         ..config.clone()
     };
     f.serve_until(&queue, &no_checkout, Duration::from_secs(20), &mut |f| {
-        f.state(1) == Some(ItemState::Stopped)
+        f.state(1) == Some(ItemState::Interrupted) && queue.is_empty()
     });
-    assert_eq!(f.state(1), Some(ItemState::Stopped));
-    assert_eq!(f.argv().len(), 1, "the queued item never jumped the hold");
+    assert_eq!(f.state(1), Some(ItemState::Interrupted));
+    assert!(queue.is_empty(), "the queued item was dispatched");
+    assert!(!held_path(&f.store).exists());
     assert_eq!(f.request(1, ControlAction::Resume), Ok(()));
 }
 
-/// A stop on a run whose runner is gone is answered, never left pending.
+/// An issue that cannot be read is retried, then answered: it never holds
+/// the queue for good.
 #[test]
-fn a_stop_with_no_live_run_is_settled_and_says_it_saw_no_process() {
-    let f = Fixture::new("orphan");
-    let started = spiral_core::runner::run_started_span(
-        &item(1),
-        7,
-        "issues",
-        "opened",
-        &[],
-        "orphan.log",
-        "2026-01-01T00:00:00+00:00",
-        "test-factory",
+fn a_release_whose_issue_stays_unreadable_gives_up() {
+    let f = Fixture::new("unreadable");
+    f.started(3, 7);
+    f.answer(3, control::STOP_ACKNOWLEDGED_KIND, 7, "stopped");
+    f.request(3, ControlAction::Continue).expect("accepted");
+    let queue = JobQueue::new();
+    let ahead = AtomicU64::new(0);
+    let config = f.config();
+    let agent = OpenCodeRunner::from_home(&f.root.join("home"));
+    let began = Instant::now();
+    serve(
+        &queue,
+        &FakeGitHub::new().with_failing_repo(REPO),
+        &agent,
+        &f.store,
+        &config,
         None,
-        None,
-        None,
-        None,
-        None,
+        &mut || {
+            ahead.fetch_add(31, Ordering::Relaxed);
+            f.state(3) == Some(ItemState::Interrupted) || began.elapsed() > Duration::from_secs(20)
+        },
+        &mut || now() + ahead.load(Ordering::Relaxed) as f64,
+        false,
     );
-    f.store.append(&started).expect("appends");
+    assert_eq!(f.state(3), Some(ItemState::Interrupted));
+}
+
+/// A stop on a run whose runner is gone is answered; while the owner
+/// still holds the run, another runner on the same home says nothing.
+#[test]
+fn only_a_gone_owners_stop_is_settled_by_another_runner() {
+    let f = Fixture::new("orphan");
+    f.started(1, 7);
+    let owner = f.owner(1, 7);
     f.request(1, ControlAction::Stop).expect("accepted");
     let queue = JobQueue::new();
+    let mut passes = 0;
+    f.serve_until(&queue, &f.config(), Duration::from_secs(20), &mut |_| {
+        passes += 1;
+        passes > 10
+    });
+    assert_eq!(f.state(1), Some(ItemState::Building), "the owner is alive");
+
+    drop(owner);
     f.serve_until(&queue, &f.config(), Duration::from_secs(20), &mut |f| {
         f.state(1) == Some(ItemState::Stopped)
     });
@@ -469,4 +546,40 @@ fn a_stop_with_no_live_run_is_settled_and_says_it_saw_no_process() {
         ack.attrs.get("process").and_then(|v| v.as_str()),
         Some("not_observed")
     );
+}
+
+/// A runner that died between `run_started` and the acknowledgement.
+#[test]
+fn a_resume_its_runner_never_acknowledged_is_answered() {
+    let f = Fixture::new("stranded");
+    f.started(1, 7);
+    f.answer(1, control::STOP_ACKNOWLEDGED_KIND, 7, "stopped");
+    f.answer(1, control::RESUME_REQUESTED_KIND, 7, "");
+    f.started(1, 8);
+    drop(f.owner(1, 8));
+    assert_eq!(f.state(1), Some(ItemState::Resuming));
+    let queue = JobQueue::new();
+    f.serve_until(&queue, &f.config(), Duration::from_secs(20), &mut |f| {
+        f.state(1) == Some(ItemState::Interrupted)
+    });
+    assert_eq!(f.state(1), Some(ItemState::Interrupted));
+}
+
+/// A factory reload hands the waiting jobs over itself: the fresh runner
+/// must not also restore them from the held file.
+#[test]
+fn a_reloaded_queue_does_not_restore_what_it_is_handed() {
+    let f = Fixture::new("handoff");
+    let (_, config) = f.stop_first_run();
+    assert!(held_path(&f.store).exists());
+    let fresh = JobQueue::new();
+    fresh.expect_handoff();
+    let mut passes = 0;
+    f.serve_until(&fresh, &config, Duration::from_secs(20), &mut |_| {
+        passes += 1;
+        passes > 10
+    });
+    assert_eq!(fresh.len(), 0);
+    fresh.push(job(2));
+    assert_eq!(fresh.len(), 1, "one copy");
 }

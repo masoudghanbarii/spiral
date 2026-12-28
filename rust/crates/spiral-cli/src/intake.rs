@@ -312,7 +312,15 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         // when the runner home and the builder prompt both read;
         // otherwise the intake still judges and queues (the spans), it
         // just runs nothing, and the reason names itself on stderr once.
-        let wiring = build_runner_wiring(home, repo_root, &factory, &version, &gh, &store);
+        let wiring = build_runner_wiring(
+            home,
+            repo_root,
+            &factory,
+            &version,
+            &gh,
+            &store,
+            !waiting.is_empty(),
+        );
         // The last cycle's drained jobs (issue #155): re-queued here,
         // onto this cycle's fresh queue - a fresh run id per job,
         // recorded as `run_requeued` spans. First cycle: nothing waits.
@@ -391,8 +399,15 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
             // run on the final wiring (they were admitted while the
             // capability was on), so nothing acknowledged is dropped.
             if !drained.is_empty() {
-                let final_wiring =
-                    build_runner_wiring(home, repo_root, &new_factory, &new_version, &gh, &store);
+                let final_wiring = build_runner_wiring(
+                    home,
+                    repo_root,
+                    &new_factory,
+                    &new_version,
+                    &gh,
+                    &store,
+                    true,
+                );
                 if let Some(wire) = final_wiring {
                     requeue_pending(&wire, &drained, &version, &store, &admissions);
                     // Run to empty: wait for the queue, then for the
@@ -533,6 +548,7 @@ fn build_runner_wiring<'a>(
     version: &str,
     github: &'a dyn GitHub,
     store: &TraceStore,
+    handoff: bool,
 ) -> Option<RunnerWiring<'a>> {
     // The identity gate (issue #291, step 5): the daemon validates its
     // git commit identity before anything queues. The settings store's
@@ -874,6 +890,9 @@ fn build_runner_wiring<'a>(
         usage_windows: factory.usage_windows.iter().map(|w| w.id.clone()).collect(),
     };
     let queue = builder_runner::JobQueue::new();
+    if handoff {
+        queue.expect_handoff();
+    }
     let loop_queue = queue.clone();
     let loop_store = store.clone();
     let loop_agent = OpenCodeRunner::from_home(home);

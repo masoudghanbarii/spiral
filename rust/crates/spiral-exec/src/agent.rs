@@ -17,7 +17,7 @@ use crate::github::wait_for;
 use serde_json::Value;
 use spiral_core::governance::DiffSummary;
 use spiral_test_timing::WallClock;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -1442,89 +1442,104 @@ fn kill_group(pid: u32, term: bool) {
     }
 }
 
-/// Every live process below `root`, read off `ps`. `None` when the
-/// table cannot be read.
+/// The processes a stop must reach, as far as they have been seen: the
+/// child's descendants, and the process groups it and they lead or join.
+/// A member that was reparented away stays reachable through its group.
 #[cfg(unix)]
-fn descendants(root: u32) -> Option<Vec<u32>> {
-    let table = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,stat="])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let rows: Vec<(u32, u32, bool)> = String::from_utf8_lossy(&table.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse().ok()?;
-            let parent = fields.next()?.parse().ok()?;
-            Some((pid, parent, fields.next()?.starts_with('Z')))
-        })
-        .collect();
-    let mut found = vec![root];
-    let mut at = 0;
-    while at < found.len() {
-        let parent = found[at];
-        at += 1;
-        for &(pid, ppid, _) in &rows {
-            if ppid == parent && !found.contains(&pid) {
-                found.push(pid);
+struct Tree {
+    pids: BTreeSet<u32>,
+    groups: BTreeSet<u32>,
+}
+
+#[cfg(unix)]
+impl Tree {
+    fn of(root: u32) -> Self {
+        Self {
+            pids: BTreeSet::from([root]),
+            // The builder child leads its own group.
+            groups: BTreeSet::from([root]),
+        }
+    }
+
+    /// Take in what the process table shows now and answer who is still
+    /// running (a zombie has exited). `None` when the table is
+    /// unreadable, which proves nothing.
+    fn living(&mut self) -> Option<Vec<u32>> {
+        let table = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,pgid=,stat="])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        let rows: Vec<(u32, u32, u32, bool)> = String::from_utf8_lossy(&table.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next()?.parse().ok()?;
+                let parent = fields.next()?.parse().ok()?;
+                let group = fields.next()?.parse().ok()?;
+                Some((pid, parent, group, fields.next()?.starts_with('Z')))
+            })
+            .collect();
+        let own = rows
+            .iter()
+            .find(|row| row.0 == std::process::id())
+            .map(|row| row.2);
+        loop {
+            let mut grew = false;
+            for &(pid, parent, group, _) in &rows {
+                if self.pids.contains(&parent) || self.groups.contains(&group) {
+                    grew |= self.pids.insert(pid);
+                }
+                // Never this process's own group.
+                if self.pids.contains(&pid) && Some(group) != own && group > 1 {
+                    grew |= self.groups.insert(group);
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Some(
+            rows.iter()
+                .filter(|row| !row.3 && self.pids.contains(&row.0))
+                .map(|row| row.0)
+                .collect(),
+        )
+    }
+
+    fn signal(&self, term: bool) {
+        for &group in &self.groups {
+            kill_group(group, term);
+        }
+        for &pid in &self.pids {
+            if !self.groups.contains(&pid) {
+                kill_group(pid, term);
             }
         }
     }
-    found.retain(|pid| *pid != root && rows.iter().any(|&(row, _, zombie)| row == *pid && !zombie));
-    Some(found)
-}
-
-/// Is this process still running (a zombie has already exited)?
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .map(|output| {
-            let stat = String::from_utf8_lossy(&output.stdout);
-            let stat = stat.trim();
-            !stat.is_empty() && !stat.starts_with('Z')
-        })
-        // An unreadable table proves nothing: fail closed.
-        .unwrap_or(true)
 }
 
 /// Stop the child and everything below it (issue #4678). The builder
 /// spawns helpers in process groups of their own, so the tree is listed
-/// while it is still connected, then each member is signalled: TERM, a
-/// grace, KILL. `true` only when the child was reaped and no listed
-/// process survives.
+/// while it is still connected, then each member and group is signalled:
+/// TERM, a grace, KILL. `true` only when the child was reaped and nothing
+/// listed or in a listed group survives.
 #[cfg(unix)]
 fn stop_tree(root: u32, reaped: &mut dyn FnMut() -> std::io::Result<bool>) -> bool {
-    let before = descendants(root);
-    let listed = before.is_some();
-    let mut tree = before.unwrap_or_default();
-    kill_group(root, true);
-    for &pid in &tree {
-        kill_group(pid, true);
-    }
-    let asked = std::time::Instant::now();
+    let mut tree = Tree::of(root);
+    let listed = tree.living().is_some();
     let mut gone = false;
-    while asked.elapsed() < STOP_GRACE && !gone {
-        std::thread::sleep(Duration::from_millis(100));
-        gone = matches!(reaped(), Ok(true)) && !tree.iter().any(|&pid| alive(pid));
-    }
-    if !gone {
-        // Members started since the first look join the kill.
-        for pid in descendants(root).unwrap_or_default() {
-            if !tree.contains(&pid) {
-                tree.push(pid);
-            }
-        }
-        kill_group(root, false);
-        for &pid in &tree {
-            kill_group(pid, false);
-        }
-        let killed = std::time::Instant::now();
-        while killed.elapsed() < STOP_GRACE && !gone {
+    for term in [true, false] {
+        tree.signal(term);
+        let asked = std::time::Instant::now();
+        while asked.elapsed() < STOP_GRACE && !gone {
             std::thread::sleep(Duration::from_millis(100));
-            gone = matches!(reaped(), Ok(true)) && !tree.iter().any(|&pid| alive(pid));
+            let exited = matches!(reaped(), Ok(true));
+            // Members started since the last look join the kill.
+            gone = tree.living().is_some_and(|live| live.is_empty()) && exited;
+        }
+        if gone {
+            break;
         }
     }
     listed && gone
@@ -2079,6 +2094,42 @@ impl AgentRunner for FakeAgentRunner {
 mod tests {
     use super::*;
     use spiral_core::runner::DEFAULT_MARKER;
+
+    /// A helper reparented away but still in the child's group is waited
+    /// for and killed, not forgotten.
+    #[cfg(unix)]
+    #[test]
+    fn a_reparented_group_member_is_killed_by_a_stop() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("( sh -c 'trap \"\" TERM; exec sleep 60' >/dev/null & echo $! ); exec sleep 60")
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("spawns");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("piped"))
+            .read_line(&mut line)
+            .expect("the helper's pid");
+        let helper: u32 = line.trim().parse().expect("a pid");
+        // Let the helper set its trap.
+        std::thread::sleep(Duration::from_millis(300));
+        let root = child.id();
+        assert!(stop_tree(root, &mut || child
+            .try_wait()
+            .map(|s| s.is_some())));
+        let stat = Command::new("ps")
+            .args(["-o", "stat=", "-p", &helper.to_string()])
+            .output()
+            .expect("ps runs");
+        let stat = String::from_utf8_lossy(&stat.stdout);
+        assert!(
+            stat.trim().is_empty() || stat.trim().starts_with('Z'),
+            "the helper survived: {stat}"
+        );
+    }
 
     /// The context the env assertions share.
     fn context(url: Option<String>, labels: &[&str]) -> BuilderContext {

@@ -11,7 +11,7 @@ use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::run_control::{self as control, ControlAction, StopOutcome};
 use spiral_core::span::{ItemRef, Span};
-use spiral_core::state::fold;
+use spiral_core::state::{fold, ItemState};
 use spiral_store::trace::TraceStore;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -81,6 +81,9 @@ pub(crate) fn restore_held(
             .max();
         bump_run_ids(used.unwrap_or(0));
     }
+    if queue.expects_handoff() {
+        return;
+    }
     let path = held_path(store);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -123,7 +126,7 @@ pub(crate) fn restore_held(
 }
 
 /// What a release leaves behind once dispatched. One the runner took and
-/// never started goes back to stopped, unless the job waits to be
+/// never started is answered as failed, unless the job waits to be
 /// retried. One whose run started drops its `run_control` block, so a
 /// later requeue of it does not read as withdrawn.
 pub(crate) fn after_dispatch(
@@ -158,6 +161,8 @@ pub(crate) struct Scan {
     pub tickets: Vec<(ItemRef, Span)>,
     /// Items whose stop nobody has answered.
     pub pending_stops: Vec<ItemRef>,
+    /// Items resuming with no ticket left to serve.
+    pub stranded: Vec<ItemRef>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -166,6 +171,7 @@ struct Seen {
     held: bool,
     ticket: Option<Span>,
     pending: bool,
+    stranded: bool,
 }
 
 /// The store look, cached per item file: the trail is append-only, so an
@@ -206,6 +212,8 @@ impl Watch {
                     held: control::holds_queue(&view),
                     ticket: control::pickup(&spans).cloned(),
                     pending: view.stop_pending,
+                    stranded: view.state == Some(ItemState::Resuming)
+                        && control::pickup(&spans).is_none(),
                 };
             }
             if seen.held {
@@ -216,6 +224,9 @@ impl Watch {
             }
             if seen.pending {
                 found.pending_stops.push(item.clone());
+            }
+            if seen.stranded {
+                found.stranded.push(item.clone());
             }
         }
         found
@@ -289,9 +300,8 @@ pub fn with_finish(mut spans: Vec<Span>, item: &ItemRef, fleet: &[Span]) -> Vec<
     spans
 }
 
-/// Answer a stop this process has no run for: the run ended without an
-/// acknowledgement, or the runner that owned it is gone (a crash or a
-/// restart), in which case the record says its processes were not
+/// Answer a stop whose runner is gone: the run ended without an
+/// acknowledgement, or its owner crashed or restarted, in which case the record says its processes were not
 /// observed. Only runs this runner family started are answered, and a
 /// stop already answered `unconfirmed` is left as it is.
 pub(crate) fn settle_orphan_stop(
@@ -318,7 +328,7 @@ pub(crate) fn settle_orphan_stop(
             && span.run == Some(target.run)
             && span.source == spiral_core::runner::RUNNER_SOURCE
     });
-    if answered != Some(false) || !ours {
+    if answered != Some(false) || !ours || !owner_gone(store, item, target.run) {
         return;
     }
     let finished = spans
@@ -429,8 +439,9 @@ pub(crate) fn continuation_job(
     })
 }
 
-/// A continuation the runner took and could not start goes back to
-/// stopped, so the operator can issue it again and the queue stays held.
+/// A release that cannot start ends the hold: the item reads interrupted,
+/// with the reason, the queue runs on, and the operator can issue the
+/// release again.
 pub(crate) fn settle_unstarted(store: &TraceStore, job: &IntakeJob, why: &str, now: f64) {
     let Some(block) = continuation(job) else {
         return;
@@ -440,26 +451,85 @@ pub(crate) fn settle_unstarted(store: &TraceStore, job: &IntakeJob, why: &str, n
         return;
     }
     let number = |key: &str| block.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let (kind, outcome) = if job.action == ControlAction::Resume.as_str() {
-        (control::RESUME_ACKNOWLEDGED_KIND, "failed")
-    } else {
-        (
-            control::STOP_ACKNOWLEDGED_KIND,
-            StopOutcome::Stopped.as_str(),
-        )
-    };
+    release_failed(store, &job.item, number("run"), number("attempt"), why, now);
+}
+
+/// Record that an accepted resume or continuation did not start.
+pub(crate) fn release_failed(
+    store: &TraceStore,
+    item: &ItemRef,
+    run: u64,
+    attempt: u64,
+    why: &str,
+    now: f64,
+) {
     acknowledge(
         store,
-        &job.item,
-        kind,
-        number("run"),
-        number("attempt"),
+        item,
+        control::RESUME_ACKNOWLEDGED_KIND,
+        run,
+        attempt,
         &[
-            (control::OUTCOME_ATTR, outcome),
+            (control::OUTCOME_ATTR, "failed"),
             (control::REASON_ATTR, why),
         ],
         now,
     );
+}
+
+/// A runner that died between a resume's `run_started` and its
+/// acknowledgement leaves the item resuming for good: answer it once the
+/// run's owner is gone.
+pub(crate) fn settle_stranded(store: &TraceStore, item: &ItemRef, now: f64) {
+    let spans = store.read_item(item).spans;
+    let Some(target) = control::target(&spans) else {
+        return;
+    };
+    let view = fold(&spans);
+    if view.state != Some(ItemState::Resuming)
+        || control::pickup(&spans).is_some()
+        || !owner_gone(store, item, target.run)
+    {
+        return;
+    }
+    let attempt = spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == control::RESUME_REQUESTED_KIND)
+        .and_then(control::attempt_of)
+        .unwrap_or(target.attempt);
+    let why = "the runner ended before it acknowledged";
+    release_failed(store, item, target.run, attempt, why, now);
+}
+
+/// The lock a runner holds for as long as it owns a run. The kernel
+/// frees it when the process ends, so a lock that can be taken proves
+/// the owner is gone.
+pub fn owner_path(store: &TraceStore, item: &ItemRef, run: u64) -> PathBuf {
+    store.home().join("queue").join("owners").join(format!(
+        "{}__{}__{}-{run}.lock",
+        item.owner, item.repo, item.issue
+    ))
+}
+
+/// Take the run's owner lock; held until the file is dropped.
+pub(crate) fn own(store: &TraceStore, item: &ItemRef, run: u64) -> Option<std::fs::File> {
+    let path = owner_path(store, item, run);
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// Is the runner that owned this run provably gone? No lock file is no
+/// proof.
+fn owner_gone(store: &TraceStore, item: &ItemRef, run: u64) -> bool {
+    std::fs::File::open(owner_path(store, item, run)).is_ok_and(|file| file.try_lock().is_ok())
 }
 
 /// Does the queue already hold this item's release?

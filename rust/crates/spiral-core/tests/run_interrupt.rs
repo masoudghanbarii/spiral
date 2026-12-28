@@ -27,7 +27,12 @@ fn span(at: u32, kind: &str, run: u64, attrs: serde_json::Value) -> Span {
 }
 
 fn started(at: u32, run: u64) -> Span {
-    span(at, "run_started", run, serde_json::json!({}))
+    span(
+        at,
+        "run_started",
+        run,
+        serde_json::json!({"owner_lock": true}),
+    )
 }
 
 fn exited(at: u32, run: u64) -> Span {
@@ -202,12 +207,40 @@ fn a_resume_in_flight_refuses_a_second_dispatch_until_acknowledged() {
 }
 
 #[test]
-fn a_failed_resume_returns_to_stopped() {
-    let mut spans = stopped();
-    spans.push(request(5, ControlAction::Resume, 1, 1));
-    spans.push(answer(6, control::RESUME_ACKNOWLEDGED_KIND, 1, 1, "failed"));
-    assert_eq!(fold(&spans).state, Some(ItemState::Stopped));
-    assert!(pickup(&spans).is_none());
+fn a_release_that_failed_to_start_holds_nothing() {
+    for action in [ControlAction::Resume, ControlAction::Continue] {
+        let mut spans = stopped();
+        spans.push(request(5, action, 1, 1));
+        spans.push(answer(6, control::RESUME_ACKNOWLEDGED_KIND, 1, 1, "failed"));
+        assert_eq!(fold(&spans).state, Some(ItemState::Interrupted));
+        assert!(!holds_queue(&fold(&spans)));
+        assert!(pickup(&spans).is_none());
+        assert_eq!(refused(&spans, ControlAction::Continue), None);
+    }
+}
+
+#[test]
+fn a_run_of_another_runner_is_not_released_and_an_unlocked_one_not_stopped() {
+    let mut other = vec![
+        started(1, 1),
+        span(
+            2,
+            "run_finished",
+            1,
+            serde_json::json!({"status": "interrupted"}),
+        ),
+    ];
+    other[0].source = "daemon".to_string();
+    assert_eq!(fold(&other).state, Some(ItemState::Interrupted));
+    assert_eq!(
+        refused(&other, ControlAction::Continue),
+        Some("unsupported_runner")
+    );
+    let unlocked = vec![span(1, "run_started", 1, serde_json::json!({}))];
+    assert_eq!(
+        refused(&unlocked, ControlAction::Stop),
+        Some("unsupported_runner")
+    );
 }
 
 /// The pitfall: the held queue deadlocking. Continue and cancel both
