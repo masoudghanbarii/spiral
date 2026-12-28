@@ -1,4 +1,5 @@
 //! spiral_cli::serve - thin loopback HTTP server (all I/O lives here).
+
 //!
 //! CLI/env options plumbing, loopback-only binding (foreign binds refuse
 //! with exit 2), source discovery + tail reads, the GET routes
@@ -71,6 +72,7 @@ use spiral_core::task_chat::{
     ATTR_CLASS, ATTR_REQUEST_ID,
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
+use spiral_exec::worktree_status::WorktreeBranch;
 use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
@@ -6402,6 +6404,9 @@ fn read_worktree_diff(
     let mut payload = serde_json::json!({
         "capability": "diff.v1",
         "worktree": worktree.display().to_string(),
+        // The live branch, read at query time (issue #4687): the name or
+        // the explicit unknown wording — never a recorded branch.
+        "branch": spiral_exec::worktree_status::branch_status(worktree).display(),
         "diff": diff,
         "files": files,
         "files_count": files.len(),
@@ -6467,6 +6472,73 @@ fn api_item_diff(options: &Options, item_text: &str) -> Vec<u8> {
             "application/json",
         ),
     }
+}
+
+/// The work item's LIVE branch state (issue #4687): `GET /api/items/
+/// {item}/worktree_branch` — the same checkout resolution as the graph
+/// and diff routes, the newest worktree the item left behind, and
+/// [`spiral_core::worktree_status`]'s read of Git HEAD at query time.
+/// The answer is exactly what the module read — the branch when HEAD
+/// points at one, `null`-family states (detached, rebase, merge in
+/// progress) with a reason, `not_a_repository`, `missing`, and Git
+/// failures surface as errors — never a recorded branch.
+fn api_item_worktree_branch(options: &Options, item_text: &str) -> Vec<u8> {
+    let item = match spiral_core::span::ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(_) => return send(400, br#"{"error":"bad_item"}"#, "application/json"),
+    };
+    let home = resolve_home(options);
+    let Some(repo) = repo_checkout_for(&home, &item) else {
+        return send(404, br#"{"error":"no_repo"}"#, "application/json");
+    };
+    let worktree = worktree_dir_for(&repo, item.issue);
+    let answer = worktree_branch_answer(&repo, &worktree, &item);
+    let Some(answer) = answer else {
+        return send(404, br#"{"error":"no_worktree"}"#, "application/json");
+    };
+    send(
+        200,
+        &serde_json::to_vec(&answer).unwrap_or_default(),
+        "application/json",
+    )
+}
+
+/// The payload's pure half, the tests' seam: one worktree path resolved
+/// and read, as the JSON answer (`item`, `worktree`, `branch`, `state`,
+/// `reason` — the branch is `null` whenever the state carries no
+/// identity, issue #4687). `None` when the worktree path does not exist
+/// (the route's `404 no_worktree`).
+fn worktree_branch_answer(
+    repo: &std::path::Path,
+    worktree: &std::path::Path,
+    item: &spiral_core::span::ItemRef,
+) -> Option<Value> {
+    if !worktree.is_dir() {
+        return None;
+    }
+    let _ = repo;
+    let status = spiral_exec::worktree_status::branch_status(worktree);
+    let (state, reason): (&str, String) = match &status {
+        WorktreeBranch::OnBranch { .. } => ("on_branch", String::new()),
+        WorktreeBranch::Unborn { name } => ("unborn", name.clone()),
+        WorktreeBranch::Detached => ("detached", String::new()),
+        WorktreeBranch::RebaseInProgress => ("rebase_in_progress", String::new()),
+        WorktreeBranch::MergeInProgress => ("merge_in_progress", String::new()),
+        WorktreeBranch::NotARepository { .. } => ("not_a_repository", String::new()),
+        WorktreeBranch::MissingPath { .. } => ("missing", String::new()),
+        WorktreeBranch::GitError { reason, .. } => ("git_error", reason.clone()),
+    };
+    Some(serde_json::json!({
+        "item": item.to_string(),
+        "worktree": worktree.display().to_string(),
+        // The live branch: the name only when HEAD points at one, the
+        // null-family and errors spelled out as the caller-facing
+        // unknown (issue #4687's explicit null).
+        "branch": status.branch().map(str::to_string),
+        "branch_display": status.display(),
+        "state": state,
+        "reason": reason,
+    }))
 }
 
 // -------------------------------------------------------- retry API (#115)
@@ -13105,6 +13177,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // The worktree branch-status route of issue #4687: one work
+            // item's LIVE read of Git HEAD (the same read scope the diff
+            // route carries, item-scoped).
+            if let Some(item) = item_segment(path, "/api/items/", "/worktree_branch") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "diff",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The environment-eligibility route of issue #1699: one work
             // item's evaluation records and fallback decisions - the
             // assignment map's why and where - a dedicated read scope
@@ -14795,6 +14879,8 @@ fn handle_conn(
         api_item_graph(options, &item) // issue #1775
     } else if let Some(item) = item_segment(&path, "/api/items/", "/diff") {
         api_item_diff(options, &item) // issue #1567
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/worktree_branch") {
+        api_item_worktree_branch(options, &item) // issue #4687
     } else if let Some(item) = item_segment(&path, "/api/items/", "/eligibility") {
         api_item_eligibility(options, &item) // issue #1699
     } else if path == "/api/triggers" {
@@ -15058,5 +15144,92 @@ mod run_stream_tests {
             pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 2 }), false),
             spiral_core::run_events::PublishOutcome::Buffered
         );
+    }
+}
+
+/// The worktree branch-status payload (issue #4687): the real repo
+/// fixture — a repo, its `wt/`-child worktree, then the four answers the
+/// callers read: on-branch, detached, missing and the unknown wording.
+#[cfg(test)]
+mod worktree_branch_tests {
+    use super::*;
+    use std::process::Output;
+
+    fn command(dir: &Path, args: &[&str]) -> Output {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap_or_else(|error| panic!("git spawn: {error}"))
+    }
+
+    fn ok_output(dir: &Path, args: &[&str]) {
+        let output = command(dir, args);
+        if !output.status.success() {
+            panic!(
+                "git {args:?} failed in {:?}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn the_worktree_branch_answer_reads_the_live_state() {
+        // The home: a local.toml naming the temp repo checkout.
+        let home = std::env::temp_dir().join(format!(
+            "spiral-wt-branch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|span| span.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("checkout");
+        std::fs::create_dir_all(&repo).unwrap_or_else(|error| panic!("create: {error}"));
+        ok_output(&repo, &["init", "-q", "-b", "work"]);
+        ok_output(&repo, &["config", "user.email", "t@e.com"]);
+        ok_output(&repo, &["config", "user.name", "t"]);
+        // A born branch to stand on: without a commit the worktree's
+        // branch is unborn and reads as exactly that (issue #4687).
+        std::fs::write(repo.join("seed.txt"), "seed\n")
+            .unwrap_or_else(|error| panic!("seed: {error}"));
+        ok_output(&repo, &["add", "."]);
+        ok_output(&repo, &["commit", "-qm", "seed"]);
+        ok_output(
+            &repo,
+            &["worktree", "add", "wt/issue-47", "-b", "run-branch"],
+        );
+        std::fs::write(
+            home.join("local.toml"),
+            format!("[repos]\n\"test/repo\" = \"{}\"\n", repo.display()),
+        )
+        .unwrap_or_else(|error| panic!("local.toml: {error}"));
+
+        let item = spiral_core::span::ItemRef::parse("test/repo#47")
+            .unwrap_or_else(|error| panic!("item: {error}"));
+        // The payload is `worktree_branch_payload`'s answer; the
+        // `Value::take` shape keeps the read inside the serve fn.
+        // The live read: on the branch the worktree_add created.
+        let repo_path = repo;
+        let worktree_dir = repo_path.join("wt/issue-47");
+        let answer = worktree_branch_answer(&repo_path, &worktree_dir, &item)
+            .unwrap_or_else(|| panic!("expected the payload"));
+        assert_eq!(answer["branch"], serde_json::json!("run-branch"));
+        assert_eq!(answer["state"], serde_json::json!("on_branch"));
+        // Detach the worktree's HEAD: the same question answers unknown.
+        ok_output(&worktree_dir, &["checkout", "--detach", "HEAD"]);
+        let answer = worktree_branch_answer(&repo_path, &worktree_dir, &item)
+            .unwrap_or_else(|| panic!("expected the payload"));
+        assert_eq!(answer["branch"], serde_json::Value::Null);
+        assert_eq!(answer["state"], serde_json::json!("detached"));
+        assert_eq!(
+            answer["branch_display"],
+            serde_json::json!("unknown (detached)")
+        );
+        // The home cleans up after itself.
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

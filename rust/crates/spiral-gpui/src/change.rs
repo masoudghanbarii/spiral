@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 use spiral_core::run_diff::{Change, CheckState, PullFacts};
 use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
+use spiral_exec::worktree_status::WorktreeBranch;
 
 /// New files shown beside the tracked changes.
 const MAX_NEW_FILES: usize = 50;
@@ -85,14 +86,15 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
         // Exit code 1 only says that the two differ.
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
-    let branch = text(git(dir, &["branch", "--show-current"]))?;
-    let branch = branch.trim();
-    let branch = if branch.is_empty() {
-        "detached"
-    } else {
-        branch
+    let branch = match spiral_exec::worktree_status::branch_status(dir) {
+        // The live branch only; every null-family state (detached, the
+        // in-progress markers), a not-a-repository path and a Git error
+        // reads explicitly — issue #4687's "an explicit null", never a
+        // recorded name.
+        WorktreeBranch::OnBranch { name } => name,
+        state => state.display().to_string(),
     };
-    Ok(Change::new(Some(branch.to_string()), None, &diff))
+    Ok(Change::new(Some(branch), None, &diff))
 }
 
 fn gh(args: &[&str]) -> Command {
