@@ -378,7 +378,11 @@ pub fn compact_button(label: SharedString, kind: ButtonKind, pad_x: f32, pad_y: 
         .rounded(px(RADIUS_MD))
         .font_family(FONT_UI)
         .text_size(px(LABEL_SIZE))
-        .line_height(px(15.0));
+        .line_height(px(15.0))
+        // Stretched or wide, the label stays in the middle.
+        .flex()
+        .items_center()
+        .justify_center();
     match kind {
         ButtonKind::Primary => button
             .bg(rgb(GOLD400))

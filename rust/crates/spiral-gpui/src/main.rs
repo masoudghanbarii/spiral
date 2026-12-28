@@ -1017,7 +1017,7 @@ impl Shell {
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
             // The Settings window's own.
-            ShellAction::Shortcuts(_) => {}
+            ShellAction::Shortcuts(_) | ShellAction::TypeFriend | ShellAction::InviteFriend => {}
             // Over the content, closing only puts the panel away: the item
             // stays selected, so it can be opened again.
             ShellAction::CloseInspector if self.overlay == Some(Panel::Inspector) => {

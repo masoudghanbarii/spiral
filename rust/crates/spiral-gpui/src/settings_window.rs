@@ -14,6 +14,7 @@ use gpui::{
 };
 use spiral_core::connectors::sheet::{self, Does, Sheet};
 use spiral_core::connectors::{Connection, Reach};
+use spiral_core::settings_tabs::friend_address;
 use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
 use spiral_exec::connect::{self, Connector, Wish};
@@ -67,6 +68,8 @@ enum Search {
     Tabs,
     Connectors,
     Shortcuts,
+    /// The friend's address, on the Referrals tab.
+    Friend,
 }
 
 /// A search's words, with their caret.
@@ -92,6 +95,8 @@ pub struct SettingsWindow {
     tab: SettingsTab,
     /// The side list's search.
     query: Line,
+    /// The address being written on the Referrals tab.
+    friend: Line,
     /// The search the keyboard types into.
     typing: Option<Search>,
     blink: Blink<Search>,
@@ -136,6 +141,7 @@ impl SettingsWindow {
         let mut window = Self {
             tab,
             query: Line::default(),
+            friend: Line::default(),
             typing: None,
             blink: Blink::default(),
             connectors: Default::default(),
@@ -365,6 +371,7 @@ impl SettingsWindow {
         self.tab = tab;
         // The page's own search is gone with it.
         self.wanted = Line::default();
+        self.friend = Line::default();
         self.stop_search();
         self.close_sheet();
         self.leave_shortcuts();
@@ -383,6 +390,18 @@ impl SettingsWindow {
     ) {
         self.toast = Some((title.into(), body.into()));
         cx.notify();
+    }
+
+    /// Nothing sends the invitation yet, and the page says so. The address
+    /// stays in the field.
+    fn invite(&mut self, cx: &mut Context<Self>) {
+        match friend_address(&self.friend.text) {
+            Some(address) => {
+                let body = format!("Invitations are not set up, so {address} got nothing.");
+                self.say("Nothing was sent yet", body, cx);
+            }
+            None => self.say("Enter one email address", "Like name@example.com.", cx),
+        }
     }
 
     /// The Shortcuts tab is left as it was found.
@@ -568,6 +587,7 @@ impl SettingsWindow {
             Search::Tabs => Some(&mut self.query),
             Search::Connectors => Some(&mut self.wanted),
             Search::Shortcuts => Some(&mut self.find),
+            Search::Friend => Some(&mut self.friend),
         }
     }
 
@@ -595,6 +615,14 @@ impl SettingsWindow {
                 self.typing = Some(Search::Tabs);
                 window.focus(&self.focus, cx);
             }
+            ShellAction::TypeFriend => {
+                if self.tab != SettingsTab::Referrals {
+                    self.show(SettingsTab::Referrals, cx);
+                }
+                self.typing = Some(Search::Friend);
+                window.focus(&self.focus, cx);
+            }
+            ShellAction::InviteFriend => self.invite(cx),
             ShellAction::Connectors(act) => self.act_on_connectors(act, window, cx),
             ShellAction::Shortcuts(act) => self.act_on_shortcuts(act, window, cx),
             ShellAction::Copy(words) => {
@@ -684,6 +712,9 @@ impl SettingsWindow {
                     self.leave_shortcuts();
                 }
             }
+            "enter" if self.typing == Some(Search::Friend) => self.invite(cx),
+            // An address has no tab in it.
+            "tab" if self.typing == Some(Search::Friend) => {}
             "enter" => self.typing = None,
             _ => {
                 let Some(Line { text, edit }) = self.line() else {
@@ -748,6 +779,9 @@ impl Render for SettingsWindow {
                         ..self.connectors.clone()
                     },
                     shortcuts: self.shortcuts_view(cx),
+                    friend: self
+                        .friend
+                        .shown(self.typing == Some(Search::Friend), self.blink.dark()),
                     scroll: self.scroll.clone(),
                 },
                 &on,
@@ -1044,5 +1078,28 @@ mod tests {
             });
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn refer_a_friend_takes_an_address_and_sends_nothing(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        view.update_in(cx, |view, window, cx| {
+            view.act(ShellAction::TypeFriend, window, cx)
+        });
+        assert_eq!(tab(&view, cx), SettingsTab::Referrals);
+        cx.simulate_input("sam");
+        cx.simulate_keystrokes("tab enter");
+        let said = |view: &SettingsWindow| view.toast.as_ref().map(|toast| toast.0.clone());
+        view.read_with(cx, |view, _| {
+            assert_eq!(said(view).as_deref(), Some("Enter one email address"));
+        });
+        cx.simulate_input("@example.com");
+        view.update_in(cx, |view, window, cx| {
+            view.act(ShellAction::InviteFriend, window, cx)
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(said(view).as_deref(), Some("Nothing was sent yet"));
+            assert_eq!(view.friend.text, "sam@example.com");
+        });
     }
 }
