@@ -2989,14 +2989,11 @@ pub fn workitems_payload(home: &str) -> Value {
         // answers changed items, so an item-less view here is the
         // cache's own - take the encoded row, never re-fold.
         let Some(view) = views.get(item) else {
-            let (ts, label, row) = {
-                let mut cache = WORKITEMS_CACHE
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let entry = cache.get_mut(item).expect("the fold ran for a cached item");
-                (entry.ts, entry.label.clone(), entry.row.clone())
-            };
-            rows.push((ts, label, row));
+            // This request's own copy: another request (or home) may have
+            // evicted the shared cache entry since it was read above.
+            if let Some(row) = cached.remove(item) {
+                rows.push(row);
+            }
             continue;
         };
         // The pipeline-board card context (issue #103): run count,
