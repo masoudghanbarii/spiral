@@ -15272,9 +15272,13 @@ fn handle_conn(
                 client_unavailable_page(reason).as_bytes(),
                 "text/html; charset=utf-8",
             ),
+            // The page carries the stamp of the client it is (issue #5041),
+            // so an open tab can tell when the server serves another one.
             _ => send(
                 200,
-                crate::page::PAGE.as_bytes(),
+                crate::page::PAGE
+                    .replacen("__SPIRAL_CLIENT__", client.version().unwrap_or(""), 1)
+                    .as_bytes(),
                 "text/html; charset=utf-8",
             ),
         }

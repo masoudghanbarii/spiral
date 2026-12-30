@@ -15,6 +15,7 @@ pub const PAGE: &str = r#"
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="apple-touch-icon" href="/favicon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="spiral-client" content="__SPIRAL_CLIENT__">
 <style>
 :root{--bg:#0d1117;--panel:#161b22;--line:#21262d;--txt:#c9d1d9;--dim:#8b949e;
 --ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff;--mono:ui-monospace,Menlo,monospace}
@@ -49,6 +50,9 @@ timeline{font-size:11px}
 </style></head><body>
 <h1>issue-agent - lifecycle <span id="agents" class="pill dim">…</span></h1>
 <div class="sub">local · loopback 127.0.0.1 only · 5s while runs are active, backoff while idle · <span id="refreshed" aria-live="polite">-</span></div>
+<div id="buildbar" class="warnbar" role="status" style="display:none"><span id="buildMsg"></span>
+<button id="buildReload" type="button" class="rbtn">reload</button>
+<button id="buildDismiss" type="button" class="rbtn">dismiss</button></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
@@ -101,7 +105,16 @@ const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt
 const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
 // Every token and item total reads through this: `spiral_core::run_log::compact_count`.
 const compactCount=v=>{if(v==null)return '-';if(v<1000)return String(v);let i=0,step=100,t=Math.floor((v+50)/100);while(t>=10000&&i<2){i++;step*=1000;t=Math.floor((v+step/2)/step);}return Math.floor(t/10)+'.'+(t%10)+'kMB'[i];};
-const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
+// Times (issue #5143): a relative age, bucketed as `spiral_core::app::relative_time`
+// buckets it, with the exact date, time and zone on hover. `tickTimes` moves the
+// labels on between polls. A stamp that does not parse is painted as it came.
+const timeMs=s=>Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(s)?s:s+'Z');
+function agoText(ms,now){const d=Math.floor((now-ms)/1000),a=Math.abs(d);if(a<8)return 'now';
+const n=a<60?a+'s':a<3600?Math.floor(a/60)+'m':a<86400?Math.floor(a/3600)+'h':Math.floor(a/86400)+'d';return d<0?'in '+n:n+' ago';}
+function relTime(s){if(!s)return '-';const ms=timeMs(String(s));if(isNaN(ms))return esc(s);
+return '<time datetime="'+new Date(ms).toISOString()+'" title="'+esc(new Date(ms).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'long'}))+'">'+agoText(ms,Date.now())+'</time>';}
+function tickTimes(){const now=Date.now();
+document.querySelectorAll('time[datetime]').forEach(el=>{el.textContent=agoText(Date.parse(el.getAttribute('datetime')),now);});}
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
 // The run pill of the in-flight/queue tables (issue #217): ok=success,
 // bad=failed, warn=the non-failure stops (`interrupted`, `split`,
@@ -125,16 +138,16 @@ function credentialSourceLabel(r){return CREDENTIAL_SOURCE_LABELS[String(r.crede
 function timeline(r){const parts=[];
 const rt=runTypeLabel(r);if(rt)parts.push(pill('',rt));
 const cs=credentialSourceLabel(r);if(cs)parts.push(pill('',cs));
-if(r.seen_iso)parts.push('seen '+shortIso(r.seen_iso));
-if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+shortIso(r.queued_iso));
-if(r.started_iso)parts.push('<b>started</b> '+shortIso(r.started_iso));
+if(r.seen_iso)parts.push('seen '+relTime(r.seen_iso));
+if(r.queued_iso)parts.push('queued'+(r.queue_position!=null?' #'+esc(r.queue_position):'')+' '+relTime(r.queued_iso));
+if(r.started_iso)parts.push('<b>started</b> '+relTime(r.started_iso));
 (r.model_retries||[]).forEach(m=>parts.push('retry '+esc(m.model||'?')+' exit '+esc(m.exit_code)));
 // The quota wait's own pill (issue #158): the pause the walk ended on,
 // named by its token and its window - visibly apart from a model retry.
 (r.quota_retries||[]).forEach(w=>parts.push('quota '+esc(w.token||'?')+' waited '+esc(w.wait_seconds!=null?w.wait_seconds+'s':'?')));
-(r.exits||[]).forEach(x=>parts.push('agent_exit '+shortIso(x.ts)+' code '+esc(x.exit_code)
+(r.exits||[]).forEach(x=>parts.push('agent_exit '+relTime(x.ts)+' code '+esc(x.exit_code)
  +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
-if(r.finished_iso)parts.push('<b>finished</b> '+shortIso(r.finished_iso)+' '+fmtS(r.duration_s)
+if(r.finished_iso)parts.push('<b>finished</b> '+relTime(r.finished_iso)+' '+fmtS(r.duration_s)
  +(r.effort||r.advisor?' <span class="dim">'+(r.effort?'effort '+esc(r.effort):'')
  +(r.effort&&r.advisor?' ':'')+(r.advisor?'advisor '+esc(r.advisor):'')+'</span>':''));
 const models=(r.models||[]).join(' → ');
@@ -168,7 +181,7 @@ return '<tr tabindex="0" data-row="1" aria-label="run of #'+esc(r.issue)+'"><td>
 esc(String(r.repo||'').split('/')[1]||r.repo||'-')+'</td>'+
 '<td>'+esc(runLabel(r))+'</td><td>'+esc(r.run_id==null?'-':r.run_id)+'</td>'+
 '<td class="dim">'+esc(r.agent||'-')+(r.turn!=null?' <span class="pill">turn '+esc(r.turn)+'</span>':'')+'</td>'+
-'<td>'+shortIso(r.started_iso)+'</td><td title="'+esc((phases?'total run time - '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
+'<td>'+relTime(r.started_iso)+'</td><td title="'+esc((phases?'total run time - '+phases:'').trim())+'">'+(live?'<span class="dim">total '+fmtS(el)+'</span>':fmtS(el))+'</td>'+
 '<td>'+transcriptCell(r,live)+'</td></tr>';}
 const TH='<tr><th>status</th><th>issue</th><th>repo</th><th>event</th><th>run</th><th>agent</th><th>started</th><th>total run time</th><th>transcript</th></tr>';
 async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-store'});
@@ -178,6 +191,7 @@ async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-stor
 if(res.status===404){terminalNotFound('HTTP 404 - the lifecycle source is gone');return;}
 if(!res.ok)throw new Error('HTTP '+res.status);
 const d=await res.json();render(d);
+if(pollFailed){pollFailed=false;checkBuild();}
 // The active-run poll's cadence (issue #260): runs in flight or queued
 // read fast at POLL_FAST_MS; an idle board doubles its interval up to
 // POLL_MAX_MS, so a dashboard left open alone does not cost the trace
@@ -185,13 +199,13 @@ const d=await res.json();render(d);
 // read returns to the fast cadence so a transient fault cannot hide a
 // run that just started.
 pollDelayMs=((d.in_flight&&d.in_flight.length)||(d.queue&&d.queue.length))?POLL_FAST_MS:Math.min(pollDelayMs*2,POLL_MAX_MS);
-document.getElementById('refreshed').textContent+=' · poll '+fmtS(pollDelayMs/1000);
+document.getElementById('refreshed').insertAdjacentText('beforeend',' · poll '+fmtS(pollDelayMs/1000));
 // The running-agents poll rides the lifecycle poll's cadence (issue
 // #1709): one fetch of /api/running_agents per poll tick drives the
 // header count pill, so the pill and the in-flight table always read
 // the same snapshot revision (pitfall 1).
 pollRunning();}
-catch(e){document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
+catch(e){pollFailed=true;document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
 // once - an honest, alert-role statement that the run detail source is
@@ -210,6 +224,38 @@ const POLL_MAX_MS=48000;
 let pollDelayMs=POLL_FAST_MS;
 let pollTimer=null;
 let pollTerminal=false;
+let pollFailed=false;
+// The stale page (issue #5041): the server stamps the client it served into the
+// page; `/api/client` names the one it serves now. Only a reply that carries a
+// stamp counts, only the newest check may speak, and only a click reloads.
+const isBuild=v=>/^(client\/|legacy-)/.test(v||'');
+let loadedBuild='',newBuild='',dismissedBuild='',buildError='',buildDeclined=false,buildEpoch=0;
+function unsentDraft(){return !!timelineItem&&document.getElementById('timelineFollowUp').value.trim()!=='';}
+function showBuild(){const stale=newBuild!==''&&newBuild!==dismissedBuild;
+const msg=!stale?(buildError?'could not check for a new dashboard build ('+buildError+')':'')
+:(buildDeclined&&unsentDraft()?'reload declined: the follow-up box holds an unsent draft - send or clear it, then reload'
+:'the server has a new dashboard build - this page is out of date');
+document.getElementById('buildMsg').textContent=msg;
+document.getElementById('buildbar').style.display=msg?'':'none';
+document.getElementById('buildReload').style.display=stale?'':'none';
+document.getElementById('buildDismiss').style.display=stale?'':'none';}
+async function checkBuild(){if(!isBuild(loadedBuild))return;const mine=++buildEpoch;let found=null;
+try{const res=await fetch('/api/client',{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);
+// A sign-in or proxy page is not JSON: no stamp, so no verdict.
+found=await res.json().catch(()=>null);}
+catch(e){if(mine===buildEpoch){buildError=String(e);showBuild();}return;}
+if(mine!==buildEpoch)return;
+buildError='';const v=found&&found.version;
+if(isBuild(v))newBuild=v===loadedBuild?'':v;
+showBuild();}
+function initBuildCheck(){
+loadedBuild=document.querySelector('meta[name="spiral-client"]').getAttribute('content');
+document.getElementById('buildReload').addEventListener('click',function(){
+if(unsentDraft()){buildDeclined=true;showBuild();return;}location.reload();});
+document.getElementById('buildDismiss').addEventListener('click',function(){dismissedBuild=newBuild;showBuild();});
+window.addEventListener('online',checkBuild);
+checkBuild();setInterval(checkBuild,10000);}
 function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
 // The single source of truth (issue #1709): ONE fetch of /api/running_agents
 // drives the header count pill, so the number in the pill always equals the
@@ -230,13 +276,13 @@ document.title='issue-agent · '+(n>0?n+' running':'idle');
 }
 function supervisorCell(v){
 if(!v)return '<span class="dim">-</span>';
-return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' since '+shortIso(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
+return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' '+relTime(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
 function reconnectCell(r){
 if(!r)return '<span class="dim">-</span>';
 if(r.phase==='backing_off')return pill('warn','backing off')+' next try in '+esc(r.remaining_s)+'s of '+esc(r.retry_in)+'s (loss '+esc(r.streak)+')';
 return pill('warn','connecting')+' (loss '+esc(r.streak)+')';}
 function render(d){
-document.getElementById('refreshed').textContent='updated '+shortIso(d.generated_ts)+
+document.getElementById('refreshed').innerHTML='updated '+relTime(d.generated_ts)+
 ' · parse_errors='+esc(d.parse_errors);
 const bars=[];
 if(d.error)bars.push('<div class="warnbar" role="alert">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
@@ -244,7 +290,7 @@ if(d.parse_errors>0)bars.push('<div class="warnbar" role="alert">⚠ '+esc(d.par
 ' malformed daemon-log lines were skipped (parse_errors>0)</div>');
 const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down - gap '+(fmtS(s.gap_s))+
-(s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
+(s.last_error?' (last error '+relTime(s.last_error)+')':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
 // The in-flight table moved to `renderRunning` (issue #1709): it renders
 // from the `/api/running_agents` snapshot so it and the header's count
@@ -255,7 +301,7 @@ if(!d.queue.length)q.innerHTML='<span class="dim">empty</span>';
 else q.innerHTML='<table><tr><th>pos (qsize)</th><th>issue</th><th>event/action</th><th>repo</th><th>agent</th><th>queued at</th><th>wait</th></tr>'+
 d.queue.map(qe=>'<tr><td>#'+esc(qe.position)+'</td><td>#'+esc(qe.issue)+'</td><td>'+
 esc(qe.event||'')+'/'+esc(qe.action||'')+'</td><td class="dim">'+
-esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'-')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+shortIso(qe.ts)+
+esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'-')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+relTime(qe.ts)+
 (qe.stale?' <span class="pill warn">stale (daemon restarted)</span>':'')+'</td><td>'+fmtS(qe.elapsed_s)+'</td></tr>').join('')+'</table>'+
 ((d.queue_drops||[]).length?'<div class="dim" style="padding:6px 8px 0">recent queue_full_drop events: '+
 compactCount(d.queue_drops.length)+'</div>':'');
@@ -270,27 +316,27 @@ rr.innerHTML='<table>'+TH+rows+'</table>';}
 const st=document.getElementById('stream');
 st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th>gap</th><th>last ready</th><th>reconnects</th><th>intake relay</th><th>supervisor</th></tr>'+
 '<tr><td>'+(s.health==='down'?pill('bad','down'):(s.health==='up'?pill('ok','up'):pill('warn',s.health||'no-data')))+'</td>'+
-'<td>'+shortIso(s.last_open)+'</td><td>'+(s.last_error?shortIso(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">-</span>')+
+'<td>'+relTime(s.last_open)+'</td><td>'+(s.last_error?relTime(s.last_error)+' <span class="bad">'+esc(((s.last_error_detail||{}).message)||(s.last_error_detail||{}).error||'')+(s.last_error_detail&&s.last_error_detail.class?' '+pill('warn',s.last_error_detail.class):'')+'</span>':'<span class="dim">-</span>')+
 '</td><td>'+fmtS(s.gap_s)+(s.missed_window?' <span class="dim">'+esc(s.missed_window)+'</span>':'')+
-'</td><td>'+shortIso(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+
+'</td><td>'+relTime(s.last_ready)+'</td><td>'+esc(s.reconnects==null?'-':s.reconnects)+
 '</td><td>'+reconnectCell(s.reconnect)+'</td><td>'+supervisorCell(s.supervisor)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
 else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
 '<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
-'<td>'+fmtS(dd.uptime_s)+'</td><td>'+shortIso(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
+'<td>'+fmtS(dd.uptime_s)+'</td><td>'+relTime(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
 // The trace store's maintenance health (issue #4680): the last bounded
 // pass and the scheduler's next cadence - what maintenance is doing to
 // the store, plainly. No pass yet reads as the dim never-ran line.
 const mt=(d.maintenance||{}).scheduler?d.maintenance:null;const mn=document.getElementById('maintenance');
 if(!mt||!mt.scheduler)mn.innerHTML='<span class="dim">trace maintenance has not run yet</span>';
 else{const lp=mt.scheduler.last_outcome;const capped=mt.scheduler.consecutive_capped||0;
-const started=lp?new Date(lp.started_ms*1000).toLocaleString():'-';
+const started=lp?relTime(new Date(lp.started_ms).toISOString()):'-';
 const inS=Math.max(0,((mt.scheduler.next_due_ms||0)-Date.now())/1000);
 const capPill=lp&&lp.cap_hit?' '+pill('warn','capped'):'';
 const backoff=capped>0?' <span class="dim">(backoff ×'+esc(capped)+')</span>':'';
 mn.innerHTML='<table><tr><th>last pass</th><th>took</th><th>compacted</th><th>spans dropped</th><th>bytes reclaimed</th><th>commits</th><th>next cadence</th></tr>'+
-(lp?'<tr><td>'+esc(started)+capPill+'</td><td>'+fmtS(lp.duration_ms/1000)+'</td><td>'+esc(lp.items_compacted)+'</td><td>'+esc(lp.spans_dropped)+'</td><td>'+esc(lp.bytes_reclaimed)+'</td><td>'+esc(lp.commits)+'</td><td>'+fmtS(inS)+backoff+'</td></tr>':'<tr><td colspan="7" class="dim">no pass recorded yet</td></tr>')+
+(lp?'<tr><td>'+started+capPill+'</td><td>'+fmtS(lp.duration_ms/1000)+'</td><td>'+esc(lp.items_compacted)+'</td><td>'+esc(lp.spans_dropped)+'</td><td>'+esc(lp.bytes_reclaimed)+'</td><td>'+esc(lp.commits)+'</td><td>'+fmtS(inS)+backoff+'</td></tr>':'<tr><td colspan="7" class="dim">no pass recorded yet</td></tr>')+
 '</table>';}
 const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
 const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
@@ -329,9 +375,9 @@ return pill(cls,'sandbox '+esc(String(a).replace('_',' ')));}
 // its result is held. Three distinct pauses, so a limit with no known
 // reset never reads like one that ends by itself.
 function holdPill(it){if(!it)return '';const p=it.quota_pause,out=[];
-if(p){const when=p.state==='no_reset'?'no reset time, next try '+shortIso(p.next_attempt_at)
-:p.state==='awaiting_confirmation'?'needs confirmation by '+shortIso(p.deadline):'resets '+shortIso(p.reset_at);
-out.push(pill('warn','paused on limit · '+when+(p.held?' · '+p.held+' held':'')));}
+if(p){const when=p.state==='no_reset'?'no reset time, next try '+relTime(p.next_attempt_at)
+:p.state==='awaiting_confirmation'?'needs confirmation '+relTime(p.deadline):'resets '+relTime(p.reset_at);
+out.push('<span class="pill warn">paused on limit · '+when+(p.held?' · '+esc(p.held)+' held':'')+'</span>');}
 if(it.result_delivery==='held')out.push(pill('dim','held for parent'));
 return out.join(' ');}
 // The task-to-run provenance (issue #113): the automation that executed
@@ -434,7 +480,7 @@ function renderTimelineControls(){if(!timelineItem)return;
   +(it.control&&it.control.holding?' · holding the queue':'');}
 function timelineRow(span){const a=span.attrs||{};
  const note=[a.status,a.outcome,a.reason].filter(Boolean).join(' · ');
- return '<div><span class="dim">'+esc(shortIso(span.ts))+'</span> '+esc(span.kind)+
+ return '<div><span class="dim">'+relTime(span.ts)+'</span> '+esc(span.kind)+
   (span.run!=null?' <span class="dim">run '+esc(span.run)+'</span>':'')+
   (note?' <span class="dim">'+esc(note)+'</span>':'')+'</div>';}
 async function loadTimeline(){const item=timelineItem;if(!item)return;
@@ -572,7 +618,7 @@ function renderArchived(items){const el=document.getElementById('archived');
 const archived=(items||[]).filter(function(it){return it.archived===true||it.state==='archived';});
 if(!archived.length){el.innerHTML='<span class="dim">nothing archived - a work item put away with its restore button waits here</span>';return;}
 rows='';archived.forEach(function(it){rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+
- '</code></td><td>'+itemStatePill(it.state)+'</td><td class="dim">'+esc(shortIso(it.last_ts))+
+ '</code></td><td>'+itemStatePill(it.state)+'</td><td class="dim">'+relTime(it.last_ts)+
  '</td><td>'+restoreBtn(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>last activity</th><th>restore</th></tr>'+rows+'</table>';}
 function renderItems(d){const el=document.getElementById('workitems');
@@ -581,7 +627,7 @@ lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
 rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
-'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+shortIso(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
+'</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>';
 renderBoard(d);}
@@ -596,8 +642,8 @@ function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);co
 // distinct from a failure's bad. `in flight` stays warn too.
 function runStatusPill(s){const cls=s==='success'?'ok':(s==='failed'?'bad':'warn');return pill(cls,esc(s==null?'in flight':String(s).replace('_',' ')));}
 function stageRunRow(r){return '<div class="card" tabindex="0" data-row="1">'+runStatusPill(r.status)+' <b>run '+esc(r.run)+'</b>'+
-(r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+shortIso(r.first_ts)+' → '+
-shortIso(r.last_ts)+' · '+esc(r.touches)+' span(s) · kind '+esc(r.last_kind||'')+
+(r.item?' <code>'+esc(r.item)+'</code>':'')+' <span class="dim">'+relTime(r.first_ts)+' → '+
+relTime(r.last_ts)+' · '+esc(r.touches)+' span(s) · kind '+esc(r.last_kind||'')+
 ' · chain '+(r.chain&&r.chain.length?esc(r.chain.join(', ')):'-')+
 (r.chain_truncated?' <span class="warn">… truncated</span>':'')+'</span></div>';}
 const stageState={stage:null,status:'',filter:'',cursor:null,items:[]};
@@ -813,7 +859,7 @@ rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+
 '<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
 '<td>'+fmtS(c.duration_s)+'</td>'+tokCells(c.throughput)+'<td>'+esc(c.ci_runs||0)+'</td><td>'+compactCount(c.final_context_fill)+' / '+compactCount(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
 '<td>'+esc(c.sandbox_allocation||'-')+'</td>'+
-'<td>'+esc(c.runner||'-')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
+'<td>'+esc(c.runner||'-')+'</td><td>'+relTime(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>tokens in / out (incl. thinking)</th><th>tok/s (incl. thinking)</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>sandbox</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+compactCount(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
 async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
@@ -901,16 +947,9 @@ el.innerHTML='<table><tr><th>provider</th><th>url</th><th>kind</th><th>reachable
 rows.map(function(p){
  const reach=p.reachable?pill('ok','up'):pill('bad','down');
  const models=p.model_count==null?'-':(esc(p.model_count)+((p.models||[]).length?' <span class="dim">'+esc(p.models.join(', '))+'</span>':''));
- const probe=p.probed_at==null?'-':fmtAgo(p.probed_at)+' <span class="dim">('+esc(new Date(p.probed_at*1000).toISOString().replace('T',' ').slice(0,19))+')</span>';
+ const probe=p.probed_at==null?'-':relTime(new Date(p.probed_at*1000).toISOString());
  return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'-')+'</code></td><td>'+esc(p.kind||'-')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
-// The relative age of a unix-seconds timestamp - the same `shortIso`
-// family, but for the cache's raw seconds the probe layer stamps.
-function fmtAgo(secs){const ago=Math.max(0,Math.floor(Date.now()/1000)-Number(secs||0));
-if(ago<60)return ago+'s ago';
-if(ago<3600)return Math.floor(ago/60)+'m ago';
-if(ago<86400)return Math.floor(ago/3600)+'h ago';
-return Math.floor(ago/86400)+'d ago';}
 async function pollProviders(){try{const res=await fetch('/api/providers',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
@@ -949,5 +988,7 @@ pollPipelines();setInterval(pollPipelines,5000);
 pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
+setInterval(tickTimes,5000);
+initBuildCheck();
 </script></body></html>
 "#;
