@@ -18,11 +18,11 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 |---|---|---|
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
-| A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
+| A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
-| C. Settings items | 291 | 8 blocked, 73 fake, 12 missing, 98 removed, 100 unverified |
+| C. Settings items | 291 | 8 blocked, 8 fake, 11 missing, 151 removed, 113 unverified |
 | D. Main window controls | 97 | 2 blocked, 1 fake, 14 missing, 1 removed, 79 unverified |
-| **Total** | **555** | 10 blocked, 74 fake, 62 missing, 122 removed, 287 unverified |
+| **Total** | **555** | 10 blocked, 9 fake, 61 missing, 177 removed, 298 unverified |
 
 ## Slices and acceptance scripts
 
@@ -98,7 +98,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SF5 | Settings: Profiles `5a9f0af7` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF6 | Settings: MCP Servers `77d0611f` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF7 | Settings: Knowledge `2c4bc19b` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF8 | Settings: Third party CLI agents `8ed74108` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
+| SF8 | Settings: Third party CLI agents `8ed74108` | Matches the frame at the frame size | not drawn | none | ---- | removed | S3: nothing behind any of its controls |
 | SF9 | Settings: Billing and Usage `756da1d5` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
 | SF10 | Settings: Codebase Indexing `ad9541d9` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
 | SF11 | Settings: Editor and Code Review `6a66a4c2` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
@@ -112,7 +112,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SF19 | Settings: Features: Terminal Input `1e477ab2` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF20 | Settings: Features: Notifications `4f3eb57d` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF21 | Settings: Shortcuts `ea12ee98` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF22 | Settings: Shell integration `e2cd01ff` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
+| SF22 | Settings: Shell integration `e2cd01ff` | Matches the frame at the frame size | not drawn | none | ---- | removed | S3: nothing behind any of its controls |
 | SF23 | Settings: Referrals `410625e8` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF24 | Settings: Shared blocks `74d0524c` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
 | SF25 | Settings: Spiral Drive `664ba313` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
@@ -245,7 +245,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI5 | Shortcuts > Search, record, reset, reset all | Changes a key binding | keybindings file | settings_window | ---- | unverified | S3 |
 | SI6 | Connectors > Search, filter, fold | Narrows the list | memory | settings_window | ---- | unverified | S3 |
 | SI17 | account > Toggle: settings sync | Switches "settings sync" and the app obeys it after restart | none | none | ---- | removed | B3: no server, left out |
-| SI18 | account > Link: Refer a friend | Opens "Refer a friend" | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
+| SI18 | account > Link: Refer a friend | Opens "Refer a friend" | opens Referrals on the address field | settings_window.rs refer_a_friend | ---- | unverified | S3: click through |
 | SI19 | account > Link: Check for updates | Opens "Check for updates" | none | none | ---- | removed | B3: no server, left out |
 | SI20 | account > Button: Log out | Runs "Log out" and shows the result or the error | none | none | ---- | removed | B3: no server, left out |
 | SI21 | api-keys > Button: + Create API Key | Runs "+ Create API Key" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
@@ -358,71 +358,71 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI128 | features-terminal-input > Toggle: enable scroll reporting | Switches "enable scroll reporting" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no pseudo-terminal to report to |
 | SI129 | features-terminal-input > Toggle: enable focus reporting | Switches "enable focus reporting" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no pseudo-terminal to report to |
 | SI130 | features-terminal-input > Toggle: use audible bell | Switches "use audible bell" and the app obeys it after restart | settings.json audible_bell | main.rs ring; ends_and_bells_are_told_as_chosen | ---- | unverified | S3: click through |
-| SI131 | knowledge > Toggle: rules | Switches "rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI132 | knowledge > Toggle: suggested rules | Switches "suggested rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI131 | knowledge > Toggle: rules | Switches "rules" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no switch for rules reaches any agent; the tab lists the rule files instead |
+| SI132 | knowledge > Toggle: suggested rules | Switches "suggested rules" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no switch for rules reaches any agent; the tab lists the rule files instead |
 | SI133 | knowledge > Toggle: spiral drive as agent context | Switches "spiral drive as agent context" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | B3: no server, so not in the app |
-| SI134 | mcp-servers > Input: ⌕ Search MCP Servers | Takes text for "⌕ Search MCP Servers", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI135 | mcp-servers > Toggle: auto spawn servers from third party agents | Switches "auto spawn servers from third party agents" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI136 | privacy > Toggle: secret redaction | Switches "secret redaction" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI137 | privacy > Toggle: help improve spiral | Switches "help improve spiral" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI138 | privacy > Toggle: send crash reports | Switches "send crash reports" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI139 | privacy > Toggle: store ai conversations in the cloud | Switches "store ai conversations in the cloud" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI140 | privacy > Link: View network logging | Opens "View network logging" | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI141 | privacy > Link: Visit the data management page | Opens "Visit the data management page" | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI142 | privacy > Link: Read Spiral's privacy policy | Opens "Read Spiral's privacy policy" | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI143 | profiles > Button: + Add Profile | Runs "+ Add Profile" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI144 | profiles > Button: ✎ Edit | Runs "✎ Edit" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI145 | referrals > Input: https://app.spiral.dev/referral/XXXXXX | Takes text for "https://app.spiral.dev/referral/XXXXXX", validates and keeps it | none | none | ---- | fake | S3: remove, see B3 |
-| SI146 | referrals > Button: Copy link | Runs "Copy link" and shows the result or the error | none | none | ---- | fake | S3: remove, see B3 |
-| SI147 | referrals > Input: Email | Takes text for "Email", validates and keeps it | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
-| SI148 | referrals > Button: Send | Runs "Send" and shows the result or the error | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
-| SI150 | shell-integration > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI151 | shell-integration > Toggle: spiralify ssh sessions | Switches "spiralify ssh sessions" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI152 | shell-integration > Select: Always ask | Picks a value for "Always ask"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI153 | shell-integration > Toggle: reuse existing ssh controlmaster | Switches "reuse existing ssh controlmaster" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI154 | spiral-agent-attribution > Toggle: enable agent attribution | Switches "enable agent attribution" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI155 | spiral-agent-attribution > Toggle: show spiral agent changelog in new conversation view | Switches "show spiral agent changelog in new conversation view" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI156 | spiral-agent-attribution > Toggle: show use agent footer | Switches "show use agent footer" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI157 | spiral-agent-attribution > Toggle: show conversation history in tools panel | Switches "show conversation history in tools panel" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI158 | spiral-agent-attribution > Select: Show & collapse | Picks a value for "Show & collapse"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI159 | spiral-agent-attribution > Select: Always collapse | Picks a value for "Always collapse"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI160 | spiral-agent-attribution > Select: New Tab | Picks a value for "New Tab"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI161 | spiral-agent-attribution > Toggle: computer use in cloud agents | Switches "computer use in cloud agents" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI162 | spiral-agent-inference > Toggle: cloud handoff | Switches "cloud handoff" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI163 | spiral-agent-inference > Toggle: auto handoff before sleep | Switches "auto handoff before sleep" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI164 | spiral-agent-inference > Toggle: use to trigger handoff | Switches "use to trigger handoff" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI165 | spiral-agent-inference > Input: sk- … | Takes text for "sk- …", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI166 | spiral-agent-inference > Input: sk-ant- … | Takes text for "sk-ant- …", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI167 | spiral-agent-inference > Input: AIzaSy … | Takes text for "AIzaSy …", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI168 | spiral-agent-inference > Button: Continue with Grok | Runs "Continue with Grok" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI169 | spiral-agent-inference > Button: Continue with ChatGPT | Runs "Continue with ChatGPT" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI170 | spiral-agent-inference > Toggle: spiral credit fallback | Switches "spiral credit fallback" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI171 | spiral-agent-inference > Button: + Add router | Runs "+ Add router" and shows the result or the error | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI172 | spiral-agent > Toggle: next command | Switches "next command" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI173 | spiral-agent > Toggle: prompt suggestions | Switches "prompt suggestions" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI174 | spiral-agent > Toggle: suggested code banners | Switches "suggested code banners" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI175 | spiral-agent > Toggle: shared block title generation | Switches "shared block title generation" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI176 | spiral-agent > Toggle: commit pull request generation | Switches "commit pull request generation" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI177 | spiral-agent > Toggle: autodetect agent prompts in terminal input | Switches "autodetect agent prompts in terminal input" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI178 | spiral-agent > Toggle: autodetect terminal commands in agent input | Switches "autodetect terminal commands in agent input" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI179 | spiral-agent > Toggle: show input hint text | Switches "show input hint text" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI180 | spiral-agent > Toggle: enable trigger for ai command search | Switches "enable trigger for ai command search" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI181 | spiral-agent > Toggle: show agent tips | Switches "show agent tips" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI182 | spiral-agent > Toggle: include agent executed commands in history | Switches "include agent executed commands in history" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI183 | spiral-agent > Toggle: allow auto approve to bypass command denylist | Switches "allow auto approve to bypass command denylist" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI184 | spiral-agent > Select: Interrupt response | Picks a value for "Interrupt response"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI134 | mcp-servers > Input: ⌕ Search MCP Servers | Takes text for "⌕ Search MCP Servers", validates and keeps it | filters the servers of ~/.spiral/mcp.toml | the_listed_pages_read_the_files_and_search_the_servers | ---- | unverified | S3: click through |
+| SI135 | mcp-servers > Toggle: auto spawn servers from third party agents | Switches "auto spawn servers from third party agents" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing spawns MCP servers from other agents' configs |
+| SI136 | privacy > Toggle: secret redaction | Switches "secret redaction" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: redaction is always on; no switch turns it off |
+| SI137 | privacy > Toggle: help improve spiral | Switches "help improve spiral" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing is sent: no analytics and no crash reporting |
+| SI138 | privacy > Toggle: send crash reports | Switches "send crash reports" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing is sent: no analytics and no crash reporting |
+| SI139 | privacy > Toggle: store ai conversations in the cloud | Switches "store ai conversations in the cloud" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: conversations are kept on this computer only |
+| SI140 | privacy > Link: View network logging | Opens "View network logging" | not drawn | gen_settings --check | ---- | removed | S3: there is no network log |
+| SI141 | privacy > Link: Visit the data management page | Opens "Visit the data management page" | not drawn | gen_settings --check | ---- | removed | S3: there is no account to manage |
+| SI142 | privacy > Link: Read Spiral's privacy policy | Opens "Read Spiral's privacy policy" | not drawn | gen_settings --check | ---- | removed | S3: there is no policy page; the Privacy tab says what leaves the computer |
+| SI143 | profiles > Button: + Add Profile | Runs "+ Add Profile" and shows the result or the error | opens ~/.spiral/agents.toml, made first if absent | listed.rs what_is_listed_is_what_the_files_say | ---- | unverified | S3: click through the editor opening |
+| SI144 | profiles > Button: ✎ Edit | Runs "✎ Edit" and shows the result or the error | opens ~/.spiral/agents.toml | listed.rs | ---- | unverified | S3: click through the editor opening |
+| SI145 | referrals > Input: https://app.spiral.dev/referral/XXXXXX | Takes text for "https://app.spiral.dev/referral/XXXXXX", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: B3: no server, so no referral link |
+| SI146 | referrals > Button: Copy link | Runs "Copy link" and shows the result or the error | not drawn | gen_settings --check | ---- | removed | S3: B3: no server, so no referral link |
+| SI147 | referrals > Input: Email | Takes text for "Email", validates and keeps it | the address is read, not stored | settings_window.rs refer_a_friend | ---- | unverified | S3: click through |
+| SI148 | referrals > Button: Send | Runs "Send" and shows the result or the error | opens a mail draft to the address; the person sends it | settings_window.rs refer_a_friend | ---- | unverified | S3: click through with a mail app |
+| SI150 | shell-integration > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no subshell or SSH integration; the Shell integration tab is gone |
+| SI151 | shell-integration > Toggle: spiralify ssh sessions | Switches "spiralify ssh sessions" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no subshell or SSH integration; the Shell integration tab is gone |
+| SI152 | shell-integration > Select: Always ask | Picks a value for "Always ask"; the app uses it after restart | not drawn | gen_settings --check | ---- | removed | S3: no subshell or SSH integration; the Shell integration tab is gone |
+| SI153 | shell-integration > Toggle: reuse existing ssh controlmaster | Switches "reuse existing ssh controlmaster" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no subshell or SSH integration; the Shell integration tab is gone |
+| SI154 | spiral-agent-attribution > Toggle: enable agent attribution | Switches "enable agent attribution" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: the desktop agent writes no attribution; the factory's is [commit_attribution] in factory.toml |
+| SI155 | spiral-agent-attribution > Toggle: show spiral agent changelog in new conversation view | Switches "show spiral agent changelog in new conversation view" and the app obeys it after restart | settings.json show_agent_changelog | settings_window.rs, main.rs hints_tips_and_the_changelog_card | ---- | unverified | S3: click through |
+| SI156 | spiral-agent-attribution > Toggle: show use agent footer | Switches "show use agent footer" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there is no Use Agent footer |
+| SI157 | spiral-agent-attribution > Toggle: show conversation history in tools panel | Switches "show conversation history in tools panel" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there is no tools panel history to hide |
+| SI158 | spiral-agent-attribution > Select: Show & collapse | Picks a value for "Show & collapse"; the app uses it after restart | not drawn | gen_settings --check | ---- | removed | S3: replies show no thinking or orchestration blocks to collapse |
+| SI159 | spiral-agent-attribution > Select: Always collapse | Picks a value for "Always collapse"; the app uses it after restart | not drawn | gen_settings --check | ---- | removed | S3: replies show no thinking or orchestration blocks to collapse |
+| SI160 | spiral-agent-attribution > Select: New Tab | Picks a value for "New Tab"; the app uses it after restart | not drawn | gen_settings --check | ---- | removed | S3: conversations open in one place |
+| SI161 | spiral-agent-attribution > Toggle: computer use in cloud agents | Switches "computer use in cloud agents" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there are no cloud agents |
+| SI162 | spiral-agent-inference > Toggle: cloud handoff | Switches "cloud handoff" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there are no cloud agents |
+| SI163 | spiral-agent-inference > Toggle: auto handoff before sleep | Switches "auto handoff before sleep" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there are no cloud agents |
+| SI164 | spiral-agent-inference > Toggle: use to trigger handoff | Switches "use to trigger handoff" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there are no cloud agents |
+| SI165 | spiral-agent-inference > Input: sk- … | Takes text for "sk- …", validates and keeps it | keychain agent-codex; read by the codex agent | settings_window.rs a_key_goes_to_the_keychain, provider_keys.rs | ---- | unverified | S3: click through with the real keychain |
+| SI166 | spiral-agent-inference > Input: sk-ant- … | Takes text for "sk-ant- …", validates and keeps it | keychain agent-claude; read by the claude agent | settings_window.rs a_key_goes_to_the_keychain, provider_keys.rs | ---- | unverified | S3: click through with the real keychain |
+| SI167 | spiral-agent-inference > Input: AIzaSy … | Takes text for "AIzaSy …", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no agent reads a Google key |
+| SI168 | spiral-agent-inference > Button: Continue with Grok | Runs "Continue with Grok" and shows the result or the error | not drawn | gen_settings --check | ---- | removed | S3: there is no plan sign-in; each agent program signs in itself |
+| SI169 | spiral-agent-inference > Button: Continue with ChatGPT | Runs "Continue with ChatGPT" and shows the result or the error | not drawn | gen_settings --check | ---- | removed | S3: there is no plan sign-in; each agent program signs in itself |
+| SI170 | spiral-agent-inference > Toggle: spiral credit fallback | Switches "spiral credit fallback" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there is no Spiral credit |
+| SI171 | spiral-agent-inference > Button: + Add router | Runs "+ Add router" and shows the result or the error | not drawn | gen_settings --check | ---- | removed | S3: there are no model routers |
+| SI172 | spiral-agent > Toggle: next command | Switches "next command" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing generates this |
+| SI173 | spiral-agent > Toggle: prompt suggestions | Switches "prompt suggestions" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing generates this |
+| SI174 | spiral-agent > Toggle: suggested code banners | Switches "suggested code banners" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing generates this |
+| SI175 | spiral-agent > Toggle: shared block title generation | Switches "shared block title generation" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing generates this |
+| SI176 | spiral-agent > Toggle: commit pull request generation | Switches "commit pull request generation" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: nothing generates this |
+| SI177 | spiral-agent > Toggle: autodetect agent prompts in terminal input | Switches "autodetect agent prompts in terminal input" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: input is not auto-detected |
+| SI178 | spiral-agent > Toggle: autodetect terminal commands in agent input | Switches "autodetect terminal commands in agent input" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: input is not auto-detected |
+| SI179 | spiral-agent > Toggle: show input hint text | Switches "show input hint text" and the app obeys it after restart | settings.json show_input_hint_text | settings_window.rs, main.rs hints_tips_and_the_changelog_card | ---- | unverified | S3: click through |
+| SI180 | spiral-agent > Toggle: enable trigger for ai command search | Switches "enable trigger for ai command search" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there is no # command search |
+| SI181 | spiral-agent > Toggle: show agent tips | Switches "show agent tips" and the app obeys it after restart | settings.json show_agent_tips | settings_window.rs, main.rs hints_tips_and_the_changelog_card | ---- | unverified | S3: click through |
+| SI182 | spiral-agent > Toggle: include agent executed commands in history | Switches "include agent executed commands in history" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: the agent's own commands are not seen by the history |
+| SI183 | spiral-agent > Toggle: allow auto approve to bypass command denylist | Switches "allow auto approve to bypass command denylist" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: there is no auto-approve or denylist |
+| SI184 | spiral-agent > Select: Interrupt response | Picks a value for "Interrupt response"; the app uses it after restart | settings.json interrupt_reply_on_send; Wait for the reply or Interrupt response | settings_window.rs, main.rs the_settings_say_what_a_prompt_does | ---- | unverified | S3: click through |
 | SI185 | spiral-drive > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
 | SI186 | teams > Link: Upgrade to Build Open admin panel | Opens "Upgrade to Build Open admin panel" | none | none | ---- | removed | B3: no server, so not in the app |
 | SI187 | teams > Input: Enter email addresses | Takes text for "Enter email addresses", validates and keeps it | none | none | ---- | removed | B3: no server, so not in the app |
 | SI188 | teams > Button: Send | Runs "Send" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
 | SI189 | teams > Link: Upgrade to Business | Opens "Upgrade to Business" | none | none | ---- | removed | B3: no server, so not in the app |
 | SI190 | teams > Button: Delete team | Runs "Delete team" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
-| SI191 | third-party-cli-agents > Toggle: show coding agent toolbar | Switches "show coding agent toolbar" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI192 | third-party-cli-agents > Toggle: auto show hide rich input based on agent status | Switches "auto show hide rich input based on agent status" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI193 | third-party-cli-agents > Toggle: auto open rich input when a coding agent session starts | Switches "auto open rich input when a coding agent session starts" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI194 | third-party-cli-agents > Toggle: auto dismiss rich input after prompt submission | Switches "auto dismiss rich input after prompt submission" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI195 | third-party-cli-agents > Toggle: submit rich input with ctrl enter | Switches "submit rich input with ctrl enter" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI196 | third-party-cli-agents > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI191 | third-party-cli-agents > Toggle: show coding agent toolbar | Switches "show coding agent toolbar" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
+| SI192 | third-party-cli-agents > Toggle: auto show hide rich input based on agent status | Switches "auto show hide rich input based on agent status" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
+| SI193 | third-party-cli-agents > Toggle: auto open rich input when a coding agent session starts | Switches "auto open rich input when a coding agent session starts" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
+| SI194 | third-party-cli-agents > Toggle: auto dismiss rich input after prompt submission | Switches "auto dismiss rich input after prompt submission" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
+| SI195 | third-party-cli-agents > Toggle: submit rich input with ctrl enter | Switches "submit rich input with ctrl enter" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
+| SI196 | third-party-cli-agents > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
 | SI197 | Connectors > GitHub: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
 | SI198 | Connectors > GitHub: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
 | SI199 | Connectors > GitHub Actions: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
@@ -518,17 +518,17 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI295 | Connectors > catalog MODELS & AGENTS: 25 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
 | SI296 | Connectors > catalog DOCS & KNOWLEDGE: 10 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
 | SI297 | Connectors > catalog MORE GROUPS: 76 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI298 | Connectors > MCP Servers page + Add, server card + | Adds a server | none | none | ---- | fake | S3 |
-| SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
-| SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
-| SI301 | Settings > third-party-cli-agents: 9 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
+| SI298 | Connectors > MCP Servers page + Add, server card + | Adds a server | + Add opens ~/.spiral/mcp.toml; the sample server cards are removed | listed.rs what_is_listed_is_what_the_files_say | ---- | unverified | S3: click through the editor opening |
+| SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no header toolbar layout to edit |
+| SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no prompt chip layout to edit; the frame's chips were samples |
+| SI301 | Settings > third-party-cli-agents: 9 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: the Third party CLI agents tab is gone |
 | SI302 | Settings > monthly limit pencil (Billing) | Edits the limit | none | none | ---- | removed | B3: no server, so not in the app |
-| SI303 | Settings > copy glyph beside Env ID | Copies the id | none | none | ---- | fake | S3: remove, see B3 |
-| SI304 | Shortcuts > rows marked Not built (7 rows) | Each either works or is not listed | none | none | ---- | missing | S3 |
+| SI303 | Settings > copy glyph beside Env ID | Copies the id | not drawn | gen_settings --check | ---- | removed | S3: B3: the Environments page is gone, so there is no Env ID |
+| SI304 | Shortcuts > rows marked Not built (7 rows) | Each either works or is not listed | not listed | shortcuts.rs | ---- | removed | S3: the seven unbuilt shortcuts are no longer listed |
 | SI305 | Shortcuts > grouped, searchable list (#4692) | Groups and search | keybindings file | settings_window | ---- | unverified | S3 |
 | SI306 | Shortcuts > Shift+Up and Shift+Down step the thinking level | Level visibly changes and the agent gets it | keybindings file | settings_window | ---- | unverified | S3 |
 | SI307 | Shortcuts > conflict warning names the other action | Says which | keybindings file | settings_window | ---- | unverified | S3 |
-| SI308 | shell-integration > Input: command (supports regex), field 2 | Takes text for "command (supports regex)", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI308 | shell-integration > Input: command (supports regex), field 2 | Takes text for "command (supports regex)", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no subshell or SSH integration; the Shell integration tab is gone |
 
 ## D. Main window controls
 

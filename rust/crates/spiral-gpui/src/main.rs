@@ -641,6 +641,8 @@ impl Shell {
             ..Self::idle(cx)
         };
         shell.follow_folders(cx);
+        // A file that does not read is said once, by the line below.
+        let _ = spiral_gpui::agent_prefs::load(&shell.home);
         if let Some(why) = look::load(&shell.home) {
             shell.toast = Some((why, "It is left as it is."));
         }
@@ -1363,6 +1365,8 @@ impl Shell {
         cx.notify();
         match action {
             ShellAction::Session(act) => self.session_act(act, window, cx),
+            // Only the Settings window draws these.
+            ShellAction::Prefs(_) | ShellAction::Listed(_) | ShellAction::Key(_) => {}
             ShellAction::PickRow(at) => self.pick_row(at, window, cx),
             ShellAction::Find(act) => self.act_on_find(act, cx),
             ShellAction::JumpToBottom(card) => self.jump_to_bottom(card, cx),
@@ -3447,6 +3451,13 @@ impl Shell {
     ) {
         if fresh && !self.prompt.trim().is_empty() {
             self.start_session();
+        }
+        // Settings can say that a new prompt stops the reply under way.
+        if spiral_gpui::agent_prefs::current().interrupt
+            && !self.prompt.trim().is_empty()
+            && self.talk.replying()
+        {
+            self.stop_reply(cx);
         }
         let Some(ask) = self.talk.ask(&self.prompt, false, self.now_secs()) else {
             self.say(
@@ -6711,6 +6722,64 @@ mod tests {
             assert_eq!(shell.own_sessions().len(), 1);
         });
         assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn the_settings_say_what_a_prompt_does_during_a_reply(cx: &mut TestAppContext) {
+        use spiral_gpui::agent_prefs;
+        use std::os::unix::fs::PermissionsExt;
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-busy-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let program = dir.join("agent");
+        assert!(std::fs::write(&program, "#!/bin/sh\nsleep 30\n").is_ok());
+        assert!(std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).is_ok());
+        let ask = |words: &str, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.prompt = words.into();
+                shell.ask(&program, &dir, false, cx);
+                shell.prompt.clone()
+            })
+        };
+        assert_eq!(ask("one", cx), "");
+        // As drawn, the words wait in the field.
+        assert_eq!(ask("two", cx), "two");
+        assert!(agent_prefs::change(&dir, |prefs| prefs.interrupt = true).is_ok());
+        assert_eq!(ask("two", cx), "");
+        shell.update(cx, |shell, cx| {
+            assert!(shell.talk.replying(), "the second prompt is at work");
+            shell.stop_reply(cx);
+        });
+        assert!(agent_prefs::change(&dir, |prefs| prefs.interrupt = false).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn hints_tips_and_the_changelog_card_can_be_put_away(cx: &mut TestAppContext) {
+        use spiral_gpui::agent_prefs;
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        let pieces = ["prompt-hints", "agent-tips", "latest-updates-card"];
+        for piece in pieces {
+            assert!(cx.debug_bounds(piece).is_some(), "{piece}");
+        }
+        let home = std::env::temp_dir().join(format!("spiral-quiet-{}", std::process::id()));
+        assert!(agent_prefs::change(&home, |prefs| {
+            prefs.hints = false;
+            prefs.tips = false;
+            prefs.changelog = false;
+        })
+        .is_ok());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        for piece in pieces {
+            assert!(cx.debug_bounds(piece).is_none(), "{piece}");
+        }
+        assert!(agent_prefs::change(&home, |prefs| *prefs = agent_prefs::Prefs::DEFAULT).is_ok());
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[gpui::test]

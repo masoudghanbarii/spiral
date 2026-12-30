@@ -10,12 +10,10 @@ pub enum SettingsTab {
     Profiles,
     McpServers,
     Knowledge,
-    CliAgents,
     Connectors,
     Appearance,
     Features,
     Shortcuts,
-    ShellIntegration,
     Referrals,
     Privacy,
     About,
@@ -36,18 +34,16 @@ pub enum Entry {
 const AGENTS: &str = "Agents";
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 14] = [
+    pub const ALL: [SettingsTab; 12] = [
         Self::Account,
         Self::SpiralAgent,
         Self::Profiles,
         Self::McpServers,
         Self::Knowledge,
-        Self::CliAgents,
         Self::Connectors,
         Self::Appearance,
         Self::Features,
         Self::Shortcuts,
-        Self::ShellIntegration,
         Self::Referrals,
         Self::Privacy,
         Self::About,
@@ -60,12 +56,10 @@ impl SettingsTab {
             Self::Profiles => "Profiles",
             Self::McpServers => "MCP servers",
             Self::Knowledge => "Knowledge",
-            Self::CliAgents => "Third party CLI agents",
             Self::Connectors => "Connectors",
             Self::Appearance => "Appearance",
             Self::Features => "Features",
             Self::Shortcuts => "Shortcuts",
-            Self::ShellIntegration => "Shell integration",
             Self::Referrals => "Referrals",
             Self::Privacy => "Privacy",
             Self::About => "About",
@@ -74,11 +68,7 @@ impl SettingsTab {
 
     pub fn group(self) -> Option<&'static str> {
         match self {
-            Self::SpiralAgent
-            | Self::Profiles
-            | Self::McpServers
-            | Self::Knowledge
-            | Self::CliAgents => Some(AGENTS),
+            Self::SpiralAgent | Self::Profiles | Self::McpServers | Self::Knowledge => Some(AGENTS),
             _ => None,
         }
     }
@@ -168,7 +158,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(matching("agents").len(), 5);
+        assert_eq!(matching("agents").len(), 4);
         assert!(entries("nothing like this").is_empty());
     }
 

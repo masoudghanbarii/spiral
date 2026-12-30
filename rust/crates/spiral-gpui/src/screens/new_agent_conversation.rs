@@ -13,6 +13,7 @@ use gpui::{div, rgb, SharedString};
 
 use super::blocks::block_list;
 use super::prompt_bar::{chip_button, prompt_bar, stop_button, tree_chips};
+use crate::agent_prefs;
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind};
 use crate::look::px;
@@ -182,50 +183,56 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_SOFT))
                 .child("Send a prompt below to start a new conversation"),
         )
-        .child(
-            notice_card()
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(15.0))
-                .text_color(rgb(TEXT_SOFT))
-                // The frame's "› Latest updates" opens them, which the
-                // app holds in the changelog (issue #3953).
-                .child(acts(
-                    "latest-updates",
-                    on,
-                    ShellAction::OpenChangelog,
-                    Feel::Words,
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(3.0))
-                        .child("›")
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                                .text_color(rgb(TEXT))
-                                .child("Latest updates"),
-                        )
-                        .when_some(view.updates, |line, updates| {
-                            line.child(format!("{updates} updates"))
-                        }),
-                ))
-                .child(acts(
-                    "changelog",
-                    on,
-                    ShellAction::OpenChangelog,
-                    Feel::Words,
-                    "View changelog ↗",
-                )),
-        )
-        .child(
-            div()
-                .mt(px(14.0))
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(22.0))
-                .text_color(rgb(TEXT_SOFT))
-                .child(div().child(view.hints.send_fresh.clone()))
-                .child(div().child("⌘⇧↵ start a new cloud agent conversation")),
-        )
+        .when(agent_prefs::current().changelog, |start| {
+            start.child(
+                notice_card()
+                    .debug_selector(|| "latest-updates-card".into())
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(15.0))
+                    .text_color(rgb(TEXT_SOFT))
+                    // The frame's "› Latest updates" opens them, which the
+                    // app holds in the changelog (issue #3953).
+                    .child(acts(
+                        "latest-updates",
+                        on,
+                        ShellAction::OpenChangelog,
+                        Feel::Words,
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(3.0))
+                            .child("›")
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                                    .text_color(rgb(TEXT))
+                                    .child("Latest updates"),
+                            )
+                            .when_some(view.updates, |line, updates| {
+                                line.child(format!("{updates} updates"))
+                            }),
+                    ))
+                    .child(acts(
+                        "changelog",
+                        on,
+                        ShellAction::OpenChangelog,
+                        Feel::Words,
+                        "View changelog ↗",
+                    )),
+            )
+        })
+        .when(agent_prefs::current().tips, |start| {
+            start.child(
+                div()
+                    .debug_selector(|| "agent-tips".into())
+                    .mt(px(14.0))
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(22.0))
+                    .text_color(rgb(TEXT_SOFT))
+                    .child(div().child(view.hints.send_fresh.clone()))
+                    .child(div().child("⌘⇧↵ start a new cloud agent conversation")),
+            )
+        })
         .when_some(view.notice.clone(), |start, said| {
             start.child(notice(said, on))
         })

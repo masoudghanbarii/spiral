@@ -133,6 +133,8 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
                 scopes: false,
             },
         ),
+        // Drawn by hand since #4959; the frozen scripts/ci.sh names it.
+        "settings-profiles" => open(cx, settings::TabPreview(SettingsTab::Profiles)),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
         "settings-shortcuts" => open(cx, settings::TabPreview(SettingsTab::Shortcuts)),
         "settings-connect-github" => open(cx, settings::SheetPreview),

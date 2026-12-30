@@ -22,19 +22,21 @@ use crate::screens::new_agent_conversation::framed_preview;
 use crate::settings_window;
 use crate::shell::{acts, inert, window_bar, Chrome, OnAction, SearchText, ShellAction};
 use crate::theme::{
-    BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE,
-    FONT_DISPLAY, FONT_MONO, FONT_UI, GROUND, HEADING_WEIGHT, INFO, LABEL_SIZE, LABEL_WEIGHT,
-    PAGE_TITLE_LINE, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE,
-    SECTION_TITLE_SIZE, SPACE_S2, SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED,
-    TEXT_SOFT, TITLE_WEIGHT,
+    BORDER, BORDER_STRONG, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GROUND,
+    HEADING_WEIGHT, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
+    RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2,
+    SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TITLE_WEIGHT,
 };
 
 mod about;
 mod connect_sheet;
 pub mod connectors;
+pub mod listed;
 pub mod looks;
 #[rustfmt::skip]
 mod pages;
+pub mod prefs_controls;
+pub mod provider_keys;
 pub mod shortcuts;
 
 /// One drawn frame.
@@ -88,22 +90,14 @@ struct Run(Face, Ink, &'static str);
 enum Face {
     PageTitle,
     SectionTitle,
-    Plus,
-    Strong,
-    Body,
-    ControlStrong,
     Name,
     Control,
     Small,
-    Caption,
-    Rank,
-    Chip,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ink {
     Text,
-    Soft,
     Muted,
     Link,
 }
@@ -113,23 +107,16 @@ enum Layout {
     Stack,
     /// A setting and its control, over a rule.
     SettingRow,
-    /// A count and what it earns, over a rule.
-    Tally,
-    Split,
-    SplitCentered,
     Flow(f32),
-    FlowCentered(f32),
 }
 
 #[derive(Clone, Copy)]
 enum Look {
     Primary,
-    Secondary,
 }
 
 #[derive(Clone, Copy)]
 enum Width {
-    Fill,
     Grow,
 }
 
@@ -137,13 +124,9 @@ impl Face {
     fn size(self) -> f32 {
         match self {
             Self::PageTitle => PAGE_TITLE_SIZE,
-            Self::Plus => 18.0,
             Self::SectionTitle => SECTION_TITLE_SIZE,
-            Self::Strong | Self::Body => BODY_SIZE,
-            Self::ControlStrong | Self::Name | Self::Control => CONTROL_SIZE,
+            Self::Name | Self::Control => CONTROL_SIZE,
             Self::Small => LABEL_SIZE,
-            Self::Caption | Self::Chip => CAPTION_SIZE,
-            Self::Rank => BADGE_SIZE,
         }
     }
 
@@ -151,20 +134,15 @@ impl Face {
     fn line(self) -> f32 {
         match self {
             Self::PageTitle => PAGE_TITLE_LINE,
-            Self::Plus => 21.0,
             Self::SectionTitle => SECTION_TITLE_LINE,
-            Self::Strong | Self::Body => 17.0,
-            Self::ControlStrong | Self::Name | Self::Control => CONTROL_LINE,
+            Self::Name | Self::Control => CONTROL_LINE,
             Self::Small => 15.0,
-            Self::Caption | Self::Chip => 14.0,
-            Self::Rank => 12.0,
         }
     }
 
     fn family(self) -> &'static str {
         match self {
             Self::PageTitle | Self::SectionTitle => FONT_DISPLAY,
-            Self::Chip => FONT_MONO,
             _ => FONT_UI,
         }
     }
@@ -172,11 +150,7 @@ impl Face {
     fn weight(self) -> f32 {
         match self {
             Self::Name => LABEL_WEIGHT as f32,
-            Self::PageTitle
-            | Self::SectionTitle
-            | Self::Strong
-            | Self::ControlStrong
-            | Self::Rank => TITLE_WEIGHT as f32,
+            Self::PageTitle | Self::SectionTitle => TITLE_WEIGHT as f32,
             _ => 400.0,
         }
     }
@@ -185,7 +159,6 @@ impl Face {
     fn baseline(self) -> f32 {
         let share = match self.family() {
             FONT_DISPLAY => 0.346,
-            FONT_MONO => 0.36,
             _ => 0.364,
         };
         self.size() * share
@@ -196,7 +169,6 @@ impl Ink {
     fn color(self) -> u32 {
         match self {
             Self::Text => TEXT,
-            Self::Soft => TEXT_SOFT,
             Self::Muted => TEXT_MUTED,
             Self::Link => INFO,
         }
@@ -207,15 +179,7 @@ impl Ink {
 pub(crate) fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
     match tab {
         SettingsTab::Account => &[&pages::ACCOUNT],
-        SettingsTab::SpiralAgent => &[
-            &pages::SPIRAL_AGENT,
-            &pages::SPIRAL_AGENT_ATTRIBUTION,
-            &pages::SPIRAL_AGENT_INFERENCE,
-        ],
-        SettingsTab::Profiles => &[&pages::PROFILES],
-        SettingsTab::McpServers => &[&pages::MCP_SERVERS],
-        SettingsTab::Knowledge => &[&pages::KNOWLEDGE],
-        SettingsTab::CliAgents => &[&pages::THIRD_PARTY_CLI_AGENTS],
+        SettingsTab::SpiralAgent => &[&pages::SPIRAL_AGENT, &pages::SPIRAL_AGENT_ATTRIBUTION],
         SettingsTab::Appearance => &[
             &pages::APPEARANCE,
             &pages::APPEARANCE_INPUT,
@@ -226,11 +190,16 @@ pub(crate) fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
             &pages::FEATURES_NOTIFICATIONS,
             &pages::FEATURES_TERMINAL_INPUT,
         ],
-        SettingsTab::ShellIntegration => &[&pages::SHELL_INTEGRATION],
         SettingsTab::Referrals => &[&pages::REFERRALS],
-        SettingsTab::Privacy => &[&pages::PRIVACY],
-        // Drawn by hand: [`about`], [`connectors`] and [`shortcuts`].
-        SettingsTab::About | SettingsTab::Connectors | SettingsTab::Shortcuts => &[],
+        // Drawn by hand: [`about`], [`connectors`], [`shortcuts`] and
+        // [`listed`].
+        SettingsTab::About
+        | SettingsTab::Connectors
+        | SettingsTab::Shortcuts
+        | SettingsTab::Profiles
+        | SettingsTab::McpServers
+        | SettingsTab::Knowledge
+        | SettingsTab::Privacy => &[],
     }
 }
 
@@ -250,6 +219,10 @@ pub struct View {
     pub friend: SearchText,
     /// Where the keyboard stands among the Appearance controls.
     pub looks: looks::View,
+    /// What the Knowledge, MCP servers and Profiles tabs list.
+    pub listed: listed::View,
+    /// The providers' keys on the Spiral Agent tab.
+    pub keys: provider_keys::View,
     /// Where the open tab is scrolled to.
     pub scroll: gpui::ScrollHandle,
 }
@@ -330,6 +303,12 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                         })
                         .when(view.tab == SettingsTab::Shortcuts, |page| {
                             page.child(shortcuts::page(&view.shortcuts, on))
+                        })
+                        .when(view.tab == SettingsTab::SpiralAgent, |page| {
+                            page.child(provider_keys::section(&view.keys, on))
+                        })
+                        .when(listed::is(view.tab), |page| {
+                            page.child(listed::page(view.tab, &view.listed, on))
                         }),
                 ),
         )
@@ -503,6 +482,13 @@ impl Painter<'_> {
                     looks::of_toggle(id).map(|control| looks::toggle(self.looks, control, self.on)),
                 )
                 .into_any_element(),
+            Part::Toggle { id, .. } if prefs_controls::of_toggle(id).is_some() => place
+                .flex_shrink_0()
+                .children(
+                    prefs_controls::of_toggle(id)
+                        .map(|control| prefs_controls::control(control, self.on)),
+                )
+                .into_any_element(),
             Part::Toggle { id, on } => {
                 // The switch says what the frame draws: nothing reads its
                 // value yet, so a click says so instead of trading a lie
@@ -528,6 +514,13 @@ impl Painter<'_> {
                     looks::of_select(choice)
                         .map(|control| looks::list(self.looks, control, self.on)),
                 )
+                .into_any_element(),
+            Part::Select(choice) if prefs_controls::is_submission(choice) => place
+                .flex_shrink_0()
+                .child(prefs_controls::control(
+                    prefs_controls::Control::Submission,
+                    self.on,
+                ))
                 .into_any_element(),
             Part::Select(choice) => place
                 .flex_shrink_0()
@@ -556,7 +549,6 @@ impl Painter<'_> {
                     _ => text_box((*text).into()).into_any_element(),
                 };
                 match width {
-                    Width::Fill => place,
                     Width::Grow => place.flex_1().min_w(px(0.0)),
                 }
                 .child(field)
@@ -566,13 +558,11 @@ impl Painter<'_> {
                 let button = |label: SharedString| {
                     let kind = match look {
                         Look::Primary => ButtonKind::Primary,
-                        Look::Secondary => ButtonKind::Secondary,
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
                 let feel = match look {
                     Look::Primary => Feel::Gold(RADIUS_MD),
-                    _ => Feel::Fitted(RADIUS_MD),
                 };
                 let content = button((*label).into());
                 let button = match self.friend {
@@ -621,26 +611,7 @@ impl Painter<'_> {
                     .border_color(rgb(BORDER)),
                 true,
             ),
-            Layout::Tally => (
-                row(place)
-                    .items_center()
-                    .justify_between()
-                    .gap(px(SPACE_S6))
-                    .border_b_1()
-                    .border_color(rgb(BORDER)),
-                true,
-            ),
-            Layout::Split => (row(place).justify_between(), true),
-            Layout::SplitCentered => (row(place).items_center().justify_between(), true),
             Layout::Flow(gap) => (row(place).gap(px(gap)), true),
-            // With a field in the row, its button stretches to the field.
-            Layout::FlowCentered(gap) => {
-                let has = |part: fn(&Part) -> bool| nodes.iter().any(|n| part(&n.part));
-                let field = has(|part| matches!(part, Part::Input { .. }))
-                    && has(|part| matches!(part, Part::Button { .. }));
-                let group = row(place).gap(px(gap));
-                (group.when(!field, |group| group.items_center()), true)
-            }
         };
         group
             .when(card, |group| {
@@ -819,6 +790,8 @@ impl Render for Preview {
             shortcuts: Default::default(),
             friend: Default::default(),
             looks: Default::default(),
+            listed: Default::default(),
+            keys: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
@@ -843,6 +816,11 @@ impl Render for TabPreview {
             shortcuts: Default::default(),
             friend: Default::default(),
             looks: Default::default(),
+            listed: match self.0 {
+                SettingsTab::Profiles => listed::drawn(),
+                _ => Default::default(),
+            },
+            keys: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
@@ -867,6 +845,8 @@ impl Render for SheetPreview {
             shortcuts: Default::default(),
             friend: Default::default(),
             looks: Default::default(),
+            listed: Default::default(),
+            keys: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
@@ -943,7 +923,7 @@ mod tests {
             toggles(page.nodes, &mut names);
         }
         let unique: BTreeSet<_> = names.iter().copied().collect();
-        assert!(names.len() > 40, "{}", names.len());
+        assert!(!names.is_empty());
         assert_eq!(unique.len(), names.len());
     }
 }

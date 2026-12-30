@@ -85,6 +85,12 @@ pub enum ShellAction {
     Copy(SharedString),
     /// An Appearance control that changes how the app looks.
     Look(crate::screens::settings::looks::Act),
+    /// A Spiral Agent control that changes how the app behaves.
+    Prefs(crate::screens::settings::prefs_controls::Control),
+    /// A tab that lists what is on this computer.
+    Listed(crate::screens::settings::listed::Act),
+    /// A provider's key.
+    Key(crate::screens::settings::provider_keys::Act),
     /// Something on the Terminal's find line.
     Find(crate::screens::find_bar::Act),
     /// Show the end of a block that runs out of sight.

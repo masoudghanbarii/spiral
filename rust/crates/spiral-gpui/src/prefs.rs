@@ -173,7 +173,7 @@ pub fn pick(home: &Path, choice: Choice, at: usize) -> Result<(), String> {
 
 /// What each key of the file means. JSON has no comments, so the file
 /// carries these under its own key.
-const HELP: [(&str, &str); 23] = [
+const HELP: [(&str, &str); 27] = [
     (
         "zoom_percent",
         "Size of everything: 80, 90, 100, 110, 125 or 150.",
@@ -239,6 +239,22 @@ const HELP: [(&str, &str); 23] = [
         "true: a line of hints above the command line.",
     ),
     ("audible_bell", "true: sound when a command rings the bell."),
+    (
+        "show_input_hint_text",
+        "true: hints and a placeholder in the prompt bar.",
+    ),
+    (
+        "show_agent_tips",
+        "true: a new conversation tells about its keys.",
+    ),
+    (
+        "show_agent_changelog",
+        "true: a new conversation shows the latest updates.",
+    ),
+    (
+        "interrupt_reply_on_send",
+        "true: a prompt sent during a reply stops it.",
+    ),
     (
         "default_session_mode",
         "Where a window begins: agent or terminal.",

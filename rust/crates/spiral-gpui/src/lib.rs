@@ -3,6 +3,7 @@
 //! surface warning-free without lint suppressions.
 
 pub mod agent;
+pub mod agent_prefs;
 pub mod caret;
 pub mod change;
 pub mod desk;
