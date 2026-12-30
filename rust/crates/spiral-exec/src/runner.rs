@@ -1428,6 +1428,18 @@ pub fn run_one(
     now: &mut dyn FnMut() -> f64,
 ) -> RunOutcome {
     let item = &job.item;
+    // The item's own model choice heads its chain (issue #4984).
+    let pinned_config;
+    let chain = chain_for_item(store, item, &config.chain);
+    let config = if chain == config.chain {
+        config
+    } else {
+        pinned_config = RunnerConfig {
+            chain,
+            ..config.clone()
+        };
+        &pinned_config
+    };
     let repo_full = format!("{}/{}", item.owner, item.repo);
     // The checkout: the run's working directory. Without one the run
     // cannot start (nothing labelled, nothing spanned).
@@ -5197,6 +5209,15 @@ fn fenced_run_finished(
     false
 }
 
+/// `chain` as this item walks it: its pinned model first (issue #4984).
+fn chain_for_item(
+    store: &TraceStore,
+    item: &spiral_core::span::ItemRef,
+    chain: &[String],
+) -> Vec<String> {
+    spiral_core::model_pin::chain_for(chain, &store.read_item(item).spans)
+}
+
 fn append(store: &TraceStore, span: &spiral_core::span::Span) {
     if let Err(e) = store.append(span) {
         eprintln!("spiral runner: trace store append failed: {e}");
@@ -5702,7 +5723,7 @@ pub fn reconcile_manual_runs(
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
-        if let Some(model) = next_model(&config.chain, 0) {
+        if let Some(model) = next_model(&chain_for_item(store, &item, &config.chain), 0) {
             if !model.is_empty() {
                 queued
                     .attrs
@@ -5734,7 +5755,12 @@ pub fn reconcile_manual_runs(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: manual run {item} enqueued (run {run}, position {position})");
@@ -6109,7 +6135,7 @@ pub fn reconcile_retries(
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
-        if let Some(model) = next_model(&config.chain, 0) {
+        if let Some(model) = next_model(&chain_for_item(store, &item, &config.chain), 0) {
             if !model.is_empty() {
                 queued
                     .attrs
@@ -6125,7 +6151,12 @@ pub fn reconcile_retries(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: retry {item} enqueued (run {run}, position {position})");

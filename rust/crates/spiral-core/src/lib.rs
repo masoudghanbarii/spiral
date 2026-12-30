@@ -107,6 +107,7 @@ pub mod migrate;
 /// the live-model ordering of a dispatch plan.
 pub mod model_discovery;
 pub mod model_fallback;
+pub mod model_pin;
 pub mod model_resolver;
 /// Grace-period gating for desktop completion notifications (issue
 /// #1967): the pure scheduler that gates toast scheduling off the folded
