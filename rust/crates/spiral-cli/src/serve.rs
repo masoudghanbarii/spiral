@@ -278,26 +278,14 @@ fn read_persisted_port(home: &Path) -> Option<u16> {
 }
 
 /// Persist the dashboard port to settings (issue #1496).
-/// Silently ignores write failures - persistence is best-effort.
+/// Best-effort: a failed write is a warning, and a settings file that
+/// cannot be parsed is left as it is (issue #5280).
 fn write_persisted_port(home: &Path, port: u16) {
-    use spiral_core::serde_json;
-    let settings_path = home.join("settings.json");
-
-    // Read existing settings or create empty object
-    let mut settings = std::fs::read_to_string(&settings_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-
-    // Update port field
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("dashboard_port".to_string(), serde_json::json!(port));
-
-        // Write back
-        if let Ok(text) = serde_json::to_string_pretty(&settings) {
-            let _ = std::fs::create_dir_all(home);
-            let _ = std::fs::write(settings_path, text);
-        }
+    let written = spiral_store::settings_file::update(home, |fields| {
+        fields.insert("dashboard_port".to_string(), port.into());
+    });
+    if let Err(error) = written {
+        eprintln!("spiral serve: the port is not saved to settings.json: {error}");
     }
 }
 

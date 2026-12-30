@@ -145,10 +145,14 @@ impl Shell {
         // The boot message goes through the same fold every reader answer
         // takes: the state starts decided, not defaulted-then-fixed.
         let mut state = AppState::default();
-        let boot_effects = update(
-            &mut state,
-            Msg::SettingsLoaded(crate::settings::load(&home)),
-        );
+        let (settings, notice) = crate::settings::load(&home);
+        let boot_effects = update(&mut state, Msg::SettingsLoaded(settings));
+        if let Some(notice) = notice {
+            eprintln!("spiral: {notice}");
+            // The toast ages from `now`, which no tick has set yet.
+            state.now = now_secs();
+            update(&mut state, Msg::ActionFinished(Err(notice)));
+        }
         // The fold's asks (LoadShells and ScanProjects on a first launch)
         // go to the reader thread as if the paint had asked.
         for effect in boot_effects {
@@ -209,10 +213,13 @@ impl Shell {
                 });
             }
             Effect::SaveSettings(settings) => {
-                // A failed write (a full disk, a read-only home) is not a
-                // crash: the flow stays gone and the operator's choices
-                // ride again on the next completion.
-                let _ = crate::settings::save(&self.home, &settings);
+                // A failed write (a full disk, a read-only home, a file that
+                // does not parse) is not a crash: it toasts, and the
+                // choices ride again on the next save.
+                if let Err(error) = crate::settings::save(&self.home, &settings) {
+                    let words = format!("settings.json is not saved: {error}");
+                    let _ = self.to_fold.send(Msg::ActionFinished(Err(words)));
+                }
             }
             Effect::RouteLivePane { item: _, to } => {
                 // The routed open (issue #1516): the window that owns the

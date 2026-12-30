@@ -1175,9 +1175,12 @@ since = "2026-12-26T10:00:34Z"
 # regression tests (the pure protocol's verdicts and the executor stage's
 # batch reads) count 12 over the tree's 6814; the limit moves 6822 -> 6834;
 # every other limit is untouched.
+# Ratchet (#5278, #5280): panicking_calls 6834 -> 6849 for the settings
+# file's store tests (refusal, concurrent writers, symlink); no product
+# code panics; every other limit is untouched.
 
 name = "panicking_calls"
-limit = 6834
+limit = 6849
 since = "2026-12-28T17:08:00Z"
 
 [[quality_budget.metrics]]

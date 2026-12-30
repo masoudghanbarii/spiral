@@ -561,10 +561,23 @@ fn build_runner_wiring<'a>(
     // per-block defects without the demand are named on stderr and
     // queueing rides on - the run-time resolver degrades them per
     // each block's own fallback.
-    let settings_identity = std::fs::read_to_string(home.join(SETTINGS_JSON))
-        .ok()
-        .and_then(|text| serde_json::from_str::<spiral_core::app::Settings>(&text).ok())
-        .and_then(|settings| settings.identity);
+    let settings_identity = match spiral_store::settings_file::read(home) {
+        Ok(fields) => {
+            let (settings, defaulted) =
+                spiral_core::app::Settings::from_fields(fields.unwrap_or_default());
+            if !defaulted.is_empty() {
+                eprintln!(
+                    "spiral intake: settings.json: invalid {}, using the default",
+                    defaulted.join(", ")
+                );
+            }
+            settings.identity
+        }
+        Err(error) => {
+            eprintln!("spiral intake: settings.json is not read: {error}");
+            None
+        }
+    };
     let identity_errors = spiral_core::git_identity::startup_errors(
         factory.identity.as_ref(),
         &factory
@@ -1420,10 +1433,6 @@ fn prune_worktrees(repo_root: &Path) -> usize {
 /// The `local.toml` name of the relay configuration (issue #40), under
 /// the spiral home: the file `opencode_path` lives in too.
 const LOCAL_TOML: &str = "local.toml";
-/// The settings store's one file (issue #50): `settings.json` under
-/// the Spiral home. The identity gate (issue #291) reads the same
-/// deserialization the desktop persists.
-const SETTINGS_JSON: &str = "settings.json";
 
 /// Read `[intake] relay_url` and `hook_secret` out of a `local.toml` -
 /// the pure read [`intake_config`] makes. `None` is no relay configured

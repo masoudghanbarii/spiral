@@ -3807,6 +3807,28 @@ pub struct Settings {
     pub dashboard_port: Option<u16>,
 }
 
+impl Settings {
+    /// The settings out of the file's fields, one at a time: a field whose
+    /// value does not decode takes its default and is named in the second
+    /// answer, and every other field is kept (issue #5278).
+    #[must_use]
+    pub fn from_fields(
+        mut fields: serde_json::Map<String, serde_json::Value>,
+    ) -> (Self, Vec<String>) {
+        let mut defaulted = Vec::new();
+        fields.retain(|key, value| {
+            let alone = serde_json::json!({ key.as_str(): value });
+            let decodes = serde_json::from_value::<Self>(alone).is_ok();
+            if !decodes {
+                defaulted.push(key.clone());
+            }
+            decodes
+        });
+        let settings = serde_json::from_value(fields.into()).unwrap_or_default();
+        (settings, defaulted)
+    }
+}
+
 /// The settings' defaults (issue #1954): written by hand rather than
 /// derived, because `inline_suggestions` defaults to on - a derived
 /// `Default` would give the bool's own `false` and silently turn the
