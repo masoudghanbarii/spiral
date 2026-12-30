@@ -11,20 +11,12 @@ pub enum SettingsTab {
     McpServers,
     Knowledge,
     CliAgents,
-    Billing,
-    Indexing,
-    Editor,
-    Environments,
-    ApiKeys,
     Connectors,
-    Teams,
     Appearance,
     Features,
     Shortcuts,
     ShellIntegration,
     Referrals,
-    SharedBlocks,
-    Drive,
     Privacy,
     About,
 }
@@ -42,31 +34,21 @@ pub enum Entry {
 }
 
 const AGENTS: &str = "Agents";
-const CODE: &str = "Code";
-const CLOUD: &str = "Cloud platform";
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 22] = [
+    pub const ALL: [SettingsTab; 14] = [
         Self::Account,
         Self::SpiralAgent,
         Self::Profiles,
         Self::McpServers,
         Self::Knowledge,
         Self::CliAgents,
-        Self::Billing,
-        Self::Indexing,
-        Self::Editor,
-        Self::Environments,
-        Self::ApiKeys,
         Self::Connectors,
-        Self::Teams,
         Self::Appearance,
         Self::Features,
         Self::Shortcuts,
         Self::ShellIntegration,
         Self::Referrals,
-        Self::SharedBlocks,
-        Self::Drive,
         Self::Privacy,
         Self::About,
     ];
@@ -79,20 +61,12 @@ impl SettingsTab {
             Self::McpServers => "MCP servers",
             Self::Knowledge => "Knowledge",
             Self::CliAgents => "Third party CLI agents",
-            Self::Billing => "Billing and usage",
-            Self::Indexing => "Indexing and projects",
-            Self::Editor => "Editor and Code Review",
-            Self::Environments => "Environments",
-            Self::ApiKeys => "API keys",
             Self::Connectors => "Connectors",
-            Self::Teams => "Teams",
             Self::Appearance => "Appearance",
             Self::Features => "Features",
             Self::Shortcuts => "Shortcuts",
             Self::ShellIntegration => "Shell integration",
             Self::Referrals => "Referrals",
-            Self::SharedBlocks => "Shared blocks",
-            Self::Drive => "Spiral Drive",
             Self::Privacy => "Privacy",
             Self::About => "About",
         }
@@ -105,8 +79,6 @@ impl SettingsTab {
             | Self::McpServers
             | Self::Knowledge
             | Self::CliAgents => Some(AGENTS),
-            Self::Indexing | Self::Editor => Some(CODE),
-            Self::Environments | Self::ApiKeys => Some(CLOUD),
             _ => None,
         }
     }
@@ -171,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_whole_list_has_every_tab_once_under_three_headings() {
+    fn the_whole_list_has_every_tab_once_under_its_heading() {
         let entries = entries("");
         let groups: Vec<_> = entries
             .iter()
@@ -180,7 +152,7 @@ mod tests {
                 Entry::Tab { .. } => None,
             })
             .collect();
-        assert_eq!(groups, ["Agents", "Code", "Cloud platform"]);
+        assert_eq!(groups, ["Agents"]);
         assert_eq!(entries.len(), SettingsTab::ALL.len() + groups.len());
     }
 
@@ -196,7 +168,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(matching("cloud platform").len(), 2);
+        assert_eq!(matching("agents").len(), 5);
         assert!(entries("nothing like this").is_empty());
     }
 
@@ -206,7 +178,7 @@ mod tests {
         assert_eq!(step("", first, -1), Some(first));
         assert_eq!(step("", first, 1), Some(SettingsTab::SpiralAgent));
         assert_eq!(step("", SettingsTab::About, 1), Some(SettingsTab::About));
-        assert_eq!(step("api", first, 1), Some(SettingsTab::ApiKeys));
+        assert_eq!(step("mcp", first, 1), Some(SettingsTab::McpServers));
         assert_eq!(step("nothing like this", first, 1), None);
     }
 

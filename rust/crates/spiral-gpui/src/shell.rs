@@ -4,7 +4,6 @@
 
 use crate::shortcuts::Hints;
 use std::path::Path;
-use std::process::Command;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -12,6 +11,7 @@ use gpui::{
     div, list, px, rgb, App, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Window,
 };
 
+use crate::change;
 use spiral_core::app::AppState;
 use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, status_name, DeskRow, InspectorView};
@@ -62,8 +62,10 @@ pub enum ShellAction {
     CloseInspector,
     /// Open or close a side panel the window has no room to stand beside.
     TogglePanel(Panel),
-    /// Go to the next agent for the conversation.
-    NextAgent,
+    /// The session screen's chips, their pickers and the changes panel.
+    Session(crate::session::Act),
+    /// Pick the open picker's row.
+    PickRow(usize),
     /// Leave the New agent conversation screen (← ESC).
     LeaveConversation,
     OpenSettings,
@@ -135,6 +137,8 @@ pub enum Field {
     Palette,
     /// The name being given to a work item or a step.
     Rename,
+    /// A field of a factory card's open settings.
+    Setting,
 }
 
 /// Where the painters send their [`ShellAction`]s.
@@ -161,6 +165,21 @@ pub(crate) fn inert() -> OnAction {
 /// The snapshot subjects' palette pick: a picture does nothing.
 pub(crate) fn inert_pick() -> OnPick {
     Rc::new(|_, _, _| {})
+}
+
+/// Say what a thing is while the pointer rests on it.
+pub(crate) fn tipped(
+    id: &'static str,
+    tip: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let tip: SharedString = tip.into();
+    div()
+        .id(id)
+        .debug_selector(move || format!("tipped-{id}"))
+        .flex_shrink_0()
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(content)
 }
 
 /// Make an element send one action when clicked, and answer the mouse as
@@ -400,6 +419,7 @@ pub fn title_bar_with(
             Panel::Inspector => ("open-inspector", "Inspector"),
             Panel::Blocks => ("open-blocks", "Blocks"),
             Panel::Facts => ("open-facts", "Validation"),
+            Panel::Changes => ("open-changes", "Changes"),
             Panel::SettingsNav => return None,
         };
         let button = compact_button(label.into(), ButtonKind::Secondary, 10.0, 4.0);
@@ -409,12 +429,16 @@ pub fn title_bar_with(
                 .debug_selector(move || id.into())
                 // A press here opens; it never drags the window.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(acts(
+                .child(tipped(
                     id,
-                    on,
-                    ShellAction::TogglePanel(panel),
-                    Feel::Fitted(RADIUS_MD),
-                    button,
+                    format!("Show or hide the {} panel", label.trim_start_matches("☰ ")),
+                    acts(
+                        id,
+                        on,
+                        ShellAction::TogglePanel(panel),
+                        Feel::Fitted(RADIUS_MD),
+                        button,
+                    ),
                 )),
         )
     };
@@ -453,28 +477,36 @@ pub fn title_bar_with(
                 )),
         )
         // The frames keep the slot when it is empty, and with it its gap.
-        .child(div().flex_shrink_0().children(status.map(status_slot)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .children(status.map(|status| status_slot(status, on))),
+        )
         .children(right.into_iter().filter_map(opener))
         .child(
             // Like the search: a press here never drags the window.
             div()
                 .flex_shrink_0()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(acts(
-                    "logo-menu",
-                    on,
-                    ShellAction::ToggleLogoMenu,
-                    Feel::Fitted(RADIUS_MD),
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(LOGO_BUTTON))
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE2))
-                        .child(logo::mark()),
+                .child(tipped(
+                    "logo-menu-tip",
+                    "Spiral menu: Settings",
+                    acts(
+                        "logo-menu",
+                        on,
+                        ShellAction::ToggleLogoMenu,
+                        Feel::Fitted(RADIUS_MD),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(LOGO_BUTTON))
+                            .rounded(px(RADIUS_MD))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(SURFACE2))
+                            .child(logo::mark()),
+                    ),
                 )),
         )
 }
@@ -548,7 +580,7 @@ pub fn toast(title: SharedString, body: SharedString, on: &OnAction) -> impl Int
     )
 }
 
-fn status_slot(status: TitleBarStatus) -> impl IntoElement {
+fn status_slot(status: TitleBarStatus, on: &OnAction) -> gpui::AnyElement {
     let slot = div()
         .flex()
         .flex_row()
@@ -558,19 +590,36 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
         .whitespace_nowrap()
         .text_size(px(LABEL_SIZE));
     match status {
-        TitleBarStatus::Diff { added, removed } => slot
-            // The space between two words.
-            .gap(px(3.0))
-            .text_color(rgb(TEXT_SOFT))
-            .child(div().text_color(rgb(SUCCESS)).child(format!("+{added}")))
-            .child(div().text_color(rgb(ERROR)).child(format!("-{removed}"))),
+        TitleBarStatus::Diff { added, removed } => {
+            let count = slot
+                // The space between two words.
+                .gap(px(3.0))
+                .text_color(rgb(TEXT_SOFT))
+                .child(div().text_color(rgb(SUCCESS)).child(format!("+{added}")))
+                .child(div().text_color(rgb(ERROR)).child(format!("-{removed}")));
+            div()
+                // A press here opens; it never drags the window.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(tipped(
+                    "title-changes-tip",
+                    "Uncommitted changes: show or hide them",
+                    acts(
+                        "title-changes",
+                        on,
+                        ShellAction::Session(crate::session::Act::ToggleChanges),
+                        Feel::Words,
+                        count,
+                    ),
+                ))
+                .into_any_element()
+        }
         TitleBarStatus::Stream { healthy } => {
             let (label, color) = if healthy {
                 ("● stream healthy", SUCCESS)
             } else {
                 ("● stream offline", ERROR)
             };
-            slot.text_color(rgb(color)).child(label)
+            slot.text_color(rgb(color)).child(label).into_any_element()
         }
     }
 }
@@ -580,6 +629,8 @@ fn status_slot(status: TitleBarStatus) -> impl IntoElement {
 pub struct WorkingTree {
     /// The folder, with the home folder as `~`.
     pub path: SharedString,
+    /// Git reads it; without that there is no branch and no count.
+    pub git: bool,
     /// `None` on a detached head.
     pub branch: Option<SharedString>,
     pub files: usize,
@@ -587,26 +638,13 @@ pub struct WorkingTree {
     pub removed: u32,
 }
 
-/// Read `dir`'s branch and its changes since the last commit. `None` when
-/// git cannot report; the screen then leaves them out rather than invent a
-/// count.
+/// Read `dir`'s branch and its changes since the last commit, new files
+/// included. `None` when the folder is gone. One git cannot report keeps its
+/// path and no count, rather than an invented one.
 pub fn working_tree(dir: &Path) -> Option<WorkingTree> {
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .arg("--no-optional-locks")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    };
-    let changes = git(&["diff", "--numstat", "HEAD"])?;
-    let branch = git(&["branch", "--show-current"])?;
-    let (added, removed) = parse_numstat(&changes);
+    if !dir.is_dir() {
+        return None;
+    }
     let path = std::env::var_os("HOME")
         .and_then(|home| {
             dir.strip_prefix(home)
@@ -614,15 +652,50 @@ pub fn working_tree(dir: &Path) -> Option<WorkingTree> {
                 .map(|rest| Path::new("~").join(rest))
         })
         .unwrap_or_else(|| dir.to_path_buf());
+    let path: SharedString = path.display().to_string().into();
+    Some(git_tree(dir, path.clone()).unwrap_or(WorkingTree {
+        path,
+        ..WorkingTree::default()
+    }))
+}
+
+fn git_tree(dir: &Path, path: SharedString) -> Option<WorkingTree> {
+    let read = |dir: &Path, args: &[&str]| change::text(change::git(dir, args)).ok();
+    let root = change::root(dir).ok()?;
+    let branch = read(&root, &["branch", "--show-current"])?;
+    // Nothing is committed yet: only new files can be counted.
+    let changes = read(&root, &["diff", "--numstat", "HEAD"])
+        .or_else(|| read(&root, &["diff", "--numstat", "--cached"]))?;
+    let (mut added, removed) = parse_numstat(&changes);
+    let new = change::new_files(&root).ok()?;
+    for file in new.iter().take(change::MAX_NEW_FILES) {
+        added = added.saturating_add(lines_of(&root.join(file)));
+    }
     Some(WorkingTree {
-        path: path.display().to_string().into(),
+        path,
+        git: true,
         branch: Some(branch.trim())
             .filter(|branch| !branch.is_empty())
             .map(|branch| branch.to_string().into()),
-        files: changes.lines().count(),
+        files: changes.lines().count() + new.len(),
         added,
         removed,
     })
+}
+
+/// The lines of a new file, as git counts them: none for a binary one.
+fn lines_of(file: &Path) -> u32 {
+    const MOST: u64 = 4 * 1024 * 1024;
+    let small = std::fs::symlink_metadata(file).is_ok_and(|of| of.is_file() && of.len() <= MOST);
+    let Some(bytes) = small.then(|| std::fs::read(file).ok()).flatten() else {
+        return 0;
+    };
+    if bytes.iter().take(8000).any(|byte| *byte == 0) {
+        return 0;
+    }
+    let ends = bytes.iter().filter(|byte| **byte == b'\n').count();
+    let open = bytes.last().is_some_and(|byte| *byte != b'\n');
+    u32::try_from(ends + usize::from(open)).unwrap_or(u32::MAX)
 }
 
 /// Sum `--numstat` rows. Binary rows use `-`, which counts as zero lines.
@@ -752,12 +825,16 @@ pub(crate) fn notice(
     (title, body): (SharedString, SharedString),
     on: &OnAction,
 ) -> impl IntoElement {
-    notice_card().child(message(title, body)).child(acts(
-        "close-notice",
-        on,
-        ShellAction::CloseNotice,
-        Feel::Words,
-        div().text_color(rgb(TEXT_MUTED)).child("✕"),
+    notice_card().child(message(title, body)).child(tipped(
+        "close-notice-tip",
+        "Dismiss this notice",
+        acts(
+            "close-notice",
+            on,
+            ShellAction::CloseNotice,
+            Feel::Words,
+            div().text_color(rgb(TEXT_MUTED)).child("✕"),
+        ),
     ))
 }
 
@@ -905,6 +982,8 @@ pub struct PaneView {
     pub blank: Blank,
     /// The card a new list opens at (issue #5306): the followed file.
     pub follow: Option<usize>,
+    /// The selected cards: the Terminal's blocks.
+    pub picked: Option<std::ops::RangeInclusive<usize>>,
 }
 
 /// A core card as the kit paints it.
@@ -1016,6 +1095,29 @@ impl PaneScroll {
         self.dropped = view.dropped;
     }
 
+    /// Bring a card into view.
+    pub fn reveal(&self, index: usize) {
+        self.list.scroll_to_reveal_item(index);
+    }
+
+    /// Put the card's first line at the top of the list, or with `bottom`
+    /// its last line at the foot.
+    pub fn scroll_to_edge(&self, index: usize, bottom: bool) {
+        self.list.scroll_to(ListOffset {
+            item_ix: index + usize::from(bottom),
+            offset_in_item: px(0.0),
+        });
+        if bottom {
+            self.list
+                .scroll_by(-self.list.viewport_bounds().size.height);
+        }
+    }
+
+    /// How far into the top card the list is scrolled.
+    pub fn into_top(&self) -> f32 {
+        self.list.logical_scroll_top().offset_in_item.into()
+    }
+
     /// The card at the top of the list.
     pub fn top(&self) -> usize {
         self.list.logical_scroll_top().item_ix
@@ -1036,7 +1138,13 @@ pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> im
                 .px(px(pad))
                 .pt(px(if index == 0 { 40.0 } else { 0.0 }))
                 .pb(px(30.0))
-                .child(block_card(block_of(card)))
+                .child(block_card({
+                    let mut block = block_of(card);
+                    if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
+                        block.border = GOLD400;
+                    }
+                    block
+                }))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -2158,6 +2266,7 @@ impl Render for ConversationPreview {
             dropped: 0,
             blank: Blank::default(),
             follow: None,
+            picked: None,
         };
         let mut scroll = PaneScroll::default();
         scroll.sync(&view);
@@ -2185,6 +2294,20 @@ impl Render for ConversationPreview {
 /// What a palette row does in the shell.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PaletteAction {
+    /// A menu line that has no key of its own.
+    Menu(crate::menus::Command),
+    /// Go to one of the window's own tabs.
+    Tab {
+        project: String,
+        id: u64,
+        terminal: bool,
+    },
+    /// Go to a work item's session.
+    Goto(ItemRef),
+    /// Put a command run before back on the line.
+    Recall(String),
+    /// Give the current tab the name typed.
+    Rename,
     /// A work item the query names, with the status it reads as.
     OpenItem {
         item: ItemRef,
@@ -2218,6 +2341,8 @@ pub enum PaletteAction {
     AddProject,
     /// Take the project the window is in off the list.
     RemoveProject,
+    /// A session screen's chip, by the keyboard.
+    Session(crate::session::Act),
 }
 
 /// The palette's commands for the current shell state. The Inspector row is
@@ -2313,6 +2438,7 @@ pub fn command_palette(
     query: &SearchText,
     selected: usize,
     entries: &[(SharedString, SharedString, PaletteAction)],
+    placeholder: &'static str,
     pick: &OnPick,
 ) -> impl IntoElement {
     let filtered = matching_commands(&query.text, entries);
@@ -2407,7 +2533,7 @@ pub fn command_palette(
                         .text_size(px(BODY_SIZE))
                         .text_color(rgb(TEXT))
                         .cursor_text()
-                        .child(query.element("Type a command…", true)),
+                        .child(query.element(placeholder, true)),
                 )
                 .child(list),
         )
@@ -2443,6 +2569,7 @@ impl Render for PalettePreview {
                 &SearchText::default(),
                 0,
                 &entries,
+                "Type a command…",
                 &inert_pick(),
             ))
     }

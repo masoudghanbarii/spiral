@@ -13,8 +13,8 @@ use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
 use crate::kit::press::{link_text, Feel};
 use crate::kit::{
-    badge, compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box,
-    ButtonKind, NavItem,
+    compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box, ButtonKind,
+    NavItem,
 };
 use crate::layout::Panel;
 use crate::menus::Command;
@@ -80,7 +80,6 @@ enum Part {
     },
     /// A keyboard shortcut.
     Key(&'static str),
-    Badge(&'static str),
     Slider(f32),
 }
 
@@ -91,9 +90,6 @@ struct Run(Face, Ink, &'static str);
 enum Face {
     PageTitle,
     SectionTitle,
-    Tag,
-    Icon,
-    Count,
     Plus,
     Strong,
     Body,
@@ -103,7 +99,6 @@ enum Face {
     Small,
     Caption,
     Rank,
-    Code,
     Chip,
 }
 
@@ -118,14 +113,10 @@ enum Ink {
 #[derive(Clone, Copy)]
 enum Layout {
     Stack,
-    /// Centered in the page.
-    Middle,
     /// A setting and its control, over a rule.
     SettingRow,
     /// A count and what it earns, over a rule.
     Tally,
-    /// Over a rule.
-    Underlined,
     Split,
     SplitCentered,
     Flow(f32),
@@ -138,7 +129,6 @@ enum Layout {
 enum Look {
     Primary,
     Secondary,
-    Danger,
 }
 
 #[derive(Clone, Copy)]
@@ -150,40 +140,35 @@ enum Width {
 impl Face {
     fn size(self) -> f32 {
         match self {
-            Self::Icon => 44.0,
             Self::PageTitle => PAGE_TITLE_SIZE,
-            Self::Count => 20.0,
             Self::Plus => 18.0,
             Self::SectionTitle => SECTION_TITLE_SIZE,
             Self::Strong | Self::Body => BODY_SIZE,
             Self::ControlStrong | Self::Name | Self::Control => CONTROL_SIZE,
-            Self::Small | Self::Code => LABEL_SIZE,
+            Self::Small => LABEL_SIZE,
             Self::Caption | Self::Chip => CAPTION_SIZE,
-            Self::Tag | Self::Rank => BADGE_SIZE,
+            Self::Rank => BADGE_SIZE,
         }
     }
 
     /// The line height the frames leave to the font.
     fn line(self) -> f32 {
         match self {
-            Self::Icon => 54.0,
             Self::PageTitle => PAGE_TITLE_LINE,
-            Self::Count => 24.0,
             Self::Plus => 21.0,
             Self::SectionTitle => SECTION_TITLE_LINE,
             Self::Strong | Self::Body => 17.0,
             Self::ControlStrong | Self::Name | Self::Control => CONTROL_LINE,
-            Self::Code => 16.0,
             Self::Small => 15.0,
             Self::Caption | Self::Chip => 14.0,
-            Self::Tag | Self::Rank => 12.0,
+            Self::Rank => 12.0,
         }
     }
 
     fn family(self) -> &'static str {
         match self {
-            Self::PageTitle | Self::SectionTitle | Self::Tag => FONT_DISPLAY,
-            Self::Code | Self::Chip => FONT_MONO,
+            Self::PageTitle | Self::SectionTitle => FONT_DISPLAY,
+            Self::Chip => FONT_MONO,
             _ => FONT_UI,
         }
     }
@@ -193,7 +178,6 @@ impl Face {
             Self::Name => LABEL_WEIGHT as f32,
             Self::PageTitle
             | Self::SectionTitle
-            | Self::Tag
             | Self::Strong
             | Self::ControlStrong
             | Self::Rank => TITLE_WEIGHT as f32,
@@ -236,12 +220,6 @@ fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
         SettingsTab::McpServers => &[&pages::MCP_SERVERS],
         SettingsTab::Knowledge => &[&pages::KNOWLEDGE],
         SettingsTab::CliAgents => &[&pages::THIRD_PARTY_CLI_AGENTS],
-        SettingsTab::Billing => &[&pages::BILLING_AND_USAGE],
-        SettingsTab::Indexing => &[&pages::CODEBASE_INDEXING],
-        SettingsTab::Editor => &[&pages::EDITOR_AND_CODE_REVIEW],
-        SettingsTab::Environments => &[&pages::ENVIRONMENTS],
-        SettingsTab::ApiKeys => &[&pages::API_KEYS],
-        SettingsTab::Teams => &[&pages::TEAMS],
         SettingsTab::Appearance => &[
             &pages::APPEARANCE,
             &pages::APPEARANCE_INPUT,
@@ -254,8 +232,6 @@ fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
         ],
         SettingsTab::ShellIntegration => &[&pages::SHELL_INTEGRATION],
         SettingsTab::Referrals => &[&pages::REFERRALS],
-        SettingsTab::SharedBlocks => &[&pages::SHARED_BLOCKS],
-        SettingsTab::Drive => &[&pages::SPIRAL_DRIVE],
         SettingsTab::Privacy => &[&pages::PRIVACY],
         // Drawn by hand: [`about`], [`connectors`] and [`shortcuts`].
         SettingsTab::About | SettingsTab::Connectors | SettingsTab::Shortcuts => &[],
@@ -578,7 +554,6 @@ impl Painter<'_> {
                     let kind = match look {
                         Look::Primary => ButtonKind::Primary,
                         Look::Secondary => ButtonKind::Secondary,
-                        Look::Danger => ButtonKind::Danger,
                     };
                     compact_button(label, kind, 14.0, 7.0).h_full()
                 };
@@ -611,7 +586,6 @@ impl Painter<'_> {
                 }
             }
             Part::Key(keys) => place.child(mono_chip((*keys).into())).into_any_element(),
-            Part::Badge(label) => place.child(badge((*label).into())).into_any_element(),
             Part::Slider(share) => place.child(slider(*share)).into_any_element(),
         }
     }
@@ -626,7 +600,6 @@ impl Painter<'_> {
         let row = |group: gpui::Div| group.flex().flex_row();
         let (group, flex) = match layout {
             Layout::Stack => (place, false),
-            Layout::Middle => (place.flex().flex_col().items_center(), false),
             Layout::SettingRow => (
                 row(place)
                     .items_center()
@@ -645,10 +618,6 @@ impl Painter<'_> {
                     .border_b_1()
                     .border_color(rgb(BORDER)),
                 true,
-            ),
-            Layout::Underlined => (
-                place.pb(px(8.0)).border_b_1().border_color(rgb(BORDER)),
-                false,
             ),
             Layout::Split => (row(place).justify_between(), true),
             Layout::SplitCentered => (row(place).items_center().justify_between(), true),
@@ -962,7 +931,7 @@ mod tests {
             toggles(page.nodes, &mut names);
         }
         let unique: BTreeSet<_> = names.iter().copied().collect();
-        assert!(names.len() > 100, "{}", names.len());
+        assert!(names.len() > 90, "{}", names.len());
         assert_eq!(unique.len(), names.len());
     }
 }

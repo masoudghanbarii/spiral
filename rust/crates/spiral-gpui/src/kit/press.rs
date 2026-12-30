@@ -283,7 +283,9 @@ mod tests {
                 code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
             let known = match path.rsplit('/').next() {
                 Some("main.rs") => 7,
-                Some("shell.rs") => 8,
+                Some("shell.rs") => 9,
+                // The picker's backdrop, and the card that keeps a press.
+                Some("session_controls.rs") => 2,
                 Some("connect_sheet.rs") => 2,
                 _ => 0,
             };

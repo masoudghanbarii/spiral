@@ -487,6 +487,18 @@ static SECTIONS: [Section; 7] = [
                 "Hide every other app.",
             ),
             fixed(&["cmd-q"], EVERYWHERE, "Quit Spiral", "Quit the app."),
+            fixed(
+                &["shift-cmd-p"],
+                EVERYWHERE,
+                "Navigation palette",
+                "Go to a session by its name.",
+            ),
+            fixed(
+                &["ctrl-shift-space"],
+                TERMINAL,
+                "Attach selection",
+                "Put the selected blocks on the prompt.",
+            ),
         ],
     },
     Section {
@@ -1012,15 +1024,15 @@ mod tests {
     #[test]
     fn a_rebound_key_moves_and_the_old_one_is_free() {
         let mut keys = Keymap::default();
-        assert_eq!(keys.rebind(Id::Palette, chord("cmd-shift-p")), Ok(()));
+        assert_eq!(keys.rebind(Id::Palette, chord("cmd-shift-k")), Ok(()));
         assert_eq!(keys.action_for(&chord("cmd-p"), context::WORK), None);
         assert_eq!(
-            keys.action_for(&chord("cmd-shift-p"), context::WORK),
+            keys.action_for(&chord("cmd-shift-k"), context::WORK),
             Some(Id::Palette)
         );
         assert_eq!(
             keys.overrides().get("palette").map(String::as_str),
-            Some("cmd-shift-p")
+            Some("cmd-shift-k")
         );
         // Rebinding to the default keeps nothing.
         assert_eq!(keys.rebind(Id::Palette, chord("cmd-p")), Ok(()));
@@ -1030,10 +1042,10 @@ mod tests {
     #[test]
     fn a_reset_does_not_write_over_another_binding() {
         let mut keys = Keymap::default();
-        assert_eq!(keys.rebind(Id::Palette, chord("cmd-shift-p")), Ok(()));
+        assert_eq!(keys.rebind(Id::Palette, chord("cmd-shift-k")), Ok(()));
         assert_eq!(keys.rebind(Id::Settings, chord("cmd-p")), Ok(()));
         assert!(keys.reset(Id::Palette).is_err());
-        assert_eq!(keys.chord(Id::Palette), chord("cmd-shift-p"));
+        assert_eq!(keys.chord(Id::Palette), chord("cmd-shift-k"));
         keys.reset_all();
         assert_eq!(keys, Keymap::default());
     }

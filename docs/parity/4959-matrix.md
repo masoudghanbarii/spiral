@@ -18,11 +18,11 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 |---|---|---|
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
-| A. Kite: Settings (30 of 30) | 30 | 30 unverified |
-| B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
-| C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 12 fake, 29 missing, 1 removed, 53 unverified |
-| **Total** | **555** | 10 blocked, 203 fake, 111 missing, 5 removed, 226 unverified |
+| A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
+| B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
+| C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
+| D. Main window controls | 97 | 2 blocked, 7 fake, 21 missing, 1 removed, 66 unverified |
+| **Total** | **555** | 10 blocked, 160 fake, 79 missing, 65 removed, 241 unverified |
 
 ## Slices and acceptance scripts
 
@@ -99,12 +99,12 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SF6 | Settings: MCP Servers `77d0611f` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF7 | Settings: Knowledge `2c4bc19b` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF8 | Settings: Third party CLI agents `8ed74108` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF9 | Settings: Billing and Usage `756da1d5` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF10 | Settings: Codebase Indexing `ad9541d9` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF11 | Settings: Editor and Code Review `6a66a4c2` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF12 | Settings: Environments `a88315a2` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF13 | Settings: API keys `c126bba3` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF14 | Settings: Teams `19e7f6f0` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
+| SF9 | Settings: Billing and Usage `756da1d5` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF10 | Settings: Codebase Indexing `ad9541d9` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF11 | Settings: Editor and Code Review `6a66a4c2` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF12 | Settings: Environments `a88315a2` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF13 | Settings: API keys `c126bba3` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF14 | Settings: Teams `19e7f6f0` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
 | SF15 | Settings: Appearance `53f14e13` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF16 | Settings: Appearance: Input `420fc47e` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF17 | Settings: Appearance: Tabs `40abca86` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
@@ -114,8 +114,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SF21 | Settings: Shortcuts `ea12ee98` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF22 | Settings: Shell integration `e2cd01ff` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF23 | Settings: Referrals `410625e8` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF24 | Settings: Shared blocks `74d0524c` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
-| SF25 | Settings: Spiral Drive `664ba313` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
+| SF24 | Settings: Shared blocks `74d0524c` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
+| SF25 | Settings: Spiral Drive `664ba313` | Matches the frame at the frame size | screens/settings/ | none | ---- | removed | B3: no server, so not in the app |
 | SF26 | Settings: Privacy `e3f0e4f8` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF27 | Settings: About `5e839170` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
 | SF28 | Settings: Pop-up window `08d75017` | Matches the frame at the frame size | screens/settings/ | none | ---- | unverified | S3 |
@@ -127,18 +127,18 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | ID | Item | Expected behaviour | State and persistence | Test | TKEE | Status | Plan |
 |---|---|---|---|---|---|---|---|
 | MI1 | AI > New Agent Pane (⌃Space) | Does "New Agent Pane" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Does "Attach Selection as Agent Context" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Puts the selected Terminal blocks (last 40 lines each) on the prompt | menus::Command; prompt | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI3 | AI > Open AI Command Suggestions (⌃`) | Does "Open AI Command Suggestions" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI4 | AI > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI5 | AI > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI6 | Blocks > Clear Blocks (⌘K) | Does "Clear Blocks" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI7 | Blocks > Select Previous Block (⌘↑) | Does "Select Previous Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI8 | Blocks > Select Next Block (⌘↓) | Does "Select Next Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI9 | Blocks > Select All Blocks | Does "Select All Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Does "Scroll to Top of Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Does "Scroll to Bottom of Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI7 | Blocks > Select Previous Block (⌘↑) | Selects the block before the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI8 | Blocks > Select Next Block (⌘↓) | Selects the block after the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI9 | Blocks > Select All Blocks | Selects every Terminal block; Copy and Attach act on them | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Puts the selected block's first line at the top | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
 | MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI16 | Blocks > Copy Command and Output (⌘C) | Does "Copy Command and Output" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -146,21 +146,21 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI18 | Blocks > Copy Command Output (⌥⇧⌘C) | Does "Copy Command Output" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI19 | Blocks > Show In-band Command Blocks | Does "Show In-band Command Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI20 | Blocks > Show Warpified SSH Blocks | Does "Show Warpified SSH Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI21 | Drive > New Personal Workflow | Does "New Personal Workflow" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI22 | Drive > New Personal Notebook | Does "New Personal Notebook" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI23 | Drive > New Personal Prompt | Does "New Personal Prompt" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI24 | Drive > New Personal Environment Variables | Does "New Personal Environment Variables" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI25 | Drive > New Team Workflow | Does "New Team Workflow" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI26 | Drive > New Team Notebook | Does "New Team Notebook" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI27 | Drive > New Team Prompt | Does "New Team Prompt" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI28 | Drive > New Team Environment Variables | Does "New Team Environment Variables" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI21 | Drive > New Personal Workflow | Does "New Personal Workflow" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI22 | Drive > New Personal Notebook | Does "New Personal Notebook" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI23 | Drive > New Personal Prompt | Does "New Personal Prompt" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI24 | Drive > New Personal Environment Variables | Does "New Personal Environment Variables" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI25 | Drive > New Team Workflow | Does "New Team Workflow" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI26 | Drive > New Team Notebook | Does "New Team Notebook" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI27 | Drive > New Team Prompt | Does "New Team Prompt" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI28 | Drive > New Team Environment Variables | Does "New Team Environment Variables" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI29 | Drive > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI30 | Drive > Search Spiral Drive | Does "Search Spiral Drive" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI31 | Drive > Open Team Settings | Does "Open Team Settings" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI30 | Drive > Search Spiral Drive | Does "Search Spiral Drive" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI31 | Drive > Open Team Settings | Does "Open Team Settings" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
 | MI32 | Drive > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI33 | Drive > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI34 | Drive > Share Pane | Does "Share Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI35 | Drive > Share Current Session | Does "Share Current Session" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI34 | Drive > Share Pane | Does "Share Pane" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
+| MI35 | Drive > Share Current Session | Does "Share Current Session" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI36 | Edit > Undo (⌘Z) | Does "Undo" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI37 | Edit > Redo (⇧⌘Z) | Does "Redo" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI38 | Edit > Cut (⌘X) | Does "Cut" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -189,7 +189,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | removed | B3: no server, left out |
 | MI63 | Spiral > Quit Spiral (⌘Q) | Does "Quit Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI64 | Tab > Rename the Current Tab | Does "Rename the Current Tab" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI64 | Tab > Rename the Current Tab | Names the current conversation or Terminal from the palette line | session title, lost on restart like the session | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -201,18 +201,18 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI74 | Tab > Activate Previous Pane (⌘[) | Does "Activate Previous Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI75 | Tab > Toggle Maximize Active Pane (⇧⌘↵) | Does "Toggle Maximize Active Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI76 | Tab > Close the Current Tab | Does "Close the Current Tab" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI77 | Tab > Close Other Tabs | Does "Close Other Tabs" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI78 | Tab > Close Tabs Below | Does "Close Tabs Below" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI76 | Tab > Close the Current Tab | Discards the current tab, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI77 | Tab > Close Other Tabs | Discards the project's other tabs, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI78 | Tab > Close Tabs Below | Discards the tabs listed below the current one, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI79 | View > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI80 | View > Command Palette (⌘P) | Does "Command Palette" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI81 | View > Navigation Palette (⇧⌘P) | Does "Navigation Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI81 | View > Navigation Palette (⇧⌘P) | Lists every project's sessions and goes to the one picked | none | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI82 | View > Launch Configuration Palette (⌃⌘L) | Does "Launch Configuration Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI83 | View > Toggle Files Palette (⌘O) | Does "Toggle Files Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI84 | View > Left Panel: Project Explorer (⌃1) | Does "Left Panel: Project Explorer" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI85 | View > Left Panel: Agent Conversations (⌃2) | Does "Left Panel: Agent Conversations" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI86 | View > Left Panel: Global Search (⌃3) | Does "Left Panel: Global Search" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI87 | View > Show History (▲) | Does "Show History" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI87 | View > Show History (▲) | Lists the commands run and puts the picked one on the line | command history (this run) | the_history_puts_a_command_back_on_the_line | ---- | unverified | S0 |
 | MI88 | View > Command Search (⌃R) | Does "Command Search" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI89 | View > Workflows (⌃⇧R) | Does "Workflows" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -248,8 +248,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI18 | account > Link: Refer a friend | Opens "Refer a friend" | none | none | ---- | fake | PR 4961 (form, sends nothing), then B2 |
 | SI19 | account > Link: Check for updates | Opens "Check for updates" | none | none | ---- | removed | B3: no server, left out |
 | SI20 | account > Button: Log out | Runs "Log out" and shows the result or the error | none | none | ---- | removed | B3: no server, left out |
-| SI21 | api-keys > Button: + Create API Key | Runs "+ Create API Key" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI22 | api-keys > Link: Documentation | Opens "Documentation" | none | none | ---- | fake | S3: remove (no backend), see B3 |
+| SI21 | api-keys > Button: + Create API Key | Runs "+ Create API Key" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI22 | api-keys > Link: Documentation | Opens "Documentation" | none | none | ---- | removed | B3: no server, so not in the app |
 | SI23 | appearance-input > Select: Pin to the bottom (Spiral mode) | Picks a value for "Pin to the bottom (Spiral mode)"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI24 | appearance-input > Toggle: dim inactive panes | Switches "dim inactive panes" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI25 | appearance-input > Toggle: focus follows mouse | Switches "focus follows mouse" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -287,34 +287,34 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI57 | appearance > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI58 | appearance > Toggle: agent conversations | Switches "agent conversations" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI59 | appearance > Toggle: global search | Switches "global search" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI60 | appearance > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI61 | billing-and-usage > Select: Credits | Picks a value for "Credits"; the app uses it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI62 | billing-and-usage > Button: ◉ 555 | Runs "◉ 555" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI63 | billing-and-usage > Button: ◉ 1,111 | Runs "◉ 1,111" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI64 | billing-and-usage > Button: ◉ 2,777 | Runs "◉ 2,777" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI65 | billing-and-usage > Button: ◉ 5,555 | Runs "◉ 5,555" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI66 | billing-and-usage > Toggle: plan free | Switches "plan free" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI67 | billing-and-usage > Button: One-time purchase | Runs "One-time purchase" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI68 | codebase-indexing > Toggle: codebase indexing | Switches "codebase indexing" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI69 | codebase-indexing > Toggle: index new folders by default | Switches "index new folders by default" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI70 | codebase-indexing > Button: ▦ Index new folder | Runs "▦ Index new folder" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI71 | editor-and-code-review > Select: Default App | Picks a value for "Default App"; the app uses it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI72 | editor-and-code-review > Select: Spiral | Picks a value for "Spiral"; the app uses it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI73 | editor-and-code-review > Select: Split Pane | Picks a value for "Split Pane"; the app uses it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI74 | editor-and-code-review > Toggle: group files into single editor pane | Switches "group files into single editor pane" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI75 | editor-and-code-review > Toggle: open markdown files in spiral s markdown viewer by default | Switches "open markdown files in spiral s markdown viewer by default" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI76 | editor-and-code-review > Select: Absolute | Picks a value for "Absolute"; the app uses it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI77 | editor-and-code-review > Toggle: auto open code review panel | Switches "auto open code review panel" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI78 | editor-and-code-review > Toggle: show code review button | Switches "show code review button" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI79 | editor-and-code-review > Toggle: show diff stats on code review button | Switches "show diff stats on code review button" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI80 | editor-and-code-review > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI81 | editor-and-code-review > Toggle: global file search | Switches "global file search" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI82 | editor-and-code-review > Toggle: show hidden files in project explorer | Switches "show hidden files in project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI83 | editor-and-code-review > Toggle: format on save requires an active language server | Switches "format on save requires an active language server" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI84 | editor-and-code-review > Toggle: auto save | Switches "auto save" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI85 | environments > Input: ⌕ Search environments… | Takes text for "⌕ Search environments…", validates and keeps it | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI86 | environments > Button: New environment | Runs "New environment" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI87 | environments > Link: View my runs | Opens "View my runs" | none | none | ---- | fake | S3: remove (no backend), see B3 |
+| SI60 | appearance > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | B3: no server, so not in the app |
+| SI61 | billing-and-usage > Select: Credits | Picks a value for "Credits"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI62 | billing-and-usage > Button: ◉ 555 | Runs "◉ 555" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI63 | billing-and-usage > Button: ◉ 1,111 | Runs "◉ 1,111" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI64 | billing-and-usage > Button: ◉ 2,777 | Runs "◉ 2,777" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI65 | billing-and-usage > Button: ◉ 5,555 | Runs "◉ 5,555" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI66 | billing-and-usage > Toggle: plan free | Switches "plan free" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI67 | billing-and-usage > Button: One-time purchase | Runs "One-time purchase" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI68 | codebase-indexing > Toggle: codebase indexing | Switches "codebase indexing" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI69 | codebase-indexing > Toggle: index new folders by default | Switches "index new folders by default" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI70 | codebase-indexing > Button: ▦ Index new folder | Runs "▦ Index new folder" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI71 | editor-and-code-review > Select: Default App | Picks a value for "Default App"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI72 | editor-and-code-review > Select: Spiral | Picks a value for "Spiral"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI73 | editor-and-code-review > Select: Split Pane | Picks a value for "Split Pane"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI74 | editor-and-code-review > Toggle: group files into single editor pane | Switches "group files into single editor pane" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI75 | editor-and-code-review > Toggle: open markdown files in spiral s markdown viewer by default | Switches "open markdown files in spiral s markdown viewer by default" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI76 | editor-and-code-review > Select: Absolute | Picks a value for "Absolute"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI77 | editor-and-code-review > Toggle: auto open code review panel | Switches "auto open code review panel" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI78 | editor-and-code-review > Toggle: show code review button | Switches "show code review button" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI79 | editor-and-code-review > Toggle: show diff stats on code review button | Switches "show diff stats on code review button" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI80 | editor-and-code-review > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI81 | editor-and-code-review > Toggle: global file search | Switches "global file search" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI82 | editor-and-code-review > Toggle: show hidden files in project explorer | Switches "show hidden files in project explorer" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI83 | editor-and-code-review > Toggle: format on save requires an active language server | Switches "format on save requires an active language server" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI84 | editor-and-code-review > Toggle: auto save | Switches "auto save" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI85 | environments > Input: ⌕ Search environments… | Takes text for "⌕ Search environments…", validates and keeps it | none | none | ---- | removed | B3: no server, so not in the app |
+| SI86 | environments > Button: New environment | Runs "New environment" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI87 | environments > Link: View my runs | Opens "View my runs" | none | none | ---- | removed | B3: no server, so not in the app |
 | SI88 | features-general > Select: Agent | Picks a value for "Agent"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI89 | features-general > Toggle: restore windows tabs and panes on startup | Switches "restore windows tabs and panes on startup" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI90 | features-general > Toggle: show sticky command header | Switches "show sticky command header" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -360,7 +360,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI130 | features-terminal-input > Toggle: use audible bell | Switches "use audible bell" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI131 | knowledge > Toggle: rules | Switches "rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI132 | knowledge > Toggle: suggested rules | Switches "suggested rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI133 | knowledge > Toggle: spiral drive as agent context | Switches "spiral drive as agent context" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI133 | knowledge > Toggle: spiral drive as agent context | Switches "spiral drive as agent context" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | B3: no server, so not in the app |
 | SI134 | mcp-servers > Input: ⌕ Search MCP Servers | Takes text for "⌕ Search MCP Servers", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI135 | mcp-servers > Toggle: auto spawn servers from third party agents | Switches "auto spawn servers from third party agents" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI136 | privacy > Toggle: secret redaction | Switches "secret redaction" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -411,12 +411,12 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI182 | spiral-agent > Toggle: include agent executed commands in history | Switches "include agent executed commands in history" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI183 | spiral-agent > Toggle: allow auto approve to bypass command denylist | Switches "allow auto approve to bypass command denylist" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI184 | spiral-agent > Select: Interrupt response | Picks a value for "Interrupt response"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI185 | spiral-drive > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI186 | teams > Link: Upgrade to Build Open admin panel | Opens "Upgrade to Build Open admin panel" | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI187 | teams > Input: Enter email addresses | Takes text for "Enter email addresses", validates and keeps it | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI188 | teams > Button: Send | Runs "Send" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI189 | teams > Link: Upgrade to Business | Opens "Upgrade to Business" | none | none | ---- | fake | S3: remove (no backend), see B3 |
-| SI190 | teams > Button: Delete team | Runs "Delete team" and shows the result or the error | none | none | ---- | fake | S3: remove (no backend), see B3 |
+| SI185 | spiral-drive > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | none | none | ---- | removed | B3: no server, so not in the app |
+| SI186 | teams > Link: Upgrade to Build Open admin panel | Opens "Upgrade to Build Open admin panel" | none | none | ---- | removed | B3: no server, so not in the app |
+| SI187 | teams > Input: Enter email addresses | Takes text for "Enter email addresses", validates and keeps it | none | none | ---- | removed | B3: no server, so not in the app |
+| SI188 | teams > Button: Send | Runs "Send" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
+| SI189 | teams > Link: Upgrade to Business | Opens "Upgrade to Business" | none | none | ---- | removed | B3: no server, so not in the app |
+| SI190 | teams > Button: Delete team | Runs "Delete team" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
 | SI191 | third-party-cli-agents > Toggle: show coding agent toolbar | Switches "show coding agent toolbar" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI192 | third-party-cli-agents > Toggle: auto show hide rich input based on agent status | Switches "auto show hide rich input based on agent status" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI193 | third-party-cli-agents > Toggle: auto open rich input when a coding agent session starts | Switches "auto open rich input when a coding agent session starts" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -522,7 +522,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
 | SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
 | SI301 | Settings > third-party-cli-agents: 9 removable chips | Removes the entry and keeps it | none | none | ---- | fake | S3 |
-| SI302 | Settings > monthly limit pencil (Billing) | Edits the limit | none | none | ---- | fake | S3: remove, see B3 |
+| SI302 | Settings > monthly limit pencil (Billing) | Edits the limit | none | none | ---- | removed | B3: no server, so not in the app |
 | SI303 | Settings > copy glyph beside Env ID | Copies the id | none | none | ---- | fake | S3: remove, see B3 |
 | SI304 | Shortcuts > rows marked Not built (7 rows) | Each either works or is not listed | none | none | ---- | missing | S3 |
 | SI305 | Shortcuts > grouped, searchable list (#4692) | Groups and search | keybindings file | settings_window | ---- | unverified | S3 |
@@ -536,7 +536,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 |---|---|---|---|---|---|---|---|
 | W1 | Title bar > search box | Searches sessions, agents, files | work items only | spiral-gpui | ---- | missing | S2 |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
-| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only | none | ---- | fake | S2 |
+| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | removed | B3: no server, left out |
 | W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not |
@@ -554,15 +554,15 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | spiral-gpui | ---- | missing | S1: reproduce |
 | W21 | Conversation > prompt line, send | Sends to the agent, reply streams | memory only | spiral-gpui | ---- | unverified | S2: persist |
 | W22 | Conversation > stop reply | Stops the agent | process | spiral-gpui | ---- | unverified | S2 |
-| W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | ---- | unverified | S2 |
+| W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
 | W24 | Conversation > close notice | Dismisses it | memory | none | ---- | unverified | S2 |
 | W25 | Conversation > Latest updates, View changelog | Shows real release notes or is absent | browser | none | ---- | unverified | S2 |
 | W26 | Conversation > Out of credits, Buy, Add credits | Real balance or absent | none | none | ---- | fake | S2: remove |
-| W27 | Prompt bar > agent button | Opens a picker of agents | ~/.spiral agents | none | ---- | fake | S2 |
+| W27 | Prompt bar > agent button | Opens a picker of agents (⇧⌘M, palette) | ~/.spiral/session_screen.json, per project | spiral-gpui | TKE- | unverified | S2: by test, not clicked through |
 | W28 | Prompt bar > thinking chip | Picks the effort | memory | spiral-gpui | ---- | unverified | S2 |
-| W29 | Prompt bar > folder chip | Picks the folder | none | none | ---- | fake | S2 |
-| W30 | Prompt bar > branch chip | Lists and switches branches | git | none | ---- | fake | S2 |
-| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only | none | ---- | fake | S2 |
+| W29 | Prompt bar > folder chip | Picks a project's folder, or adds one | ~/.spiral/session_screen.json | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
+| W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
+| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui | ---- | unverified | S2 |
 | W33 | Terminal > history after restart | Kept | none | none | ---- | missing | S2, issue 3955 |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui | ---- | unverified | S2 |
@@ -577,9 +577,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W43 | Inspector > stop run | Stops the run | issue agent | spiral-core desk | ---- | blocked | S4, B4 |
 | W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | --E- | unverified | S1 |
 | W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1 |
-| W46 | Factory > connections and port wiring | Draw, follow, delete wires | order only | none | ---- | missing | S1 |
+| W46 | Factory > connections and port wiring | Draw, follow, delete wires | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W47 | Factory > pan (middle button) | Moves the view | none | none | --E- | unverified | S1 |
-| W48 | Factory > double click a block | Opens its settings (Slack: channel) | none | none | ---- | missing | S1 |
+| W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1 |
 | W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
 | W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W51 | Factory > Event, Polling, Schedule chips | Set the trigger | none | none | ---- | fake | S1 |
@@ -599,12 +599,12 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen | spiral.factory.yaml | none | ---- | fake | S1 |
 | W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1 |
 | W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1 |
-| W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | spiral.factory.yaml | none | ---- | missing | S1 |
-| W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | none | none | ---- | missing | S1 |
-| W73 | Canvas > port labels on select or hover only | Hidden otherwise | none | none | ---- | missing | S1 |
-| W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | spiral-core | none | ---- | missing | S1 |
+| W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
+| W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
+| W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
+| W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W75 | Inspector (block) > add port, add conditional case, conditional outputs | New output appears | spiral.factory.yaml | none | ---- | missing | S1 |
-| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml | none | ---- | missing | S1 |
+| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
 | W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
 | W78 | Dashboard > quality by Spiral version | Real series or empty state | runs | none | ---- | missing | S4 |
 | W79 | Dashboard > Spiral, version and date filters | Filter every panel | memory | none | ---- | missing | S4 |
@@ -625,7 +625,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
-| W97 | Factory > pan with space, and zoom | Moves the view | none | none | ---- | missing | S1 |
+| W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1 |
 | W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
 | W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
 | W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |

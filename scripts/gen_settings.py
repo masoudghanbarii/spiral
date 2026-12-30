@@ -357,11 +357,20 @@ class PageWriter:
         return out
 
 
+# Pages with no server behind them, which the app does not have (#4959, B3).
+REMOVED_PAGES = {
+    "settings-api-keys", "settings-billing-and-usage", "settings-codebase-indexing",
+    "settings-editor-and-code-review", "settings-environments", "settings-shared-blocks",
+    "settings-spiral-drive", "settings-teams",
+}
+
 # Controls of the frames with no server behind them, which the app leaves out
 # (#4959, B3): per page, a control's words and how many elements around them
 # go with it.
 REMOVED = {
     "account": [("Settings sync", 2), ("Check for updates", 0), ("Log out", 0)],
+    "appearance": [("Spiral Drive", 2)],
+    "knowledge": [("Spiral Drive as agent context", 2)],
 }
 
 
@@ -395,11 +404,12 @@ def content_of(root: Element, style: dict[str, str]):
 
 
 def frames() -> list[Path]:
-    """The settings frames, without those the app draws by hand: the earlier
+    """The settings frames, without the removed pages and those the app draws
+    by hand: the earlier
     About page (about.html replaced it) and Keyboard shortcuts, whose rows
     come from the bindings in force."""
     by_hand = {"settings-about", "settings-keyboard-shortcuts"}
-    return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem not in by_hand)
+    return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem not in by_hand | REMOVED_PAGES)
 
 
 def generate() -> str:

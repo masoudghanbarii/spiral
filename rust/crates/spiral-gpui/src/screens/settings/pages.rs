@@ -22,20 +22,6 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     ] } },
 ] };
 
-/// Settings - API keys (c126bba3-4429-4cc8-8c17-24fc690fda1b)
-pub const API_KEYS: Page = Page { name: "api-keys", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "API keys")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Create API Key" } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Create and manage API keys to allow cloud agents to access your Spiral account. For more information, visit the "), Run(Control, Link, "Documentation"), Run(Control, Soft, ".")]] } },
-    Node { top: 120.0, bottom: 0.0, part: Group { layout: Middle, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Icon, line: None, room: None, lines: &[&[Run(Icon, Muted, "⚿")]] } },
-        Node { top: 14.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "No API Keys")]] } },
-        Node { top: 6.0, bottom: 6.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Create a key to manage external access to Spiral")]] } },
-    ] } },
-] };
-
 /// Settings - Appearance - Input (420fc47e-62c6-446b-9974-a112cf6f1932)
 pub const APPEARANCE_INPUT: Page = Page { name: "appearance-input", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Input")]] } },
@@ -312,196 +298,6 @@ pub const APPEARANCE: Page = Page { name: "appearance", nodes: &[
             Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the global search tab in the tools panel.")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/global-search", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral Drive")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the Spiral Drive tab in the tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/spiral-drive", on: true } },
-    ] } },
-] };
-
-/// Settings - Billing and Usage (756da1d5-3db2-4977-85b8-0fb55af4f39f)
-pub const BILLING_AND_USAGE: Page = Page { name: "billing-and-usage", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Billing and Usage")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Usage display unit")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Select the unit for usage and spend amounts.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Credits") },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Plan "), Run(Tag, Soft, "Free")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: Underlined, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(ControlStrong, Text, "Overview"), Run(Control, Text, " "), Run(Control, Muted, "Usage History")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Buy credits")]] } },
-        Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add-on credits are purchased in prepaid packages that roll over each billing cycle and expire after one year.")]] } },
-        Node { top: 14.0, bottom: 0.0, part: Group { layout: Split, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Monthly spend limit ⓘ")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "✎ $200.00")]] } },
-        ] } },
-        Node { top: 12.0, bottom: 0.0, part: Group { layout: Flow(8.0), card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Primary, wide: false, label: "◉ 555" } },
-            Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "◉ 1,111" } },
-            Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "◉ 2,777" } },
-            Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "◉ 5,555" } },
-        ] } },
-        Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "555 credits / $10.00")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Group { layout: FlowCentered(10.0), card: false, nodes: &[
-                Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Text, "Auto-reload")]] } },
-                Node { top: 0.0, bottom: 0.0, part: Toggle { id: "billing-and-usage/plan-free", on: false } },
-                Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Primary, wide: false, label: "One-time purchase" } },
-            ] } },
-        ] } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Usage")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Resets Dec 27, 7:24 PM")]] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Account")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Code, line: None, room: None, lines: &[&[Run(Code, Soft, "0 $0.00")]] } },
-    ] } },
-] };
-
-/// Settings - Codebase Indexing (ad9541d9-cf60-49a5-8ab3-a3fcacee4b17)
-pub const CODEBASE_INDEXING: Page = Page { name: "codebase-indexing", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Codebase Indexing")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Codebase indexing")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Spiral can automatically index code repositories as you navigate them, helping agents quickly understand context and provide solutions. Code is never stored on the server.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "codebase-indexing/codebase-indexing", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Index new folders by default")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When set to true, Spiral will automatically index code repositories as you navigate them.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "codebase-indexing/index-new-folders-by-default", on: false } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Initialized / indexed folders")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "▦ Index new folder" } },
-    ] } },
-    Node { top: 12.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "No folders have been initialized yet.")]] } },
-] };
-
-/// Settings - Editor and Code Review (6a66a4c2-5957-4295-b400-9f1c08cb5112)
-pub const EDITOR_AND_CODE_REVIEW: Page = Page { name: "editor-and-code-review", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Editor and Code Review")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Choose an editor to open file links")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Default App") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Choose an editor to open files from the code review panel, project explorer, and global search")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Spiral") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Choose a layout to open files in Spiral")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Split Pane") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Group files into single editor pane")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When this setting is on, any files opened in the same tab will be automatically grouped into a single editor pane.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/group-files-into-single-editor-pane", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Open Markdown files in Spiral's Markdown Viewer by default")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/open-markdown-files-in-spiral-s-markdown-viewer-by-default", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Code editor line numbers:")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Absolute") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto open code review panel")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When this setting is on, the code review panel will open on the first accepted diff of a conversation.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/auto-open-code-review-panel", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show code review button")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show a button in the top right of the window to toggle the code review panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/show-code-review-button", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show diff stats on code review button")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show lines added and removed counts on the code review button.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/show-diff-stats-on-code-review-button", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Project explorer")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Adds an IDE-style project explorer / file tree to the left side tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/project-explorer", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Global file search")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Adds global file search to the left side tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/global-file-search", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show hidden files in project explorer")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show dotfiles and hidden files (starting with .) in the project explorer.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/show-hidden-files-in-project-explorer", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Format on save (requires an active language server)")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Only applies when a language server is active for the file.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/format-on-save-requires-an-active-language-server", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto save")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Automatically saves changes in the Spiral text editor as you type and when the editor loses focus.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "editor-and-code-review/auto-save", on: false } },
-    ] } },
-] };
-
-/// Settings - Environments (a88315a2-52c0-4f47-b6cf-72b5bd6f8d97)
-pub const ENVIRONMENTS: Page = Page { name: "environments", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Environments")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Environments define where your ambient agents run. Set one up in minutes via GitHub (recommended), Spiral-assisted setup, or manual configuration.")]] } },
-    Node { top: 18.0, bottom: 0.0, part: Group { layout: FlowCentered(12.0), card: false, nodes: &[
-        Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Grow, text: "⌕ Search environments…" } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "New environment" } },
-    ] } },
-    Node { top: 20.0, bottom: 0.0, part: Words { face: Caption, line: None, room: None, lines: &[&[Run(Caption, Muted, "PERSONAL")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "test")]] } },
-        Node { top: 6.0, bottom: 0.0, part: Words { face: Code, line: Some(20.0), room: None, lines: &[&[Run(Code, Soft, "Env ID: Vu6a3zlNE2wdMDcYqtCuD0 ⧉")], &[Run(Code, Soft, "Image:")], &[Run(Code, Soft, "Last edited: 1 week ago · Last used: never · "), Run(Code, Link, "View my runs")]] } },
     ] } },
 ] };
 
@@ -827,13 +623,6 @@ pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Manage rules")]] } },
         Node { top: 0.0, bottom: 0.0, part: Words { face: Body, line: None, room: None, lines: &[&[Run(Body, Text, "›")]] } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral Drive as agent context")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "The Spiral Agent can leverage your Spiral Drive contents to tailor responses to your personal and team developer workflows and environments.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "knowledge/spiral-drive-as-agent-context", on: true } },
-    ] } },
 ] };
 
 /// Settings - MCP Servers (77d0611f-f0f8-444a-b3e3-ad42118f5c49)
@@ -1030,12 +819,6 @@ pub const REFERRALS: Page = Page { name: "referrals", nodes: &[
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Backpack")]] } },
     ] } },
-] };
-
-/// Settings - Shared blocks (74d0524c-ec3f-42db-9c4b-2e1ec1d63f49)
-pub const SHARED_BLOCKS: Page = Page { name: "shared-blocks", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Shared blocks")]] } },
-    Node { top: 20.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "You don't have any shared blocks yet.")]] } },
 ] };
 
 /// Settings - Shell integration (e2cd01ff-86c1-4a49-8f53-5b3e76f05de5)
@@ -1286,54 +1069,6 @@ pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     ] } },
 ] };
 
-/// Settings - Spiral Drive (664ba313-91f7-4e88-92f0-7a4bb3be8b4c)
-pub const SPIRAL_DRIVE: Page = Page { name: "spiral-drive", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral Drive ⓘ")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Spiral Drive is a workspace in your terminal where you can save Workflows, Notebooks, Prompts, and Environment Variables for personal use or to share with a team.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-drive/spiral-drive", on: true } },
-    ] } },
-] };
-
-/// Settings - Teams (19e7f6f0-16ff-4be2-bb7e-46c8370a1dd2)
-pub const TEAMS: Page = Page { name: "teams", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Your team "), Run(Tag, Soft, "Free")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Link, "Upgrade to Build Open admin panel")]] } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Free plan usage limits")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: Flow(80.0), card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Muted, "Shared Notebooks")]] } },
-            Node { top: 4.0, bottom: 0.0, part: Words { face: Count, line: None, room: None, lines: &[&[Run(Count, Text, "0/3")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Muted, "Shared Workflows")]] } },
-            Node { top: 4.0, bottom: 0.0, part: Words { face: Count, line: None, room: None, lines: &[&[Run(Count, Text, "0/10")]] } },
-        ] } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Invite by email")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Send email invitations to join the team. Separate addresses with commas. Invitations are valid for 7 days.")]] } },
-    Node { top: 12.0, bottom: 0.0, part: Group { layout: Flow(10.0), card: false, nodes: &[
-        Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Grow, text: "Enter email addresses" } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Primary, wide: false, label: "Send" } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Team members")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "1 team member ⓘ")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "you@example.com")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Badge("OWNER") },
-    ] } },
-    Node { top: 14.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Need more seats? "), Run(Control, Link, "Upgrade to Business"), Run(Control, Soft, " for a higher team member limit.")]] } },
-    Node { top: 22.0, bottom: 0.0, part: Button { look: Look::Danger, wide: true, label: "Delete team" } },
-] };
-
 /// Settings - Third party CLI agents (8ed74108-18be-4cc8-9e21-3b8189696439)
 pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Third party CLI agents")]] } },
@@ -1376,4 +1111,4 @@ pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", 
     ] } },
 ] };
 
-pub const ALL: [Page; 25] = [ACCOUNT, API_KEYS, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, BILLING_AND_USAGE, CODEBASE_INDEXING, EDITOR_AND_CODE_REVIEW, ENVIRONMENTS, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHARED_BLOCKS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, SPIRAL_DRIVE, TEAMS, THIRD_PARTY_CLI_AGENTS];
+pub const ALL: [Page; 17] = [ACCOUNT, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, THIRD_PARTY_CLI_AGENTS];

@@ -1,11 +1,14 @@
 //! A factory file being changed: its text, what is on disk, and every step
 //! back. Pure: the app reads and writes the file and tells this about it.
 
+use super::blocks::{self, Block, Kind, COMMON};
 use super::canvas::{self, New, Place};
 use super::check::read;
-use super::edit::Layout;
+use super::edit::{apply, Edit, Layout};
+use super::wiring::{self, Out};
 use super::writing::{self, Caret, Key, Move};
 use super::{parse, Line, Problem};
+use crate::automation_yaml::Yaml;
 
 /// The lines every project can start from, by what `template` calls them.
 pub const TEMPLATES: &[(&str, &str)] = &[
@@ -21,6 +24,16 @@ pub const TEMPLATES: &[(&str, &str)] = &[
 /// How many changes can be taken back.
 const KEPT: usize = 200;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub name: &'static str,
+    /// The words it takes, when it takes only some.
+    pub words: Option<&'static [&'static str]>,
+    pub required: bool,
+    /// As the file has it; empty when it says nothing.
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Draft {
     text: String,
@@ -34,6 +47,8 @@ pub struct Draft {
     line: Line,
     problems: Vec<Problem>,
     pub picked: Option<Place>,
+    /// The port whose wire is in hand. A change of the text lets go of it.
+    pub armed: Option<(Place, Out)>,
     pub caret: Caret,
     /// Letters are being typed or erased one after the other, up to here:
     /// the next one joins the same step back.
@@ -108,6 +123,7 @@ impl Draft {
             self.line = line;
         }
         self.text = text;
+        self.armed = None;
         self.caret.fit(&self.text);
         let id = self.picked.as_ref().and_then(Place::step);
         if id.is_some_and(|id| self.line.step(id).is_none()) {
@@ -327,6 +343,121 @@ impl Draft {
         Ok(())
     }
 
+    /// What a step's own fields say, for the person to change: those that
+    /// hold a word or a number. Where the run goes is wired, not typed.
+    /// `None` when there is no such step, or its block is unknown.
+    pub fn settings(&self, id: &str) -> Option<(&'static Block, Vec<Setting>)> {
+        let step = self.line.step(id)?;
+        let block = blocks::block(&step.block)?;
+        let fields = block.fields.iter().chain(COMMON);
+        let settings = fields.filter_map(|field| {
+            let words = field.kind.words();
+            let typed = matches!(field.kind, Kind::Text | Kind::Count(_) | Kind::Span);
+            if !typed && words.is_none() {
+                return None;
+            }
+            let value = match step.field(field.name) {
+                None => String::new(),
+                Some(Yaml::Str(text)) => text.clone(),
+                Some(Yaml::Int(number)) => number.to_string(),
+                Some(_) => return None,
+            };
+            Some(Setting {
+                name: field.name,
+                words,
+                required: field.required,
+                value,
+            })
+        });
+        Some((block, settings.collect()))
+    }
+
+    /// Give a step's fields these values; an empty one is taken out. All of
+    /// them or none, and one step back takes it all.
+    pub fn set_fields(&mut self, id: &str, values: &[(String, String)]) -> Result<(), Problem> {
+        let refuse = |words: String| Problem::new(None, words);
+        let (_, settings) = self
+            .settings(id)
+            .ok_or_else(|| refuse(format!("There is no step `{id}`.")))?;
+        let mut text = self.text.clone();
+        for (name, value) in values {
+            let Some(setting) = settings.iter().find(|one| one.name == name) else {
+                return Err(refuse(format!("`{name}` is not a field of this step.")));
+            };
+            let value = value.trim();
+            if value == setting.value {
+                continue;
+            }
+            if value.is_empty() && setting.required {
+                return Err(refuse(format!("`{name}` is needed.")));
+            }
+            let number = blocks::block(self.line.step(id).map_or("", |step| &step.block))
+                .and_then(|block| block.field(name))
+                .is_some_and(|field| matches!(field.kind, Kind::Count(_)));
+            let value = match value {
+                "" => None,
+                value if number => {
+                    Some(Yaml::Int(value.parse().map_err(|_| {
+                        refuse(format!("`{name}` is a whole number."))
+                    })?))
+                }
+                value => Some(Yaml::Str(value.into())),
+            };
+            let edit = Edit::Set {
+                id: id.into(),
+                key: name.clone(),
+                value,
+            };
+            text = apply(&text, &edit)?;
+        }
+        // A line that ran before must still run.
+        if self.problems.is_empty() {
+            if let Err(problems) = read(&text) {
+                if let Some(problem) = problems.into_iter().next() {
+                    return Err(problem);
+                }
+            }
+        }
+        self.change(text);
+        Ok(())
+    }
+
+    /// Draw the wire from a port to a card, or move the one it has.
+    pub fn wire(&mut self, from: &Place, out: &Out, to: &Place) -> Result<(), Problem> {
+        self.change(wiring::wire(&self.text, from, out, to)?);
+        Ok(())
+    }
+
+    /// Remove every wire that leaves a port. One step back takes it all.
+    pub fn unwire(&mut self, from: &Place, out: &Out) -> Result<(), Problem> {
+        let shown = canvas::canvas(&self.line);
+        let ends: Vec<Place> = shown
+            .links
+            .iter()
+            .filter(|link| shown.cards[link.from].place == *from && link.out == *out)
+            .map(|link| shown.cards[link.to].place.clone())
+            .collect();
+        if ends.is_empty() {
+            return Err(Problem::new(None, "No wire leaves this port."));
+        }
+        // A way the file's order gives cannot be cut; the others still are.
+        let mut text = self.text.clone();
+        let mut refused = None;
+        for to in ends {
+            match wiring::unwire(&text, from, out, &to) {
+                Ok(cut) => text = cut,
+                Err(problem) => refused = Some(problem),
+            }
+        }
+        match refused {
+            Some(problem) if text == self.text => Err(problem),
+            _ => {
+                self.change(text);
+                Ok(())
+            }
+        }
+    }
+
     /// Take the picked card out. True when there was one to take.
     pub fn remove(&mut self) -> Result<bool, Problem> {
         let text = match &self.picked {
@@ -431,6 +562,38 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slack_step_takes_a_channel_and_words_or_says_why_not() -> Result<(), Problem> {
+        let mut draft = Draft::open(Some(TEMPLATES[0].1.into()));
+        draft.add(New::Block("notify.slack"), None)?;
+        let id = draft.picked.as_ref().and_then(Place::step);
+        let id = id.map(str::to_string).unwrap_or_default();
+        let before = draft.text().to_string();
+        let set = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let empty = draft.set_fields(&id, &[set("channel", " ")]);
+        assert_eq!(
+            empty.map_err(|p| p.message),
+            Err("`channel` is needed.".into())
+        );
+        // One that is refused changes none.
+        assert!(draft
+            .set_fields(&id, &[set("channel", "#a"), set("nonsense", "x")])
+            .is_err());
+        assert_eq!(draft.text(), before);
+        draft.set_fields(&id, &[set("channel", "#ship"), set("message", "Out: now")])?;
+        let again = read(draft.text()).map_err(|problems| problems[0].clone())?;
+        let step = again.step(&id);
+        assert_eq!(step.and_then(|s| s.text("channel")), Some("#ship"));
+        assert_eq!(step.and_then(|s| s.text("message")), Some("Out: now"));
+        let settings = draft.settings(&id).map(|(_, settings)| settings);
+        let names = settings.unwrap_or_default();
+        assert_eq!(names.first().map(|s| s.value.as_str()), Some("#ship"));
+        assert!(draft.undo());
+        assert_eq!(draft.text(), before);
+        assert!(draft.settings("nobody").is_none());
+        Ok(())
+    }
 
     #[test]
     fn a_moved_card_is_in_the_file_and_stays() -> Result<(), Problem> {
