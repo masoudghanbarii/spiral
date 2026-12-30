@@ -128,18 +128,23 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
                             })
                         })
                         .collect();
-                    json(json!({
+                    let mut body = json!({
                         "ok": true,
                         "version": version,
                         "explicit": explicit,
-                        "chain": models.chain,
-                        "skipped": models
+                        "plan": entries,
+                    });
+                    // Only a factory that pauses something carries these
+                    // (issue #5115); every other keeps the four keys.
+                    if !models.paused.is_empty() {
+                        body["chain"] = json!(models.chain);
+                        body["skipped"] = models
                             .paused
                             .iter()
                             .map(|model| json!({"model": model, "reason": "paused"}))
-                            .collect::<Vec<_>>(),
-                        "plan": entries,
-                    }));
+                            .collect();
+                    }
+                    json(body);
                     0
                 }
                 Err(e) => {
