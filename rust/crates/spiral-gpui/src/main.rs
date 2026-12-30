@@ -894,6 +894,23 @@ impl Shell {
         if !self.panel_shows(Panel::Inspector, width) && self.inspector_focus.is_focused(window) {
             window.focus(&self.root_focus, cx);
         }
+        // A step's editor lives under its picked card. However the pick
+        // moved (a block added, a template, the file read again), the
+        // keys leave a name that no longer shows.
+        if let Some(Renaming {
+            target: Target::Step(place, id),
+            ..
+        }) = &self.renaming
+        {
+            let shown = self.screen == Screen::Factory
+                && self.state.desk.place.as_ref() == Some(place)
+                && self.factories.get(place).is_some_and(
+                    |line| matches!(&line.draft.picked, Some(Place::Step(picked)) if picked == id),
+                );
+            if !shown {
+                self.end_rename();
+            }
+        }
     }
 
     /// An open panel over the content, against its side of it. A press beside
@@ -1414,12 +1431,8 @@ impl Shell {
             }
             Act::Append(new) => line.draft.add(new, None),
             Act::Pick(place) => {
-                let other = line.draft.picked.as_ref() != Some(&place);
                 line.draft.pick(place);
                 reveal(line);
-                if other {
-                    self.renaming = None;
-                }
                 self.field = None;
                 cx.notify();
                 return;
@@ -5650,6 +5663,26 @@ mod tests {
             shell.screen = Screen::Factory;
             shell.act_on_factory(factory::Act::Pick(Place::Step("build".into())), cx);
             window.focus(&shell.root_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        // A block appended meanwhile takes the pick, and with it the editor.
+        shell.update(cx, |shell, cx| {
+            assert!(shell.renaming.is_some());
+            shell.set_field(Field::Rename, "gone".into(), cx);
+            let new = spiral_core::factory_line::canvas::New::Block("agent.review");
+            shell.act_on_factory(factory::Act::Append(new), cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.renaming.is_none() && shell.field.is_none());
+        });
+        // ⏎ now opens the new step's own id; the typed words are gone.
+        cx.simulate_keystrokes("enter enter");
+        shell.update(cx, |shell, cx| {
+            let line = shell.factory().map(|line| line.draft.text().to_string());
+            assert!(line.is_some_and(|text| !text.contains("gone") && text.contains("id: build")));
+            shell.act_on_factory(factory::Act::Pick(Place::Step("build".into())), cx);
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
