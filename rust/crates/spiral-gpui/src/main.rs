@@ -148,6 +148,10 @@ struct Review {
     read: Option<u64>,
     /// What was last read; a failed read keeps it.
     change: Option<Change>,
+    /// When a read last answered, in unix seconds (issue #5264).
+    confirmed: Option<u64>,
+    /// The last read failed, so what is shown is older than it looks.
+    failed: bool,
     /// The live branch of the run's worktree as the last read found it
     /// (issue #4687); `None` when no worktree was asked about.
     branch: Option<Result<BranchStatus, String>>,
@@ -155,6 +159,14 @@ struct Review {
     revision: u64,
     /// The diff opens at the file written last (issue #5306).
     following: bool,
+}
+
+/// How long ago the shown change was confirmed (issue #5264).
+fn checked_words(age: u64) -> String {
+    match age {
+        0..=59 => "checked just now".into(),
+        _ => format!("checked {} ago", age_words(age)),
+    }
 }
 
 /// Follow goes on only while reads come from a live worktree that has a
@@ -4498,7 +4510,8 @@ impl Shell {
         let outcome = notify::handle_click(
             &payload,
             || {
-                cx.activate(true);
+                // The window too: the app alone leaves it minimized.
+                self.bring_to_front(cx);
                 true
             },
             || false,
@@ -4642,8 +4655,10 @@ impl Shell {
                     // A failed read keeps the old cards, never the old branch.
                     this.review.branch = reading.branch;
                     this.review.following &= keeps_following(live, &reading.change);
+                    this.review.failed = reading.change.is_err();
                     match reading.change {
                         Ok(change) => {
+                            this.review.confirmed = this.review.read;
                             if this.review.change != change {
                                 this.review.change = change;
                                 this.review.revision = this.review.revision.wrapping_add(1);
@@ -4663,6 +4678,14 @@ impl Shell {
         // `reading` and sets the change; a dropped task is cancelled at
         // once and "Reading the change…" never left.
         task.detach();
+    }
+
+    /// Read the change again now, not at the next due time (issue #5264).
+    fn retry_review(&mut self, cx: &mut Context<Self>) {
+        self.review.read = None;
+        self.read_review(cx);
+        self.refresh_pane();
+        cx.notify();
     }
 
     /// The card the diff follows: none unless asked to (issue #5306).
@@ -4756,14 +4779,27 @@ impl Shell {
                     .change
                     .as_ref()
                     .filter(|_| self.review.item.as_ref() == Some(item));
-                let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                let ours = self.review.item.as_ref() == Some(item);
+                let read = self.review.read.is_some() && ours;
+                let checked = self
+                    .review
+                    .confirmed
+                    .filter(|_| ours)
+                    .map(|at| checked_words(self.now_secs().saturating_sub(at)));
+                let failed = self.review.failed && ours;
                 let follow = change.and_then(|change| self.followed(change));
                 PaneView {
                     found: Vec::new(),
                     shown: None,
                     pane,
                     title: title.clone(),
-                    subtitle: change.map(Change::summary).unwrap_or_default(),
+                    subtitle: change
+                        .map(Change::summary)
+                        .into_iter()
+                        .chain(failed.then(|| "refresh failed".into()))
+                        .chain(checked)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
                     cards: change
                         .map(|change| change.cards.clone())
                         .unwrap_or_default(),
@@ -4774,6 +4810,7 @@ impl Shell {
                     blank: match (read, change) {
                         (false, _) => Blank::Reading("Reading the change…"),
                         (true, Some(_)) => Blank::Said("Nothing changed yet"),
+                        (true, None) if failed => Blank::Said("The change could not be read"),
                         (true, None) => Blank::Said("No worktree or pull request for this item"),
                     },
                 }
@@ -5703,6 +5740,14 @@ impl Render for Shell {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_follow(cx));
             std::rc::Rc::new(listener) as DeskAction
         });
+        let retry = (self.review.failed
+            && !self.review.reading
+            && self.review.item == desk_target
+            && self.open_pane == Some(Pane::Diff))
+        .then(|| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.retry_review(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
         let branch = self
             .review
             .branch
@@ -6001,6 +6046,7 @@ impl Render for Shell {
                                                         close_pane,
                                                         open_on_github,
                                                         follow_latest,
+                                                        retry,
                                                     )
                                                     .into_any_element(),
                                                     None => work_items_panel(
@@ -8584,6 +8630,77 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #5264: a failed read says so, keeps when the change was last
+    /// confirmed, and is read again on request.
+    #[gpui::test]
+    fn a_failed_read_says_how_old_the_diff_is_and_can_be_retried(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Diff, cx);
+        });
+        cx.run_until_parked();
+        let said = |shell: &Shell| {
+            let pane = shell.pane_view.as_ref().expect("the pane");
+            (pane.subtitle.clone(), pane.blank)
+        };
+        shell.update(cx, |shell, _| {
+            shell.review.item = shell.desk_target();
+            shell.review.read = Some(shell.now_secs());
+            shell.review.confirmed = None;
+            shell.review.change = None;
+            shell.review.failed = true;
+            shell.refresh_pane();
+            assert_eq!(
+                said(shell),
+                (
+                    "refresh failed".into(),
+                    Blank::Said("The change could not be read")
+                ),
+                "a failure is not an empty result"
+            );
+            shell.review.change = Some(spiral_core::run_diff::Change::new(None, None, ""));
+            shell.review.confirmed = Some(shell.now_secs().saturating_sub(180));
+            shell.refresh_pane();
+            let (words, _) = said(shell);
+            assert!(
+                words.ends_with("refresh failed · checked 3m ago"),
+                "{words}"
+            );
+        });
+        shell.update(cx, |shell, cx| {
+            shell.retry_review(cx);
+            assert!(shell.review.reading, "read again before it is due");
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(!shell.review.reading));
+    }
+
+    /// Issue #5252: a clicked notification reveals the window itself, not
+    /// only the app.
+    #[gpui::test]
+    fn a_notification_brings_its_window_to_the_front(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.is_window_active()));
+        shell.update(cx, |shell, cx| {
+            let payload = super::NotificationPayload {
+                kind: "run_failed".into(),
+                item: item(3).to_string(),
+                run: None,
+                issue: Some(3),
+                factory: "f".into(),
+                span_id: "s".into(),
+            };
+            shell.apply_notification(payload, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        assert_eq!(target(&shell, cx), Some(3));
     }
 
     #[gpui::test]

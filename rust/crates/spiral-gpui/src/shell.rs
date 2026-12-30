@@ -1334,6 +1334,7 @@ pub fn pane_panel(
     on_close: Option<DeskAction>,
     on_open_github: Option<DeskAction>,
     on_follow: Option<DeskAction>,
+    on_retry: Option<DeskAction>,
 ) -> impl IntoElement {
     let body = if view.cards.is_empty() && view.blank.reading() {
         // The run log is a session's; the diff is not.
@@ -1402,6 +1403,14 @@ pub fn pane_panel(
                         .text_color(rgb(TEXT_MUTED))
                         .child(view.subtitle.clone()),
                 )
+                .children(on_retry.map(|on_retry| {
+                    let button = compact_button("Retry".into(), ButtonKind::Secondary, 12.0, 4.0);
+                    press(
+                        div().id("retry-read").flex_shrink_0().child(button),
+                        Feel::Fitted(RADIUS_MD),
+                        move |event, window, cx| on_retry(event, window, cx),
+                    )
+                }))
                 .children(on_follow.map(|on_follow| {
                     let (words, kind) = match view.follow {
                         Some(_) => ("✓ Following latest", ButtonKind::Primary),
@@ -2496,6 +2505,7 @@ impl Render for ConversationPreview {
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
+                None,
                 None,
                 None,
                 None,
