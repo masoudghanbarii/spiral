@@ -2542,7 +2542,7 @@ fn test_page_contract_lifecycle_buttons() {
         "'/api/runs/'+encodeURIComponent(item)+'/'+verb",
         "steering\u{2026}",
         "it.lifecycle||{}",
-        "lifecycleBusy===it.item",
+        "lifecycleBusy.has(it.item)",
         "data-pause",
         "data-resume",
         "l.pause_reason?' disabled'",

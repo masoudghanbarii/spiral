@@ -351,9 +351,9 @@ return parts.length?parts.join(' '):'<span class="dim">-</span>';}
 // surface itself: the endpoint is loopback-only (127.0.0.1), the same
 // boundary every mutating `spiral` command uses, so the button only
 // reaches a dashboard the operator is running on their own machine.
-let retryBusy=null;
+const retryBusy=new Set();
 function retryCell(it){const r=it.retry||{};
- if(retryBusy===it.item)return pill('warn','retrying…');
+ if(retryBusy.has(it.item))return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
  if(it.state!=='failed')return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
@@ -372,9 +372,9 @@ function retryAlert(msg){document.getElementById('retryAlert').innerHTML=
 // refuse it - never inferred; a refused command shows the server's
 // message in the #retryAlert region and restores the button. The same
 // loopback boundary every mutating button rides.
-let lifecycleBusy=null;
+const lifecycleBusy=new Set();
 function lifecycleCell(it){const l=it.lifecycle||{};
- if(lifecycleBusy===it.item)return pill('warn','steering…');
+ if(lifecycleBusy.has(it.item))return pill('warn','steering…');
  if(l.paused)return '<button type="button" class="rbtn" data-resume="'+esc(it.item)+
   '" title="resume: the run continues from its last clean boundary">resume</button>';
  return '<button type="button" class="rbtn" data-pause="'+esc(it.item)+'"'+
@@ -498,16 +498,16 @@ function initControlEvents(){document.addEventListener('click',function(e){
  document.getElementById('timelineBox').addEventListener('keydown',timelineTrap);}
 function lifecycleAlert(msg){document.getElementById('retryAlert').innerHTML=
  '<div class="warnbar" role="alert">run lifecycle: '+esc(String(msg))+'</div>';}
-async function postLifecycleAction(item,verb){if(lifecycleBusy)return;
+async function postLifecycleAction(item,verb){if(lifecycleBusy.has(item))return;
  if(!confirm(verb+' the run of '+item+'?'))return;
- lifecycleBusy=item;pollItems();
+ lifecycleBusy.add(item);pollItems();
  try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/'+verb,
   {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   const data=await res.json().catch(function(){return null;});
   if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
    lifecycleAlert(verb+' refused ('+res.status+'): '+msg);}
  }catch(e){lifecycleAlert(verb+' failed: '+e);}
- finally{lifecycleBusy=null;pollItems();}}
+ finally{lifecycleBusy.delete(item);pollItems();}}
 function pauseItem(item){postLifecycleAction(item,'pause');}
 function resumeItem(item){postLifecycleAction(item,'resume');}
 function initLifecycleEvents(){const el=document.getElementById('workitems');
@@ -515,16 +515,16 @@ function initLifecycleEvents(){const el=document.getElementById('workitems');
  if(!btn)return;
  if(btn.hasAttribute('data-pause'))pauseItem(btn.getAttribute('data-pause'));
  else if(btn.hasAttribute('data-resume'))resumeItem(btn.getAttribute('data-resume'));});}
-async function retryItem(item){if(retryBusy)return;
+async function retryItem(item){if(retryBusy.has(item))return;
  if(!confirm('retry the last failed run of '+item+'?'))return;
- retryBusy=item;pollItems();
+ retryBusy.add(item);pollItems();
  try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/retry',
   {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   const data=await res.json().catch(function(){return null;});
   if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
    retryAlert('refused ('+res.status+'): '+msg);}
  }catch(e){retryAlert('failed: '+e);}
- finally{retryBusy=null;pollItems();}}
+ finally{retryBusy.delete(item);pollItems();}}
 function initRetryEvents(){const el=document.getElementById('workitems');
  el.addEventListener('click',function(e){const t=e.target;const btn=t&&t.closest?t.closest('button.rbtn'):null;
  if(btn&&btn.hasAttribute('data-faillog'))return; // the failure-log viewer's own button (issue #193)
@@ -537,7 +537,7 @@ function initRetryEvents(){const el=document.getElementById('workitems');
 // item back to its pre-archive state. A refused action shows the
 // server's message and restores the button; the dispatch listens on the
 // document so the buttons work from the table and the archived board.
-let archiveBusy=null;
+const archiveBusy=new Set();
 function archiveAlert(msg){document.getElementById('archiveAlert').innerHTML=
  '<div class="warnbar" role="alert">archive: '+esc(String(msg))+'</div>';}
 function restoreBtn(it){return '<button type="button" class="rbtn" data-restore="'+esc(it.item)+
@@ -546,14 +546,14 @@ function archiveCell(it){return it.archived===true||it.state==='archived'
  ?restoreBtn(it)
  :'<button type="button" class="rbtn" data-archive="'+esc(it.item)+
   '" title="archive: out of the active boards, timeline stays readable, restorable">archive</button>';}
-async function postArchiveAction(item,verb,body){if(archiveBusy)return;archiveBusy=item;pollItems();
+async function postArchiveAction(item,verb,body){if(archiveBusy.has(item))return;archiveBusy.add(item);pollItems();
  try{const res=await fetch('/api/items/'+encodeURIComponent(item)+'/'+verb,
   {method:'POST',headers:{'Content-Type':'application/json'},body:body});
   const data=await res.json().catch(function(){return null;});
   if(!res.ok){const msg=(data&&(data.message||data.error))||('HTTP '+res.status);
    archiveAlert(verb+' refused ('+res.status+'): '+msg);}
  }catch(e){archiveAlert(verb+' failed: '+e);}
- finally{archiveBusy=null;pollItems();}}
+ finally{archiveBusy.delete(item);pollItems();}}
 function archiveItem(item){if(!confirm('archive '+item+'? it leaves the active boards and can be restored'))return;
  postArchiveAction(item,'archive','{"confirm":true}');}
 function restoreItem(item){postArchiveAction(item,'restore','{}');}
