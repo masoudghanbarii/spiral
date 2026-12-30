@@ -4048,7 +4048,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_checks_drops_a_superseded_run() {
+    fn parse_checks_drops_a_superseded_run() -> Result<(), GhError> {
         let run = |conclusion: &str, at: &str| {
             json!({"name": "test", "workflowName": "ci", "status": "COMPLETED",
                 "conclusion": conclusion, "startedAt": at, "completedAt": at})
@@ -4057,9 +4057,10 @@ mod tests {
             run("CANCELLED", "2026-12-01T10:00:00Z"),
             run("SUCCESS", "2026-12-01T11:00:00Z"),
         ]});
-        let checks = parse_checks(&doc).expect("the rollup parses");
+        let checks = parse_checks(&doc)?;
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
+        Ok(())
     }
 
     #[test]
