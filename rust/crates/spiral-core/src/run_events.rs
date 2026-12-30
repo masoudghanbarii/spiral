@@ -413,14 +413,15 @@ impl RunEventPipeline {
             .unwrap_or(0)
     }
 
-    /// Park until an event, a close, or the timeout. The serve writer
-    /// loop calls this between drains.
-    pub fn wait(&self, timeout: Duration) {
+    /// Park until an event newer than `seen` (the writer's
+    /// [`RunStreamWriter::delivered`]), a close, or the timeout. The serve
+    /// writer loop calls this between drains.
+    pub fn wait(&self, seen: u64, timeout: Duration) {
         let inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return,
         };
-        if inner.closed || !inner.ring.is_empty() {
+        if inner.closed || inner.next_seq - 1 > seen {
             return;
         }
         let _ = self.available.wait_timeout(inner, timeout);
@@ -746,6 +747,19 @@ mod tests {
         }
     }
 
+    /// A writer that drained everything parks: events still held in the
+    /// ring are not news to it, or the serve writer loop spins.
+    #[test]
+    fn wait_parks_a_writer_that_drained_the_ring() {
+        let pipeline = RunEventPipeline::create("o/r#12", 8);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        writer.drain(&mut Harness::new()).expect("drain");
+        let started = std::time::Instant::now();
+        pipeline.wait(writer.delivered(), Duration::from_millis(100));
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
+
     /// (a) Throughput: 1000 events with no boundaries go out in one
     /// transport write, not one per event - publish time must not scale
     /// with per-chunk round trips.
@@ -1026,7 +1040,7 @@ mod tests {
                 background.publish(KIND_HEALTH, serde_json::json!({ "t": 1 }), false);
             }
         });
-        pipeline.wait(Duration::from_millis(250));
+        pipeline.wait(0, Duration::from_millis(250));
         publisher.join().expect("publisher");
         assert!(pipeline.head() >= 1);
     }

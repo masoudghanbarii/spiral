@@ -14608,7 +14608,10 @@ fn spawn_event_writer(
     std::thread::spawn(move || {
         let mut transport = SocketTransport { socket };
         loop {
-            pipeline.wait(Duration::from_millis(EVENT_WATCH_POLL_MS * 4));
+            pipeline.wait(
+                writer.delivered(),
+                Duration::from_millis(EVENT_WATCH_POLL_MS * 4),
+            );
             match writer.drain(&mut transport) {
                 Ok(DrainOutcome::Sent { .. }) => continue,
                 // A disconnecting client stops its stream (issue #3915):
