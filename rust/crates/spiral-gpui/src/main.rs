@@ -49,11 +49,11 @@ use spiral_gpui::screens::templates;
 use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
-    age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
-    palette_entries, palette_items, pane_panel, title_bar_with, toast, window_options,
-    work_items_panel, working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick,
-    PaletteAction, Pane, PaneScroll, PaneView, Rename, SearchText, ShellAction, TitleBarStatus,
-    WorkItems, WorkingTree,
+    age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu,
+    matching_commands, not_built, palette_entries, palette_items, pane_panel, title_bar_with,
+    toast, window_options, work_items_panel, working_tree, Blank, DeskAction, Field,
+    InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView, Rename,
+    SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
 use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
@@ -279,8 +279,31 @@ struct Parked {
     talk: AgentConversation,
 }
 
+/// What the palette lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PaletteMode {
+    #[default]
+    Commands,
+    /// The sessions to go to.
+    Navigation,
+    /// The commands the Terminal has run.
+    History,
+    /// Its line is the current tab's new name.
+    Rename,
+}
+
+/// The tab the window's Terminal goes by among the conversations' numbers.
+const TERMINAL_TAB: u64 = u64::MAX;
+/// The palette does not scroll, so a list of sessions or commands stops here.
+const PALETTE_ROWS: usize = 10;
+/// The most output lines of one block that go into a prompt.
+const ATTACHED_LINES: usize = 40;
+
 struct Shell {
     screen: Screen,
+    palette_mode: PaletteMode,
+    /// The tabs a Close asked to discard once, and when.
+    close_armed: Option<(Vec<u64>, u64)>,
     /// The conversation or the Terminal, whichever showed last.
     session: Screen,
     /// What the last click has to say.
@@ -823,7 +846,8 @@ impl Shell {
             if !blocks.is_empty() {
                 let active = here && self.screen == Screen::Terminal;
                 let busy = blocks.running();
-                add(place, u64::MAX, OwnKind::Terminal, "Terminal", busy, active);
+                let name = blocks.name().unwrap_or("Terminal");
+                add(place, TERMINAL_TAB, OwnKind::Terminal, name, busy, active);
             }
         }
         for one in &self.parked {
@@ -1042,6 +1066,8 @@ impl Shell {
             focused_once: false,
             palette_open: false,
             palette_query: String::new(),
+            palette_mode: PaletteMode::default(),
+            close_armed: None,
             palette_selected: 0,
             blink: Blink::default(),
         }
@@ -1908,10 +1934,18 @@ impl Shell {
                 self.refresh_blocks(cx);
             }
             Command::CopyBlock | Command::CopyCommand | Command::CopyOutput => {
-                let text = self.blocks.latest().map(|(line, output)| match command {
-                    Command::CopyCommand => line.to_string(),
-                    Command::CopyOutput => output,
-                    _ => format!("{line}\n{output}"),
+                // The selected blocks, else the newest.
+                let mut blocks = self.blocks.picked_text();
+                if blocks.is_empty() {
+                    blocks.extend(self.blocks.latest());
+                }
+                let text = (!blocks.is_empty()).then(|| {
+                    let each = blocks.into_iter().map(|(line, output)| match command {
+                        Command::CopyCommand => line.to_string(),
+                        Command::CopyOutput => output,
+                        _ => format!("{line}\n{output}"),
+                    });
+                    each.collect::<Vec<_>>().join("\n")
                 });
                 match text {
                     Some(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
@@ -1927,7 +1961,346 @@ impl Shell {
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
             Command::Front => cx.activate(true),
+            Command::PreviousBlock
+            | Command::NextBlock
+            | Command::AllBlocks
+            | Command::BlockTop
+            | Command::BlockBottom
+            | Command::AttachBlocks => self.block_command(command, window, cx),
+            Command::RenameTab => self.rename_tab(window, cx),
+            Command::CloseTab | Command::CloseOtherTabs | Command::CloseTabsBelow => {
+                self.close_tabs(command, window, cx)
+            }
+            Command::Navigation => {
+                self.state.desk.own = self.own_sessions();
+                if self.navigation_rows().is_empty() {
+                    self.toast = Some((
+                        "No session to go to".into(),
+                        "Ask the agent or run a command first.",
+                    ));
+                } else {
+                    self.open_palette(window, cx);
+                    self.palette_mode = PaletteMode::Navigation;
+                }
+                cx.notify();
+            }
+            Command::History => {
+                if self.history.is_empty() {
+                    self.toast = Some((
+                        "No command yet".into(),
+                        "Run a command in the Terminal first.",
+                    ));
+                } else {
+                    self.open_palette(window, cx);
+                    self.palette_mode = PaletteMode::History;
+                }
+                cx.notify();
+            }
         }
+    }
+
+    /// Select, scroll to and hand on the Terminal's blocks.
+    fn block_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // What an earlier line said no longer holds.
+        self.toast = None;
+        if self.blocks.is_empty() {
+            self.toast = Some((
+                "No block to select".into(),
+                "Run a command in the Terminal first.",
+            ));
+            return cx.notify();
+        }
+        let selects = matches!(
+            command,
+            Command::PreviousBlock | Command::NextBlock | Command::AllBlocks
+        );
+        if !selects && self.blocks.picked().is_none() {
+            self.toast = Some((
+                "No block is selected".into(),
+                "Select one with ⌘↑ or from the Blocks menu.",
+            ));
+            return cx.notify();
+        }
+        if command == Command::AttachBlocks {
+            return self.attach_blocks(window, cx);
+        }
+        if self.screen != Screen::Terminal {
+            self.show(Screen::Terminal, window, cx);
+        }
+        match command {
+            Command::PreviousBlock => {
+                self.blocks.pick_step(true);
+            }
+            Command::NextBlock => {
+                self.blocks.pick_step(false);
+            }
+            Command::AllBlocks => {
+                self.blocks.pick_all();
+            }
+            _ => {}
+        }
+        self.refresh_blocks(cx);
+        let Some(picked) = self.blocks.picked() else {
+            return;
+        };
+        match command {
+            Command::BlockTop => self.blocks_scroll.scroll_to_edge(*picked.start(), false),
+            Command::BlockBottom => self.blocks_scroll.scroll_to_edge(*picked.end(), true),
+            Command::NextBlock => self.blocks_scroll.reveal(*picked.end()),
+            _ => self.blocks_scroll.reveal(*picked.start()),
+        }
+    }
+
+    /// Put the selected blocks on the prompt, after what is typed there.
+    fn attach_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut prompt = self.prompt.trim_end().to_string();
+        for (command, output) in self.blocks.picked_text() {
+            let lines: Vec<&str> = output.lines().collect();
+            let left = lines.len().saturating_sub(ATTACHED_LINES);
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str("$ ");
+            prompt.push_str(command);
+            if left > 0 {
+                prompt.push_str(&format!("\n… {left} earlier lines"));
+            }
+            for line in &lines[left..] {
+                prompt.push('\n');
+                prompt.push_str(line);
+            }
+        }
+        self.edits.remove(&Field::Prompt);
+        self.prompt = prompt;
+        self.show(Screen::NewConversation, window, cx);
+    }
+
+    /// The tab the person is on, when it has something in it: the
+    /// conversation or the Terminal, whichever showed last.
+    fn current_tab(&self) -> Option<u64> {
+        match self.session {
+            Screen::Terminal => (!self.blocks.is_empty()).then_some(TERMINAL_TAB),
+            _ => (!self.talk.is_empty()).then_some(self.talk_id),
+        }
+    }
+
+    fn rename_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_tab().is_none() {
+            self.toast = Some((
+                "No tab to rename".into(),
+                "Ask the agent or run a command first.",
+            ));
+            return cx.notify();
+        }
+        let name = match self.session {
+            Screen::Terminal => self.blocks.name().unwrap_or("Terminal"),
+            _ => self.talk.title().unwrap_or_default(),
+        }
+        .to_string();
+        self.show(self.session, window, cx);
+        self.open_palette(window, cx);
+        self.palette_mode = PaletteMode::Rename;
+        let mut edit = fields::Edit::at_end(&name);
+        edit.anchor = 0;
+        self.edits.insert(Field::Palette, edit);
+        self.palette_query = name;
+    }
+
+    /// Discard tabs of the project the window is in. What they hold lives
+    /// only in the window, so the same choice has to be made twice.
+    fn close_tabs(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current_tab();
+        let place = self.state.desk.place.clone();
+        let mut tabs: Vec<u64> = self
+            .own_sessions()
+            .into_iter()
+            .filter(|one| Some(&one.project) == place.as_ref())
+            .map(|one| one.id)
+            .collect();
+        // With no project yet the current tab is listed nowhere.
+        if place.is_none() {
+            tabs.extend(current);
+        }
+        let closing: Vec<u64> = match (command, current) {
+            (Command::CloseTab, Some(current)) => vec![current],
+            (Command::CloseOtherTabs, _) => {
+                tabs.into_iter().filter(|id| Some(*id) != current).collect()
+            }
+            (Command::CloseTabsBelow, Some(current)) => {
+                tabs.into_iter().filter(|id| *id > current).collect()
+            }
+            _ => Vec::new(),
+        };
+        if closing.is_empty() {
+            self.toast = Some(("No tab to close".into(), "There is none that line names."));
+            return cx.notify();
+        }
+        let now = self.now_secs();
+        let armed = matches!(&self.close_armed, Some((ids, at))
+            if *ids == closing && now.saturating_sub(*at) <= STOP_CONFIRM_SECONDS);
+        if !armed {
+            let words = match closing.len() {
+                1 => "Close 1 tab?".to_string(),
+                many => format!("Close {many} tabs?"),
+            };
+            self.close_armed = Some((closing, now));
+            self.toast = Some((words, "Choose it again to discard what they hold."));
+            return cx.notify();
+        }
+        self.close_armed = None;
+        for id in closing {
+            self.close_tab(id, cx);
+        }
+        if matches!(self.screen, Screen::NewConversation | Screen::Terminal) {
+            self.show(self.session, window, cx);
+        }
+    }
+
+    fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if id == TERMINAL_TAB {
+            // Dropping the command stops it.
+            self.command = None;
+            self._command_task = None;
+            self._folder_task = None;
+            self.blocks = TerminalBlocks::default();
+            self.folder_tree = None;
+            self.command_line.clear();
+            self.history.clear();
+            self.history_at = None;
+            self.edits.remove(&Field::Command);
+            self.session = Screen::NewConversation;
+            return self.refresh_blocks(cx);
+        }
+        // Dropping the reply stops the agent.
+        self.replies.remove(&id);
+        self._reply_tasks.remove(&id);
+        if id != self.talk_id {
+            self.parked.retain(|one| one.id != id);
+            return;
+        }
+        // The newest conversation left behind takes its place.
+        let place = self.state.desk.place.as_deref();
+        let next = self
+            .parked
+            .iter()
+            .enumerate()
+            .filter(|(_, one)| Some(one.project.as_str()) == place)
+            .max_by_key(|(_, one)| one.id)
+            .map(|(at, _)| at);
+        match next {
+            Some(at) => {
+                let next = self.parked.remove(at);
+                (self.talk, self.talk_id) = (next.talk, next.id);
+            }
+            None => {
+                self.talk = self.talk.another();
+                self.talks += 1;
+                self.talk_id = self.talks;
+            }
+        }
+        self.conversation_notice = None;
+        self.refresh_talk(cx);
+    }
+
+    /// The sessions of every project, as the Navigation Palette lists them.
+    fn navigation_rows(&self) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        let mut rows = Vec::new();
+        for project in projects::projects(&self.state) {
+            for one in &project.own {
+                let action = PaletteAction::Tab {
+                    project: one.project.clone(),
+                    id: one.id,
+                    terminal: one.kind == OwnKind::Terminal,
+                };
+                let label = format!("{} · {}", one.name, project.name);
+                rows.push((label.into(), "".into(), action));
+            }
+            for one in &project.sessions {
+                let label = format!(
+                    "{} #{} · {}",
+                    spiral_core::projects::agent_name(&one.agent),
+                    one.item.issue,
+                    project.name
+                );
+                let action = PaletteAction::Session(one.item.clone());
+                rows.push((label.into(), "".into(), action));
+            }
+        }
+        rows
+    }
+
+    /// The palette's rows: what is painted, and what the keys walk.
+    fn palette_rows(&self, cx: &App) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        let needle = self.palette_query.to_lowercase();
+        match self.palette_mode {
+            PaletteMode::Commands => {}
+            PaletteMode::Navigation => {
+                return self
+                    .navigation_rows()
+                    .into_iter()
+                    .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
+                    .take(PALETTE_ROWS)
+                    .collect()
+            }
+            PaletteMode::History => {
+                return self
+                    .history
+                    .iter()
+                    .rev()
+                    .filter(|line| line.to_lowercase().contains(&needle))
+                    .take(PALETTE_ROWS)
+                    .map(|line| {
+                        let action = PaletteAction::Recall(line.clone());
+                        (line.clone().into(), "".into(), action)
+                    })
+                    .collect()
+            }
+            PaletteMode::Rename => {
+                let label = format!("Rename to {}", self.palette_query);
+                return vec![(label.into(), "⏎".into(), PaletteAction::Rename)];
+            }
+        }
+        let mut rows: Vec<(SharedString, SharedString, PaletteAction)> =
+            palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
+                .into_iter()
+                .map(|(label, shortcut, action)| {
+                    // The keys as they are bound now.
+                    let id = match action {
+                        PaletteAction::NewConversation => Some(Id::NewConversation),
+                        PaletteAction::Settings => Some(Id::Settings),
+                        PaletteAction::Search => Some(Id::SearchItems),
+                        PaletteAction::Back => Some(Id::Back),
+                        PaletteAction::Forward => Some(Id::Forward),
+                        _ => None,
+                    };
+                    let shortcut = match id {
+                        Some(id) => keys_in_force::keymap(cx).chord(id).printed().into(),
+                        None => shortcut.into(),
+                    };
+                    (label.into(), shortcut, action)
+                })
+                .collect();
+        // Listed once asked for: the palette does not scroll.
+        if !needle.is_empty() {
+            let lines = [
+                ("Select all blocks", Command::AllBlocks),
+                ("Rename the current tab", Command::RenameTab),
+                ("Close the current tab", Command::CloseTab),
+                ("Close other tabs", Command::CloseOtherTabs),
+                ("Close tabs below", Command::CloseTabsBelow),
+                ("Show command history", Command::History),
+            ];
+            rows.extend(
+                lines.map(|(label, command)| {
+                    (label.into(), "".into(), PaletteAction::Menu(command))
+                }),
+            );
+        }
+        rows.extend(palette_items(&self.state, &self.palette_query));
+        matching_commands(&self.palette_query, &rows)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// The folder the Terminal's next command runs in.
@@ -2095,6 +2468,7 @@ impl Shell {
             dropped: self.blocks.dropped(),
             blank: Blank::default(),
             follow: None,
+            picked: self.blocks.picked(),
         });
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -2120,6 +2494,8 @@ impl Shell {
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
             "enter" if !command => self.run_command(cx),
+            // A selection is let go first; the line is kept.
+            "escape" if self.blocks.unpick() => self.refresh_blocks(cx),
             "escape" => {
                 self.command_line.clear();
                 self.history_at = None;
@@ -2382,6 +2758,7 @@ impl Shell {
             dropped: self.talk.dropped(),
             blank: Blank::default(),
             follow: None,
+            picked: None,
         });
         if self.talk_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -2443,6 +2820,7 @@ impl Shell {
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = true;
+        self.palette_mode = PaletteMode::Commands;
         self.field = None;
         self.palette_query.clear();
         // Every open starts the palette's own line over; its edits and
@@ -2456,6 +2834,7 @@ impl Shell {
     /// Close the palette; the prompt takes the keyboard back.
     fn close_palette(&mut self) {
         self.palette_open = false;
+        self.palette_mode = PaletteMode::Commands;
         self.field = self.own_field();
     }
 
@@ -2530,6 +2909,49 @@ impl Shell {
                 self.act(ShellAction::Edit(Field::Items), window, cx);
             }
             PaletteAction::Close => self.close_palette(),
+            PaletteAction::Menu(command) => {
+                self.close_palette();
+                self.run_menu(command, window, cx);
+            }
+            PaletteAction::Tab {
+                project,
+                id,
+                terminal,
+            } => {
+                self.close_palette();
+                let to = if terminal {
+                    ShellAction::OpenOwn(project, Command::FocusTerminal)
+                } else {
+                    ShellAction::OpenSession(project, id)
+                };
+                self.act(to, window, cx);
+            }
+            PaletteAction::Session(item) => {
+                self.close_palette();
+                self.act(ShellAction::OpenItem(item), window, cx);
+            }
+            PaletteAction::Recall(line) => {
+                self.close_palette();
+                self.show(Screen::Terminal, window, cx);
+                self.edits.remove(&Field::Command);
+                self.command_line = line;
+                self.history_at = None;
+            }
+            PaletteAction::Rename => {
+                let name = self.palette_query.trim().to_string();
+                // An empty name keeps the line open.
+                if name.is_empty() {
+                    return;
+                }
+                if self.session == Screen::Terminal {
+                    self.blocks.rename(&name);
+                } else {
+                    self.talk.rename(&name);
+                    self.refresh_talk(cx);
+                }
+                self.close_palette();
+                cx.notify();
+            }
             PaletteAction::Assign | PaletteAction::RunNext => {
                 self.close_palette();
                 self.assign(cx);
@@ -3299,6 +3721,7 @@ impl Shell {
                     key: format!("{item} diff {}", self.review.revision),
                     dropped: 0,
                     follow,
+                    picked: None,
                     blank: match (read, change) {
                         (false, _) => Blank::Reading("Reading the change…"),
                         (true, Some(_)) => Blank::Said("Nothing changed yet"),
@@ -3334,6 +3757,7 @@ impl Shell {
                     dropped: self.follow.log.dropped,
                     blank,
                     follow: None,
+                    picked: None,
                 }
             }
         };
@@ -3458,23 +3882,16 @@ impl Shell {
     }
 
     /// What ↑, ↓ and ⏎ walk: the rows the palette paints, in its order.
-    fn palette_keyed(&self) -> Vec<PaletteAction> {
-        let mut actions = palette_actions(
-            &self.palette_query,
-            self.has_inspector(),
-            self.queue_any(),
-            self.live_any(),
-        );
-        let items = palette_items(&self.state, &self.palette_query);
-        actions.extend(items.into_iter().map(|(_, _, action)| action));
-        actions
+    fn palette_keyed(&self, cx: &App) -> Vec<PaletteAction> {
+        let rows = self.palette_rows(cx);
+        rows.into_iter().map(|(_, _, action)| action).collect()
     }
 
     /// The selected row as painted: rows that left since the last key
     /// keep the highlight on the last one.
-    fn palette_at(&self) -> usize {
+    fn palette_at(&self, cx: &App) -> usize {
         self.palette_selected
-            .min(self.palette_keyed().len().saturating_sub(1))
+            .min(self.palette_keyed(cx).len().saturating_sub(1))
     }
 
     fn queue_any(&self) -> bool {
@@ -3484,20 +3901,6 @@ impl Shell {
     fn live_any(&self) -> bool {
         self.facts.live.iter().any(|run| self.added(&run.item))
     }
-}
-
-fn palette_actions(
-    query: &str,
-    has_inspector: bool,
-    queued: bool,
-    live: bool,
-) -> Vec<PaletteAction> {
-    let needle = query.to_lowercase();
-    palette_entries(has_inspector, queued, live)
-        .into_iter()
-        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
-        .map(|(_, _, action)| action)
-        .collect()
 }
 
 /// One read-only snapshot of the trace store, folded into item views.
@@ -3845,11 +4248,21 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .track_focus(&self.root_focus)
             // While a field types - a search, the prompt, the palette -
-            // the Edit menu's keys are the field's (issue #3947).
-            .when(
-                self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile,
-                |root| root.key_context("TextField"),
-            )
+            // the Edit menu's keys are the field's (issue #3947). The block
+            // keys are the Terminal's, while nothing else is typed in.
+            .key_context({
+                let typing =
+                    self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile;
+                let blocks = self.screen == Screen::Terminal
+                    && !self.palette_open
+                    && matches!(self.field, None | Some(Field::Command));
+                match (typing, blocks) {
+                    (true, true) => "TextField Terminal",
+                    (true, false) => "TextField",
+                    (false, true) => "Terminal",
+                    (false, false) => "",
+                }
+            })
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.go(true, window, cx)),
@@ -4030,14 +4443,14 @@ impl Render for Shell {
                 if this.palette_open {
                     match key {
                         "escape" => this.close_palette(),
-                        "up" => this.palette_selected = this.palette_at().saturating_sub(1),
+                        "up" => this.palette_selected = this.palette_at(cx).saturating_sub(1),
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1)
-                                .min(this.palette_keyed().len().saturating_sub(1))
+                                .min(this.palette_keyed(cx).len().saturating_sub(1))
                         }
                         "enter" => {
                             if let Some(action) =
-                                this.palette_keyed().get(this.palette_at()).cloned()
+                                this.palette_keyed(cx).get(this.palette_at(cx)).cloned()
                             {
                                 this.palette_pick(action, window, cx);
                             }
@@ -4212,27 +4625,13 @@ impl Render for Shell {
             })
             .when(self.logo_menu, |root| root.child(logo_menu(&on)))
             .when(self.palette_open, |root| {
-                let mut entries: Vec<(SharedString, SharedString, PaletteAction)> =
-                    palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
-                        .into_iter()
-                        .map(|(label, shortcut, action)| {
-                            // The keys as they are bound now.
-                            let id = match action {
-                                PaletteAction::NewConversation => Some(Id::NewConversation),
-                                PaletteAction::Settings => Some(Id::Settings),
-                                PaletteAction::Search => Some(Id::SearchItems),
-                                PaletteAction::Back => Some(Id::Back),
-                                PaletteAction::Forward => Some(Id::Forward),
-                                _ => None,
-                            };
-                            let shortcut = match id {
-                                Some(id) => keys_in_force::keymap(cx).chord(id).printed().into(),
-                                None => shortcut.into(),
-                            };
-                            (label.into(), shortcut, action)
-                        })
-                        .collect();
-                entries.extend(palette_items(&self.state, &self.palette_query));
+                let entries = self.palette_rows(cx);
+                let placeholder = match self.palette_mode {
+                    PaletteMode::Commands => "Type a command…",
+                    PaletteMode::Navigation => "Go to a session…",
+                    PaletteMode::History => "Search the commands run…",
+                    PaletteMode::Rename => "Name this tab…",
+                };
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
                 let weak_pick = cx.weak_entity();
@@ -4250,6 +4649,7 @@ impl Render for Shell {
                     },
                     self.palette_selected,
                     &entries,
+                    placeholder,
                     &pick,
                 ))
             })
@@ -4897,11 +5297,11 @@ mod tests {
     fn the_hints_print_the_keys_in_force() {
         let mut keys = spiral_core::shortcuts::Keymap::default();
         assert_eq!(super::keys_in_force::Hints::of(&keys).stop, "Stop ⌘.");
-        let chord = spiral_core::shortcuts::Chord::parse("cmd-shift-p");
+        let chord = spiral_core::shortcuts::Chord::parse("cmd-shift-k");
         let done = keys.rebind(super::Id::Palette, chord.unwrap_or_default());
         assert_eq!(done, Ok(()));
         let hints = super::keys_in_force::Hints::of(&keys);
-        assert_eq!(hints.palette, "⌘⇧P command palette");
+        assert_eq!(hints.palette, "⌘⇧K command palette");
     }
 
     /// The Settings window's tab, if it is open.
@@ -5623,7 +6023,7 @@ mod tests {
     fn the_palette_keys_follow_the_highlight_when_rows_leave(cx: &mut TestAppContext) {
         let (shell, cx) = window(cx);
         shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
-        let rows = shell.read_with(cx, |shell, _| shell.palette_keyed().len());
+        let rows = shell.read_with(cx, |shell, cx| shell.palette_keyed(cx).len());
         shell.update(cx, |shell, _| shell.palette_selected = rows + 5);
         cx.simulate_keystrokes("up");
         shell.read_with(cx, |shell, _| assert_eq!(shell.palette_selected, rows - 2));
@@ -6757,5 +7157,203 @@ mod tests {
         assert_eq!(at(-300.0, 420.0), px(-300.0), "in sight already");
         assert_eq!(at(0.0, 700.0), px(-40.0), "below");
         assert_eq!(at(-300.0, 120.0), px(-120.0), "above");
+    }
+
+    /// A Terminal with `count` finished commands, each with `rows` lines.
+    fn ran(shell: &mut Shell, count: usize, rows: usize) {
+        for n in 1..=count {
+            let turn = shell.blocks.start(&format!("cmd{n}"), None, 0).unwrap();
+            let lines: Vec<String> = (1..=rows).map(|row| format!("out{n}-{row}")).collect();
+            shell.blocks.hear(turn, &lines, 0);
+            shell.blocks.end(turn, Ok(()), 0);
+            shell.remember(&format!("cmd{n}"));
+        }
+    }
+
+    fn picked(
+        shell: &gpui::Entity<Shell>,
+        cx: &mut VisualTestContext,
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .blocks_view
+                .as_ref()
+                .and_then(|view| view.picked.clone())
+        })
+    }
+
+    fn menu(cx: &mut VisualTestContext, command: spiral_gpui::menus::Command) {
+        cx.dispatch_action(spiral_gpui::menus::MenuCommand(command));
+        cx.run_until_parked();
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// Matrix MI2 and MI7 to MI11.
+    #[gpui::test]
+    fn blocks_are_selected_scrolled_to_copied_and_attached(cx: &mut TestAppContext) {
+        use spiral_gpui::menus::Command;
+        cx.update(gpui_component::init);
+        cx.update(spiral_gpui::menus::native::bind);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        menu(cx, Command::PreviousBlock);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.toast.is_some(), "no block yet")
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            ran(shell, 3, 60);
+            shell.show(Screen::Terminal, window, cx);
+            shell.refresh_blocks(cx);
+        });
+        cx.run_until_parked();
+        menu(cx, Command::BlockTop);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.toast.is_some(), "none selected")
+        });
+        cx.simulate_keystrokes("cmd-up");
+        assert_eq!(picked(&shell, cx), Some(2..=2));
+        cx.simulate_keystrokes("cmd-up");
+        assert_eq!(picked(&shell, cx), Some(1..=1));
+        cx.simulate_keystrokes("cmd-down");
+        assert_eq!(picked(&shell, cx), Some(2..=2));
+        cx.simulate_keystrokes("cmd-up");
+
+        let top =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.blocks_scroll.top());
+        cx.simulate_keystrokes("shift-cmd-up");
+        cx.run_until_parked();
+        assert_eq!(top(cx), 1, "its first line leads the list");
+        let into = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| shell.blocks_scroll.into_top())
+        };
+        assert_eq!(into(cx), 0.0);
+        cx.simulate_keystrokes("shift-cmd-down");
+        cx.run_until_parked();
+        // Sixty lines are taller than the window, so its foot is still in it.
+        assert_eq!(top(cx), 1);
+        assert!(into(cx) > 0.0, "scrolled down to its last line");
+
+        menu(cx, Command::CopyCommand);
+        assert_eq!(clipboard(cx).as_deref(), Some("cmd2"), "the selected one");
+        menu(cx, Command::AllBlocks);
+        assert_eq!(picked(&shell, cx), Some(0..=2));
+        menu(cx, Command::CopyCommand);
+        assert_eq!(clipboard(cx).as_deref(), Some("cmd1\ncmd2\ncmd3"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(picked(&shell, cx), None);
+        menu(cx, Command::CopyCommand);
+        assert_eq!(clipboard(cx).as_deref(), Some("cmd3"), "else the newest");
+
+        shell.update(cx, |shell, _| shell.prompt = "why?".into());
+        cx.simulate_keystrokes("cmd-up ctrl-shift-space");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.screen, Screen::NewConversation);
+            assert!(shell
+                .prompt
+                .starts_with("why?\n\n$ cmd3\n… 20 earlier lines\nout3-21\n"));
+            assert!(shell.prompt.ends_with("out3-60"));
+        });
+    }
+
+    /// Matrix MI87: the commands run, newest first, back onto the line.
+    #[gpui::test]
+    fn the_history_puts_a_command_back_on_the_line(cx: &mut TestAppContext) {
+        use spiral_gpui::menus::Command;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        menu(cx, Command::History);
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.palette_open && shell.toast.is_some(), "nothing ran");
+        });
+        shell.update(cx, |shell, _| ran(shell, 3, 1));
+        menu(cx, Command::History);
+        cx.simulate_keystrokes("down enter");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.screen, Screen::Terminal);
+            assert_eq!(shell.command_line, "cmd2");
+            assert!(!shell.palette_open && !shell.blocks.running());
+        });
+    }
+
+    /// Matrix MI64, MI76 to MI78 and MI81.
+    #[gpui::test]
+    fn tabs_are_renamed_navigated_and_closed(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        use spiral_gpui::menus::Command;
+        cx.update(gpui_component::init);
+        cx.update(spiral_gpui::menus::native::bind);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        menu(cx, Command::RenameTab);
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.palette_open && shell.toast.is_some(), "nothing yet");
+        });
+        let names = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                let own = shell.own_sessions();
+                own.into_iter().map(|one| one.name).collect::<Vec<_>>()
+            })
+        };
+        shell.update(cx, |shell, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/a".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.state.desk.place = Some("o/a".into());
+            for words in ["one", "two"] {
+                shell.start_session();
+                assert!(shell.talk.ask(words, false, 0).is_some());
+                shell.talk.stop();
+            }
+            ran(shell, 1, 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["one", "two", "Terminal"]);
+
+        // The name typed replaces the one selected in the line.
+        menu(cx, Command::RenameTab);
+        cx.simulate_input("review");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(names(cx), ["one", "review", "Terminal"]);
+
+        cx.simulate_keystrokes("shift-cmd-p");
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("enter");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.screen, Screen::NewConversation);
+            assert_eq!(shell.talk.title(), Some("one"));
+        });
+
+        // Below "one" stand "review" and the Terminal; it takes two choices.
+        menu(cx, Command::CloseTabsBelow);
+        assert_eq!(names(cx).len(), 3);
+        menu(cx, Command::CloseTabsBelow);
+        assert_eq!(names(cx), ["one"]);
+
+        shell.update(cx, |shell, cx| {
+            shell.start_session();
+            assert!(shell.talk.ask("three", false, 0).is_some());
+            shell.talk.stop();
+            cx.notify();
+        });
+        menu(cx, Command::CloseOtherTabs);
+        menu(cx, Command::CloseOtherTabs);
+        assert_eq!(names(cx), ["three"]);
+
+        // Also from the palette, once its words are typed.
+        cx.simulate_keystrokes("cmd-p");
+        cx.simulate_input("close the current");
+        cx.simulate_keystrokes("enter");
+        menu(cx, Command::CloseTab);
+        assert!(names(cx).is_empty());
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.talk.is_empty() && shell.talk_view.is_none());
+        });
+        menu(cx, Command::CloseTab);
+        shell.read_with(cx, |shell, _| assert!(shell.toast.is_some()));
     }
 }

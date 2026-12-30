@@ -876,20 +876,20 @@ mod tests {
         cx.simulate_keystrokes("cmd-w");
         assert!(warning(&view, cx).contains("Close window"));
         assert!(sent.borrow().is_empty());
-        cx.simulate_keystrokes("cmd-shift-p");
-        assert_eq!(bound(cx), "cmd-shift-p");
+        cx.simulate_keystrokes("cmd-shift-k");
+        assert_eq!(bound(cx), "cmd-shift-k");
         assert_eq!(warning(&view, cx), " ");
         assert_eq!(
             spiral_store::shortcuts::read(&home)
                 .ok()
                 .and_then(|all| all.get("palette").cloned()),
-            Some("cmd-shift-p".to_string())
+            Some("cmd-shift-k".to_string())
         );
         // It is still there after a restart.
         cx.update(|_, cx| {
             assert_eq!(crate::shortcuts::load(&home, cx), None);
         });
-        assert_eq!(bound(cx), "cmd-shift-p");
+        assert_eq!(bound(cx), "cmd-shift-k");
         view.update_in(cx, |view, window, cx| {
             view.act_on_shortcuts(shortcuts::Act::Reset(Id::Palette), window, cx);
         });
@@ -931,7 +931,7 @@ mod tests {
             assert!(view.toast.is_some());
             view.act_on_shortcuts(shortcuts::Act::Record(Id::Palette), window, cx);
         });
-        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_keystrokes("cmd-shift-k");
         assert!(warning(&view, cx).starts_with("Not saved:"));
         assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some("{"));
         // "Reset defaults" says to start over.

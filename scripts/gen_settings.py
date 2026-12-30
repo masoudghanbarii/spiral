@@ -369,6 +369,8 @@ REMOVED_PAGES = {
 # go with it.
 REMOVED = {
     "account": [("Settings sync", 2), ("Check for updates", 0), ("Log out", 0)],
+    "appearance": [("Spiral Drive", 2)],
+    "knowledge": [("Spiral Drive as agent context", 2)],
 }
 
 
