@@ -3036,6 +3036,8 @@ pub fn run_one(
     let mut budget_refused: Option<String> = None;
     let mut tried: Vec<(String, i64)> = Vec::new();
     let mut started: Option<(String, Option<String>)> = None;
+    // The newest attempt's last words (issue #5100), for the finish.
+    let mut last_reply: Option<String> = None;
     let mut started_effort: Option<EffortLevel> = None;
     // The successful attempt's resolved advisor (issue #213), tracked
     // beside the effort for the run's finish span - the dashboard's
@@ -3489,6 +3491,10 @@ pub fn run_one(
         // - a missing log is never a failure, it is nothing to judge.
         let transcript =
             std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
+        last_reply = spiral_core::failure_reason::excerpt(&match lease.as_ref() {
+            Some(ticket) => ticket.redact_output(&transcript),
+            None => transcript.clone(),
+        });
         for span in spiral_core::cmd_safety::guard_spans_for_attempt(
             &transcript,
             item,
@@ -4566,6 +4572,12 @@ pub fn run_one(
                 &ts,
                 version,
             );
+            if let Some(words) = last_reply.filter(|_| status != "success") {
+                finished.attrs.insert(
+                    spiral_core::failure_reason::LAST_REPLY_ATTR.into(),
+                    serde_json::json!(words),
+                );
+            }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
                 // The turn finalization beside the failed finish (issue

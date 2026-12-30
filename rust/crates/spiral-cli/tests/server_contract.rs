@@ -672,6 +672,7 @@ fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
     );
     assert_eq!(payload["state"], serde_json::json!("failed"));
     assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    assert_eq!(payload["reason_class"], serde_json::json!("unknown"));
     // The name - the same field the work-items payload carries, and a
     // bare name: no separator, no path, no home on the wire.
     assert_eq!(payload["failure_log"], serde_json::json!(log_name));
@@ -6513,5 +6514,50 @@ fn test_trace_export_keeps_zero_empty_and_false_attrs_apart_from_unset(
     assert_eq!(attrs.get("max_tokens"), None, "never set, so never emitted");
     assert_eq!(attrs.len(), 4);
     let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+/// Issue #5100: the agent's words are transcript, so the scorecards give
+/// them only to a credential that may read that item's runs.
+#[test]
+fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("scorecard-reply");
+    let store = TraceStore::open(&home)?;
+    let item = "masoudghanbarii/spiral#196";
+    for (ts, kind, attrs) in [
+        ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
+        (
+            "2026-12-16T09:10:00Z",
+            "run_finished",
+            serde_json::json!({"status": "failed", "last_reply": "agent words"}),
+        ),
+    ] {
+        store.append(&work_span(item, Some(11), ts, kind, attrs))?;
+    }
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| format!("{e:?}"))?;
+    let port = httpd.listener.local_addr()?.port();
+    std::thread::spawn(move || httpd.serve_forever());
+
+    let reply = |headers: &str| -> std::io::Result<bool> {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        write!(
+            stream,
+            "GET /api/scorecards HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n"
+        )?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text)?;
+        assert!(text.contains("\"reason_class\""), "{text}");
+        Ok(text.contains("agent words"))
+    };
+    assert!(reply("")?);
+    assert!(!reply("X-Spiral-Scopes: read:scorecards\r\n")?);
+    assert!(!reply(
+        "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards\r\n"
+    )?);
+    assert!(reply(&format!(
+        "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards,{item}\r\n"
+    ))?);
     Ok(())
 }

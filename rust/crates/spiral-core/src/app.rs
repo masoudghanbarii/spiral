@@ -1071,6 +1071,67 @@ pub fn row_line(row: &TimelineRow) -> String {
     )
 }
 
+/// A row's preview (issue #5069): [`summary`] of one stored span on one
+/// line, capped. No model is asked.
+pub fn preview_line(span: &Span) -> String {
+    let mut line = summary(span);
+    // Raw attributes can name people and quote them: the row is read under
+    // a wider scope than they are, so it says the kind alone.
+    if line.starts_with(&format!("{} {{", span.kind)) {
+        line = span.kind.clone();
+    }
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(80) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// How much of one item the operator has not seen (issue #5069): the spans
+/// since its timeline was last open. 0 until the first load is recorded.
+pub fn unread_count(seen: Option<&BTreeMap<String, usize>>, view: &ItemView) -> usize {
+    match (seen, &view.item) {
+        (Some(seen), Some(item)) => view
+            .activity
+            .0
+            .saturating_sub(seen.get(&item.to_string()).copied().unwrap_or(0)),
+        _ => 0,
+    }
+}
+
+/// Whether a row takes the error treatment: exactly the states [`glyph`]
+/// draws as needing attention, a parked item's moon included.
+pub fn is_error_row(view: &ItemView) -> bool {
+    view.state
+        .is_some_and(|state| group_of(state) == StateGroup::Attention)
+}
+
+/// Record what the operator has seen: everything, on the first load ever,
+/// and the open timeline from then on. Answers whether the record moved.
+fn mark_seen(state: &mut AppState) -> bool {
+    // Only a finished first run writes the settings file unasked.
+    if !state.settings.onboarding_done {
+        return false;
+    }
+    let first = state.settings.seen.is_none() && !state.items.is_empty();
+    if !first && state.settings.seen.is_none() {
+        return false;
+    }
+    let seen = state.settings.seen.get_or_insert_with(BTreeMap::new);
+    let mut moved = first;
+    for view in &state.items {
+        let Some(item) = &view.item else { continue };
+        // A compacted trace holds fewer spans: the mark follows it down.
+        let shrunk = seen
+            .get(&item.to_string())
+            .is_some_and(|mark| *mark > view.activity.0);
+        if first || shrunk || state.selected.as_ref() == Some(item) {
+            moved |= seen.insert(item.to_string(), view.activity.0) != Some(view.activity.0);
+        }
+    }
+    moved
+}
+
 /// One scorecard's line in the inspector's small table (ADR-0001 A3):
 /// the outcome, the model the run ended up on, its CI turns (the red
 /// ones counted), its failed verdicts and its duration. The run number
@@ -1092,6 +1153,16 @@ pub fn scorecard_line(card: &Scorecard) -> String {
     let duration = card
         .duration_s
         .map(|seconds| format!(" · {seconds:.0}s"))
+        .unwrap_or_default();
+    // Why the run stopped, and the agent's last words (issue #5100).
+    let reason = card
+        .reason_class
+        .map(|class| format!(" · reason {}", class.as_str().replace('_', " ")))
+        .unwrap_or_default();
+    let reply = card
+        .last_reply
+        .as_deref()
+        .map(|words| format!("\n“{words}”"))
         .unwrap_or_default();
     // The context-usage meter's readings (issue #295): the run's
     // recorded fill - the final the selection rules name, the peak the
@@ -1123,7 +1194,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}",
+        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{reply}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
@@ -3763,6 +3834,10 @@ pub struct Settings {
     /// grouping preference can never break the fleet screen.
     #[serde(default)]
     pub group_by: GroupBy,
+    /// Per item, the activity count its timeline was last seen at (issue
+    /// #5069). `None` until the first load records what already exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<BTreeMap<String, usize>>,
     /// The runner's git commit identity (issue #291): the four fields
     /// (author and committer pairs) the daemon resolves into every
     /// worktree's local git config - the resolution's second source,
@@ -3851,6 +3926,7 @@ impl Default for Settings {
             inline_suggestions: true,
             model_efforts: BTreeMap::new(),
             group_by: GroupBy::default(),
+            seen: None,
             identity: None,
             offline_queue: Vec::new(),
             notifications_enabled: false,
@@ -4058,6 +4134,9 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .artifacts
                 .observe(&previous, &request.value, state.now);
             state.items = request.value;
+            if mark_seen(state) {
+                effects.push(Effect::SaveSettings(state.settings.clone()));
+            }
             effects.extend(queued.into_iter().map(|unload| {
                 Effect::UnloadRunArtifact(unload.artifact.item, unload.artifact.generation)
             }));
@@ -4146,7 +4225,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 // A new subject starts its own run view (ADR-0001 A4).
                 state.run = RunView::default();
                 let token = state.loads.detail.begin();
-                vec![Effect::LoadDetail(token, item)]
+                let mut effects = vec![Effect::LoadDetail(token, item)];
+                if mark_seen(state) {
+                    effects.push(Effect::SaveSettings(state.settings.clone()));
+                }
+                effects
             } else {
                 Vec::new()
             }
@@ -7786,7 +7869,7 @@ mod tests {
         assert_eq!(
             scorecard_line(card),
             format!(
-                "{} · claude-3 · 3 CI runs · 2 red · 1 failed verdict · 1800s",
+                "{} · claude-3 · 3 CI runs · 2 red · 1 failed verdict · 1800s · reason ci failure",
                 match card.outcome {
                     Outcome::InFlight => "in flight",
                     Outcome::Shipped => "shipped",
@@ -9573,6 +9656,8 @@ mod tests {
     /// One synthetic scorecard, as the metrics tests build theirs.
     fn fv_card(item: &str, factory: &str, finished_ts: &str, shipped: bool) -> Scorecard {
         Scorecard {
+            last_reply: None,
+            reason_class: None,
             item: Some(item.parse().expect("a valid item ref")),
             run: 1,
             factory: factory.to_string(),
@@ -10277,6 +10362,7 @@ mod tests {
             expected
                 == vec![
                     Effect::SaveSettings(Settings {
+                        seen: None,
                         onboarding_done: true,
                         shell: "/bin/bash".into(),
                         shell_custom: false,

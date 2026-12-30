@@ -1685,6 +1685,8 @@ fn factory_state(view: FactoryView) -> AppState {
 /// One shipped-run scorecard, as the metrics tests build theirs.
 fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
     Scorecard {
+        last_reply: None,
+        reason_class: None,
         item: Some(item(item_ref)),
         run: 1,
         factory: factory_version.to_string(),

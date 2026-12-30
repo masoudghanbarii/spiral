@@ -322,6 +322,20 @@ pub fn derive_children(spans: &[Span]) -> Vec<RunChild> {
 }
 
 /// The computed view of one work item (ADR-0001 D5): everything a decision
+/// A span count that is no part of a view's identity: compaction drops
+/// redundant spans and the folded view must still compare equal (issue
+/// #4680).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Activity(pub usize);
+
+impl PartialEq for Activity {
+    fn eq(&self, _: &Activity) -> bool {
+        true
+    }
+}
+
+impl Eq for Activity {}
+
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
@@ -353,6 +367,13 @@ pub struct ItemView {
     pub indeterminate: bool,
     /// The timestamp of the newest span (the item's last activity).
     pub last_ts: Option<String>,
+    /// How many spans the item holds (issue #5069): the unread count is
+    /// this minus what the operator last saw.
+    #[serde(default)]
+    pub activity: Activity,
+    /// The newest span in one line (`app::summary`), the row's preview.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
     /// Count of `verdict` spans with `attrs.overall == "fail"`.
     pub retries: usize,
     /// The pull request of the latest `pr_opened` (`attrs.pr`).
@@ -819,6 +840,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     let mut run_log_names: BTreeMap<u64, String> = BTreeMap::new();
     let mut stop_run: Option<u64> = None;
     let mut last_ts_key: Option<TsKey> = None;
+    // The span `last_ts` names (issue #5069).
+    let mut newest: Option<&Span> = None;
     // The archive bookkeeping (issue #189): whether an `archived` span was
     // folded and no `restored` span brought it back yet, and the state the
     // item held at that archive moment - the restore's return target
@@ -850,15 +873,32 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // key only fills an empty slot.
         // A mergeability read is the watcher looking, not the item moving
         // (issue #5135).
+        // Watching and scoring an item is not news to the operator
+        // (issue #5069).
+        let quiet = matches!(
+            span.kind.as_str(),
+            crate::reconcile::PR_OBSERVED | "verdict_score" | "verdict_aggregated"
+        );
+        view.activity.0 += usize::from(!quiet);
+        // A conversation is never quoted on a row.
+        let previewable = !quiet
+            && !crate::chat::is_chat_span(span)
+            && span.kind != crate::task_chat::CHAT_MESSAGE_KIND;
         match span.ts_key() {
             _ if span.kind == crate::reconcile::PR_OBSERVED => {}
             Some(key) => {
                 if last_ts_key.is_none_or(|prev| key >= prev) {
                     view.last_ts = Some(span.ts.clone());
                     last_ts_key = Some(key);
+                    if previewable {
+                        newest = Some(span);
+                    }
                 }
             }
-            None if view.last_ts.is_none() => view.last_ts = Some(span.ts.clone()),
+            None if view.last_ts.is_none() => {
+                view.last_ts = Some(span.ts.clone());
+                newest = previewable.then_some(span);
+            }
             None => {}
         }
         // Distinct run numbers, first-appearance order.
@@ -1996,6 +2036,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // The usage-limit pause and the results it holds (issue #4686).
     view.held_children = crate::quota_hold::held_children(spans);
     view.quota_pause = crate::quota_hold::pause_of(spans, &view.held_children);
+    view.preview = newest.map(crate::app::preview_line).unwrap_or_default();
     view
 }
 
