@@ -82,6 +82,22 @@ fn a_time_keeps_its_exact_date_and_zone_on_hover() {
     assert!(!PAGE.contains("shortIso("), "one path renders times");
 }
 
+#[test]
+fn the_maintenance_pass_is_dated_from_its_epoch_milliseconds() {
+    let script = format!(
+        "{}\n{}\nconst lp={{started_ms:1796119200000}};\n{}\nprocess.stdout.write(started)",
+        slice("const esc=", "const fmtS"),
+        slice("const timeMs=", "function tickTimes"),
+        slice("const started=lp?", "\n"),
+    );
+    if let Some(out) = run_node(&script) {
+        assert!(
+            out.starts_with("<time datetime=\"2026-12-01T10:00:00.000Z\""),
+            "{out}"
+        );
+    }
+}
+
 /// Stubs for the page's build check: each `fetch` waits to be answered.
 const STUBS: &str = r#"
 const els={};const el=id=>els[id]=els[id]||{style:{},value:'',textContent:'',on:{},

@@ -276,7 +276,7 @@ document.title='issue-agent · '+(n>0?n+' running':'idle');
 }
 function supervisorCell(v){
 if(!v)return '<span class="dim">-</span>';
-return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' since '+relTime(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
+return pill(v.state==='live'?'ok':(v.state==='parked'?'bad':'warn'),v.state)+' '+relTime(v.since)+(v.error?' <span class="dim">'+esc(v.error)+'</span>':'');}
 function reconnectCell(r){
 if(!r)return '<span class="dim">-</span>';
 if(r.phase==='backing_off')return pill('warn','backing off')+' next try in '+esc(r.remaining_s)+'s of '+esc(r.retry_in)+'s (loss '+esc(r.streak)+')';
@@ -331,7 +331,7 @@ else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><t
 const mt=(d.maintenance||{}).scheduler?d.maintenance:null;const mn=document.getElementById('maintenance');
 if(!mt||!mt.scheduler)mn.innerHTML='<span class="dim">trace maintenance has not run yet</span>';
 else{const lp=mt.scheduler.last_outcome;const capped=mt.scheduler.consecutive_capped||0;
-const started=lp?relTime(new Date(lp.started_ms*1000).toISOString()):'-';
+const started=lp?relTime(new Date(lp.started_ms).toISOString()):'-';
 const inS=Math.max(0,((mt.scheduler.next_due_ms||0)-Date.now())/1000);
 const capPill=lp&&lp.cap_hit?' '+pill('warn','capped'):'';
 const backoff=capped>0?' <span class="dim">(backoff ×'+esc(capped)+')</span>':'';
@@ -376,7 +376,7 @@ return pill(cls,'sandbox '+esc(String(a).replace('_',' ')));}
 // reset never reads like one that ends by itself.
 function holdPill(it){if(!it)return '';const p=it.quota_pause,out=[];
 if(p){const when=p.state==='no_reset'?'no reset time, next try '+relTime(p.next_attempt_at)
-:p.state==='awaiting_confirmation'?'needs confirmation by '+relTime(p.deadline):'resets '+relTime(p.reset_at);
+:p.state==='awaiting_confirmation'?'needs confirmation '+relTime(p.deadline):'resets '+relTime(p.reset_at);
 out.push('<span class="pill warn">paused on limit · '+when+(p.held?' · '+esc(p.held)+' held':'')+'</span>');}
 if(it.result_delivery==='held')out.push(pill('dim','held for parent'));
 return out.join(' ');}
