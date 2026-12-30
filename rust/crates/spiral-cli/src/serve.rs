@@ -7398,7 +7398,7 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             )
         }
     };
-    let trace = store.read_item(&item);
+    let spans = spiral_exec::run_control::trail(&store, &item, &store.fleet_spans());
     // The subscription-runner flag gate (issue #162): only a
     // subscription item's retry is refused here - the item's own
     // trace names the fleet, and a fleet that dispatches through the
@@ -7407,11 +7407,11 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
     // verdicts (the pre-#162 posture, unchanged). The guard slot is
     // released like every other refusal's: the verdict is stable, not
     // a transient failure.
-    if let Some(response) = subscription_flag_off_response(options, &trace.spans) {
+    if let Some(response) = subscription_flag_off_response(options, &spans) {
         guard.release(&key);
         return response;
     }
-    match spiral_core::retry::plan(&trace.spans) {
+    match spiral_core::retry::plan(&spans) {
         Ok(plan) => {
             // The restart signal: one new span, linked to the same work
             // item - the failed run's spans are never rewritten.
@@ -8430,6 +8430,7 @@ impl FleetFinishes {
 struct ControlEntry {
     signature: (usize, String, usize),
     value: Value,
+    retry: Value,
 }
 
 #[derive(Default)]
@@ -8440,9 +8441,9 @@ struct ControlCache {
 
 static CONTROL_CACHE: LazyLock<Mutex<ControlCache>> = LazyLock::new(Mutex::default);
 
-/// The stop, resume and continue buttons' state (issue #4678), on every
-/// row with a run. Outside the row cache: a run's finish is recorded on
-/// the fleet file, which the cache's signature does not cover.
+/// The stop, resume, continue and retry buttons' state (issue #4678), on
+/// every row with a run. Outside the row cache: a run's finish is recorded
+/// on the fleet file, which the cache's signature does not cover.
 fn add_run_controls(
     rows: &mut [(Option<TsKey>, String, Value)],
     spans_by_item: &BTreeMap<ItemRef, Vec<Span>>,
@@ -8476,10 +8477,20 @@ fn add_run_controls(
         let Some(spans) = spans_by_item.get(&item) else {
             continue;
         };
-        let Some(run) = latest_run(spans) else {
+        if latest_run(spans).is_none() {
             continue;
-        };
-        let finished = finishes.get(&run).map_or(&[][..], Vec::as_slice);
+        }
+        let runs: std::collections::BTreeSet<u64> = spans
+            .iter()
+            .filter(|span| span.kind == "run_started")
+            .filter_map(|span| span.run)
+            .collect();
+        let finished: Vec<Span> = runs
+            .iter()
+            .filter_map(|run| finishes.get(run))
+            .flatten()
+            .cloned()
+            .collect();
         let signature = (
             spans.len(),
             spans.last().map(|span| span.id.clone()).unwrap_or_default(),
@@ -8491,15 +8502,19 @@ fn add_run_controls(
             .or_insert_with(|| ControlEntry {
                 signature: (0, String::new(), 0),
                 value: Value::Null,
+                retry: Value::Null,
             });
         if entry.signature != signature {
-            let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, finished);
+            let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, &finished);
             entry.value = serde_json::to_value(spiral_core::run_control::control_status(&spans))
                 .unwrap_or(Value::Null);
+            entry.retry =
+                serde_json::to_value(spiral_core::retry::status(&spans)).unwrap_or(Value::Null);
             entry.signature = signature;
         }
         if let Some(object) = row.as_object_mut() {
             object.insert("control".into(), entry.value.clone());
+            object.insert("retry".into(), entry.retry.clone());
         }
     }
 }

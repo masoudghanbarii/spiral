@@ -270,30 +270,42 @@ pub(crate) fn acknowledge(
     }
 }
 
-/// One item's trail as the controls read it: its own spans plus the
-/// newest run's `run_finished`, which the runner records on the fleet
-/// file without an item. Without it a finished run still reads in flight.
+/// One item's trail as the controls and retries read it: its own spans
+/// plus its runs' `run_finished`, which the runner records on the fleet
+/// file without an item. Without them a finished run still reads in flight.
 pub fn trail(store: &TraceStore, item: &ItemRef, fleet: &[Span]) -> Vec<Span> {
     with_finish(store.read_item(item).spans, item, fleet)
 }
 
-/// [`trail`] over item spans the caller already holds.
+/// [`trail`] over item spans the caller already holds. A finish is matched
+/// by run number, from the run's start to the item's next one (run numbers
+/// restart with the runner); an older run the trail already finishes is
+/// left alone.
 pub fn with_finish(mut spans: Vec<Span>, item: &ItemRef, fleet: &[Span]) -> Vec<Span> {
-    let Some(start) = spans
+    let starts: Vec<_> = spans
         .iter()
-        .rev()
-        .find(|span| span.kind == "run_started" && span.run.is_some())
-    else {
-        return spans;
-    };
-    let (run, began) = (start.run, start.ts_key());
-    let finished = fleet
-        .iter()
-        .rev()
-        .find(|span| span.kind == "run_finished" && span.run == run && span.ts_key() >= began);
-    if let Some(finished) = finished {
-        let mut finished = finished.clone();
-        finished.item = Some(item.clone());
+        .filter(|span| span.kind == "run_started" && span.run.is_some())
+        .map(|span| (span.run, span.ts_key()))
+        .collect();
+    let mut found = Vec::new();
+    for (index, &(run, began)) in starts.iter().enumerate() {
+        let next = starts.get(index + 1).and_then(|&(_, ts)| ts);
+        let within = |span: &&Span| {
+            span.kind == "run_finished"
+                && span.run == run
+                && span.ts_key() >= began
+                && next.is_none_or(|next| span.ts_key().is_some_and(|ts| ts <= next))
+        };
+        if next.is_some() && spans.iter().any(|span| within(&span)) {
+            continue;
+        }
+        if let Some(finished) = fleet.iter().rev().find(within) {
+            let mut finished = finished.clone();
+            finished.item = Some(item.clone());
+            found.push(finished);
+        }
+    }
+    for finished in found {
         let key = finished.ts_key();
         let at = spans
             .iter()
