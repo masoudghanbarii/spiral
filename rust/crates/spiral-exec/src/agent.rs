@@ -414,6 +414,8 @@ pub trait AgentRunner {
 /// default `opencode` on `PATH` takes over.
 const LOCAL_TOML: &str = "local.toml";
 const DEFAULT_BINARY: &str = "opencode";
+/// The most transcript pages one attempt's turns are read from.
+const MAX_TRANSCRIPT_PAGES: usize = 50;
 /// How long one transcript read may take.
 const TRANSCRIPT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -519,7 +521,7 @@ impl AgentRunner for OpenCodeRunner {
         let base = format!("/api/session/{session}/message?limit=200");
         let mut path = format!("{base}&order=desc");
         let mut turns = Vec::new();
-        loop {
+        for _ in 0..MAX_TRANSCRIPT_PAGES {
             let page = self.transcript_get(&path)?;
             let Some(messages) = page["data"].as_array() else {
                 return Err("transcript answer: no messages".into());
@@ -534,6 +536,10 @@ impl AgentRunner for OpenCodeRunner {
                 _ => return Ok(turns),
             }
         }
+        // A part of the run's turns would read as all of them.
+        Err(format!(
+            "transcript: more than {MAX_TRANSCRIPT_PAGES} pages"
+        ))
     }
 
     /// The run's primary worktree checkout on disk (issue #231): the
@@ -2291,6 +2297,11 @@ mod tests {
         let turns = runner.model_turns("ses_1", 100).expect("the transcript");
         let outputs: Vec<u64> = turns.iter().map(|turn| turn.usage.output).collect();
         assert_eq!(outputs, [300, 200]);
+        // A transcript that never ends is given up on.
+        std::fs::write(&binary, format!("#!/bin/sh\necho '{}'\n", page(300, "on")))
+            .expect("the script");
+        let endless = runner.model_turns("ses_1", 100);
+        assert!(endless.is_err_and(|why| why.contains("50 pages")));
     }
 
     /// The context the env assertions share.

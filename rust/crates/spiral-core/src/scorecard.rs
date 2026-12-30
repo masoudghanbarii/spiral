@@ -453,6 +453,8 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
     // `escaped_defect` span anywhere marks every run that carries this
     // item's `pr_merged` as escaped.
     let has_escaped = spans.iter().any(|span| span.kind == "escaped_defect");
+    // A rollback names no run (issue #5292): it undoes what was merged.
+    let has_rolled_back = spans.iter().any(|span| span.kind == "rolled_back");
     let mut starts: Vec<(Option<TsKey>, &str, u64)> = spans
         .iter()
         .filter(|span| span.kind == "run_started")
@@ -478,6 +480,7 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
                 *start,
                 windows.get(i + 1).map(|w| w.1),
                 has_escaped,
+                has_rolled_back,
             )
         })
         .map(|mut card| {
@@ -515,6 +518,7 @@ fn score_run(
     start: Option<TsKey>,
     next_start: Option<Option<TsKey>>,
     has_escaped: bool,
+    has_rolled_back: bool,
 ) -> Scorecard {
     // The end of the window: the next run's start, or the end of the trace.
     let end = next_start.unwrap_or(None);
@@ -577,7 +581,6 @@ fn score_run(
         throughput: None,
     };
     let mut turns = Vec::new();
-    let mut rolled_back = false;
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
                                                           // The finish's own `attrs.status` spelling (issue #217): the
@@ -810,13 +813,12 @@ fn score_run(
             crate::throughput::MODEL_TURNS_KIND => {
                 turns.extend(crate::throughput::turns_of_span(span))
             }
-            "rolled_back" => rolled_back = true,
             // Kinds not listed (any future dialect) touch no field.
             _ => {}
         }
     }
 
-    card.throughput = crate::throughput::rollup(&turns, rolled_back);
+    card.throughput = crate::throughput::rollup(&turns, has_rolled_back && pr_merged);
     card.first_pass_ci = first_conclusion_success;
     card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
     // The context-usage readings (issue #295): the peak across every
