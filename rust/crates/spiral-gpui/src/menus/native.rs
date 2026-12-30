@@ -199,6 +199,23 @@ mod tests {
         }
     }
 
+    /// Teams, Drive and sharing have no server, so no line offers them
+    /// (#4959, B3).
+    #[test]
+    fn no_line_offers_what_has_no_server() {
+        for menu in bar() {
+            for label in labels(&menu) {
+                assert!(
+                    !["Team", "Shared", "Share ", "Drive", "Personal"]
+                        .iter()
+                        .any(|word| label.contains(word)),
+                    "{label} stands on the {} menu",
+                    menu.name
+                );
+            }
+        }
+    }
+
     /// The bar carries every key-bound command.
     #[test]
     fn every_bound_command_stands_on_the_bar() {
