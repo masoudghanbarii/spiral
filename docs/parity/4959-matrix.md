@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 95 | 2 blocked, 12 fake, 29 missing, 1 removed, 51 unverified |
-| **Total** | **553** | 10 blocked, 203 fake, 111 missing, 5 removed, 224 unverified |
+| D. Main window controls | 97 | 2 blocked, 12 fake, 29 missing, 1 removed, 53 unverified |
+| **Total** | **555** | 10 blocked, 203 fake, 111 missing, 5 removed, 226 unverified |
 
 ## Slices and acceptance scripts
 
@@ -629,3 +629,5 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
 | W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
 | W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |
+| W101 | Diff pane > Follow latest | While a run works in its worktree, the diff is read every 2 s and opens at the file written last; a press stops it | git, read only | spiral-gpui | ---- | unverified | S4: #5306 |
+| W102 | Diff pane > frozen file card | A file under the repository's frozen paths reads `frozen`, in the error color | factory/factory.toml on the base branch | spiral-gpui | ---- | unverified | S4: #5306 |
