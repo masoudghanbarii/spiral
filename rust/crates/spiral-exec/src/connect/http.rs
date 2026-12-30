@@ -8,6 +8,12 @@ use std::time::Duration;
 /// How long an answer may take.
 const LIMIT: Duration = Duration::from_secs(30);
 
+/// Why nothing answered, where a caller tells the causes apart.
+pub(crate) const UNREACHABLE: &str = "The service cannot be reached.";
+pub(crate) const SLOW: &str = "The service took too long.";
+pub(crate) const UNSAFE: &str = "The connection is not safe.";
+pub(crate) const UNREADABLE: &str = "The answer cannot be read.";
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: &'static str,
@@ -115,14 +121,14 @@ impl Http for Curl {
         };
         if !status.success() {
             return Err(match status.code() {
-                Some(6 | 7) => "The service cannot be reached.".into(),
-                Some(28) => "The service took too long.".into(),
-                Some(35 | 51 | 60) => "The connection is not safe.".into(),
+                Some(6 | 7) => UNREACHABLE.into(),
+                Some(28) => SLOW.into(),
+                Some(35 | 51 | 60) => UNSAFE.into(),
                 code => format!("curl ended with {}.", code.unwrap_or(-1)),
             });
         }
         let answer = answer.join().unwrap_or_default();
-        read(&String::from_utf8_lossy(&answer)).ok_or("The answer cannot be read.".into())
+        read(&String::from_utf8_lossy(&answer)).ok_or(UNREADABLE.into())
     }
 }
 

@@ -197,3 +197,22 @@ fn the_dashboard_script_parses() {
     }
     let _ = std::fs::remove_file(&file);
 }
+
+#[test]
+fn an_unreadable_trace_is_named_and_the_other_items_still_settle(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!("spiral-unreadable-{}", std::process::id()));
+    let dir = home.join("traces").join("octo__sp");
+    // A directory where the file belongs: the read fails, the listing does not.
+    std::fs::create_dir_all(dir.join("1.jsonl"))?;
+    std::fs::write(dir.join("2.jsonl"), "not json\n")?;
+    let payload = workitems_payload(&home.to_string_lossy());
+    std::fs::remove_dir_all(&home)?;
+    assert_eq!(
+        payload["unreadable_items"],
+        serde_json::json!(["octo/sp#1"])
+    );
+    assert_eq!(payload["parse_errors"], 1, "{payload}");
+    assert!(payload.get("error").is_none(), "{payload}");
+    Ok(())
+}
