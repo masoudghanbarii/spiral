@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use spiral_gpui::history::{self, Project, Projects};
 
-use super::{Away, Context, Parked, Shell, Task};
+use super::{Away, Context, Parked, Shell, Task, TERMINAL_TAB};
 
 /// How long changes gather before they are written.
 const GATHER: Duration = Duration::from_millis(700);
@@ -64,14 +64,27 @@ impl Shell {
     fn place_project(&mut self, key: String, kept: Project) {
         let here = self.state.desk.place.as_ref() == Some(&key);
         let mut current = None;
+        let mut ids = Vec::new();
         for (at, talk) in kept.conversations.into_iter().enumerate() {
             self.talks += 1;
+            ids.push(self.talks);
             if kept.current == Some(at) {
                 current = Some((talk, self.talks));
             } else {
                 let (project, id) = (key.clone(), self.talks);
                 self.parked.push(Parked { project, id, talk });
             }
+        }
+        let order: Vec<u64> = kept
+            .order
+            .iter()
+            .filter_map(|at| match at {
+                Some(at) => ids.get(*at).copied(),
+                None => Some(TERMINAL_TAB),
+            })
+            .collect();
+        if !order.is_empty() {
+            self.tab_order.set(&key, order);
         }
         // A blank talk that gets its first words is the newest one.
         self.talks += 1;
@@ -138,7 +151,16 @@ impl Shell {
             }
             talks.sort_by_key(|(id, _)| *id);
             let current = current.and_then(|id| talks.iter().position(|one| one.0 == id));
+            let moved = self.tab_order.of(key).unwrap_or_default();
+            let order = moved
+                .iter()
+                .filter_map(|id| match *id == TERMINAL_TAB {
+                    true => Some(None),
+                    false => talks.iter().position(|one| one.0 == *id).map(Some),
+                })
+                .collect();
             let mut kept = Project {
+                order,
                 folder: folder.path.clone(),
                 conversations: talks.into_iter().map(|(_, talk)| talk.clone()).collect(),
                 current,

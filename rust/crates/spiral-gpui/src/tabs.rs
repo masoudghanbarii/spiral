@@ -1,5 +1,5 @@
 //! The order of a project's sessions in the sidebar, once the person has
-//! moved one. It lasts as long as the sessions do: a restart has none.
+//! moved one. It is kept across a restart with the sessions.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,15 @@ use spiral_core::projects::OwnSession;
 pub struct TabOrder(BTreeMap<String, Vec<u64>>);
 
 impl TabOrder {
+    /// The order a project's sessions were put in.
+    pub fn of(&self, project: &str) -> Option<&[u64]> {
+        self.0.get(project).map(Vec::as_slice)
+    }
+
+    pub fn set(&mut self, project: &str, order: Vec<u64>) {
+        self.0.insert(project.to_string(), order);
+    }
+
     /// Put the moved sessions where they were put; one not yet placed keeps
     /// its turn after them.
     pub fn apply(&self, own: &mut [OwnSession]) {

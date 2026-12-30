@@ -56,8 +56,8 @@ impl Shell {
                 Some(card) => self.jump_to_bottom(card, cx),
                 None => self.toast = Some(("No block is cut off".into(), "All ends are in view.")),
             },
-            Command::MoveTabUp => self.move_tab(true),
-            Command::MoveTabDown => self.move_tab(false),
+            Command::MoveTabUp => self.move_tab(true, cx),
+            Command::MoveTabDown => self.move_tab(false, cx),
             _ => {}
         }
     }
@@ -284,7 +284,8 @@ impl Shell {
     }
 
     /// Move the current session up or down among its project's.
-    fn move_tab(&mut self, up: bool) {
+    fn move_tab(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.keep_history(cx);
         let own = self.own_sessions();
         let done = match (self.state.desk.place.as_deref(), self.current_tab()) {
             (Some(project), Some(id)) => self.tab_order.step(&own, project, id, up),

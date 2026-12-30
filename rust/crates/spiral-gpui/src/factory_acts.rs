@@ -164,7 +164,7 @@ impl Shell {
             _ => return false,
         };
         // No wider than the canvas as it was last drawn.
-        let canvas = f32::from(line.flow.bounds().size.width);
+        let canvas = f32::from(line.flow.bounds().size.width) / spiral_gpui::look::scale();
         let width = factory_panel::fit(self.panel_width + step, canvas);
         self.act_on_factory(Act::PanelWidth(width as u32), cx);
         true

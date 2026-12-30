@@ -31,6 +31,9 @@ pub struct Project {
     pub conversations: Vec<AgentConversation>,
     /// The one on screen, as a place in `conversations`; none is a blank one.
     pub current: Option<usize>,
+    /// The sidebar's order, once the person moved a session: places in
+    /// `conversations`, and none for the Terminal.
+    pub order: Vec<Option<usize>>,
     /// What was typed and not sent.
     pub prompt: String,
     pub command_line: String,
@@ -87,7 +90,7 @@ pub fn read(home: &Path) -> Result<Projects, String> {
     Ok(kept.projects)
 }
 
-/// Whole or not at all. Keys in the Terminal's lines are struck out.
+/// Whole or not at all. Keys are struck out of everything written.
 pub fn write(home: &Path, projects: &Projects) -> Result<(), String> {
     let mut projects = projects.clone();
     for project in projects.values_mut() {
@@ -102,11 +105,15 @@ pub fn write(home: &Path, projects: &Projects) -> Result<(), String> {
         version: VERSION,
         projects,
     };
-    let bytes = serde_json::to_vec(&kept).map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(&kept).map_err(|e| e.to_string())?;
+    // The prompts, the replies and the names too, wherever they stand.
+    strike(&mut value);
+    let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
     let said = |error: std::io::Error| format!("{}: {error}", home.join(FILE).display());
     std::fs::create_dir_all(home).map_err(said)?;
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let part = home.join(format!("{FILE}.part"));
+    // Each process makes its own: two of them never write into one.
+    let part = home.join(format!("{FILE}.{}.part", std::process::id()));
     let _ = std::fs::remove_file(&part);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -115,7 +122,20 @@ pub fn write(home: &Path, projects: &Projects) -> Result<(), String> {
         .open(&part)
         .map_err(said)?;
     file.write_all(&bytes).map_err(said)?;
+    // On the disk before it takes the old file's place.
+    file.sync_all().map_err(said)?;
     std::fs::rename(&part, home.join(FILE)).map_err(said)
+}
+
+/// Strike the keys out of every string in `value`.
+fn strike(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => *text = redact(text),
+        Value::Array(all) => all.iter_mut().for_each(strike),
+        Value::Object(all) => all.values_mut().for_each(strike),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -132,11 +152,16 @@ mod tests {
 
         let mut talk = AgentConversation::default();
         talk.ask("fix the port", false, 1);
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let mut told = AgentConversation::default();
+        told.ask(&format!("use {token}"), false, 1);
         let mut terminal = TerminalBlocks::default();
         terminal.start("sleep 9", None, 1);
-        let token = format!("ghp_{}", "a1B2".repeat(9));
+        terminal.rename(&token);
         let project = Project {
-            conversations: vec![talk],
+            prompt: format!("push with {token}"),
+            command_line: format!("export T={token}"),
+            conversations: vec![talk, told],
             current: Some(0),
             terminal,
             commands: vec!["ls".into(), format!("export T={token}")],

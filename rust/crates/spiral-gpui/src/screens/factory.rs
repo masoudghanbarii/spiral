@@ -376,8 +376,12 @@ pub fn factory(
                     let on = on.clone();
                     move |drag: &gpui::DragMoveEvent<PanelDrag>, window, cx| {
                         let right = drag.bounds.right() - px(factory_panel::RIGHT);
-                        let width = f32::from(right - drag.event.position.x);
-                        let width = factory_panel::fit(width, f32::from(drag.bounds.size.width));
+                        // The pointer is in painted pixels; the width is
+                        // the design's, which the zoom paints.
+                        let scale = crate::look::scale();
+                        let width = f32::from(right - drag.event.position.x) / scale;
+                        let canvas = f32::from(drag.bounds.size.width) / scale;
+                        let width = factory_panel::fit(width, canvas);
                         let what = Act::PanelWidth(width as u32);
                         on(ShellAction::Factory(what), window, cx)
                     }

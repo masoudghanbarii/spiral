@@ -2863,6 +2863,7 @@ impl Shell {
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.keep_history(cx);
         if id == TERMINAL_TAB {
             self.find = None;
             // Dropping the command stops it.
