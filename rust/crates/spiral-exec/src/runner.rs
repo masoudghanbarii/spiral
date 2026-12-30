@@ -4440,6 +4440,37 @@ pub fn run_one(
             );
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
+                // The turn finalization beside the failed finish (issue
+                // #4684): a prompt error closes the turn on the record -
+                // the run's prompt was at work and failed. A finish whose
+                // chain never started an attempt records no turn: the
+                // halt's own spans are its record. What the runner still
+                // owed is nothing - its worktree commands are its own
+                // rows, already settled - so the continuation is unset
+                // and the outstanding set empty: the honest shape of
+                // today's runner, ready for a producer that runs live
+                // background work.
+                if started.is_some() && status == "failed" {
+                    append(
+                        store,
+                        &spiral_core::turn_activity::finalization_span(
+                            Some(item),
+                            Some(run),
+                            &spiral_core::turn_activity::TurnFinalized {
+                                turn_id: None,
+                                reason: None,
+                                outstanding: Vec::new(),
+                                continuation: false,
+                            },
+                            // One milli after the finish: the turn's
+                            // close stamps after the run's own record,
+                            // the store's canonical order sorts the
+                            // ts-tied close beside the gate spans by id.
+                            &iso(Some(t_end + 0.001)).unwrap_or_default(),
+                            version,
+                        ),
+                    );
+                }
             }
         }
     }

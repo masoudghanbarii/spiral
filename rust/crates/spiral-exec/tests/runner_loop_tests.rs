@@ -2093,11 +2093,17 @@ fn a_zero_exit_with_no_commits_fails_as_an_empty_run() {
             "context_assembled",
             "skill_decision",
             "agent_exit",
+            // The failure's finalization (issue #4684) stamps into the
+            // trail; its ts-tied id sorts it after the run's own
+            // records, before the gate span.
+            "agent_turn_finalized",
             "empty_run"
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[5];
+    // The failure's finalization (issue #4684) stamps into the trail
+    // after the run's own records; the gate span reads one past it.
+    let gate = &trace.spans[6];
     assert_eq!(gate.kind, "empty_run");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("empty-run"));
@@ -2329,11 +2335,17 @@ fn an_oversized_changeset_fails_before_anything_could_publish() {
             "context_assembled",
             "skill_decision",
             "agent_exit",
+            // The failure's finalization (issue #4684) stamps into the
+            // trail; its ts-tied id sorts it after the run's own
+            // records, before the gate span.
+            "agent_turn_finalized",
             "diff_size_exceeded"
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[5];
+    // The failure's finalization (issue #4684) stamps into the trail
+    // after the run's own records; the gate span reads one past it.
+    let gate = &trace.spans[6];
     assert_eq!(gate.kind, "diff_size_exceeded");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("diff-size"));
@@ -2738,11 +2750,17 @@ fn a_cosmetic_diff_is_rejected_by_the_anti_churn_gate() {
             "context_assembled",
             "skill_decision",
             "agent_exit",
+            // The failure's finalization (issue #4684) stamps into the
+            // trail; its ts-tied id sorts it after the run's own
+            // records, before the gate span.
+            "agent_turn_finalized",
             "anti_churn"
         ]
     );
     let trace = store.read_item(&item());
-    let gate = &trace.spans[5];
+    // The failure's finalization (issue #4684) stamps into the trail
+    // after the run's own records; the gate span reads one past it.
+    let gate = &trace.spans[6];
     assert_eq!(gate.kind, "anti_churn");
     assert_eq!(gate.run, Some(7));
     assert_eq!(attr(gate, "reason"), &serde_json::json!("anti-churn"));
@@ -2893,7 +2911,14 @@ fn the_gate_names_each_churn_class() {
             "{label} is rejected"
         );
         let trace = store.read_item(&item());
-        let gate = &trace.spans[5];
+        // The failure's finalization (issue #4684) stamps after the
+        // gate's ts-tied records in id order; the gate span is looked
+        // up by kind, not by trail tail.
+        let gate = trace
+            .spans
+            .iter()
+            .find(|span| span.kind == "anti_churn")
+            .expect("the gate span");
         assert_eq!(attr(gate, "class"), &serde_json::json!(label));
         let comments = gh.comments();
         assert!(comments[1].body.contains(&format!("class `{label}`")));
@@ -3060,6 +3085,12 @@ fn two_consecutive_anti_churn_rejections_park_the_item() {
             "context_assembled",   // run 7: shares the context ts with…
             "skill_decision",      // …the skill decision; id order reads well
             "agent_exit",
+            // The failed turn closes on the record (issue #4684): the
+            // finalize's ts-tied id sorts it between the run's own
+            // records and the gate span - run 7's failed turn, then
+            // run 8's (run 8's agent_exit is deduped away, see above),
+            // and each run's park or gate rides before its close.
+            "agent_turn_finalized",
             "anti_churn", // run 7, cosmetic
             "run_started",
             "credential_resolved", // run 8's resolution
@@ -3070,8 +3101,9 @@ fn two_consecutive_anti_churn_rejections_park_the_item() {
             "skill_decision",    // run 8's tie: id order puts the skill…
             "context_assembled", // …decision first
             // run 8's agent_exit is deduped away (see above)
-            "parked",     // the stop rule's verdict - id order puts it…
-            "anti_churn", // …before the gate span it shares the ts with
+            "parked",               // the stop rule's verdict - id order puts it…
+            "anti_churn",           // …before the gate span it shares the ts with
+            "agent_turn_finalized", // run 8's failed turn closes too
         ]
     );
     let trace = store.read_item(&item());
