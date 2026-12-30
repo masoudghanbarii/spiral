@@ -394,6 +394,7 @@ fn dispatch(flags: &[String]) -> i32 {
 pub(crate) fn escalate(
     home: &std::path::Path,
     owner: &str,
+    only_channel: Option<&str>,
     item: &str,
     body: &str,
     now: &str,
@@ -405,7 +406,9 @@ pub(crate) fn escalate(
         .map_err(|error| error.to_string())?;
     let accounts = AccountDirectory::build(accounts).map_err(|error| error.to_string())?;
     let store = OutboxStore::open(home).map_err(|error| error.to_string())?;
-    let pairings = store.read_pairings();
+    let mut pairings = store.read_pairings();
+    // The `[outbox]` channel narrows the records, as in `dispatch`.
+    pairings.retain(|record| only_channel.is_none_or(|channel| record.channel == channel));
     let resolution = resolve_owner(&pairings, Some(owner))?;
     accounts
         .resolve(&resolution.owner_id)

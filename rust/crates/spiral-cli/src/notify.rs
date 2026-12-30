@@ -152,17 +152,6 @@ pub fn alert_tick(
     let loud = opt_in(home);
     let mut logged = 0;
     for (wait, due, item) in waits {
-        if due.escalate && factory.modes.outbox != Mode::Off {
-            // Its own dedup: the message is the same for the whole wait.
-            let body = format!(
-                "{item} has waited for an answer since {}: {}",
-                wait.since, wait.reason
-            );
-            if let Err(why) = crate::outbox::escalate(home, &config.escalate_to, &item, &body, now)
-            {
-                eprintln!("spiral serve: the wait on {item} did not escalate: {why}");
-            }
-        }
         let key = format!("{}:repeat-{}", wait.id, due.repeat);
         if logged == MAX_ALERTS_PER_TICK || sent.contains(&key) {
             continue;
@@ -170,7 +159,7 @@ pub fn alert_tick(
         let event = AttentionEvent {
             v: SCHEMA_VERSION,
             kind: NEEDS_INPUT.to_string(),
-            item,
+            item: item.clone(),
             run: None,
             ts: now.to_string(),
             span_id: key,
@@ -186,6 +175,24 @@ pub fn alert_tick(
         logged += 1;
         if loud {
             native(event.title(), &event.body());
+        }
+        // Under the same per-interval and per-tick limits as the alert,
+        // so a target that cannot be reached is tried once an interval.
+        if due.escalate && factory.modes.outbox != Mode::Off {
+            // The message is the same for the whole wait, so it queues once.
+            let body = format!(
+                "{item} has waited for an answer since {}: {}",
+                wait.since, wait.reason
+            );
+            let channel = factory
+                .outbox
+                .as_ref()
+                .map(|outbox| outbox.channel.as_str());
+            if let Err(why) =
+                crate::outbox::escalate(home, &config.escalate_to, channel, &item, &body, now)
+            {
+                eprintln!("spiral serve: the wait on {item} did not escalate: {why}");
+            }
         }
     }
     logged

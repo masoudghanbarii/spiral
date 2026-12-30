@@ -7,7 +7,7 @@ use std::process::Command;
 
 use spiral_cli::notify::alert_tick;
 use spiral_cli::serve::workitems_payload;
-use spiral_core::factory::Factory;
+use spiral_core::factory::{Factory, Outbox};
 use spiral_core::outbox::PairingRecord;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_store::notifications::read_events;
@@ -146,6 +146,49 @@ fn a_missed_first_alert_still_reaches_the_escalation_target() -> Outcome {
 }
 
 #[test]
+fn escalation_uses_only_the_configured_outbox_channel() -> Outcome {
+    let home = temp_home("channel");
+    ask(&home, 1)?;
+    pair_owner(&home)?;
+    let outbox = OutboxStore::open(&home)?;
+    let mut pairings = outbox.read_pairings();
+    pairings.push(PairingRecord {
+        channel_id: "chan-2".into(),
+        owner_id: OWNER.into(),
+        channel: "telegram".into(),
+        destination: "test-destination-2".into(),
+    });
+    outbox.write_pairings(&pairings)?;
+    let mut factory = factory(&home, &section(true))?;
+    factory.outbox = Some(Outbox {
+        channel: "telegram".into(),
+        endpoint: "test-bot".into(),
+    });
+    alert_tick(&home, &factory, "2026-12-30T11:00:00Z", quiet);
+    let messages = outbox.read_all()?.messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].channel_id, "chan-2");
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn a_failed_escalation_waits_for_the_next_interval() -> Outcome {
+    let home = temp_home("retry");
+    ask(&home, 1)?;
+    let factory = factory(&home, &section(true))?;
+    let at = |time: &str| alert_tick(&home, &factory, &format!("2026-12-30T{time}Z"), quiet);
+    assert_eq!(at("10:30:00"), 1, "no pairing yet");
+    pair_owner(&home)?;
+    assert_eq!(at("10:31:00"), 0);
+    assert_eq!(queued(&home)?, 0, "not retried every tick");
+    assert_eq!(at("10:40:00"), 1);
+    assert_eq!(queued(&home)?, 1);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
 fn a_burst_is_capped_per_tick_and_disabled_is_silent() -> Outcome {
     let home = temp_home("burst");
     for number in 1..=7 {
@@ -160,9 +203,13 @@ fn a_burst_is_capped_per_tick_and_disabled_is_silent() -> Outcome {
         );
     }
     let on = factory(&home, &section(true))?;
-    assert_eq!(alert_tick(&home, &on, now, quiet), 5);
-    assert_eq!(alert_tick(&home, &on, now, quiet), 2);
-    assert_eq!(alert_tick(&home, &on, now, quiet), 0);
+    pair_owner(&home)?;
+    let late = "2026-12-30T11:00:00Z";
+    assert_eq!(alert_tick(&home, &on, late, quiet), 5);
+    assert_eq!(queued(&home)?, 5, "escalations share the cap");
+    assert_eq!(alert_tick(&home, &on, late, quiet), 2);
+    assert_eq!(queued(&home)?, 7);
+    assert_eq!(alert_tick(&home, &on, late, quiet), 0);
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
