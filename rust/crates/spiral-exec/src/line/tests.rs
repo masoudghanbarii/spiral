@@ -1318,3 +1318,71 @@ fn a_run_another_program_drives_is_refused_by_its_process() -> Try {
     );
     Ok(())
 }
+
+/// Issue #5300: a burst makes `MOST_MAKING` worktrees at once, one worktree is
+/// made once at a time, and a step that must wait says so.
+#[test]
+fn only_so_many_worktrees_are_made_at_once() -> Try {
+    use std::sync::mpsc::channel;
+    use std::sync::Barrier;
+    use tree::{Making, Tree, MOST_MAKING};
+
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let making = Making::default();
+    let folder = |name: String| -> Result<PathBuf, String> {
+        let dir = temp.path().join(name);
+        std::fs::create_dir_all(&dir).map_err(words)?;
+        Ok(dir)
+    };
+    let make = |folder: &Path, id: &str, stop: &dyn Fn() -> bool| {
+        Tree::of(&making, folder, &project, ("line", id), stop)
+    };
+    let waits = |made: Result<Tree, Trouble>, word: &str| match made {
+        Err(Trouble::Blocked(why)) => {
+            assert!(why.iter().any(|one| one.contains(word)), "{why:?}");
+        }
+        other => panic!("it did not wait: {other:?}"),
+    };
+    let (gate, extra) = (Barrier::new(MOST_MAKING + 1), folder("extra".into())?);
+    let (entered, held) = channel();
+    std::thread::scope(|scope| -> Try {
+        let mut running = Vec::new();
+        for nth in 0..MOST_MAKING {
+            let (own, entered) = (folder(format!("run{nth}"))?, entered.clone());
+            let (gate, make) = (&gate, &make);
+            running.push(scope.spawn(move || {
+                // Git asks whether to stop while it holds its turn.
+                let first = AtomicBool::new(true);
+                let stop = || {
+                    if first.swap(false, Ordering::SeqCst) {
+                        let _ = entered.send(());
+                        gate.wait();
+                    }
+                    false
+                };
+                make(&own, &format!("run{nth}"), &stop).map(|_| ())
+            }));
+        }
+        for _ in 0..MOST_MAKING {
+            held.recv_timeout(Duration::from_secs(60))
+                .map_err(|error| error.to_string())?;
+        }
+        waits(make(&extra, "extra", &|| false), "being made");
+        waits(
+            make(&temp.path().join("run0"), "run0", &|| false),
+            "Another step",
+        );
+        gate.wait();
+        for one in running {
+            let made = one.join().map_err(|_| "a maker failed".to_string())?;
+            made.map_err(|error| format!("{error:?}"))?;
+        }
+        Ok(())
+    })?;
+    // The turns are free again, and a made worktree needs none.
+    for (folder, id) in [(extra, "extra"), (temp.path().join("run0"), "run0")] {
+        make(&folder, id, &|| false).map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(())
+}
