@@ -5612,6 +5612,26 @@ fn test_item_diff_route_reports_worktree_state() {
 }
 
 #[test]
+fn test_item_diff_route_refuses_a_failed_status() -> Result<(), Box<dyn std::error::Error>> {
+    let home = diff_home("item-diff-status");
+    // `git status` reads this key and dies; `git diff` never looks.
+    let config = std::process::Command::new("git")
+        .args(["config", "status.relativePaths", "maybe"])
+        .current_dir(format!("{home}/repo"))
+        .status()?;
+    assert!(config.success());
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/items/acme%2Fwidget%234711/diff");
+    assert_eq!(status, 502, "a failed read is not a clean tree");
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!(payload["error"], "git_read");
+    let detail = payload["detail"].as_str().unwrap_or("");
+    assert!(detail.starts_with("git status failed"), "{payload}");
+    assert!(payload.get("files").is_none());
+    Ok(())
+}
+
+#[test]
 fn test_item_diff_route_reflects_a_raw_write() {
     // Pitfall 1 of the issue: the freshness stamp is driven by the raw
     // worktree, not by trace events. A plain filesystem write between
