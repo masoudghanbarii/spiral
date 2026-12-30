@@ -3370,11 +3370,14 @@ pub fn run_one(
         };
         let applied = enforced.applied();
         let effort_text = applied.map(EffortLevel::as_str);
+        // A paused model is not called as an advisor either (issue #5115).
+        let unpaused = |name: &&String| !config.paused_models.contains(name);
         let advisor_text = config
             .advisors
             .get(model)
-            .map(String::as_str)
-            .or(config.advisor.as_deref());
+            .filter(unpaused)
+            .or(config.advisor.as_ref().filter(unpaused))
+            .map(String::as_str);
         // The resolved values for the step (issue #213): logged here,
         // recorded on the exit span below - what dispatched is never a
         // guess on the dashboards.
