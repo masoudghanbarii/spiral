@@ -11,13 +11,13 @@
 //!     tail lines of the failing log ride into the next round (default
 //!     [`DEFAULT_TAIL_LINES`]);
 //!   - [`evaluate`], the decision: the newest failing `ci_completed`
-//!     fact, the feedback rounds that SHA already spent, the
+//!     fact, the feedback rounds its pull request already spent, the
 //!     exhausted-or-revise answer, the bounded
 //!     [`FeedbackLog::log_tail`] and the in-flight check - a retry
 //!     already queued for the SHA whose run has not re-reported, the
 //!     per-PR lock the issue asks for;
 //!   - [`retried_span`] / [`exhausted_span`], the spans the edge appends.
-//!     A retried span is identified per item, SHA and round: two
+//!     A retried span is identified per item, PR, SHA and round: two
 //!     concurrent requeues compute the same round from the same store
 //!     state, produce the same span id, and the store's id-dedup drops
 //!     the second - one append wins, so the retries serialize per PR
@@ -28,9 +28,10 @@
 //! [`MAX_TAIL_CHARS`] ceiling over the whole tail - a 10 MB log
 //! never becomes a 10 MB span attribute, and the tail always keeps the
 //! failure lines that matter (an agent diagnosing from a stale
-//! pre-push log is the failure mode the SHA equality guards: a
-//! retry round counts per failing SHA, and a new push is a fresh
-//! chain).
+//! pre-push log is the failure mode the SHA equality guards: one
+//! round at a time per failing SHA). The round budget is the pull
+//! request's: a new push, a rebase or a force push does not refill it
+//! (issue #4975).
 //!
 //! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The GitHub log read and the store append live at the
@@ -62,9 +63,9 @@ pub const MAX_TAIL_CHARS: usize = 24_000;
 /// re-enters `building` - the fix loop is running again, the merge wait
 /// stops until the new head reports.
 pub const KIND_RETRIED: &str = "ci_feedback_retried";
-/// The span kind the edge appends once a SHA's rounds are spent: the
+/// The span kind the edge appends once a PR's rounds are spent: the
 /// audit line the operator (and the stall alert) read - the loop gave
-/// up on this SHA, the PR needs a human.
+/// up, the PR needs a human.
 pub const KIND_EXHAUSTED: &str = "ci_feedback_exhausted";
 
 /// How many failing workflow runs one log read looks at, newest first:
@@ -131,12 +132,12 @@ pub struct FeedbackPlan {
     /// The PR the failing checks sit on (a PR-less failure - a push
     /// trigger's own branch - plans nothing).
     pub pr: u64,
-    /// The failing head SHA: rounds and tails count per SHA.
+    /// The failing head SHA: tails and the in-flight lock are per SHA.
     pub sha: String,
     /// The overall conclusion the fact recorded (gh's spelling -
     /// `failure` or the other non-success conclusions).
     pub conclusion: String,
-    /// The rounds of feedback this PR+SHA already spent.
+    /// The rounds of feedback this PR already spent.
     pub retries_used: u64,
     /// The round this plan names: one past the spent rounds, or the
     /// spent sum for an exhausted plan.
@@ -163,7 +164,7 @@ pub struct FeedbackPlan {
 pub enum Decision {
     /// The store holds no failing CI fact for the item: nothing to do.
     NoFailure,
-    /// A failing fact exists but its SHA has already spent the round
+    /// A failing fact exists but its PR has already spent the round
     /// limit: record (once) the exhausted line, no more retries.
     Exhausted,
     /// A round for this SHA is already queued and unanswered: do not
@@ -217,16 +218,13 @@ pub fn failing_ci(spans: &[Span]) -> Option<&Span> {
     })
 }
 
-/// How many feedback rounds the item's spans already spent on `sha`: the
-/// recorded retried spans carrying it. A new push (a different SHA) is a
-/// fresh chain - the count is deliberately per SHA, so a fix attempt the
-/// loop burned on an old head never starves the next round.
-pub fn retries_used(spans: &[Span], sha: &str) -> u64 {
+/// How many feedback rounds the item's spans already spent on pull
+/// request `pr`: its recorded retried spans, whatever SHA each names,
+/// so rewriting the branch grants no extra round (issue #4975).
+pub fn retries_used(spans: &[Span], pr: u64) -> u64 {
     spans
         .iter()
-        .filter(|span| {
-            span.kind == KIND_RETRIED && attr_str(&span.attrs, "sha").as_deref() == Some(sha)
-        })
+        .filter(|span| span.kind == KIND_RETRIED && attr_u64(&span.attrs, "pr") == Some(pr))
         .count() as u64
 }
 
@@ -294,7 +292,7 @@ pub fn join_tail(lines: &[String], cap: usize) -> String {
 /// and the logs the edge already gathered (a CLI `--log-file`, the
 /// fact's own `attrs.log` - `None` when the edge will fetch them
 /// itself) in, the decision, plan and log tails out. Logs the edge
-/// passes in are cut to the tail budget; an exhausted SHA keeps the
+/// passes in are cut to the tail budget; an exhausted PR keeps the
 /// plan its once-an-issue record needs.
 pub fn evaluate(
     spans: &[Span],
@@ -308,7 +306,7 @@ pub fn evaluate(
     let conclusion = attr_str(attrs, "conclusion").unwrap_or_else(|| "failure".into());
     let max_rounds = cfg.max_rounds();
     let tail_budget = cfg.tail_lines();
-    let used = retries_used(spans, &sha);
+    let used = retries_used(spans, pr);
     let in_flight = retry_in_flight(spans, &sha);
     if used >= max_rounds {
         return Some((
@@ -371,8 +369,8 @@ fn tail_lines_of(tail: &str, lines: usize) -> Vec<String> {
     tail_lines(tail, lines)
 }
 
-/// The retried span (issue #212, handoff 2): one span per item, SHA and
-/// round - the id two concurrent requeues both compute, so the store's
+/// The retried span (issue #212, handoff 2): one span per item, PR, SHA
+/// and round - the id two concurrent requeues both compute, so the store's
 /// id-dedup serializes them. attrs carry the PR, the SHA, the round and
 /// the bounded tail the edge gathered (never more than the plan's
 /// own cut).
@@ -391,7 +389,7 @@ pub fn retried_span(item: &ItemRef, plan: &FeedbackPlan, factory_version: &str, 
     Span::new(
         span_id(
             "ci_feedback",
-            &format!("{item}:{}:round{}", plan.sha, plan.round),
+            &format!("{item}:pr{}:{}:round{}", plan.pr, plan.sha, plan.round),
         ),
         ts.to_string(),
         Some(item.clone()),
@@ -404,7 +402,7 @@ pub fn retried_span(item: &ItemRef, plan: &FeedbackPlan, factory_version: &str, 
     )
 }
 
-/// The exhausted span: one per item and SHA (no round in the id - the
+/// The exhausted span: one per item and PR (no round in the id - the
 /// first exhausted answer is the one the store keeps, the id-dedup
 /// drops later repeats).
 pub fn exhausted_span(
@@ -420,7 +418,7 @@ pub fn exhausted_span(
     attrs.insert("max_rounds".into(), json!(plan.max_rounds));
     attrs.insert("logs_read".into(), json!(plan.logs.len()));
     Span::new(
-        span_id("ci_feedback", &format!("{item}:{}:exhausted", plan.sha)),
+        span_id("ci_feedback", &format!("{item}:pr{}:exhausted", plan.pr)),
         ts.to_string(),
         Some(item.clone()),
         None,
