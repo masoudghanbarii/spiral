@@ -7,6 +7,7 @@
 //! issue agent's own registry and queue ([`DaemonSnapshot`]), so a run the
 //! trace never saw finish does not read as "building" forever.
 
+use crate::quota_hold::PauseState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::{relative_time, AppState, Effect, Toast};
@@ -391,6 +392,25 @@ fn state_with(state: &AppState, queue: &QueueIndex, view: &ItemView) -> Option<I
     }
 }
 
+/// Whether an item shown as `state` waits out a usage limit, which reads
+/// otherwise than a question waiting for the operator (issue #5279). A
+/// pause that needs the operator's confirmation is such a question.
+pub fn usage_limited(state: Option<ItemState>, view: &ItemView) -> bool {
+    state == Some(ItemState::AwaitingInput)
+        && view
+            .quota_pause
+            .as_ref()
+            .is_some_and(|pause| pause.state != PauseState::AwaitingConfirmation)
+}
+
+/// The words an item's status reads as, on every surface.
+pub fn status_name(state: Option<ItemState>, usage_limit: bool) -> Option<String> {
+    if usage_limit {
+        return Some("usage limit".to_string());
+    }
+    state.map(|state| state.as_name().replace('_', " "))
+}
+
 /// The item's name: the operator's alias, the issue's title, or its number.
 pub fn title(state: &AppState, item: Option<&ItemRef>) -> String {
     let Some(item) = item else {
@@ -419,6 +439,8 @@ pub struct DeskRow {
     pub item: ItemRef,
     pub title: String,
     pub state: Option<ItemState>,
+    /// Waiting out a usage limit ([`usage_limited`]).
+    pub usage_limit: bool,
     /// Time in the run in flight; `None` while nothing runs.
     pub elapsed: Option<String>,
     /// The run's child entities (issue #1545): agent attempts, model
@@ -443,9 +465,17 @@ impl DeskRow {
 
 /// The Work items list: filtered by stage, agent and search, then sorted.
 pub fn rows(state: &AppState) -> Vec<DeskRow> {
-    let terms: Vec<String> = state
-        .filter
-        .query
+    listed(state, &state.filter.query, true)
+}
+
+/// Every work item `query` names, whatever narrows the list: what the
+/// command palette jumps to.
+pub fn search(state: &AppState, query: &str) -> Vec<DeskRow> {
+    listed(state, query, false)
+}
+
+fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
+    let terms: Vec<String> = query
         .to_lowercase()
         .split_whitespace()
         .map(str::to_string)
@@ -455,22 +485,22 @@ pub fn rows(state: &AppState) -> Vec<DeskRow> {
     for view in &state.items {
         let Some(item) = &view.item else { continue };
         let now = state_with(state, &queue, view);
-        if !state.desk.stage.matches(now) {
+        if narrowed && !state.desk.stage.matches(now) {
             continue;
         }
         let agent = agent_of(state, view);
-        if let Some(wanted) = &state.desk.agent {
+        if let Some(wanted) = state.desk.agent.as_ref().filter(|_| narrowed) {
             if agent.as_deref().unwrap_or(UNASSIGNED) != wanted {
                 continue;
             }
         }
         let title = title(state, Some(item));
+        let usage_limit = usage_limited(now, view);
         if !terms.is_empty() {
             let text = format!(
                 "{title} {item} {} {}",
                 agent.as_deref().unwrap_or(""),
-                now.map(|s| s.as_name().replace('_', " "))
-                    .unwrap_or_default()
+                status_name(now, usage_limit).unwrap_or_default()
             )
             .to_lowercase();
             if !terms.iter().all(|term| text.contains(term.as_str())) {
@@ -485,6 +515,7 @@ pub fn rows(state: &AppState) -> Vec<DeskRow> {
                 item: item.clone(),
                 title,
                 state: now,
+                usage_limit,
                 elapsed,
                 children: view.children.clone(),
                 expanded: state.desk.expanded.contains(item),
@@ -531,6 +562,7 @@ pub struct InspectorView {
     pub item: ItemRef,
     pub title: String,
     pub state: Option<ItemState>,
+    pub usage_limit: bool,
     pub elapsed: Option<String>,
     /// When each lifecycle stage was reached, from "Queued" on. Empty until
     /// the feed tells it.
@@ -590,6 +622,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
     Some(InspectorView {
         title: title(state, Some(&item)),
         state: state_now(state, view),
+        usage_limit: usage_limited(state_now(state, view), view),
         elapsed: live.map(|run| duration(state.now.saturating_sub(run.started))),
         reached: Vec::new(),
         agent,
@@ -603,6 +636,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
 pub struct DeskAgent {
     pub name: String,
     pub state: Option<ItemState>,
+    pub usage_limit: bool,
     pub item: Option<ItemRef>,
     pub count: usize,
 }
@@ -624,6 +658,7 @@ pub fn agents(state: &AppState) -> Vec<DeskAgent> {
                 DeskAgent {
                     name,
                     state: None,
+                    usage_limit: false,
                     item: None,
                     count: 0,
                 },
@@ -634,6 +669,7 @@ pub fn agents(state: &AppState) -> Vec<DeskAgent> {
         if entry.0.item.is_none() || newest > entry.1 {
             entry.0.item = view.item.clone();
             entry.0.state = state_with(state, &queue, view);
+            entry.0.usage_limit = usage_limited(entry.0.state, view);
             entry.1 = newest;
         }
     }
@@ -693,7 +729,7 @@ pub fn overview(state: &AppState) -> Overview {
                 let view = state.items.iter().find(|v| v.item.as_ref() == Some(item))?;
                 Some(relative_time(Some(view.last_ts.as_deref()?), state.now))
             });
-            let name = agent.state.map(|now| now.as_name().replace('_', " "));
+            let name = status_name(agent.state, agent.usage_limit);
             let settled = matches!(
                 agent.state,
                 None | Some(
@@ -974,5 +1010,70 @@ mod tests {
                 ("c", "parked", true)
             ]
         );
+    }
+
+    fn paused(issue: u64) -> ItemView {
+        ItemView {
+            quota_pause: Some(crate::quota_hold::QuotaPause {
+                token: "t".into(),
+                run: 1,
+                state: PauseState::NoReset,
+                reason: "usage_limit_reached".into(),
+                reset_at: None,
+                next_attempt_at: "2026-12-24T13:00:00Z".into(),
+                deadline: "2026-12-25T12:00:00Z".into(),
+                held: 0,
+            }),
+            ..view(issue, ItemState::AwaitingInput, "2026-12-24T11:00:00Z")
+        }
+    }
+
+    /// Issue #5279: a limit pause is not a question for the operator, and
+    /// opening the item does not turn it back into one.
+    #[test]
+    fn a_usage_limit_pause_reads_as_one_before_and_after_opening() {
+        let mut state = desk_state();
+        state.items = vec![
+            paused(6),
+            view(7, ItemState::AwaitingInput, "2026-12-24T11:00:00Z"),
+        ];
+        let words = |state: &AppState| {
+            let mut rows: Vec<_> = rows(state)
+                .into_iter()
+                .map(|row| (row.item.issue, status_name(row.state, row.usage_limit)))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let expected = vec![
+            (6, Some("usage limit".to_string())),
+            (7, Some("awaiting input".to_string())),
+        ];
+        assert_eq!(words(&state), expected);
+        state.selected = Some(item(6));
+        assert_eq!(words(&state), expected);
+        assert!(inspector(&state).is_some_and(|view| view.usage_limit));
+        let found = search(&state, "usage limit");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].item, item(6));
+    }
+
+    #[test]
+    fn a_pause_that_needs_confirmation_reads_as_awaiting_input() {
+        let mut view = paused(6);
+        if let Some(pause) = view.quota_pause.as_mut() {
+            pause.state = PauseState::AwaitingConfirmation;
+        }
+        assert!(!usage_limited(view.state, &view));
+    }
+
+    #[test]
+    fn search_reaches_items_the_list_is_narrowed_away_from() {
+        let mut state = desk_state();
+        state.items = vec![view(7, ItemState::Failed, "2026-12-24T11:00:00Z")];
+        state.desk.agent = Some("nobody".into());
+        state.filter.query = "no such words".into();
+        assert!(rows(&state).is_empty());
+        assert_eq!(search(&state, "failed").len(), 1);
     }
 }

@@ -50,10 +50,10 @@ use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
     age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
-    palette_entries, pane_panel, title_bar_with, toast, window_options, work_items_panel,
-    working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction,
-    Pane, PaneScroll, PaneView, Rename, SearchText, ShellAction, TitleBarStatus, WorkItems,
-    WorkingTree,
+    palette_entries, palette_items, pane_panel, title_bar_with, toast, window_options,
+    work_items_panel, working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick,
+    PaletteAction, Pane, PaneScroll, PaneView, Rename, SearchText, ShellAction, TitleBarStatus,
+    WorkItems, WorkingTree,
 };
 use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
@@ -2451,6 +2451,10 @@ impl Shell {
     /// item share the desk actions.
     fn palette_pick(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            PaletteAction::OpenItem { item, .. } => {
+                self.close_palette();
+                self.act(ShellAction::OpenItem(item), window, cx);
+            }
             PaletteAction::RemoveProject => {
                 self.close_palette();
                 match self.state.desk.place.clone() {
@@ -3405,6 +3409,26 @@ impl Shell {
         }
     }
 
+    /// What ↑, ↓ and ⏎ walk: the rows the palette paints, in its order.
+    fn palette_keyed(&self) -> Vec<PaletteAction> {
+        let mut actions = palette_actions(
+            &self.palette_query,
+            self.has_inspector(),
+            self.queue_any(),
+            self.live_any(),
+        );
+        let items = palette_items(&self.state, &self.palette_query);
+        actions.extend(items.into_iter().map(|(_, _, action)| action));
+        actions
+    }
+
+    /// The selected row as painted: rows that left since the last key
+    /// keep the highlight on the last one.
+    fn palette_at(&self) -> usize {
+        self.palette_selected
+            .min(self.palette_keyed().len().saturating_sub(1))
+    }
+
     fn queue_any(&self) -> bool {
         self.facts.queue.iter().any(|item| self.added(item))
     }
@@ -3952,28 +3976,14 @@ impl Render for Shell {
                 if this.palette_open {
                     match key {
                         "escape" => this.close_palette(),
-                        "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
+                        "up" => this.palette_selected = this.palette_at().saturating_sub(1),
                         "down" => {
-                            this.palette_selected = (this.palette_selected + 1).min(
-                                palette_actions(
-                                    &this.palette_query,
-                                    this.has_inspector(),
-                                    this.queue_any(),
-                                    this.live_any(),
-                                )
-                                .len()
-                                .saturating_sub(1),
-                            )
+                            this.palette_selected = (this.palette_selected + 1)
+                                .min(this.palette_keyed().len().saturating_sub(1))
                         }
                         "enter" => {
-                            if let Some(action) = palette_actions(
-                                &this.palette_query,
-                                this.has_inspector(),
-                                this.queue_any(),
-                                this.live_any(),
-                            )
-                            .get(this.palette_selected)
-                            .copied()
+                            if let Some(action) =
+                                this.palette_keyed().get(this.palette_at()).cloned()
                             {
                                 this.palette_pick(action, window, cx);
                             }
@@ -4148,7 +4158,7 @@ impl Render for Shell {
             })
             .when(self.logo_menu, |root| root.child(logo_menu(&on)))
             .when(self.palette_open, |root| {
-                let entries: Vec<(SharedString, SharedString, PaletteAction)> =
+                let mut entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
                         .into_iter()
                         .map(|(label, shortcut, action)| {
@@ -4168,6 +4178,7 @@ impl Render for Shell {
                             (label.into(), shortcut, action)
                         })
                         .collect();
+                entries.extend(palette_items(&self.state, &self.palette_query));
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
                 let weak_pick = cx.weak_entity();
@@ -5537,6 +5548,36 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(at(cx), before);
+    }
+
+    /// Issue #5279: the palette lists the work items a query names, and ⏎
+    /// opens the one under the selection.
+    #[gpui::test]
+    fn the_palette_opens_a_work_item_it_lists(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        assert_eq!(target(&shell, cx), Some(2));
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_input("merged");
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(target(&shell, cx), Some(1));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+    }
+
+    /// Rows can leave under an open palette; ↑ and ⏎ then act from the
+    /// highlighted last row, not from where the selection was.
+    #[gpui::test]
+    fn the_palette_keys_follow_the_highlight_when_rows_leave(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        let rows = shell.read_with(cx, |shell, _| shell.palette_keyed().len());
+        shell.update(cx, |shell, _| shell.palette_selected = rows + 5);
+        cx.simulate_keystrokes("up");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.palette_selected, rows - 2));
+        cx.simulate_input("merged");
+        shell.update(cx, |shell, _| shell.palette_selected = 5);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(target(&shell, cx), Some(1));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
     }
 
     #[gpui::test]

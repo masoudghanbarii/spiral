@@ -10,8 +10,9 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
 
+use spiral_core::app::AppState;
 use spiral_core::branch_status::BranchStatus;
-use spiral_core::desk::{DeskRow, InspectorView};
+use spiral_core::desk::{self as core_desk, status_name, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
@@ -798,7 +799,14 @@ pub(crate) fn message(title: SharedString, body: SharedString) -> impl IntoEleme
 
 /// The state's paint triple: glyph, label and color come from the same fold,
 /// so a state flip turns all three in one render pass.
-pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
+pub(crate) fn state_parts(
+    state: Option<ItemState>,
+    usage_limit: bool,
+) -> (&'static str, String, u32) {
+    if usage_limit {
+        let label = status_name(state, true).unwrap_or_default();
+        return ("⚡", label, crate::theme::WARNING);
+    }
     let Some(state) = state else {
         return ("○", "-".to_string(), TEXT_MUTED);
     };
@@ -827,7 +835,8 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         ItemState::Parked => "⚡",
         _ => spiral_core::app::glyph(state),
     };
-    (glyph, state.as_name().replace('_', " "), color)
+    let label = status_name(Some(state), false).unwrap_or_default();
+    (glyph, label, color)
 }
 
 /// Position on the frame's linear lifecycle; `None` for states that leave
@@ -1371,7 +1380,7 @@ pub fn work_items_panel(
 /// The kit row for one item. Issue #1545: the expander is a direct row
 /// affordance (pitfall 3), the chevron on the row itself.
 fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
-    let (glyph, label, color) = state_parts(row.state);
+    let (glyph, label, color) = state_parts(row.state, row.usage_limit);
     let item = row.item.clone();
     let on = on.clone();
     crate::kit::work_item_row(
@@ -1401,7 +1410,7 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
         // The indeterminate marker (pitfall 2): a run with no child spans
         // still resolves to one named row, never to an empty or
         // falsely-busy expansion.
-        let (_, label, _) = state_parts(row.state);
+        let (_, label, _) = state_parts(row.state, row.usage_limit);
         return vec![crate::kit::work_item_child_row(
             "◌".into(),
             TEXT_MUTED,
@@ -1598,7 +1607,7 @@ pub fn inspector(
         stop,
         rename,
     } = actions;
-    let (glyph, label, color) = state_parts(view.state);
+    let (glyph, label, color) = state_parts(view.state, view.usage_limit);
     let item = &view.item;
     let details = inspector_details(view, change, branch);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
@@ -1945,6 +1954,7 @@ impl Render for ThreeZonePreview {
             children: Vec::new(),
             expanded: false,
             indeterminate: false,
+            usage_limit: false,
         };
         use ItemState::*;
         let mut rows = vec![
@@ -1998,6 +2008,7 @@ impl Render for ThreeZonePreview {
             item: rows[1].item.clone(),
             title: rows[1].title.clone(),
             state: rows[1].state,
+            usage_limit: false,
             elapsed: rows[1].elapsed.clone(),
             reached: vec!["21:02".into(), "21:03".into()],
             agent: agent.clone(),
@@ -2140,8 +2151,14 @@ impl Render for ConversationPreview {
 }
 
 /// What a palette row does in the shell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PaletteAction {
+    /// A work item the query names, with the status it reads as.
+    OpenItem {
+        item: ItemRef,
+        state: Option<ItemState>,
+        usage_limit: bool,
+    },
     Fleet,
     Work,
     Inspector,
@@ -2220,9 +2237,42 @@ pub fn matching_commands<'a>(
     let needle = query.to_lowercase();
     entries
         .iter()
-        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
+        .filter(|(label, _, action)| {
+            // A work item row was matched when it was listed
+            // ([`core_desk::search`]), on more than its label.
+            matches!(action, PaletteAction::OpenItem { .. })
+                || label.to_lowercase().contains(&needle)
+        })
         .collect()
 }
+
+/// The palette's rows for the work items `query` names; none until it
+/// says something.
+pub fn palette_items(
+    state: &AppState,
+    query: &str,
+) -> Vec<(SharedString, SharedString, PaletteAction)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    core_desk::search(state, query)
+        .into_iter()
+        .take(PALETTE_ITEMS)
+        .map(|row| {
+            let label = format!("{} · {}#{}", row.title, row.item.repo, row.item.issue);
+            let (glyph, status, _) = state_parts(row.state, row.usage_limit);
+            let action = PaletteAction::OpenItem {
+                item: row.item,
+                state: row.state,
+                usage_limit: row.usage_limit,
+            };
+            (label.into(), format!("{glyph} {status}").into(), action)
+        })
+        .collect()
+}
+
+/// The palette does not scroll, so it lists this many work items at most.
+const PALETTE_ITEMS: usize = 8;
 
 /// Where a palette pick goes - a row's click as much as ⏎ (issue #3950).
 pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
@@ -2248,7 +2298,13 @@ pub fn command_palette(
     } else {
         for (index, (label, shortcut, action)) in filtered.iter().enumerate() {
             let on_pick = pick.clone();
-            let action = *action;
+            let action = action.clone();
+            let color = match &action {
+                PaletteAction::OpenItem {
+                    state, usage_limit, ..
+                } => state_parts(*state, *usage_limit).2,
+                _ => TEXT_MUTED,
+            };
             let row = div()
                 .id(("palette-row", index))
                 .flex()
@@ -2259,12 +2315,14 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT))
-                .child(label.clone())
+                .gap(px(SPACE_S4))
+                .child(div().min_w(px(0.0)).truncate().child(label.clone()))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_family(FONT_MONO)
                         .text_size(px(CAPTION_SIZE))
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(color))
                         .child(shortcut.clone()),
                 );
             let row = if index == selected {
@@ -2276,7 +2334,7 @@ pub fn command_palette(
             };
             // A click runs the row under it, as ⏎ does (issue #3950).
             list = list.child(press(row, Feel::Fitted(0.0), move |_, window, cx| {
-                on_pick(action, window, cx)
+                on_pick(action.clone(), window, cx)
             }));
         }
     }
@@ -2469,6 +2527,7 @@ mod tests {
             item: spiral_core::span::ItemRef::parse("o/r#11")?,
             title: "Fix".into(),
             state: None,
+            usage_limit: false,
             elapsed: None,
             reached: Vec::new(),
             agent: None,
@@ -2511,11 +2570,11 @@ mod tests {
     fn parked_and_failed_paint_as_the_frame_draws_them() {
         use spiral_core::state::ItemState;
         assert_eq!(
-            super::state_parts(Some(ItemState::Parked)),
+            super::state_parts(Some(ItemState::Parked), false),
             ("⚡", "parked".to_string(), crate::theme::WARNING)
         );
         assert_eq!(
-            super::state_parts(Some(ItemState::Failed)),
+            super::state_parts(Some(ItemState::Failed), false),
             ("⚡", "failed".to_string(), crate::theme::ERROR)
         );
     }
@@ -2568,6 +2627,7 @@ mod tests {
             children,
             expanded: false,
             indeterminate: view.indeterminate,
+            usage_limit: false,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
         // Every child names the span that carries it - the traceable
@@ -2603,5 +2663,32 @@ mod tests {
         row.expanded = true;
         assert_eq!(super::child_rows(&row).len(), 3);
         assert!(!view.indeterminate, "a resolved run is not indeterminate");
+    }
+
+    /// Issue #5279: a palette row for a work item carries the status the
+    /// list row carries, and filtering keeps it however it was matched.
+    #[test]
+    fn the_palette_reads_an_item_as_the_list_does() -> Result<(), String> {
+        use spiral_core::desk as core_desk;
+        use spiral_core::state::ItemState;
+        let mut state = spiral_core::app::AppState::default();
+        state.items = vec![spiral_core::state::ItemView {
+            item: spiral_core::span::ItemRef::parse("o/r#11").ok(),
+            state: Some(ItemState::Failed),
+            ..Default::default()
+        }];
+        assert!(super::palette_items(&state, "  ").is_empty());
+        let row = core_desk::rows(&state).pop().ok_or("no list row")?;
+        let (glyph, label, _) = super::state_parts(row.state, row.usage_limit);
+        let entries = super::palette_items(&state, "failed");
+        let shown = super::matching_commands("failed", &entries);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].1.as_ref(), format!("{glyph} {label}"));
+        assert!(matches!(
+            &shown[0].2,
+            super::PaletteAction::OpenItem { item, state, usage_limit }
+                if *item == row.item && *state == row.state && *usage_limit == row.usage_limit
+        ));
+        Ok(())
     }
 }
