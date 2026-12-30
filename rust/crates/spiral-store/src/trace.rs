@@ -49,7 +49,7 @@ pub(crate) const FLEET: &str = "_fleet";
 pub fn spiral_home() -> PathBuf {
     if let Ok(home) = env::var("SPIRAL_HOME") {
         if !home.is_empty() {
-            return PathBuf::from(home);
+            return expand_tilde(&home, env::var("HOME").ok().as_deref());
         }
     }
     let leaf = if cfg!(target_os = "macos") {
@@ -62,6 +62,38 @@ pub fn spiral_home() -> PathBuf {
         // No HOME at all: stay relative rather than guess an absolute
         // path. Callers that care always set SPIRAL_HOME.
         _ => PathBuf::from(".spiral"),
+    }
+}
+
+/// A configured path with its leading `~` (bare, `~/` or `~\\`) replaced by
+/// `home` (issue #5223): no shell expands a quoted tilde, and a literal one
+/// would make a folder named `~` under the working directory. Every other
+/// path, and any path when `home` is unknown, is returned as written.
+pub fn expand_tilde(raw: &str, home: Option<&str>) -> PathBuf {
+    let rest = match raw.strip_prefix('~') {
+        Some("") => Some(""),
+        Some(tail) => tail.strip_prefix(['/', '\\']),
+        None => None,
+    };
+    match (rest, home) {
+        (Some(rest), Some(home)) if !home.is_empty() => {
+            // `~//x` must stay under `home`: joining `/x` would replace it.
+            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(raw),
+    }
+}
+
+/// Refuse a `~` in `SPIRAL_HOME` that there is no `HOME` to expand with,
+/// before anything is written under a folder named `~`.
+pub fn check_home(configured: Option<&str>, home: Option<&str>) -> Result<(), String> {
+    match configured {
+        Some(raw)
+            if expand_tilde(raw, Some("/")) != Path::new(raw) && home.is_none_or(str::is_empty) =>
+        {
+            Err("SPIRAL_HOME starts with `~` but HOME is not set; use a full path".to_string())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -738,6 +770,31 @@ pub(crate) fn load_cursors(path: &Path) -> io::Result<Map<String, Value>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_leading_tilde_expands_and_nothing_else_does() {
+        let at = |raw| super::expand_tilde(raw, Some("/u/a"));
+        assert_eq!(at("~"), std::path::Path::new("/u/a"));
+        assert_eq!(at("~/s"), std::path::Path::new("/u/a/s"));
+        assert_eq!(at("~\\s"), std::path::Path::new("/u/a/s"));
+        assert_eq!(at("~//s"), std::path::Path::new("/u/a/s"));
+        for raw in ["~b/s", "rel/~", "rel", "/abs/~/s", "$HOME/s"] {
+            assert_eq!(at(raw), std::path::Path::new(raw));
+        }
+        assert_eq!(
+            super::expand_tilde("~/s", None),
+            std::path::Path::new("~/s")
+        );
+    }
+
+    #[test]
+    fn a_tilde_without_a_home_is_refused() {
+        assert!(super::check_home(Some("~/s"), None).is_err());
+        assert!(super::check_home(Some("~"), Some("")).is_err());
+        assert!(super::check_home(Some("~/s"), Some("/u/a")).is_ok());
+        assert!(super::check_home(Some("/s"), None).is_ok());
+        assert!(super::check_home(None, None).is_ok());
+    }
+
     use super::*;
     use serde_json::Value;
     use spiral_core::redact::REDACTED;
