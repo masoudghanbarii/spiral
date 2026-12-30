@@ -1537,6 +1537,116 @@ macro_rules! contention_loop {
     };
 }
 
+/// Five issues arrive one after the other with room for two waiting jobs.
+/// `finish_each` plays the runner: it takes the job off the queue before the
+/// next event is judged. Returns how many events queued and how many dropped.
+fn five_events(label: &str, stage_capacity: Option<u64>, finish_each: bool) -> (usize, usize) {
+    let home = temp_dir(&format!("{label}-home"));
+    std::fs::create_dir_all(&home).unwrap();
+    write_local(&home, Some((RELAY_URL, HOOK_SECRET)));
+    let root = temp_dir(&format!("{label}-root"));
+    std::fs::create_dir_all(&root).unwrap();
+    write_factory_with(&root, "on", "max_pending = 2\n", "");
+    let store = TraceStore::open(&home).unwrap();
+    let fake = spiral_exec::github::FakeGitHub::new();
+    let wiring = RunnerWiring {
+        queue: spiral_exec::runner::JobQueue::new(),
+        chain: vec!["test/model".to_string()],
+        marker: "<!-- probe-runner -->".to_string(),
+        provenance: spiral_store::provenance::ProvenanceIndex::new(),
+        github: Some(&fake),
+        selection: spiral_core::runner_resolve::RunnerSelection::default(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+        selector: std::cell::RefCell::new(spiral_core::runner_resolve::RunnerSelector::new(
+            Box::new(|_: &str| None),
+        )),
+        runner: None,
+    };
+    let mut factory = factory_of(&root);
+    if let Some(capacity) = stage_capacity {
+        factory.pipeline.stages = vec![spiral_core::stage_pipeline::StageDef {
+            key: "build".into(),
+            steps: Vec::new(),
+            capacity: Some(capacity),
+            auto_advance: false,
+        }];
+    }
+    let mut lines = Vec::new();
+    for issue in 60..65 {
+        let text = body(issue);
+        let signed = spiral_core::intake::sign(HOOK_SECRET, text.as_bytes());
+        let digest = signed.trim_start_matches("sha256=");
+        lines.push(envelope_of(&format!("del-{issue}"), digest, &text));
+        lines.push(String::new());
+    }
+    let opener =
+        FakeEventSourceFactory::new([Some(FakeEventSource::new_broken(lines, "curl_exit_7"))]);
+    let stop_opener = opener.clone();
+    // The loop reads the clock once per event, before the gates.
+    let mut tick = 0.0;
+    let runner_side = wiring.queue.clone();
+    let mut now_fn = move || {
+        if finish_each {
+            while runner_side.try_pop().is_some() {}
+        }
+        tick += 1.0;
+        tick
+    };
+    let mut sleep_fn = |_: u64| {};
+    let mut stop_fn = move || stop_opener.is_exhausted();
+    let mut hooks = LoopHooks {
+        now: &mut now_fn,
+        sleep: &mut sleep_fn,
+        stop: &mut stop_fn,
+        factory_changed: None,
+    };
+    let claims = claims_of(&home);
+    let owners = spiral_core::owners::TargetOwners::default();
+    let admissions = admissions_of(&home);
+    let frame = LoopFrame {
+        store: &store,
+        claims: &claims,
+        admissions: &admissions,
+        factory: &factory,
+        version: "capacity-version",
+        owners: &owners,
+        definition: "test-checkout",
+        sync: None,
+        plugins: None,
+    };
+    stream_loop(&opener, HOOK_SECRET, &frame, &mut hooks, Some(&wiring));
+    let count = |kind: &str| {
+        (60..65)
+            .flat_map(|issue| kinds_of(&store, issue))
+            .filter(|found| found == kind)
+            .count()
+    };
+    let counts = (count("queued"), count("queue_full_drop"));
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    counts
+}
+
+/// Issue #4694: a job that left the runner's queue stops counting against
+/// `max_pending`, so a long-lived daemon keeps accepting events.
+#[test]
+fn finished_jobs_do_not_fill_the_queue() {
+    assert_eq!(five_events("pending-finished", None, true), (5, 0));
+}
+
+#[test]
+fn jobs_that_really_wait_still_fill_the_queue() {
+    assert_eq!(five_events("pending-waiting", None, false), (2, 3));
+}
+
+/// The entry stage's own capacity counts the same waiting jobs.
+#[test]
+fn the_entry_stage_capacity_counts_only_waiting_jobs() {
+    assert_eq!(five_events("stage-finished", Some(1), true), (5, 0));
+    assert_eq!(five_events("stage-waiting", Some(1), false), (1, 4));
+}
+
 /// The run id an ack comment names: the bodies start
 /// `⏭ **Issue agent · run N · queued**` - the guard's assertions need
 /// the contender's id, and the counter is global (each test's ids ride

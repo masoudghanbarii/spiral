@@ -831,7 +831,10 @@ pub struct IntakeState {
     /// (issue #139) - the loop guard's count ledger, the count-based
     /// bound on a runaway that the time-based cooldown alone is not.
     pub runs_by_item: HashMap<ItemRef, Vec<f64>>,
-    /// The FIFO queue of admitted jobs (snapshot §9).
+    /// The admitted jobs that still wait (snapshot §9), what the capacity
+    /// gates count. A host with a runner refreshes this from the runner's
+    /// queue before each [`admit`] (issue #4694); nothing here removes a
+    /// started job.
     pub queue: VecDeque<IntakeJob>,
     /// Issue #234 (safety layer 2): the DURABLE admission ledger, keyed
     /// by the event's dedupe identity (its delivery GUID) - independent
