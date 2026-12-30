@@ -151,6 +151,23 @@ impl<'a> Code<'a> {
         Ok(all.into_iter().max_by_key(|one| one.number))
     }
 
+    /// The branch a pull request conflicts with, when it does. `None` where
+    /// it can be merged, or the host has not worked that out yet.
+    pub fn conflict(&self, pull: &Pull) -> Result<Option<String>, Trouble> {
+        let (path, told, when, base) = match self.home {
+            Home::GitHub => ("pulls", "mergeable", false, "/base/ref"),
+            Home::GitLab => ("merge_requests", "has_conflicts", true, "/target_branch"),
+        };
+        let path = format!("/{path}/{}", pull.number);
+        let found = self.get(For::Pull, "read the pull request", &path)?;
+        Ok(found
+            .filter(|one| one[told].as_bool() == Some(when))
+            .map(|one| {
+                let base = one.pointer(base).and_then(Value::as_str);
+                base.unwrap_or("the base branch").to_string()
+            }))
+    }
+
     fn read(&self, one: &Value) -> Pull {
         let text = |key: &str| one[key].as_str().unwrap_or("").to_string();
         match self.home {

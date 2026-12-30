@@ -40,6 +40,17 @@ pub const ITEM_MERGED: &str = "item_merged";
 /// state move.
 pub const ITEM_ROLLED_BACK: &str = "item_rolled_back";
 
+/// The event kind of a pending question (issue #5155): a `checkpoint`
+/// span nobody has answered yet.
+pub const NEEDS_INPUT: &str = "needs_input";
+/// The `provenance` attr of a `checkpoint` span: its words are the
+/// agent's own question, never tool output or a subagent's report.
+pub const AGENT_QUESTION: &str = "agent_question";
+
+/// The most characters of a question an alert carries: the agent writes it,
+/// and a popup and the log are no place for a transcript.
+pub const QUESTION_LIMIT: usize = 500;
+
 /// The user-state key the opt-in lives at (issue #298): the app's
 /// toggle writes it through issue #297's synced store, the watcher
 /// reads it each tick - default off, and an unreadable store is off.
@@ -63,6 +74,8 @@ pub enum NotificationClass {
     /// The item rolled back: the fold moved it into
     /// [`ItemState::RolledBack`].
     ItemRolledBack,
+    /// A run waits for an answer to the agent's question.
+    NeedsInput,
     /// A kind this build does not know: kept so a stale payload
     /// (newer store, older app) still resolves and lands somewhere,
     /// never errors.
@@ -79,6 +92,7 @@ pub const ALL_CLASSES: &[NotificationClass] = &[
     NotificationClass::MergeGateHeld,
     NotificationClass::ItemMerged,
     NotificationClass::ItemRolledBack,
+    NotificationClass::NeedsInput,
 ];
 
 impl NotificationClass {
@@ -91,6 +105,7 @@ impl NotificationClass {
             Self::MergeGateHeld => MERGE_GATE_HELD,
             Self::ItemMerged => ITEM_MERGED,
             Self::ItemRolledBack => ITEM_ROLLED_BACK,
+            Self::NeedsInput => NEEDS_INPUT,
             Self::Unknown => "",
         }
     }
@@ -105,6 +120,7 @@ impl NotificationClass {
             MERGE_GATE_HELD => Self::MergeGateHeld,
             ITEM_MERGED => Self::ItemMerged,
             ITEM_ROLLED_BACK => Self::ItemRolledBack,
+            NEEDS_INPUT => Self::NeedsInput,
             _ => Self::Unknown,
         }
     }
@@ -118,6 +134,7 @@ impl NotificationClass {
             Self::MergeGateHeld => "Spiral - the merge gate held a head",
             Self::ItemMerged => "Spiral - a work item merged",
             Self::ItemRolledBack => "Spiral - a work item rolled back",
+            Self::NeedsInput => "Spiral - a work item needs your answer",
             Self::Unknown => "Spiral",
         }
     }
@@ -159,7 +176,9 @@ pub fn route_for(class: NotificationClass, item: &str) -> Route {
         NotificationClass::ItemParked | NotificationClass::ItemMerged => {
             Route::Item(target.to_string())
         }
-        NotificationClass::MergeGateHeld => Route::Item(target.to_string()),
+        NotificationClass::MergeGateHeld | NotificationClass::NeedsInput => {
+            Route::Item(target.to_string())
+        }
         NotificationClass::Unknown => Route::Fleet,
     }
 }
@@ -297,7 +316,7 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
     // The transitions into the attention states (issue #209's trace):
     // exactly the moves the fold made, attributed to their spans.
     let mut trace: Vec<crate::state::Transition> = Vec::new();
-    fold_traced(spans, Some(&mut trace));
+    let state = fold_traced(spans, Some(&mut trace)).state;
 
     let mut events: Vec<AttentionEvent> = Vec::new();
     for transition in &trace {
@@ -326,7 +345,31 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
         push_event(&mut events, watch, MERGE_GATE_HELD, span);
     }
 
+    // The pending questions (issue #5155), read from the `checkpoint`
+    // span alone: only while the item still waits and only for a pause
+    // nothing has ended, so an answered question never alerts late.
+    if state == Some(ItemState::AwaitingInput) {
+        for span in spans.iter().filter(|s| is_pending_question(s, spans)) {
+            push_event(&mut events, watch, NEEDS_INPUT, span);
+        }
+    }
+
     events
+}
+
+/// Whether `span` is an agent's question that still waits.
+fn is_pending_question(span: &Span, spans: &[Span]) -> bool {
+    span.kind == "checkpoint"
+        && span
+            .attrs
+            .get("provenance")
+            .is_none_or(|from| from.as_str() == Some(AGENT_QUESTION))
+        && !spans.iter().any(|end| {
+            matches!(
+                end.kind.as_str(),
+                "checkpoint_resumed" | "checkpoint_cancelled" | "checkpoint_expired"
+            ) && end.attrs.get("token") == span.attrs.get("token")
+        })
 }
 
 /// The one event one causing span deserves, when its key is fresh:
@@ -358,12 +401,24 @@ fn push_event(events: &mut Vec<AttentionEvent>, watch: &mut Watch, kind: &str, s
 /// The causing span's own words: the first of its note-like attrs
 /// (issue #186's park spelling), or the kind's plain fallback.
 fn span_detail(span: &Span, kind: &str) -> String {
-    ["note", "detail", "reason", "message"]
+    // A question is the question record's words and nothing else.
+    let names: &[&str] = if kind == NEEDS_INPUT {
+        &["question"]
+    } else {
+        &["note", "detail", "reason", "message"]
+    };
+    names
         .iter()
         .find_map(|name| span.attrs.get(*name).and_then(serde_json::Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map_or_else(|| kind_words(kind).to_string(), str::to_string)
+        .map_or_else(
+            || kind_words(kind).to_string(),
+            |text| match kind {
+                NEEDS_INPUT => text.chars().take(QUESTION_LIMIT).collect(),
+                _ => text.to_string(),
+            },
+        )
 }
 
 /// The kind's plain words, the detail no span note offers.
@@ -374,6 +429,7 @@ fn kind_words(kind: &str) -> &str {
         MERGE_GATE_HELD => "the gate held the head until it clears",
         ITEM_MERGED => "the item merged",
         ITEM_ROLLED_BACK => "the item rolled back",
+        NEEDS_INPUT => "the agent named no question - read the transcript",
         _ => "attention",
     }
 }
@@ -692,5 +748,65 @@ mod tests {
             Route::Fleet,
             "a missing target lands on the fleet list"
         );
+    }
+
+    /// A pause as the runner records it, with the finish that led to it.
+    fn paused(run: u64, question: &str) -> Vec<Span> {
+        let asked = json!({"token": format!("cp-{run}"), "question": question,
+            "provenance": AGENT_QUESTION});
+        vec![
+            sp("2026-12-18T09:00:00Z", Some(run), "run_started", json!({})),
+            sp(
+                "2026-12-18T09:01:00Z",
+                Some(run),
+                "run_finished",
+                json!({"status": "checkpoint", "output": "tool noise", "message": "tool noise"}),
+            ),
+            sp("2026-12-18T09:02:00Z", Some(run), "checkpoint", asked),
+        ]
+    }
+
+    #[test]
+    fn a_pending_question_alerts_once_with_the_question_alone() {
+        let spans = paused(11, "Postgres or SQLite?");
+        let mut watch = Watch::new();
+        let events = detect(&spans, &mut watch);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, NEEDS_INPUT);
+        assert_eq!(events[0].run, Some(11));
+        assert_eq!(events[0].body(), format!("{ITEM}: Postgres or SQLite?"));
+        assert!(detect(&spans, &mut watch).is_empty(), "a refold is quiet");
+    }
+
+    #[test]
+    fn a_long_question_is_cut() {
+        let spans = paused(11, &"é".repeat(QUESTION_LIMIT + 20));
+        let events = detect(&spans, &mut Watch::new());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].detail, "é".repeat(QUESTION_LIMIT));
+    }
+
+    #[test]
+    fn a_subagent_report_is_never_a_question() {
+        let mut spans = paused(11, "I finished the audit");
+        spans[2]
+            .attrs
+            .insert("provenance".into(), json!("subagent_report"));
+        assert!(detect(&spans, &mut Watch::new()).is_empty());
+    }
+
+    #[test]
+    fn an_ended_pause_is_silent_and_its_failure_carries_no_question() {
+        let mut spans = paused(11, "Postgres or SQLite?");
+        spans.push(sp(
+            "2026-12-18T09:03:00Z",
+            Some(11),
+            "checkpoint_cancelled",
+            json!({"token": "cp-11"}),
+        ));
+        let events = detect(&spans, &mut Watch::new());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, RUN_FAILED);
+        assert_eq!(events[0].detail, "the run failed");
     }
 }

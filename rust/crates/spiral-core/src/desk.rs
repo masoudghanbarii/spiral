@@ -125,8 +125,7 @@ fn stage_of(state: Option<ItemState>) -> StageFilter {
     }
 }
 
-/// What moves first in the stage sort: running, then what needs a person,
-/// then what waits.
+/// The order of the stages inside one [`ActivityTier`] in the stage sort.
 fn stage_rank(stage: StageFilter) -> u8 {
     match stage {
         StageFilter::Building => 0,
@@ -408,6 +407,52 @@ pub fn usage_limited(state: Option<ItemState>, view: &ItemView) -> bool {
             .is_some_and(|pause| pause.state != PauseState::AwaitingConfirmation)
 }
 
+/// How much an item needs watching (issue #4877), most urgent first: the
+/// fleet list's primary sort key and the `activity_tier` of the JSON API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityTier {
+    Running,
+    AwaitingApproval,
+    AwaitingInput,
+    Idle,
+    Terminal,
+}
+
+/// The tier of a state. Exhaustive: a new state has to pick one.
+fn tier_of(state: ItemState) -> ActivityTier {
+    match state {
+        ItemState::Planning | ItemState::Building | ItemState::Verifying => ActivityTier::Running,
+        ItemState::ReviewPending => ActivityTier::AwaitingApproval,
+        ItemState::AwaitingInput => ActivityTier::AwaitingInput,
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::Resuming
+        | ItemState::Continued
+        | ItemState::Partial
+        | ItemState::Failed
+        | ItemState::Parked
+        | ItemState::Interrupted
+        | ItemState::Stopped => ActivityTier::Idle,
+        ItemState::Merged
+        | ItemState::Released
+        | ItemState::Live
+        | ItemState::Closed
+        | ItemState::Answered
+        | ItemState::RolledBack
+        | ItemState::Archived => ActivityTier::Terminal,
+    }
+}
+
+/// An item's activity tier (issue #4877). A usage limit waits on the clock,
+/// not on a person, so it is idle; so is an item with no state yet.
+pub fn activity_tier(state: Option<ItemState>, view: &ItemView) -> ActivityTier {
+    match state {
+        Some(state) if !usage_limited(Some(state), view) => tier_of(state),
+        _ => ActivityTier::Idle,
+    }
+}
+
 /// What a row says while its item sits out a usage limit (issue #4861):
 /// when it moves next, in UTC, and the limit's marker. `None` for every
 /// other item.
@@ -644,9 +689,11 @@ fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
                 .collect();
             found.sort_by_cached_key(|(view, row)| {
                 (
+                    activity_tier(row.state, view),
                     stage_rank(stage_of(row.state)),
                     place.get(&row.item).copied().unwrap_or(usize::MAX),
                     std::cmp::Reverse(recent(view)),
+                    row.item.clone(),
                 )
             });
         }
@@ -1023,6 +1070,32 @@ mod tests {
         let rows = rows(&state);
         assert_eq!(issues_of(&rows), vec![1, 4, 2, 3, 5]);
         assert_eq!(rows[0].elapsed.as_deref(), Some("03:12"));
+    }
+
+    /// Issue #4877: the tier sorts before the stage and the clock, a usage
+    /// limit is not a question, and ties always come out the same way.
+    #[test]
+    fn rows_rank_by_activity_tier_before_stage_and_time() {
+        let mut state = desk_state();
+        state.desk.daemon = None;
+        let ts = "2026-12-24T09:00:00Z";
+        let later = "2026-12-24T11:59:00Z";
+        state.items = vec![
+            view(1, ItemState::Merged, later),
+            view(2, ItemState::RolledBack, later),
+            view(3, ItemState::Closed, later),
+            paused(4),
+            view(5, ItemState::Queued, later),
+            view(6, ItemState::AwaitingInput, later),
+            view(7, ItemState::ReviewPending, ts),
+            view(8, ItemState::Building, ts),
+            view(10, ItemState::Failed, ts),
+            view(9, ItemState::Failed, ts),
+        ];
+        let ranked = issues_of(&rows(&state));
+        assert_eq!(ranked, [8, 7, 6, 4, 5, 9, 10, 2, 1, 3]);
+        state.items.reverse();
+        assert_eq!(issues_of(&rows(&state)), ranked);
     }
 
     #[test]

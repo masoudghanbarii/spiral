@@ -3076,6 +3076,11 @@ pub fn workitems_payload(home: &str) -> Value {
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
             obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
+            // The fleet list's ordering tier (issue #4877).
+            obj.insert(
+                "activity_tier".into(),
+                serde_json::json!(spiral_core::desk::activity_tier(view.state, view)),
+            );
             // Run title (issue #1841): bounded UTF-16-aware truncation for fleet UI
             obj.insert("title".into(), serde_json::json!(title.unwrap_or_default()));
             obj.insert(
