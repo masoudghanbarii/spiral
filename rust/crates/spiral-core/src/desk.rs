@@ -469,9 +469,10 @@ pub fn rows(state: &AppState) -> Vec<DeskRow> {
 }
 
 /// A query that names one work item exactly (issue #5177): `12`, `#12`,
-/// `owner/repo#12`, or a GitHub issue or pull request link.
+/// `repo#12`, `owner/repo#12`, or a GitHub issue or pull request link.
 struct Lookup<'a> {
-    repo: Option<(&'a str, &'a str)>,
+    owner: Option<&'a str>,
+    repo: Option<&'a str>,
     number: u64,
     pull: bool,
 }
@@ -480,18 +481,25 @@ impl<'a> Lookup<'a> {
     /// `None` for free text. `query` is already lowercase.
     fn parse(query: &'a str) -> Option<Self> {
         let query = query.trim();
-        let bare = |number, repo| Lookup {
+        let bare = |number, owner, repo| Lookup {
+            owner,
             repo,
             number,
             pull: false,
         };
         let digits = query.strip_prefix('#').unwrap_or(query);
         if let Ok(number) = digits.parse() {
-            return Some(bare(number, None));
+            return Some(bare(number, None, None));
         }
         if let Some((slug, number)) = query.split_once('#') {
-            if ItemRef::parse(query).is_ok() {
-                return Some(bare(number.parse().ok()?, slug.split_once('/')));
+            // The palette's labels drop the owner: `repo#12`.
+            let (owner, repo) = match slug.split_once('/') {
+                Some((owner, repo)) => (Some(owner), repo),
+                None => (None, slug),
+            };
+            let full = format!("{}/{repo}#{number}", owner.unwrap_or("o"));
+            if ItemRef::parse(&full).is_ok() {
+                return Some(bare(number.parse().ok()?, owner, Some(repo)));
             }
         }
         let link = query
@@ -500,13 +508,14 @@ impl<'a> Lookup<'a> {
             .unwrap_or(query);
         let path = link.strip_prefix("github.com/")?;
         let mut parts = path.split(['?', '#']).next()?.split('/');
-        let repo = (parts.next()?, parts.next()?);
+        let (owner, repo) = (parts.next()?, parts.next()?);
         let pull = match parts.next()? {
             "issues" => false,
             "pull" => true,
             _ => return None,
         };
         Some(Lookup {
+            owner: Some(owner),
             repo: Some(repo),
             number: parts.next()?.parse().ok()?,
             pull,
@@ -514,9 +523,12 @@ impl<'a> Lookup<'a> {
     }
 
     fn names(&self, view: &ItemView, item: &ItemRef) -> bool {
-        let here = self.repo.is_none_or(|(owner, repo)| {
-            item.owner.eq_ignore_ascii_case(owner) && item.repo.eq_ignore_ascii_case(repo)
-        });
+        let here = self
+            .owner
+            .is_none_or(|owner| item.owner.eq_ignore_ascii_case(owner))
+            && self
+                .repo
+                .is_none_or(|repo| item.repo.eq_ignore_ascii_case(repo));
         here && (item.issue == self.number || (self.pull && view.pr == Some(self.number)))
     }
 }
@@ -1145,6 +1157,7 @@ mod tests {
             "12",
             " #12 ",
             "o/r#12",
+            "R#12",
             "https://github.com/O/R/issues/12",
             "github.com/o/r/pull/12/files#diff",
         ] {
@@ -1155,7 +1168,14 @@ mod tests {
             [112]
         );
         // A miss is empty, never the items whose text holds the digits.
-        for query in ["2", "#40", "o/x#12", "https://github.com/o/r/issues/40"] {
+        for query in [
+            "2",
+            "#40",
+            "o/x#12",
+            "x#12",
+            "r#1120",
+            "https://github.com/o/r/issues/40",
+        ] {
             assert!(search(&state, query).is_empty(), "{query}");
         }
         // The list's filters still apply to the named item.
