@@ -171,6 +171,35 @@ fn forget_places(text: &str, id: &str) -> Result<String, Problem> {
     )
 }
 
+/// The text with a step under another id, its cards where they stood.
+pub fn rename(text: &str, id: &str, to: &str) -> Result<String, Problem> {
+    let edit = Edit::Rename {
+        id: id.into(),
+        to: to.into(),
+    };
+    let text = apply(text, &edit)?;
+    let line = read(&text)?;
+    let Some(Yaml::Map(cards)) = line.entry(LAYOUT) else {
+        return Ok(text);
+    };
+    let mut cards = cards.clone();
+    for (name, _) in &mut cards {
+        for place in [Place::Step, Place::Made] {
+            if *name == place(id.into()).key() {
+                *name = place(to.into()).key();
+            }
+        }
+    }
+    let value = Some(Yaml::Map(cards));
+    apply(
+        &text,
+        &Edit::Head {
+            key: LAYOUT.into(),
+            value,
+        },
+    )
+}
+
 fn put_at(line: &Line, place: &Place) -> Option<(i64, i64)> {
     match line.entry(LAYOUT)?.get(&place.key())? {
         Yaml::Seq(at) => match at.as_slice() {
