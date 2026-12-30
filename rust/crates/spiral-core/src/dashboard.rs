@@ -198,37 +198,84 @@ fn card_day(card: &Scorecard, ordered: &[&Span]) -> Option<i64> {
     })
 }
 
+/// The wait under way of each kind, by the second it began.
+#[derive(Default)]
+struct Open {
+    queue: Option<f64>,
+    /// And the run it is of.
+    agent: Option<(f64, Option<u64>)>,
+    ci: Option<f64>,
+    merge: Option<f64>,
+}
+
 /// The seconds each kind of waiting took, for the spans `held` lets through.
+/// Work that goes round again ends the waits of the round before: a wait is
+/// counted only when the round that began it also ended it.
 fn waits_of(
     ordered: &[&Span],
     held: &dyn Fn(&Span) -> bool,
     into: &mut BTreeMap<&'static str, Vec<f64>>,
 ) {
-    // Each wait: its name, what opens it and what closes it.
-    let kinds: [(&'static str, &[&str], &str); 4] = [
-        (
-            "Waiting in the queue",
-            &["queued", "force_started", "run_requeued"],
-            "run_started",
-        ),
-        ("Agent running", &["run_started"], "run_finished"),
-        ("Waiting for CI", &["run_finished"], "ci_completed"),
-        ("Waiting to merge", &["ci_completed"], "pr_merged"),
-    ];
-    for (name, opens, closes) in kinds {
-        let mut open: Option<f64> = None;
-        for span in ordered {
-            let at = rfc3339_utc_to_epoch(&span.ts);
-            if opens.contains(&span.kind.as_str()) {
+    let mut open = Open::default();
+    for span in ordered {
+        let at = rfc3339_utc_to_epoch(&span.ts);
+        let said = |key| span.attrs.get(key).and_then(Value::as_str);
+        let mut ended = |name, from: Option<f64>| {
+            if let (Some(from), Some(to), true) = (from, at, held(span)) {
+                into.entry(name).or_default().push((to - from).max(0.0));
+            }
+        };
+        match span.kind.as_str() {
+            // Said again while a run is under way, it starts no wait.
+            "queued" if open.agent.is_some() => {}
+            "queued" | "force_started" | "run_requeued" => {
                 // The first of a row of openings is when the wait began.
-                open = open.or(at);
-            } else if span.kind == closes {
-                if let (Some(from), Some(to), true) = (open.take(), at, held(span)) {
-                    into.entry(name).or_default().push((to - from).max(0.0));
+                open = Open {
+                    queue: open.queue.or(at),
+                    ..Open::default()
+                };
+            }
+            "run_started" => {
+                ended("Waiting in the queue", open.queue);
+                open = Open {
+                    agent: at.map(|at| (at, span.run)),
+                    ..Open::default()
+                };
+            }
+            "run_finished" => {
+                let own = open.agent.take().filter(|(_, run)| *run == span.run);
+                ended("Agent running", own.map(|(from, _)| from));
+                open = Open::default();
+                // Only a run that worked has something for CI to check.
+                if said("status") == Some("success") {
+                    open.ci = at;
                 }
             }
+            "ci_completed" => {
+                ended("Waiting for CI", open.ci.take());
+                open.merge = match said("conclusion") {
+                    Some("success") => open.merge.or(at),
+                    _ => None,
+                };
+            }
+            "pr_merged" => ended("Waiting to merge", open.merge.take()),
+            "parked" => open = Open::default(),
+            _ => {}
         }
     }
+}
+
+/// Whether a span of no item is of the filter's repository: it names one, or
+/// those it looked at. One that names none is of no single repository.
+fn of_repo(span: &Span, filter: &Filter) -> bool {
+    let one = span.attrs.get("repo").and_then(Value::as_str);
+    let many = span.attrs.get("repos").and_then(Value::as_array);
+    let many = many.into_iter().flatten().filter_map(Value::as_str);
+    filter.repo.is_none()
+        || one
+            .into_iter()
+            .chain(many)
+            .any(|repo| filter.holds_repo(repo))
 }
 
 /// Fold what the store holds into what the screen shows.
@@ -344,10 +391,9 @@ pub fn report(history: &History, filter: &Filter) -> Report {
     let mut blocked = Vec::new();
     let mut analyses = 0;
     for span in in_order(&history.fleet).into_iter().rev() {
-        let repo = span.attrs.get("repo").and_then(Value::as_str);
         if !filter.holds_day(day_of(&span.ts))
             || !filter.holds_version(&span.factory)
-            || repo.is_some_and(|repo| !filter.holds_repo(repo))
+            || !of_repo(span, filter)
         {
             continue;
         }

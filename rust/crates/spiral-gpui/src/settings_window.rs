@@ -142,6 +142,8 @@ pub struct SettingsWindow {
     keys: [Line; 2],
     /// Whether each provider has a kept key, and why the keychain is silent.
     saved: ([bool; 2], Option<String>),
+    /// The keychain is being asked; `true` while a key is being changed.
+    asking: Option<bool>,
     /// The search the keyboard types into.
     typing: Option<Search>,
     blink: Blink<Search>,
@@ -193,6 +195,7 @@ impl SettingsWindow {
             servers: Line::default(),
             keys: Default::default(),
             saved: Default::default(),
+            asking: None,
             typing: None,
             blink: Blink::default(),
             connectors: Default::default(),
@@ -221,15 +224,10 @@ impl SettingsWindow {
     fn read_page(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             SettingsTab::SpiralAgent => {
-                let mut saved = ([false; 2], None);
-                let vault = self.outside.connector.vault();
-                for provider in provider_keys::Provider::ALL {
-                    match provider.saved(vault) {
-                        Ok(is) => saved.0[provider.at()] = is,
-                        Err(why) => saved.1 = Some(why),
-                    }
+                // A change under way reads them when it is done.
+                if self.asking != Some(true) {
+                    self.ask_keychain(None, cx);
                 }
-                self.saved = saved;
             }
             tab => {
                 let folder = (self.outside.folder)(cx);
@@ -249,7 +247,12 @@ impl SettingsWindow {
                 let folder = (self.outside.folder)(cx);
                 let home = self.outside.connector.home();
                 match listed::prepare(file, home, folder.as_deref()) {
-                    Ok(path) => cx.open_with_system(&path),
+                    Ok(path) => match listed::editor(&path).spawn() {
+                        Ok(mut child) => {
+                            std::thread::spawn(move || child.wait());
+                        }
+                        Err(why) => self.say("The file did not open", why.to_string(), cx),
+                    },
                     Err(why) => self.say("The file did not open", why, cx),
                 }
                 self.read_page(cx);
@@ -269,28 +272,77 @@ impl SettingsWindow {
                 window.focus(&self.focus, cx);
             }
             provider_keys::Act::Save(provider) => self.save_key(provider, cx),
-            provider_keys::Act::Remove(provider) => {
-                let vault = self.outside.connector.vault();
-                if let Err(why) = provider.keep(vault, None) {
-                    return self.say("The key is still kept", why, cx);
-                }
-                self.read_page(cx);
-            }
+            provider_keys::Act::Remove(provider) => self.ask_keychain(Some((provider, None)), cx),
         }
     }
 
     /// Put the written key in the keychain and wipe the field. One that is
     /// not taken stays in it.
     fn save_key(&mut self, provider: provider_keys::Provider, cx: &mut Context<Self>) {
-        let at = provider.at();
-        let vault = self.outside.connector.vault();
-        if let Err(why) = provider.keep(vault, Some(&self.keys[at].text)) {
-            return self.say("The key was not saved", why, cx);
+        let key = self.keys[provider.at()].text.clone();
+        self.ask_keychain(Some((provider, Some(key))), cx);
+    }
+
+    /// Change a key, or none, then read which are kept. The keychain may wait
+    /// on the person, so it is never asked on the UI thread.
+    fn ask_keychain(
+        &mut self,
+        change: Option<(provider_keys::Provider, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        // One change at a time.
+        if change.is_some() && self.asking == Some(true) {
+            return;
         }
-        self.keys[at] = Line::default();
-        self.typing = None;
-        self.read_page(cx);
-        self.say("Saved", "The key is in the keychain.", cx);
+        self.asking = Some(change.is_some());
+        let connector = self.outside.connector.clone();
+        cx.spawn(async move |this, cx| {
+            let (change, done, saved) = cx
+                .background_executor()
+                .spawn(async move {
+                    let vault = connector.vault();
+                    let done = change
+                        .as_ref()
+                        .map(|(provider, key)| provider.keep(vault, key.as_deref()));
+                    let mut saved = ([false; 2], None);
+                    for provider in provider_keys::Provider::ALL {
+                        match provider.saved(vault) {
+                            Ok(is) => saved.0[provider.at()] = is,
+                            Err(why) => saved.1 = Some(why),
+                        }
+                    }
+                    (change, done, saved)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that a change overtook says nothing.
+                if change.is_none() && this.asking == Some(true) {
+                    return;
+                }
+                this.asking = None;
+                this.saved = saved;
+                match (change, done) {
+                    (Some((provider, Some(key))), Some(Ok(()))) => {
+                        let at = provider.at();
+                        if this.keys[at].text == key {
+                            this.keys[at] = Line::default();
+                            this.typing = None;
+                        }
+                        this.say("Saved", "The key is in the keychain.", cx);
+                    }
+                    (Some((_, Some(_))), Some(Err(why))) => {
+                        this.say("The key was not saved", why, cx);
+                    }
+                    (Some((_, None)), Some(Err(why))) => {
+                        this.say("The key is still kept", why, cx);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Take the bindings as they are on disk.
@@ -1095,6 +1147,7 @@ impl Render for SettingsWindow {
                         }),
                         saved: self.saved.0,
                         error: self.saved.1.clone(),
+                        asking: self.asking.is_some(),
                     },
                     scroll: self.scroll.clone(),
                 },
@@ -1535,6 +1588,7 @@ mod tests {
         let held = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(held.as_deref(), Some("other"), "a key is not copied out");
         cx.simulate_keystrokes("right enter");
+        cx.run_until_parked();
         let kept = |view: &SettingsWindow| {
             spiral_exec::harness::key_of(view.outside.connector.vault(), "claude")
         };
@@ -1545,8 +1599,10 @@ mod tests {
             // It is still known to be there after the tab is opened again.
             view.show(SettingsTab::Account, cx);
             view.show(SettingsTab::SpiralAgent, cx);
-            assert_eq!(view.saved.0, [true, false]);
+            assert_eq!(view.asking, Some(false), "it is read again");
         });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.saved.0, [true, false]));
         // Nothing wrote it to a file.
         let files = std::fs::read_dir(&home).into_iter().flatten().flatten();
         for file in files {
@@ -1559,10 +1615,50 @@ mod tests {
                 window,
                 cx,
             );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
             assert_eq!(kept(view), Ok(None));
             assert_eq!(view.saved.0, [false, false]);
+            assert_eq!(view.asking, None);
         });
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A keychain that answers nothing.
+    struct Locked;
+
+    impl spiral_exec::connect::vault::Vault for Locked {
+        fn get(&self, _: &str) -> Result<Option<spiral_exec::connect::vault::Key>, String> {
+            Err("The keychain is locked.".into())
+        }
+
+        fn set(&self, _: &str, _: &spiral_exec::connect::vault::Key) -> Result<(), String> {
+            Err("The keychain is locked.".into())
+        }
+
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Err("The keychain is locked.".into())
+        }
+    }
+
+    #[gpui::test]
+    fn a_silent_keychain_is_said_on_the_page(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        view.update(cx, |view, cx| {
+            let home = view.outside.connector.home().to_path_buf();
+            view.outside.connector = Connector::new(home, Arc::new(Locked), Arc::new(Silent));
+            view.show(SettingsTab::SpiralAgent, cx);
+            view.keys[0].text = "sk-test".into();
+            view.save_key(provider_keys::Provider::Anthropic, cx);
+            assert_eq!(view.asking, Some(true), "the keychain is not waited on");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.saved.1.as_deref(), Some("The keychain is locked."));
+            assert_eq!(view.keys[0].text, "sk-test", "what was not taken stays");
+            assert_eq!(view.asking, None);
+        });
     }
 
     #[gpui::test]

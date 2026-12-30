@@ -181,10 +181,11 @@ pub fn shell() -> std::ffi::OsString {
         .unwrap_or_else(|| "/bin/sh".into())
 }
 
-/// The folders the shell of [`run`] looks in for a command.
-pub fn path() -> Option<Vec<PathBuf>> {
+/// The folders `shell` looks in for a command. The caller names it with
+/// [`shell`] on the UI thread, where the choice is known.
+pub fn path_of(shell: &std::ffi::OsStr) -> Option<Vec<PathBuf>> {
     // A login shell's profile may talk first; the last line is the answer.
-    let said = Command::new(shell())
+    let said = Command::new(shell)
         .args(["-l", "-c", "printf '\\n%s' \"$PATH\""])
         .stdin(Stdio::null())
         .output()

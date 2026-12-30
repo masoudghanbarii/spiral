@@ -7,6 +7,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement, SharedString};
@@ -188,7 +189,19 @@ pub fn prepare(file: File, home: &Path, folder: Option<&Path>) -> Result<PathBuf
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
+    // A folder or a pipe has nothing to edit, and a link to nothing no end.
+    if !fs::metadata(&path).is_ok_and(|found| found.is_file()) {
+        return Err(format!("{}: not a file", path.display()));
+    }
     Ok(path)
+}
+
+/// The command that shows `path` in the text editor. Never the system's
+/// "open", which runs what a link leads to when that is a program.
+pub fn editor(path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command.arg("-t").arg(path);
+    command
 }
 
 fn title(words: &'static str, about: &'static str) -> gpui::Div {
@@ -449,6 +462,15 @@ mod tests {
         assert_eq!(rules[0].name, "AGENTS.md");
         assert!(read(SettingsTab::Knowledge, &home, None).no_project);
         assert!(prepare(File::Rule(0), &home, None).is_err());
+        assert!(fs::create_dir_all(project.join("CLAUDE.md")).is_ok());
+        assert!(prepare(File::Rule(1), &home, Some(&project)).is_err());
+        // A rule that links to a program is read in the editor, not run.
+        let link = project.join("AGENTS.md");
+        assert!(fs::remove_file(&link).is_ok());
+        assert!(std::os::unix::fs::symlink("/bin/ls", &link).is_ok());
+        let shown = editor(&link);
+        let args: Vec<_> = shown.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("-t"), link.as_os_str()]);
         assert!(fs::write(home.join("mcp.toml"), "nonsense").is_ok());
         assert!(read(SettingsTab::McpServers, &home, None).error.is_some());
         let _ = fs::remove_dir_all(dir);

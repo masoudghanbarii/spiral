@@ -27,6 +27,8 @@ pub(super) struct Shown {
     pub scroll: gpui::ScrollHandle,
     /// The project the filter was chosen in.
     project: Option<String>,
+    /// The project's repository, until the filter is narrowed to it.
+    own: Option<String>,
     _task: Option<Task<()>>,
 }
 
@@ -146,6 +148,8 @@ impl Shell {
         if other {
             self.dashboard.view.filtering = Default::default();
             self.dashboard.project = Some(place.clone());
+            // Nothing of the project before shows under this one's name.
+            self.dashboard.view.report = None;
         }
         let name = place.rsplit('/').next().unwrap_or(&place).to_string();
         self.dashboard.view.project = name.into();
@@ -159,12 +163,18 @@ impl Shell {
     pub(super) fn read_dashboard(&mut self, mut choose: bool, cx: &mut Context<Self>) {
         let home = self.home.clone();
         let dir = self.work_dir();
+        let place = self.state.desk.place.clone();
         self.dashboard._task = Some(cx.spawn(async move |this, cx| loop {
             let from = home.clone();
             let ask = dir.clone().filter(|_| choose);
+            let named = place.clone().filter(|_| choose);
             let (read, repo) = cx
                 .background_executor()
-                .spawn(async move { (read(&from), ask.and_then(|dir| repo_of(&dir))) })
+                .spawn(async move {
+                    // A folder that names no repository goes by the project's
+                    // own name: never by every repository's figures.
+                    (read(&from), ask.and_then(|dir| repo_of(&dir)).or(named))
+                })
                 .await;
             let shown = this.update(cx, |this, cx| {
                 this.take_dashboard(read, repo);
@@ -181,15 +191,21 @@ impl Shell {
 
     fn take_dashboard(&mut self, read: Result<History, String>, repo: Option<String>) {
         self.dashboard.view.today = today();
+        if repo.is_some() {
+            self.dashboard.own = repo;
+        }
         match read {
             Ok(history) => {
                 self.dashboard.view.error = None;
                 self.dashboard.history = Some(Arc::new(history));
                 self.fold_dashboard();
-                let known = self.dashboard.view.report.as_ref();
-                let repo = repo.filter(|repo| known.is_some_and(|one| one.repos.contains(repo)));
-                if repo.is_some() {
-                    self.dashboard.view.filtering.filter.repo = repo;
+                if let Some(own) = self.dashboard.own.take() {
+                    let known = self.dashboard.view.report.iter();
+                    let mut known = known.flat_map(|one| one.repos.iter());
+                    // GitHub reads a name in any case.
+                    let same = known.find(|repo| repo.eq_ignore_ascii_case(&own));
+                    let own = same.cloned().unwrap_or(own);
+                    self.dashboard.view.filtering.filter.repo = Some(own);
                     self.fold_dashboard();
                 }
             }

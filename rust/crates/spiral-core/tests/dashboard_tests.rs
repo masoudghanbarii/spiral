@@ -217,3 +217,62 @@ fn the_chips_step_round() {
         assert_eq!(state.filter.version.as_deref(), want);
     }
 }
+
+#[test]
+fn work_that_goes_round_again_is_not_counted_as_waiting() {
+    let one = item("r", 1);
+    let at = |time: &str, kind: &str, run: u64, attrs: Value| {
+        let ts = format!("2026-12-01T{time}:00Z");
+        let mut span = span(&ts, Some(&one), kind, "aaa", attrs);
+        span.run = kind.starts_with("run_").then_some(run);
+        span
+    };
+    let mut history = History::default();
+    history.items.insert(
+        one.clone(),
+        vec![
+            at("00:00", "queued", 0, json!({})),
+            at("00:01", "run_started", 1, json!({})),
+            // Run 1 never says it ended; hours later it goes round again.
+            at("05:00", "run_requeued", 0, json!({})),
+            at("05:02", "run_started", 2, json!({})),
+            at("05:12", "run_finished", 2, json!({"status": "failed"})),
+            at("08:00", "run_started", 3, json!({})),
+            at("08:10", "run_finished", 3, json!({"status": "success"})),
+            at("08:15", "ci_completed", 0, json!({"conclusion": "failure"})),
+            at("09:00", "run_started", 4, json!({})),
+            at("09:10", "run_finished", 4, json!({"status": "success"})),
+            at("09:13", "ci_completed", 0, json!({"conclusion": "success"})),
+            at("09:17", "pr_merged", 0, json!({})),
+        ],
+    );
+    let waits = report(&history, &Default::default()).waits;
+    let total = |name: &str| {
+        let wait = waits.iter().find(|wait| wait.name == name);
+        wait.map(|wait| (wait.total_s, wait.count))
+    };
+    assert_eq!(total("Waiting in the queue"), Some((180.0, 2)));
+    assert_eq!(total("Agent running"), Some((1800.0, 3)));
+    assert_eq!(total("Waiting for CI"), Some((480.0, 2)));
+    assert_eq!(total("Waiting to merge"), Some((240.0, 1)));
+}
+
+#[test]
+fn analysis_passes_are_counted_for_the_repositories_they_looked_at() {
+    let mut history = history();
+    history.fleet = vec![span(
+        "2026-12-02T00:00:00Z",
+        None,
+        "analysis_run",
+        "aaa",
+        json!({"repos": ["o/r"]}),
+    )];
+    let of = |repo: &str| {
+        let filter = spiral_core::dashboard::Filter {
+            repo: Some(repo.into()),
+            ..Default::default()
+        };
+        report(&history, &filter).analyses
+    };
+    assert_eq!((of("o/r"), of("o/other")), (1, 0));
+}

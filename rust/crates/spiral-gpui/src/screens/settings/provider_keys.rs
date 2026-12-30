@@ -79,6 +79,8 @@ pub struct View {
     pub saved: [bool; 2],
     /// Why the keychain did not answer.
     pub error: Option<String>,
+    /// The answer is still on its way.
+    pub asking: bool,
 }
 
 /// `text` as dots, its caret where it was.
@@ -126,6 +128,9 @@ pub(super) fn section(view: &View, on: &OnAction) -> impl IntoElement {
         .child(note(
             "Kept in this computer's keychain. The claude and codex agents use them when you choose one; without a key they use their own sign-in.",
         ))
+        .when(view.asking, |section| {
+            section.child(note("Waiting for the keychain…"))
+        })
         .children(view.error.clone().map(|why| {
             div()
                 .text_size(px(LABEL_SIZE))

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use spiral_core::dashboard::FilterAct;
 use spiral_core::serde_json::{json, Value};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_gpui::folders;
@@ -173,6 +174,9 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
         json!({}),
     );
     act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    // The folder names no repository, so it opens on none but its own.
+    assert_eq!(runs(&shell, cx), Some(0));
+    act(&shell, cx, ShellAction::Dashboard(FilterAct::Repo(None)));
     assert_eq!(runs(&shell, cx), Some(1));
     for panel in [
         "panel-quality",
@@ -223,6 +227,24 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
         Screen::Dashboard,
         "only the calendar closes"
     );
+}
+
+#[gpui::test]
+fn a_project_with_no_runs_shows_none_of_another(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("own", cx);
+    record(
+        &home,
+        "2026-12-01T00:00:00Z",
+        "run_started",
+        "aaa",
+        json!({}),
+    );
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    shell.read_with(cx, |shell, _| {
+        let report = shell.dashboard.view.report.clone().unwrap_or_default();
+        assert_eq!(report.runs, 0);
+        assert!(shell.dashboard.view.filtering.filter.repo.is_some());
+    });
 }
 
 #[test]

@@ -369,6 +369,8 @@ struct Shell {
     logo_menu: bool,
     /// Where the person's shell looks for commands, once it has said.
     on_path: Option<Vec<PathBuf>>,
+    /// The shell `on_path` is of; none until the window has started.
+    path_shell: Option<std::ffi::OsString>,
     /// Posts a notification on the desktop.
     post_notice: fn(&str),
     /// The bells the Terminal's commands have rung.
@@ -666,14 +668,29 @@ impl Shell {
             self.toast = Some((title, "Help > View Latest Changelog says what is new."));
         }
         self.start_mode();
+        self.find_path(cx);
+    }
+
+    /// Ask the chosen shell where it looks for commands, once for each shell.
+    fn find_path(&mut self, cx: &mut Context<Self>) {
+        let shell = agent::shell();
+        if self.path_shell.as_ref() == Some(&shell) {
+            return;
+        }
+        self.path_shell = Some(shell.clone());
+        // Unknown until it answers: no command is underlined by the old one.
+        self.on_path = None;
         cx.spawn(async move |this, cx| {
+            let asked = shell.clone();
             let dirs = cx
                 .background_executor()
-                .spawn(async { agent::path() })
+                .spawn(async move { agent::path_of(&asked) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.on_path = dirs;
-                cx.notify();
+                if this.path_shell.as_ref() == Some(&shell) {
+                    this.on_path = dirs;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1226,6 +1243,7 @@ impl Shell {
             overlay: None,
             logo_menu: false,
             on_path: None,
+            path_shell: None,
             post_notice: |_| {},
             bells: 0,
             keeper: Default::default(),
@@ -4845,7 +4863,11 @@ impl Shell {
 /// background executor beside every ingest tick - both are cheap file
 /// reads and writes.
 fn poll_handoff() -> HandoffPoll {
-    let paths = notify::HandoffPaths::new(&spiral_home());
+    poll_handoff_in(&spiral_home())
+}
+
+fn poll_handoff_in(home: &std::path::Path) -> HandoffPoll {
+    let paths = notify::HandoffPaths::new(home);
     // The marker is only refreshed when this process claimed it -
     // `startup_handoff` in `main` is the only claimant, and a
     // forwarded launch exits before the window opens.
@@ -5389,6 +5411,10 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_screen();
+        // Settings may have named another shell.
+        if self.path_shell.is_some() {
+            self.find_path(cx);
+        }
         if !self.focused_once {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
@@ -6328,13 +6354,15 @@ fn run_in_main(command: Command, cx: &mut App) {
         }
         return;
     }
+    if command == Command::Quit {
+        return quit(cx);
+    }
     // These concern the whole app or a page on the web, not the main window.
     let stays = matches!(
         command,
         Command::Hide
             | Command::HideOthers
             | Command::ShowAll
-            | Command::Quit
             | Command::Front
             | Command::Changelog
             | Command::Documentation
@@ -6369,8 +6397,8 @@ fn desktop_notice(words: &str) {
 
 /// Settings goes with the main window: alone, it would keep the app running
 /// with no way back to its work.
-fn close_settings_with_main(cx: &mut App) {
-    cx.on_window_closed(|cx, closed| {
+fn close_settings_with_main(home: PathBuf, cx: &mut App) {
+    cx.on_window_closed(move |cx, closed| {
         let windows = cx.default_global::<Windows>();
         let main = windows.main.map(|window| window.window_id());
         if main != Some(closed) {
@@ -6380,8 +6408,70 @@ fn close_settings_with_main(cx: &mut App) {
         if let Some(settings) = windows.settings.take() {
             let _ = settings.update(cx, |_, window, _| window.remove_window());
         }
+        // An app that stays goes on answering second launches and clicks.
+        if !prefs::on(Switch::QuitOnClose) {
+            listen_without_window(home.clone(), open_main_window, cx);
+        }
     })
     .detach();
+}
+
+/// With no window, keep the instance marker fresh, so a second launch hands
+/// over to this app and starts no other, and open the window again for what
+/// is asked of it. It ends when there is a window.
+fn listen_without_window(
+    home: PathBuf,
+    open: fn(&mut App, Option<NotificationPayload>),
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let back = cx.update(|cx| {
+            let windows = cx.default_global::<Windows>();
+            windows.main.is_some() || windows.main_opening
+        });
+        if back {
+            return;
+        }
+        let from = home.clone();
+        let asked = cx
+            .background_executor()
+            .spawn(async move { poll_handoff_in(&from) })
+            .await;
+        let payload = match asked {
+            HandoffPoll::None => continue,
+            HandoffPoll::Focus => None,
+            HandoffPoll::Payload(payload) => Some(payload),
+        };
+        cx.update(|cx| open(cx, payload));
+        return;
+    })
+    .detach();
+}
+
+/// Quit as the main window would, asking where it asks; with none, at once.
+fn quit(cx: &mut App) {
+    cx.defer(|cx| {
+        let main = cx.default_global::<Windows>().main;
+        let asked = main.is_some_and(|main| {
+            main.update(cx, |shell, window, cx| {
+                shell.run_menu(Command::Quit, window, cx);
+            })
+            .is_ok()
+        });
+        if !asked {
+            cx.quit();
+        }
+    });
+}
+
+/// ⌘Q with no window in front, or none at all, still ends the app.
+fn answer_quit(cx: &mut App) {
+    cx.on_action(|action: &MenuCommand, cx| {
+        if action.0 == Command::Quit {
+            quit(cx);
+        }
+    });
 }
 
 /// Open the settings file, or say why not.
@@ -6479,13 +6569,8 @@ fn main() {
             t.colors.accent = rgb(GOLD400).into();
             t.colors.accent_foreground = rgb(ON_GOLD).into();
         }
-        close_settings_with_main(cx);
-        // With the windows closed and the app kept, ⌘Q still ends it.
-        cx.on_action(|action: &MenuCommand, cx| {
-            if action.0 == Command::Quit {
-                cx.quit();
-            }
-        });
+        close_settings_with_main(spiral_home(), cx);
+        answer_quit(cx);
         open_main_window(cx, payload);
     });
 }
@@ -7312,7 +7397,8 @@ mod tests {
     fn settings_sends_the_main_windows_commands_there_and_closes_with_it(cx: &mut TestAppContext) {
         use spiral_gpui::menus::Command;
         cx.update(gpui_component::init);
-        cx.update(super::close_settings_with_main);
+        let home = std::env::temp_dir().join(format!("spiral-closed-{}", std::process::id()));
+        cx.update(|cx| super::close_settings_with_main(home, cx));
         let main = cx.add_window(|_, cx| Shell::idle(cx));
         cx.update(|cx| {
             cx.default_global::<super::Windows>().main = Some(main);
@@ -9994,6 +10080,77 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_shell_is_asked_for_its_commands(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (shell, cx) = terminal_window(cx);
+        shell.update(cx, |shell, cx| {
+            assert_eq!(prefs::pick(&shell.home, Choice::Shell, 3), Ok(()));
+            shell.find_path(cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            assert_eq!(shell.path_shell.as_deref(), Some("/bin/sh".as_ref()));
+            assert!(shell.on_path.is_some());
+            assert_eq!(prefs::pick(&shell.home, Choice::Shell, 2), Ok(()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.path_shell.as_deref(), Some("/bin/bash".as_ref()));
+        });
+    }
+
+    #[gpui::test]
+    fn quitting_from_behind_still_asks_about_a_run(cx: &mut TestAppContext) {
+        use spiral_gpui::menus::{Command, MenuCommand};
+        cx.executor().allow_parking();
+        cx.update(gpui_component::init);
+        cx.update(super::answer_quit);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let main = cx.update(|window, _| window.window_handle().downcast::<Shell>());
+        cx.update(|_, cx| cx.default_global::<super::Windows>().main = main);
+        shell.update(cx, |shell, _| {
+            shell.command = spiral_gpui::agent::run("sleep 5", &std::env::temp_dir()).ok();
+            assert!(shell.command.is_some());
+        });
+        cx.deactivate_window();
+        cx.update(|_, cx| cx.dispatch_action(&MenuCommand(Command::Quit)));
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            assert!(shell.asking_to_close, "the run is asked about");
+            shell.command = None;
+        });
+    }
+
+    #[gpui::test]
+    fn an_app_without_a_window_answers_a_second_launch(cx: &mut TestAppContext) {
+        use spiral_gpui::notify;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        cx.executor().allow_parking();
+        let home = std::env::temp_dir().join(format!("spiral-windowless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = notify::HandoffPaths::new(&home);
+        assert!(notify::heartbeat(&paths).is_ok());
+        cx.update(|cx| {
+            let open = |_: &mut gpui::App, _: Option<super::NotificationPayload>| {
+                OPENED.fetch_add(1, Ordering::Relaxed);
+            };
+            super::listen_without_window(home.clone(), open, cx);
+        });
+        let tick = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::Duration::from_secs(2));
+            cx.run_until_parked();
+        };
+        tick(cx);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 0);
+        assert!(notify::request_focus(&paths).is_ok());
+        tick(cx);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
     fn sessions_come_back_only_while_restoring_is_on(cx: &mut TestAppContext) {
         use spiral_core::projects::ProjectFolder;
         let (shell, cx) = terminal_window(cx);
@@ -10019,7 +10176,10 @@ mod tests {
             enter(shell);
             shell.read_history();
             ran(shell, 2, 1);
+            shell.history.push("first".into());
+            shell.talk.ask("fix the port", false, 1);
             shell.flush_history();
+            shell.talk = Default::default();
             reopen(shell);
             assert!(!shell.blocks.is_empty());
             assert_eq!(prefs::set(&shell.home, Switch::Restore, false), Ok(()));
@@ -10027,9 +10187,25 @@ mod tests {
             assert!(shell.blocks.is_empty() && shell.history.is_empty());
             // Closing does not write the empty window over what was kept.
             shell.flush_history();
-            assert_eq!(prefs::set(&shell.home, Switch::Restore, true), Ok(()));
+            // Nor does new work, typed or run, while it is not put back.
+            shell.command_line = "l".into();
+            shell.flush_history();
             reopen(shell);
-            assert!(!shell.blocks.is_empty());
+            shell.command_line.clear();
+            shell.history.push("later".into());
+            assert!(shell.blocks.start("later", None, 2).is_some());
+            shell.flush_history();
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, true), Ok(()));
+            shell.talk = Default::default();
+            shell.parked.clear();
+            reopen(shell);
+            let said: Vec<String> = shell.blocks.cards(9).into_iter().map(|c| c.title).collect();
+            assert_eq!(said.len(), 3, "{said:?}");
+            assert_eq!(said.last().map(String::as_str), Some("later"));
+            assert_eq!(shell.history.last().map(String::as_str), Some("later"));
+            assert!(shell.history.len() > 1);
+            assert_eq!(shell.command_line, "l");
+            assert_eq!(shell.talk.title(), Some("fix the port"));
         });
     }
 }
