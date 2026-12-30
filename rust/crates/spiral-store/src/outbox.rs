@@ -25,7 +25,6 @@
 //! carries message bodies and owner emails, and stays owner-only.
 
 use spiral_core::outbox::{OutboxMessage, OutboxStatus, PairingRecord};
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -40,25 +39,7 @@ const PAIRINGS: &str = "pairings.json";
 /// The pairing document's schema version.
 const PAIRINGS_SCHEMA: u64 = 1;
 
-/// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
-/// (and non-empty), otherwise the platform's app-support folder - on macOS
-/// `~/Library/Application Support/spiral`, elsewhere `~/.spiral`.
-pub fn spiral_home() -> PathBuf {
-    if let Ok(home) = env::var("SPIRAL_HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home);
-        }
-    }
-    let leaf = if cfg!(target_os = "macos") {
-        "Library/Application Support/spiral"
-    } else {
-        ".spiral"
-    };
-    match env::var("HOME") {
-        Ok(home) if !home.is_empty() => PathBuf::from(home).join(leaf),
-        _ => PathBuf::from(".spiral"),
-    }
-}
+pub use crate::trace::spiral_home;
 
 /// The outcome of an append. A `Duplicate` is a success: the message was
 /// already in the log, nothing was written, and the caller carries on.
