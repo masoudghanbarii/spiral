@@ -10477,4 +10477,50 @@ mod tests {
             assert_eq!(shell.talk.title(), Some("fix the port"));
         });
     }
+
+    /// The drafts say what is unsent: a key comes back struck out, once, and
+    /// a prompt sent while sessions are not restored stays sent.
+    #[gpui::test]
+    fn an_unsent_prompt_comes_back_once_and_a_sent_one_stays_sent(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        let (shell, cx) = terminal_window(cx);
+        shell.update(cx, |shell, _| {
+            assert!(std::fs::create_dir_all(&shell.home).is_ok());
+            let folder = ProjectFolder {
+                path: shell.home.to_string_lossy().into_owned(),
+                branch: None,
+                skills: 0,
+                missing: false,
+            };
+            shell.state.desk.place = Some("o/a".into());
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            let restart = |shell: &mut Shell| {
+                shell.prompt.clear();
+                shell.talk = Default::default();
+                shell.parked.clear();
+                shell.drafts = None;
+                shell.keeper = Default::default();
+                shell.restore_drafts();
+                shell.read_history();
+                shell.place_history();
+                shell.restore_prompt();
+            };
+            restart(shell);
+            shell.prompt = format!("push with ghp_{}", "a1B2".repeat(9));
+            shell.keep_drafts();
+            shell.flush_history();
+            restart(shell);
+            assert_eq!(shell.prompt, "push with [REDACTED]");
+            // Restoring off: the prompt is sent, and its draft goes.
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, false), Ok(()));
+            restart(shell);
+            shell.talk.ask("push", false, 1);
+            shell.prompt.clear();
+            shell.keep_drafts();
+            shell.flush_history();
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, true), Ok(()));
+            restart(shell);
+            assert_eq!(shell.prompt, "");
+        });
+    }
 }

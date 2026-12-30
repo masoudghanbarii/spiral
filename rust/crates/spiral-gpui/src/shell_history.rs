@@ -102,6 +102,11 @@ impl Shell {
             "previous" => {}
             _ => kept.terminal.forget_folder(),
         }
+        // The drafts say what is unsent: they are kept whether or not sessions
+        // are restored, and a sent prompt leaves them.
+        if let Some(drafts) = &self.drafts {
+            kept.prompt = drafts.get(&key).cloned().unwrap_or_default();
+        }
         let here = self.state.desk.place.as_ref() == Some(&key);
         let mut current = None;
         let mut ids = Vec::new();

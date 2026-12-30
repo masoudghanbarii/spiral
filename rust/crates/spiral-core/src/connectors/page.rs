@@ -39,14 +39,9 @@ fn first(title: &str) -> (usize, Fold) {
     }
 }
 
-const MORE: &str = "MORE GROUPS";
-const MORE_NAMES: &str = "Secrets · Observability · Data · MCP · Generic";
-
 /// What a row offers at its right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// In the catalog, and not made yet.
-    Planned,
     Connect,
     Connected,
     Expired,
@@ -73,20 +68,15 @@ pub struct Section {
     pub hint: String,
 }
 
-fn row(entry: &Entry, connections: &Connections) -> Row {
-    let Some(manifest) = entry.manifest() else {
-        return Row {
-            entry: *entry,
-            state: State::Planned,
-            scope: String::new(),
-        };
-    };
+/// A name without a connector behind it is not offered.
+fn row(entry: &Entry, connections: &Connections) -> Option<Row> {
+    let manifest = entry.manifest()?;
     let Some(connection) = connections.get(&manifest.id) else {
-        return Row {
+        return Some(Row {
             entry: *entry,
             state: State::Connect,
             scope: "Shared or project".into(),
-        };
+        });
     };
     let mut words = vec![match &connection.reach {
         Reach::Shared => "Shared".to_string(),
@@ -100,14 +90,14 @@ fn row(entry: &Entry, connections: &Connections) -> Row {
         let granted = granted.filter(|scope| connection.scopes.contains(&scope.id));
         words.extend(granted.map(|scope| scope.short.clone()));
     }
-    Row {
+    Some(Row {
         entry: *entry,
         state: match connection.expired {
             true => State::Expired,
             false => State::Connected,
         },
         scope: words.join(" · "),
-    }
+    })
 }
 
 /// How a group stands while nothing is searched.
@@ -137,7 +127,10 @@ pub fn sections(
     };
     let searching = filter != Filter::All || !query.is_empty();
     let section = |group: &Group| {
-        let rows = group.entries.iter().map(|entry| row(entry, connections));
+        let rows = group
+            .entries
+            .iter()
+            .filter_map(|entry| row(entry, connections));
         let mut rows: Vec<Row> = rows.filter(|row| found(group.title, row)).collect();
         let count = rows.len();
         if count == 0 {
@@ -152,7 +145,6 @@ pub fn sections(
             Fold::Open => String::new(),
             Fold::First if shown == count => String::new(),
             Fold::First => format!("{} more in group", count - shown),
-            Fold::Closed if group.title == MORE => MORE_NAMES.into(),
             Fold::Closed => {
                 let names = rows.iter().take(shown).map(|row| match row.state {
                     State::Connected => format!("{} ✓", row.entry.name),
