@@ -1,8 +1,9 @@
 //! The canvas's trigger chips, a step's ways out in its settings, and the
 //! handle that widens the YAML panel (#4959 W51, W75, W55).
 
+use crate::look::px;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString, Window};
+use gpui::{div, rgb, SharedString, Window};
 use spiral_core::factory_line::canvas::{Mode, Place};
 
 use crate::kit::press::{press, Feel};

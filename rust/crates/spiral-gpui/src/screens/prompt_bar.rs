@@ -3,10 +3,11 @@
 
 use gpui::prelude::*;
 use gpui::SharedString;
-use gpui::{div, px, rgb};
+use gpui::{div, rgb};
 
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, ButtonKind};
+use crate::look::px;
 use crate::session::{Act, Menu};
 use crate::shell::{acts, tipped, Field, OnAction, SearchText, ShellAction, WorkingTree};
 use crate::theme::RADIUS_CONTROL;

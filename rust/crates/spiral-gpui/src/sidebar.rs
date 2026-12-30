@@ -4,7 +4,7 @@
 //! What it shows is [`spiral_core::projects`]; this paints it.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 use spiral_core::projects::{agent_name, OwnKind, Project, Session};
 use spiral_core::span::ItemRef;
 use spiral_core::state::ItemState;
@@ -17,6 +17,8 @@ use crate::kit::sidebar::{
 };
 use crate::kit::{line_of, Tip};
 use crate::library::Kind;
+
+use crate::look::px;
 use crate::menus::Command;
 use crate::shell::{acts, state_parts, Field, OnAction, SearchText, ShellAction};
 use crate::theme::{

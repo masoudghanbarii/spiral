@@ -12,7 +12,7 @@ mod shell_search;
 mod shell_tests;
 
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
+    div, prelude::*, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
     ListState, MouseButton, NavigationDirection, SharedString, Task, Window, WindowHandle,
 };
 use gpui_platform::application;
@@ -74,10 +74,15 @@ use spiral_gpui::notify::{self, NotificationPayload, Route};
 use spiral_store::line_templates;
 use spiral_store::trace::spiral_home;
 
+use spiral_gpui::look::px;
+use spiral_gpui::look::{self, Look};
+use spiral_gpui::tabs::TabOrder;
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD,
     SPACE_S7, TEXT,
 };
+
+mod viewing;
 
 /// How far one arrow key moves an open pane.
 const SCROLL_STEP: f32 = 80.0;
@@ -505,6 +510,12 @@ struct Shell {
     palette_query: String,
     palette_selected: usize,
     blink: Blink<Types>,
+    /// Where the person moved sessions in the sidebar.
+    tab_order: TabOrder,
+    /// The Terminal's search, while its line is open.
+    find: Option<viewing::Finding>,
+    /// The look the lists were last measured with.
+    drawn_look: Look,
 }
 
 impl Shell {
@@ -621,6 +632,9 @@ impl Shell {
             ..Self::idle(cx)
         };
         shell.follow_folders(cx);
+        if let Some(why) = look::load(&shell.home) {
+            shell.toast = Some((why, "It is left as it is."));
+        }
         shell
     }
 
@@ -974,6 +988,7 @@ impl Shell {
         }
         // Oldest first, whichever is current; the Terminal comes last.
         own.sort_by_key(|session| session.id);
+        self.tab_order.apply(&mut own);
         own
     }
 
@@ -1208,6 +1223,9 @@ impl Shell {
             close_armed: None,
             palette_selected: 0,
             blink: Blink::default(),
+            tab_order: Default::default(),
+            find: None,
+            drawn_look: look::current(),
         }
     }
 }
@@ -1262,6 +1280,10 @@ impl Shell {
         match action {
             ShellAction::Session(act) => self.session_act(act, window, cx),
             ShellAction::PickRow(at) => self.pick_row(at, window, cx),
+            ShellAction::Find(act) => self.act_on_find(act, cx),
+            ShellAction::JumpToBottom(card) => self.jump_to_bottom(card, cx),
+            // The Settings window's own.
+            ShellAction::Look(_) => {}
             ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
             ShellAction::StartRename => self.start_rename(window, cx),
             ShellAction::CommitRename => self.commit_rename(cx),
@@ -2268,6 +2290,9 @@ impl Shell {
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
         self.drop_wires();
+        if screen != Screen::Terminal {
+            self.close_find(cx);
+        }
         self.read_changes(cx);
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
@@ -2604,6 +2629,18 @@ impl Shell {
                     }
                 }
             }
+            Command::FindInTerminal
+            | Command::FindInBlock
+            | Command::BookmarkBlock
+            | Command::PreviousBookmark
+            | Command::NextBookmark
+            | Command::JumpToBottom
+            | Command::CompactMode
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ZoomReset
+            | Command::MoveTabUp
+            | Command::MoveTabDown => self.view_command(command, window, cx),
             Command::Minimize => window.minimize_window(),
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
@@ -2773,9 +2810,12 @@ impl Shell {
             (Command::CloseOtherTabs, _) => {
                 tabs.into_iter().filter(|id| Some(*id) != current).collect()
             }
-            (Command::CloseTabsBelow, Some(current)) => {
-                tabs.into_iter().filter(|id| *id > current).collect()
-            }
+            // Below as the sidebar lists them.
+            (Command::CloseTabsBelow, Some(current)) => tabs
+                .into_iter()
+                .skip_while(|id| *id != current)
+                .skip(1)
+                .collect(),
             _ => Vec::new(),
         };
         if closing.is_empty() {
@@ -2824,6 +2864,7 @@ impl Shell {
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         if id == TERMINAL_TAB {
+            self.find = None;
             // Dropping the command stops it.
             self.command = None;
             self._command_task = None;
@@ -2956,6 +2997,18 @@ impl Shell {
                 ("Close other tabs", Command::CloseOtherTabs),
                 ("Close tabs below", Command::CloseTabsBelow),
                 ("Show command history", Command::History),
+                ("Find in Terminal", Command::FindInTerminal),
+                ("Find within selected block", Command::FindInBlock),
+                ("Bookmark selected block", Command::BookmarkBlock),
+                ("Previous bookmark", Command::PreviousBookmark),
+                ("Next bookmark", Command::NextBookmark),
+                ("Jump to bottom of block", Command::JumpToBottom),
+                ("Compact mode", Command::CompactMode),
+                ("Zoom in", Command::ZoomIn),
+                ("Zoom out", Command::ZoomOut),
+                ("Reset zoom", Command::ZoomReset),
+                ("Move tab up", Command::MoveTabUp),
+                ("Move tab down", Command::MoveTabDown),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
@@ -3181,6 +3234,8 @@ impl Shell {
     /// Rebuild the Terminal's cards, if they changed.
     fn refresh_blocks(&mut self, cx: &mut Context<Self>) {
         let view = (!self.blocks.is_empty()).then(|| PaneView {
+            found: Vec::new(),
+            shown: None,
             pane: Pane::Conversation,
             title: String::new(),
             subtitle: String::new(),
@@ -3191,6 +3246,7 @@ impl Shell {
             follow: None,
             picked: self.blocks.picked(),
         });
+        let view = view.map(|view| self.marked(view));
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
                 self.blocks_scroll.sync(view);
@@ -3208,12 +3264,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.field == Some(Field::Find) {
+            return self.find_key(event, cx);
+        }
         if self.field != Some(Field::Command) {
             return false;
         }
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
+            "up" | "down" if command && keys.modifiers.alt => {
+                let to = match keys.key.as_str() {
+                    "up" => Command::PreviousBookmark,
+                    _ => Command::NextBookmark,
+                };
+                self.view_command(to, window, cx);
+            }
+            "escape" if self.find.is_some() => self.close_find(cx),
             "enter" if !command => self.run_command(cx),
             // A selection is let go first; the line is kept.
             "escape" if self.blocks.unpick() => self.refresh_blocks(cx),
@@ -3449,6 +3516,8 @@ impl Shell {
     /// Rebuild the conversation's cards, if they changed.
     fn refresh_talk(&mut self, cx: &mut Context<Self>) {
         let view = self.talk.title().map(|title| PaneView {
+            found: Vec::new(),
+            shown: None,
             pane: Pane::Conversation,
             title: title.to_string(),
             subtitle: String::new(),
@@ -3692,6 +3761,7 @@ impl Shell {
             Field::Palette => &self.palette_query,
             Field::Rename => self.renaming.as_ref().map_or("", |name| &name.text),
             Field::Setting => self.setting_text(),
+            Field::Find => self.find_words(),
         }
     }
 
@@ -3705,6 +3775,10 @@ impl Shell {
             Field::Palette => {
                 self.palette_query = text;
                 cx.notify();
+                return;
+            }
+            Field::Find => {
+                self.set_find_words(text, cx);
                 return;
             }
             Field::Setting => {
@@ -4436,6 +4510,8 @@ impl Shell {
                 let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
                 let follow = change.and_then(|change| self.followed(change));
                 PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane,
                     title: title.clone(),
                     subtitle: change.map(Change::summary).unwrap_or_default(),
@@ -4473,6 +4549,8 @@ impl Shell {
                     Blank::Reading("Reading the run log…")
                 };
                 PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane,
                     title: title.clone(),
                     subtitle,
@@ -5135,6 +5213,8 @@ impl Shell {
                 }
                 self.changes_revision += 1;
                 let view = std::rc::Rc::new(PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane: Pane::Diff,
                     title: String::new(),
                     subtitle: summary,
@@ -5185,6 +5265,7 @@ impl Render for Shell {
         }
         self.reflow(window, cx);
         self.follow_caret(window, cx);
+        self.follow_look(window, cx);
         let width = width_of(window);
         let weak = cx.weak_entity();
         let on: OnAction = std::rc::Rc::new(move |action, window, cx| {
@@ -5468,12 +5549,15 @@ impl Render for Shell {
                     self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile;
                 let blocks = self.screen == Screen::Terminal
                     && !self.palette_open
-                    && matches!(self.field, None | Some(Field::Command));
-                match (typing, blocks) {
-                    (true, true) => "TextField Terminal",
-                    (true, false) => "TextField",
-                    (false, true) => "Terminal",
-                    (false, false) => "",
+                    && matches!(self.field, None | Some(Field::Command | Field::Find));
+                let picked = blocks && self.blocks.picked().is_some();
+                match (typing, blocks, picked) {
+                    (true, true, true) => "TextField Terminal BlockPicked",
+                    (true, true, false) => "TextField Terminal",
+                    (true, false, _) => "TextField",
+                    (false, true, true) => "Terminal BlockPicked",
+                    (false, true, false) => "Terminal",
+                    (false, false, _) => "",
                 }
             })
             .on_mouse_down(
@@ -5533,6 +5617,7 @@ impl Render for Shell {
                                 healthy: self.stream(),
                                 blocks: self.blocks_view.clone(),
                                 running: self.blocks.running(),
+                                find: self.find_view(),
                             },
                             &self.blocks_scroll,
                             &on,
@@ -5933,7 +6018,7 @@ fn own_home() -> std::path::PathBuf {
 }
 
 fn width_of(window: &Window) -> f32 {
-    window.viewport_size().width.into()
+    f32::from(window.viewport_size().width) / spiral_gpui::look::scale()
 }
 
 fn focus_ring() -> impl IntoElement {
@@ -5972,9 +6057,12 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
     if std::mem::replace(&mut cx.default_global::<Windows>().main_opening, true) {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let bounds = Bounds::centered(None, size(gpui::px(1440.0), gpui::px(900.0)), cx);
     let options = gpui::WindowOptions {
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        window_min_size: Some(size(
+            gpui::px(MIN_WINDOW_WIDTH),
+            gpui::px(MIN_WINDOW_HEIGHT),
+        )),
         ..window_options("Spiral", bounds)
     };
     let opening = cx.open_window(options, |window, cx| {
@@ -6202,7 +6290,7 @@ fn main() {
             let t = gpui_component::Theme::global_mut(cx);
             t.font_family = FONT_UI.into();
             t.mono_font_family = FONT_MONO.into();
-            t.font_size = px(BODY_SIZE);
+            t.font_size = gpui::px(BODY_SIZE);
             t.colors.background = rgb(GROUND).into();
             t.colors.foreground = rgb(TEXT).into();
             t.colors.border = rgb(BORDER).into();
@@ -6218,7 +6306,8 @@ fn main() {
 fn zoom_to(line: &mut Factory, zoom: factory::Zoom) {
     let ratio = zoom.scale() / line.zoom.scale();
     let (seen, offset) = (line.flow.bounds().size, line.flow.offset());
-    let kept = |half: f32, at: gpui::Pixels| px((half - (half - f32::from(at)) * ratio).min(0.0));
+    let kept =
+        |half: f32, at: gpui::Pixels| gpui::px((half - (half - f32::from(at)) * ratio).min(0.0));
     line.flow.set_offset(gpui::point(
         kept(f32::from(seen.width) / 2.0, offset.x),
         kept(f32::from(seen.height) / 2.0, offset.y),
@@ -8451,6 +8540,31 @@ mod tests {
         assert!(at.is_some(), "the place is in the line");
         cx.simulate_keystrokes("cmd-0");
         assert_eq!(width(cx), Some(205.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_card_lands_where_it_is_let_go_with_the_app_zoomed(cx: &mut TestAppContext) {
+        let dir = desk_home("app-zoom");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let home = dir.join("spiral-home");
+        assert_eq!(
+            spiral_gpui::look::change(&home, |look| look.zoom = 125),
+            Ok(())
+        );
+        let (_, cx) = canvas_on(&dir, cx);
+        let from = middle(cx, "card-build");
+        let to = from + gpui::point(gpui::px(100.0), gpui::px(150.0));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(3.0), gpui::px(3.0)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        let off = middle(cx, "card-build") - to;
+        assert!(
+            f32::from(off.x).abs() < 7.0 && f32::from(off.y).abs() < 7.0,
+            "{off:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

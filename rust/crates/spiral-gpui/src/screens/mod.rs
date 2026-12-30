@@ -1,9 +1,11 @@
 //! One module per Kite frame.
 
+pub mod blocks;
 pub mod factory;
 pub mod factory_controls;
 pub mod factory_start;
 pub mod factory_yaml;
+pub mod find_bar;
 pub mod fleet;
 pub mod library;
 pub mod new_agent_conversation;

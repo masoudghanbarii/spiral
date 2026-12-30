@@ -7,11 +7,12 @@ use gpui::prelude::*;
 use std::ops::Range;
 
 use gpui::{
-    canvas, fill, point, px, rgb, App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div,
+    canvas, fill, point, rgb, App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba,
     Stateful, StyledText, TextLayout, Window,
 };
 
+use crate::look::px;
 use crate::theme::{ON_GOLD, RADIUS_SM, TEXT};
 
 /// How much of the text color lies over a part under the mouse, and over one

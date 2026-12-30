@@ -1,8 +1,9 @@
 //! What a project without a factory line shows on its canvas (#4959 W68):
 //! the templates to choose from, and nothing filled in until one is chosen.
 
+use crate::look::px;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, FontWeight, SharedString};
+use gpui::{div, rgb, FontWeight, SharedString};
 use spiral_core::factory_line::draft::TEMPLATES;
 
 use crate::kit::press::Feel;

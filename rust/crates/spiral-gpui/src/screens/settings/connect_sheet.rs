@@ -2,11 +2,12 @@
 //! sheet" draws it, over the Settings window.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, InteractiveText, StyledText, UnderlineStyle};
+use gpui::{div, rgb, InteractiveText, StyledText, UnderlineStyle};
 use spiral_core::connectors::sheet::{Does, Sheet, Words};
 
 use super::connectors::Act;
 use crate::kit::press::Feel;
+use crate::look::px;
 use crate::shell::{acts, OnAction, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, FONT_DISPLAY, GOLD400, HEADING_WEIGHT,

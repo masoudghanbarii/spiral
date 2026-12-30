@@ -1,8 +1,9 @@
 //! The sidebar's lists: agents and skills, of a project or of all. Kite has
 //! no frame for them; they keep the templates page's title and cards.
 
+use crate::look::px;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, FontWeight, ScrollHandle};
+use gpui::{div, rgb, FontWeight, ScrollHandle};
 
 use crate::kit::press::Feel;
 use crate::kit::Tip;
