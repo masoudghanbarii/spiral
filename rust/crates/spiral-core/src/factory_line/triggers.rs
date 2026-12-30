@@ -181,6 +181,33 @@ impl Cron {
     }
 }
 
+/// The words for a schedule that comes evenly all day, every day: `Every 15
+/// minutes`. `None` for any other, which is then shown as written (#5033).
+pub fn cron_label(text: &str) -> Option<String> {
+    let cron = Cron::parse(text).ok()?;
+    if !text.split_whitespace().skip(1).all(|field| field == "*") {
+        return None;
+    }
+    let minutes: Vec<u64> = (0..60).filter(|&minute| has(cron.minute, minute)).collect();
+    let first = *minutes.first()?;
+    // The gap over the hour's end counts too: `*/7` is not every 7 minutes.
+    let step = minutes.get(1).map_or(60, |second| second - first);
+    let after = minutes.iter().skip(1).copied().chain([first + 60]);
+    if !minutes
+        .iter()
+        .zip(after)
+        .all(|(at, next)| next - at == step)
+    {
+        return None;
+    }
+    Some(match (step, first) {
+        (1, _) => "Every minute".into(),
+        (60, 0) => "Every hour".into(),
+        (60, _) => format!("Every hour at :{first:02}"),
+        _ => format!("Every {step} minutes"),
+    })
+}
+
 fn has(set: u64, number: u64) -> bool {
     number < 64 && set >> number & 1 == 1
 }
@@ -439,6 +466,33 @@ mod tests {
             assert!(Cron::parse(wrong).is_err(), "{wrong}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_an_even_schedule_has_words() {
+        for (cron, words) in [
+            ("* * * * *", "Every minute"),
+            ("*/15 * * * *", "Every 15 minutes"),
+            ("5/20 * * * *", "Every 20 minutes"),
+            ("35,5,35 * * * *", "Every 30 minutes"),
+            ("0 * * * *", "Every hour"),
+            ("30 * * * *", "Every hour at :30"),
+        ] {
+            assert_eq!(cron_label(cron).as_deref(), Some(words), "{cron}");
+        }
+        for cron in [
+            "*/7 * * * *",
+            "*/45 * * * *",
+            // Even in the list, uneven over the hour's end.
+            "0,10,20 * * * *",
+            "*/15 9-17 * * *",
+            "*/15 * 1 * *",
+            "*/15 * * jan *",
+            "0 9 * * 1-5",
+            "nonsense",
+        ] {
+            assert_eq!(cron_label(cron), None, "{cron}");
+        }
     }
 
     #[test]
