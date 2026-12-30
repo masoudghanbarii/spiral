@@ -1,6 +1,7 @@
 //! What a work item changed, as cards: its pull request and checks first,
 //! then one card per file.
 
+use crate::ci::glob_match;
 use crate::redact::redact;
 use crate::run_log::{clip, Card, Tone};
 
@@ -35,14 +36,44 @@ pub struct Change {
     pub removed: usize,
     pub files: usize,
     pub cards: Vec<Card>,
+    /// The frozen path globs the files were marked with; `None` when the
+    /// factory definition could not be asked about, so a later read asks.
+    pub frozen: Option<Vec<String>>,
+    /// The card of the file written last (issue #5306), in a worktree.
+    pub latest: Option<usize>,
+}
+
+/// The `[frozen] paths` of a factory definition (issue #5306). Only that
+/// table is read, so a definition from another version still answers.
+pub fn frozen_paths(definition: &str) -> Vec<String> {
+    let table = definition.parse::<toml::Table>().unwrap_or_default();
+    let paths = table.get("frozen").and_then(|frozen| frozen.get("paths"));
+    paths
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|path| Some(path.as_str()?.to_string()))
+        .collect()
 }
 
 impl Change {
     /// Read a unified git diff. The counts cover every file, also those
     /// past the painted limit.
     pub fn new(branch: Option<String>, pull: Option<PullFacts>, diff: &str) -> Change {
+        Change::guarded(branch, pull, diff, None)
+    }
+
+    /// [`Change::new`], with every file under a frozen path marked: one
+    /// moved out of a frozen path counts too.
+    pub fn guarded(
+        branch: Option<String>,
+        pull: Option<PullFacts>,
+        diff: &str,
+        frozen: Option<Vec<String>>,
+    ) -> Change {
         let mut change = Change {
             branch,
+            frozen,
             ..Change::default()
         };
         change.cards.extend(pull.as_ref().map(pull_card));
@@ -66,7 +97,20 @@ impl Change {
         self.added += file.added;
         self.removed += file.removed;
         if self.files <= MAX_FILES {
-            self.cards.push(file.card());
+            let globs = self.frozen.as_deref().unwrap_or_default();
+            let frozen = globs.iter().any(|glob| {
+                glob_match(glob, &file.path)
+                    || file
+                        .from
+                        .as_ref()
+                        .is_some_and(|from| glob_match(glob, from))
+            });
+            let mut card = file.card();
+            if frozen {
+                card.meta = format!("frozen · {}", card.meta);
+                card.tone = Tone::Bad;
+            }
+            self.cards.push(card);
         } else if self.files == MAX_FILES + 1 {
             self.cards.push(Card {
                 title: format!("Only the first {MAX_FILES} files are shown"),
@@ -125,6 +169,8 @@ fn pull_card(pull: &PullFacts) -> Card {
 
 struct File {
     path: String,
+    /// The path a renamed file left.
+    from: Option<String>,
     word: Option<&'static str>,
     added: usize,
     removed: usize,
@@ -143,6 +189,7 @@ impl File {
             .trim_end_matches('"');
         File {
             path: path.to_string(),
+            from: None,
             word: None,
             added: 0,
             removed: 0,
@@ -162,6 +209,8 @@ impl File {
                 self.word = Some("new");
             } else if line.starts_with("deleted file") {
                 self.word = Some("deleted");
+            } else if let Some(from) = line.strip_prefix("rename from ") {
+                self.from = Some(from.to_string());
             } else if line.starts_with("rename to") {
                 self.word = Some("renamed");
             } else if line.starts_with("Binary files") {
@@ -234,6 +283,22 @@ mod tests {
         );
         assert_eq!(change.cards[1].meta, "binary · +0 -0");
         assert!(Change::new(None, None, "").cards.is_empty());
+    }
+
+    #[test]
+    fn files_under_a_frozen_path_are_marked() {
+        let globs = frozen_paths("schema = 9\n[frozen]\npaths = [\"src/**\"]\n");
+        assert_eq!(globs, ["src/**"]);
+        let moved = "diff --git a/src/b b/c\nsimilarity index 100%\nrename from src/b\n\
+            rename to c\n";
+        let change = Change::guarded(None, None, &format!("{DIFF}{moved}"), Some(globs));
+        let marked: Vec<bool> = change
+            .cards
+            .iter()
+            .map(|card| card.meta.starts_with("frozen · ") && card.tone == Tone::Bad)
+            .collect();
+        assert_eq!(marked, [true, false, true]);
+        assert!(frozen_paths("not toml [").is_empty());
     }
 
     #[test]

@@ -8,7 +8,9 @@ use std::process::Command;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
+use gpui::{
+    div, list, px, rgb, App, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Window,
+};
 
 use spiral_core::app::AppState;
 use spiral_core::branch_status::BranchStatus;
@@ -901,6 +903,8 @@ pub struct PaneView {
     pub dropped: u64,
     /// Stands in place of the cards while there are none.
     pub blank: Blank,
+    /// The card a new list opens at (issue #5306): the followed file.
+    pub follow: Option<usize>,
 }
 
 /// A core card as the kit paints it.
@@ -995,6 +999,12 @@ impl PaneScroll {
                 Pane::Conversation => FollowMode::Tail,
                 Pane::Diff => FollowMode::Normal,
             });
+            if let Some(item_ix) = view.follow {
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.0),
+                });
+            }
         } else {
             self.list.splice(0..gone, 0);
             let kept = known - gone;
@@ -1004,6 +1014,11 @@ impl PaneScroll {
         }
         self.key.clone_from(&view.key);
         self.dropped = view.dropped;
+    }
+
+    /// The card at the top of the list.
+    pub fn top(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
     }
 
     pub fn scroll_by(&self, distance: f32) {
@@ -1037,6 +1052,7 @@ pub fn pane_panel(
     scroll: &PaneScroll,
     on_close: Option<DeskAction>,
     on_open_github: Option<DeskAction>,
+    on_follow: Option<DeskAction>,
 ) -> impl IntoElement {
     let body = if view.cards.is_empty() && view.blank.reading() {
         // The run log is a session's; the diff is not.
@@ -1105,6 +1121,18 @@ pub fn pane_panel(
                         .text_color(rgb(TEXT_MUTED))
                         .child(view.subtitle.clone()),
                 )
+                .children(on_follow.map(|on_follow| {
+                    let (words, kind) = match view.follow {
+                        Some(_) => ("✓ Following latest", ButtonKind::Primary),
+                        None => ("Follow latest", ButtonKind::Secondary),
+                    };
+                    let button = compact_button(words.into(), kind, 12.0, 4.0);
+                    press(
+                        div().id("follow-latest").flex_shrink_0().child(button),
+                        Feel::Fitted(RADIUS_MD),
+                        move |event, window, cx| on_follow(event, window, cx),
+                    )
+                }))
                 .children(on_open_github.map(|on_open| {
                     let button =
                         compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
@@ -2127,6 +2155,7 @@ impl Render for ConversationPreview {
             key: "preview".into(),
             dropped: 0,
             blank: Blank::default(),
+            follow: None,
         };
         let mut scroll = PaneScroll::default();
         scroll.sync(&view);
@@ -2144,6 +2173,7 @@ impl Render for ConversationPreview {
             .child(div().flex().flex_1().min_h(px(0.0)).child(pane_panel(
                 Rc::new(view),
                 &scroll,
+                None,
                 None,
                 None,
             )))

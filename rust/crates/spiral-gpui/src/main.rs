@@ -87,6 +87,9 @@ const REPORT_ISSUE_URL: &str = "https://github.com/masoudghanbarii/spiral/issues
 
 /// How often an open diff, or a live run's, is read again.
 const REVIEW_EVERY_SECONDS: u64 = 20;
+/// The same while the diff follows a worktree's latest file (issue #5306):
+/// only git is asked, on this computer.
+const FOLLOW_EVERY_SECONDS: u64 = 2;
 
 /// How long a desk notice is said in its own row (issue #3949); it goes
 /// away once its time has passed.
@@ -126,6 +129,8 @@ struct Review {
     branch: Option<Result<BranchStatus, String>>,
     /// Counts the reads that changed something: a new list to paint.
     revision: u64,
+    /// The diff opens at the file written last (issue #5306).
+    following: bool,
 }
 
 /// Which screen fills the window below the title bar.
@@ -2083,6 +2088,7 @@ impl Shell {
             key: "terminal".into(),
             dropped: self.blocks.dropped(),
             blank: Blank::default(),
+            follow: None,
         });
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -2369,6 +2375,7 @@ impl Shell {
             key: self.talk_id.to_string(),
             dropped: self.talk.dropped(),
             blank: Blank::default(),
+            follow: None,
         });
         if self.talk_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -3127,20 +3134,30 @@ impl Shell {
         }
         let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
         let now = self.now_secs();
+        // Without a worktree the read asks GitHub: never at the fast pace.
+        let every = match &self.review.change {
+            Some(change) if worktree.is_some() && self.followed(change).is_some() => {
+                FOLLOW_EVERY_SECONDS
+            }
+            _ => REVIEW_EVERY_SECONDS,
+        };
         let due = self
             .review
             .read
-            .is_none_or(|at| now.saturating_sub(at) >= REVIEW_EVERY_SECONDS);
+            .is_none_or(|at| now.saturating_sub(at) >= every);
         if !wanted || !due || self.review.reading {
             return;
         }
         let pull = self.pull_for(&item);
+        let frozen = self.review.change.as_ref().and_then(|c| c.frozen.clone());
         self.review.reading = true;
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_executor()
-                .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
+                .spawn(
+                    async move { desk::read_change(&read_item, worktree.as_deref(), pull, frozen) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 if this.review.item.as_ref() == Some(&item) {
@@ -3169,6 +3186,20 @@ impl Shell {
         // `reading` and sets the change; a dropped task is cancelled at
         // once and "Reading the change…" never left.
         task.detach();
+    }
+
+    /// The card the diff follows: none unless asked to (issue #5306).
+    fn followed(&self, change: &Change) -> Option<usize> {
+        change
+            .latest
+            .filter(|_| self.review.following && self.open_pane == Some(Pane::Diff))
+    }
+
+    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.review.following = !self.review.following;
+        self.refresh_pane();
+        self.read_review(cx);
+        cx.notify();
     }
 
     /// Open the Inspector item's pull request on GitHub, or its issue.
@@ -3243,6 +3274,7 @@ impl Shell {
                     .as_ref()
                     .filter(|_| self.review.item.as_ref() == Some(item));
                 let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                let follow = change.and_then(|change| self.followed(change));
                 PaneView {
                     pane,
                     title: title.clone(),
@@ -3250,8 +3282,10 @@ impl Shell {
                     cards: change
                         .map(|change| change.cards.clone())
                         .unwrap_or_default(),
-                    key: format!("{item} diff {}", self.review.revision),
+                    // Turning follow on or off starts the list over.
+                    key: format!("{item} diff {} {}", self.review.revision, follow.is_some()),
                     dropped: 0,
+                    follow,
                     blank: match (read, change) {
                         (false, _) => Blank::Reading("Reading the change…"),
                         (true, Some(_)) => Blank::Said("Nothing changed yet"),
@@ -3286,6 +3320,7 @@ impl Shell {
                     key: format!("{item} {}", self.follow.log.file),
                     dropped: self.follow.log.dropped,
                     blank,
+                    follow: None,
                 }
             }
         };
@@ -3662,6 +3697,11 @@ impl Render for Shell {
             .change
             .as_ref()
             .filter(|_| self.review.item == desk_target);
+        // Only a worktree has a latest file, so only a live diff offers it.
+        let follow_latest = change.and_then(|change| change.latest).map(|_| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_follow(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
         let branch = self
             .review
             .branch
@@ -3902,6 +3942,7 @@ impl Render for Shell {
                                                     &self.pane_scroll,
                                                     close_pane,
                                                     open_on_github,
+                                                    follow_latest,
                                                 )
                                                 .into_any_element(),
                                                 None => work_items_panel(
@@ -6028,6 +6069,31 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_followed_diff_opens_at_the_file_written_last(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Diff, cx);
+            let diff =
+                "diff --git a/a b/a\n@@ -0,0 +1 @@\n+a\ndiff --git a/b b/b\n@@ -0,0 +1 @@\n+b\n";
+            let mut change = spiral_core::run_diff::Change::new(None, None, diff);
+            change.latest = Some(1);
+            shell.review.item = shell.desk_target();
+            shell.review.change = Some(change);
+            shell.review.read = Some(shell.now_secs());
+            let follow = |shell: &Shell| shell.pane_view.as_ref().and_then(|view| view.follow);
+            shell.refresh_pane();
+            assert_eq!(follow(shell), None, "following is asked for");
+            shell.toggle_follow(cx);
+            assert_eq!(follow(shell), Some(1));
+            assert_eq!(shell.pane_scroll.top(), 1, "the list opens at that file");
+            shell.toggle_follow(cx);
+            assert_eq!(follow(shell), None);
+        });
     }
 
     #[gpui::test]
