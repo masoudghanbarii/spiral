@@ -3109,6 +3109,12 @@ pub fn workitems_payload(home: &str) -> Value {
                 "retry".into(),
                 serde_json::to_value(retry).unwrap_or(Value::Null),
             );
+            // The raised needs-you flag (issue #5176): its own field,
+            // never part of `state`; null when nothing is raised.
+            obj.insert(
+                "needs_you".into(),
+                serde_json::to_value(spiral_core::needs_you::fold(spans)).unwrap_or(Value::Null),
+            );
             // The manual-run button's state (issue #141): the same pure
             // read the desktop button takes - visibility, allowance,
             // reason, and the pending/attempt linkage of a manual run.
@@ -6920,6 +6926,65 @@ fn item_write_segment(path: &str, suffix: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// One non-blank query parameter, percent-decoded.
+fn query_text(query: &str, name: &str) -> Option<String> {
+    parse_query(query)
+        .into_iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| percent_decode(&value))
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// GET /api/activity (issue #5183). With `item` alone: that item's activity
+/// list, oldest first. With `q`: the matching rows, newest first, of that
+/// item or of every item.
+fn api_activity(options: &Options, query: &str) -> Vec<u8> {
+    use spiral_core::activity_search::{entry, search};
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let needle = query_text(query, "q");
+    let item = match query_text(query, "item").map(|text| (ItemRef::parse(&text), text)) {
+        None => None,
+        Some((Ok(item), _)) => Some(item),
+        Some((Err(e), text)) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(&text, &e))
+        }
+    };
+    if item.is_none() && needle.is_none() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_query", "message": "q or item is required"}),
+        );
+    }
+    let reader = TraceStoreReader::open(resolve_home(options));
+    let traces = match &item {
+        Some(item) => reader.read_items(std::slice::from_ref(item)),
+        None => match reader.read_all_items() {
+            Ok(traces) => traces,
+            Err(e) => {
+                return json(
+                    500,
+                    serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+                )
+            }
+        },
+    };
+    let spans = traces.traces.values().flat_map(|trace| &trace.spans);
+    let (entries, truncated) = match &needle {
+        Some(needle) => search(spans, needle),
+        None => (spans.filter_map(entry).collect(), false),
+    };
+    json(
+        200,
+        serde_json::json!({"schema": 1, "entries": entries, "truncated": truncated}),
+    )
 }
 
 /// Percent-decode a request-target fragment (the dashboard sends the item
@@ -13209,6 +13274,15 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // startup detection, the budgets and the live handles.
         ("GET", "/api/desktop") => resource_route("desktop"),
         ("GET", "/api/outbox") => resource_route("outbox"), // issue #1594
+        // The activity list and its search (issue #5183): `?item=`
+        // narrows the answer and its permission to one work item.
+        ("GET", "/api/activity") => Some(RoutePermission {
+            action: "read",
+            resource: "workitems",
+            item: query_text(query, "item"),
+            stream: false,
+            field_scope: false,
+        }),
         // The stream upgrade: `?item=` narrows the subscription (and
         // its permission) to one work item, no query streams the board.
         ("GET", "/api/stream") => {
@@ -15386,6 +15460,8 @@ fn handle_conn(
         api_memory(options, &query) // issue #342
     } else if path == "/api/notifications" {
         api_notifications(options, &query) // issue #298
+    } else if path == "/api/activity" {
+        api_activity(options, &query) // issue #5183
     } else if path == "/api/actions" {
         api_actions(options) // issue #207
     } else if path == "/api/aliases" {

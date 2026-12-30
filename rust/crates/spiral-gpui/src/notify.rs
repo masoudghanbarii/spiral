@@ -117,7 +117,9 @@ impl NotificationPayload {
                 NotificationClass::ItemParked | NotificationClass::ItemMerged => {
                     Route::Item(self.item.clone())
                 }
-                NotificationClass::MergeGateHeld => Route::Item(self.item.clone()),
+                NotificationClass::MergeGateHeld | NotificationClass::NeedsYou => {
+                    Route::Item(self.item.clone())
+                }
                 NotificationClass::Unknown => {
                     // Unknown class: the logged fallback to the fleet
                     // list, never a silent drop (pitfall: missing

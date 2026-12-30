@@ -20,7 +20,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use spiral_core::notifications::{seed, AttentionEvent, Watch};
+use spiral_core::notifications::{
+    seed, AttentionEvent, Watch, NEEDS_YOU, NEEDS_YOU_OPT_IN_KEY, OPT_IN_KEY,
+};
 use spiral_store::trace::TraceStoreReader;
 
 /// How often the watcher polls the store (the dashboard's own loads
@@ -92,11 +94,18 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
     // The loud channel, the opt-in's only effect (issue #298): off by
     // default, read from the store on every tick, and a refused or
     // missing backend is the log - never a panic.
-    if opt_in(home) {
-        for event in &events {
-            if native(event.title(), &event.body()) {
-                report.notified += 1;
-            }
+    // A raised needs-you flag answers its own toggle (issue #5176), every
+    // other kind the first one.
+    let attention = opt_in(home, OPT_IN_KEY);
+    let needs_you = opt_in(home, NEEDS_YOU_OPT_IN_KEY);
+    for event in &events {
+        let wanted = if event.kind == NEEDS_YOU {
+            needs_you
+        } else {
+            attention
+        };
+        if wanted && native(event.title(), &event.body()) {
+            report.notified += 1;
         }
     }
     report
@@ -104,11 +113,11 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
 
 /// The opt-in's reading (issue #298): true only when the console
 /// identity's user-state map (issue #297's `app` namespace) carries
-/// [`spiral_core::notifications::OPT_IN_KEY`] as a JSON `true`. Every
+/// `key` as a JSON `true`. Every
 /// failure path - no store, unreadable map, a missing key, any other
 /// value - answers false: the watcher must not exist without the
 /// permission it has.
-fn opt_in(home: &Path) -> bool {
+fn opt_in(home: &Path, key: &str) -> bool {
     spiral_store::user_state::UserStateStore::open(home)
         .and_then(|store| {
             store
@@ -122,7 +131,7 @@ fn opt_in(home: &Path) -> bool {
         .and_then(|entries| {
             entries
                 .iter()
-                .find(|entry| entry.key == spiral_core::notifications::OPT_IN_KEY)
+                .find(|entry| entry.key == key)
                 .map(|entry| entry.value == serde_json::json!(true))
         })
         .unwrap_or(false)
@@ -268,7 +277,10 @@ mod tests {
 
     #[test]
     fn the_opt_in_defaults_to_off() {
-        assert!(!opt_in(&temp_home("default")), "no store, no opt-in");
+        assert!(
+            !opt_in(&temp_home("default"), OPT_IN_KEY),
+            "no store, no opt-in"
+        );
         let home = temp_home("explicit-off");
         let store = UserStateStore::open(&home).expect("the store opens");
         store
@@ -281,7 +293,7 @@ mod tests {
                 0,
             )
             .expect("the refusal lands");
-        assert!(!opt_in(&home));
+        assert!(!opt_in(&home, OPT_IN_KEY));
     }
 
     #[test]
@@ -340,6 +352,41 @@ mod tests {
         }
         let report = tick(&home, &mut watch, yes_native);
         assert_eq!(report, Tick::default(), "a quiet restart");
+    }
+
+    #[test]
+    fn the_needs_you_toggle_and_the_other_are_independent() {
+        for (key, expected) in [(OPT_IN_KEY, 1), (NEEDS_YOU_OPT_IN_KEY, 1)] {
+            let home = temp_home(key);
+            let stored = UserStateStore::open(&home).and_then(|store| {
+                store
+                    .upsert(
+                        crate::serve::DASHBOARD_CREDENTIAL_ID,
+                        spiral_core::user_state::APP_NAMESPACE,
+                        key,
+                        serde_json::json!(true),
+                        None,
+                        0,
+                    )
+                    .map_err(|_| std::io::Error::other("the opt-in did not land"))
+            });
+            assert!(stored.is_ok());
+            // One failed run and one raise: each toggle pops its own only.
+            failing_store(&home, "2026-12-18T09:30:00Z");
+            let item = "owner/repo#298".to_string();
+            assert_eq!(
+                crate::needs_you::run(&[
+                    item,
+                    "--reason".into(),
+                    "pick one".into(),
+                    "--home".into(),
+                    home.to_string_lossy().into_owned(),
+                ]),
+                0
+            );
+            let report = tick(&home, &mut Watch::new(), yes_native);
+            assert_eq!((report.logged, report.notified), (2, expected), "{key}");
+        }
     }
 
     #[test]

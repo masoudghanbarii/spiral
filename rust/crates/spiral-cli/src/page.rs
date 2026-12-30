@@ -56,7 +56,12 @@ timeline{font-size:11px}
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
-<h2>Work items</h2><div class="panel" id="workitems"></div>
+<h2>Activity search</h2><div class="panel"><input id="activityQuery" type="search" aria-label="search activity" placeholder="search the activity lists" style="width:100%">
+<div id="activityHits" style="max-height:300px;overflow:auto"></div></div>
+<h2>Work items</h2>
+<div class="dim"><label><input id="needsYouShow" type="checkbox"> show needs-you flags</label>
+<label><input id="needsYouNotify" type="checkbox"> notify me when a flag is raised</label> <span id="needsYouNotifyState" role="status"></span></div>
+<div class="panel" id="workitems"></div>
 <div id="retryAlert" role="alert" aria-live="assertive"></div>
 <div id="archiveAlert" role="alert" aria-live="assertive"></div>
 <h2>Pipeline board</h2><div class="panel" id="board"></div>
@@ -490,19 +495,47 @@ function renderTimelineControls(){if(!timelineItem)return;
   const btn=document.getElementById(pair[0]);const s=controlState(it,pair[1]);
   btn.disabled=s.disabled;btn.title=s.title;});
  document.getElementById('timelineMeta').textContent='state '+(it.state||'-')
+  +(needsYouShown&&it.needs_you?' · needs you: '+it.needs_you.reason+' ('+it.needs_you.source+')':'')
   +(it.control&&it.control.stop_pending?' · stop pending':'')
   +(it.control&&it.control.holding?' · holding the queue':'');}
-function timelineRow(span){const a=span.attrs||{};
- const note=[a.status,a.outcome,a.reason].filter(Boolean).join(' · ');
- return '<div><span class="dim">'+relTime(span.ts)+'</span> '+esc(span.kind)+
-  (span.run!=null?' <span class="dim">run '+esc(span.run)+'</span>':'')+
-  (note?' <span class="dim">'+esc(note)+'</span>':'')+'</div>';}
+function timelineRow(e){
+ return '<div><span class="dim">'+relTime(e.ts)+'</span> '+esc(e.kind)+
+  (e.run!=null?' <span class="dim">run '+esc(e.run)+'</span>':'')+
+  (e.note?' <span class="dim">'+esc(e.note)+'</span>':'')+'</div>';}
+// The activity list and its search read one route (issue #5183), so a
+// match is always a row the item's list shows.
+let activitySearch=0;
+async function searchActivity(){const q=document.getElementById('activityQuery').value.trim();
+ const box=document.getElementById('activityHits');const mine=++activitySearch;
+ if(!q){box.textContent='';return;}
+ try{const d=await getJson('/api/activity?q='+encodeURIComponent(q));if(mine!==activitySearch)return;
+  box.innerHTML=d.entries.map(function(e){return '<div style="display:flex;gap:6px"><button type="button" class="rbtn" data-timeline="'+esc(e.item)+'">'+esc(e.item)+'</button>'+timelineRow(e)+'</div>';}).join('')
+   ||'<span class="dim">no activity matches</span>';
+  if(d.truncated)box.innerHTML+='<div class="dim">older matches are not shown</div>';}
+ catch(e){if(mine===activitySearch)box.textContent='activity search failed: '+e.message;}}
+// The needs-you flag (issue #5176): showing it and notifying about it are
+// two switches, neither read by the other.
+let needsYouShown=typeof localStorage==='undefined'||localStorage.getItem('needsYouShow')!=='false';
+function needsYouPill(it){const f=it&&it.needs_you;
+ return needsYouShown&&f?' '+pill('warn','needs you: '+f.reason+' ('+f.source+')'):'';}
+async function initNeedsYou(){const show=document.getElementById('needsYouShow');
+ const notify=document.getElementById('needsYouNotify');
+ show.checked=needsYouShown;
+ show.addEventListener('change',function(){needsYouShown=show.checked;
+  localStorage.setItem('needsYouShow',String(needsYouShown));renderTimelineControls();pollItems();});
+ notify.addEventListener('change',async function(){const state=document.getElementById('needsYouNotifyState');state.textContent='';
+  try{const res=await fetch('/api/user_state',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({namespace:'app',key:'needs_you_notifications_enabled',value:notify.checked})});
+   if(!res.ok)throw new Error('HTTP '+res.status);}
+  catch(e){notify.checked=!notify.checked;state.textContent='not saved: '+e.message;}});
+ try{const d=await getJson('/api/user_state?ns=app');
+  notify.checked=(d.entries||[]).some(function(x){return x.key==='needs_you_notifications_enabled'&&x.value===true;});}
+ catch(e){document.getElementById('needsYouNotifyState').textContent='setting unreadable';}}
 async function loadTimeline(){const item=timelineItem;if(!item)return;
  const rows=document.getElementById('timelineRows');
- try{const res=await fetch('/api/items/'+encodeURIComponent(item)+'/trace',{cache:'no-store'});
-  if(!res.ok)throw new Error('HTTP '+res.status);
-  const text=await res.text();if(item!==timelineItem)return;
-  rows.innerHTML=text.split('\n').filter(Boolean).map(function(line){return timelineRow(JSON.parse(line));}).join('');}
+ try{const d=await getJson('/api/activity?item='+encodeURIComponent(item));
+  if(item!==timelineItem)return;
+  rows.innerHTML=d.entries.map(timelineRow).join('');}
  catch(e){rows.textContent='timeline fetch failed: '+e;}}
 let activityTimer=null;
 let activityFetch=0;
@@ -640,7 +673,7 @@ const items=d.items||[];
 lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+needsYouPill(it)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
@@ -822,6 +855,10 @@ document.getElementById('stageMore').addEventListener('click',function(){loadSta
 document.getElementById('board').addEventListener('click',function(e){const b=e.target&&e.target.closest?e.target.closest('button.lbtn[data-stage]'):null;
  if(b)openStageDrawer(b.getAttribute('data-stage'),'');});
 makeListNavigable('workitems','tr[data-row]');
+initNeedsYou();
+document.getElementById('activityQuery').addEventListener('input',debounce(searchActivity,250));
+document.getElementById('activityHits').addEventListener('click',function(e){const btn=e.target.closest('button[data-timeline]');
+ if(btn)openTimeline(btn.getAttribute('data-timeline'));});
 makeListNavigable('archived','tr[data-row]');
 makeListNavigable('stageRows','[data-row]');}
 function renderBoard(d){const items=(d.items||[]).filter(it=>!(it.archived===true||it.state==='archived'));

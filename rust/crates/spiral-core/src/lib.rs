@@ -5,6 +5,7 @@
 
 pub mod action_catalog;
 pub mod action_class;
+pub mod activity_search;
 pub mod admission;
 pub mod agent_archive;
 pub mod agent_conversation;
@@ -106,6 +107,7 @@ pub mod model_resolver;
 /// transitions into completion-family states, cancels pending toasts on
 /// continuation runs within the grace window, and pauses/restores around
 /// stale snapshots.
+pub mod needs_you;
 pub mod notification_grace;
 pub mod notifications;
 pub mod notify;

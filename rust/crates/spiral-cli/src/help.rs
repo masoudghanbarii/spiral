@@ -133,6 +133,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "the command line's retry-of surface: re-queue a traced failed run or work item",
             ),
             e(
+                "needs-you",
+                "spiral needs-you <owner/repo#n> --reason <text> [--hook] [--home <dir>]",
+                "raise the needs-you flag on a work item; its next prompt or action clears it",
+            ),
+            e(
                 "owner",
                 "spiral owner add|remove|show [...]",
                 "the account directory of the owner identity resolution",
@@ -346,6 +351,7 @@ mod tests {
             "ingest",
             "intake",
             "retry",
+            "needs-you",
             "factory",
             "holds",
             "hooks",
