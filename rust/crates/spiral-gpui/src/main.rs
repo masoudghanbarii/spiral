@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, HashMap};
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::caret::{Blink, Typing};
 use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECONDS};
+use spiral_gpui::drafts;
 use spiral_gpui::factory_file;
 use spiral_gpui::fields;
 use spiral_gpui::folders;
@@ -64,6 +65,7 @@ use spiral_gpui::shell::{
     InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView, Rename,
     SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
 };
+use spiral_gpui::shelve;
 use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
@@ -410,6 +412,9 @@ struct Shell {
     _folder_task: Option<Task<()>>,
     /// The New agent conversation's prompt, kept while another screen shows.
     prompt: String,
+    /// The unsent prompts as saved (issue #5086). `None` saves none: the
+    /// saved file does not read, or the shell is not the app's.
+    drafts: Option<drafts::Drafts>,
     /// The folder a new conversation works in.
     tree: Option<WorkingTree>,
     /// What the New agent conversation screen has to say.
@@ -620,6 +625,7 @@ impl Shell {
         });
         // Without a window to say so, nothing goes on working.
         cx.on_app_quit(|this, _| {
+            this.keep_drafts();
             this.flush_history();
             this.replies.clear();
             this.command = None;
@@ -631,6 +637,7 @@ impl Shell {
             _ingest_task: Some(task),
             ..Self::idle(cx)
         };
+        shell.restore_drafts();
         shell.follow_folders(cx);
         if let Some(why) = look::load(&shell.home) {
             shell.toast = Some((why, "It is left as it is."));
@@ -672,11 +679,11 @@ impl Shell {
                         return false;
                     }
                 };
-                let changed = this.tree != tree
+                let mut changed = this.tree != tree
                     || this.state.desk.folders != folders.found
                     || this.agent_counts != counts;
                 this.agent_counts = counts;
-                this.take(folders);
+                changed |= this.take(folders);
                 this.refresh_blocks(cx);
                 this.refresh_talk(cx);
                 this.tree = tree;
@@ -701,11 +708,11 @@ impl Shell {
     }
 
     /// Take in the folders just read, and move what is kept under a key that
-    /// changed.
-    fn take(&mut self, folders: folders::Folders) {
-        let nowhere = self.state.desk.place.is_none();
+    /// changed. Says whether a saved prompt came back.
+    fn take(&mut self, folders: folders::Folders) -> bool {
         // The first read after a start goes back to where the window was.
         let first = !self.state.desk.folders_read;
+        let nowhere = self.state.desk.place.is_none();
         if first && nowhere {
             match Kept::read(&self.home) {
                 Ok(kept) => {
@@ -719,6 +726,9 @@ impl Shell {
         let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
         projects::rekey(&mut self.factories, &renamed);
         projects::rekey(&mut self.away, &renamed);
+        if let Some(drafts) = &mut self.drafts {
+            projects::rekey(drafts, &renamed);
+        }
         self.tab_order.rekey(&renamed);
         for parked in &mut self.parked {
             if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == parked.project) {
@@ -743,6 +753,90 @@ impl Shell {
         if first && self.talk.is_empty() {
             self.restore_agent();
         }
+        (first || (nowhere && self.state.desk.place.is_some())) && self.restore_prompt()
+    }
+
+    /// Read the prompts saved before the last quit (issue #5086). The one of
+    /// the project the window opens in shows once the folders are read.
+    fn restore_drafts(&mut self) {
+        match drafts::read(&self.home) {
+            Ok(drafts) => self.drafts = Some(drafts),
+            Err(why) => {
+                self.toast = Some((why, "Prompts are not saved until that file is put right."));
+            }
+        }
+    }
+
+    /// The window has just found which project it is in, if any: put its
+    /// saved words in the prompt, ahead of any typed before that was known.
+    /// Words typed with no project go with the window into the first one.
+    fn restore_prompt(&mut self) -> bool {
+        let Some(drafts) = &mut self.drafts else {
+            return false;
+        };
+        let place = self.state.desk.place.clone();
+        if place.is_some() && drafts.get("") == Some(&self.prompt) {
+            drafts.remove("");
+        }
+        let kept = match place {
+            Some(place) => drafts.get(&place).cloned().or_else(|| drafts.remove("")),
+            None => drafts.get("").cloned(),
+        };
+        let Some(mut words) = kept else {
+            return false;
+        };
+        if !self.prompt.is_empty() && self.prompt != words {
+            words = format!("{words}\n{}", self.prompt);
+        }
+        self.edits
+            .insert(Field::Prompt, fields::Edit::at_end(&words));
+        self.prompt = words;
+        true
+    }
+
+    /// A removed project's unsent prompt goes with it.
+    fn drop_draft(&mut self, project: &str) {
+        let Some(drafts) = &mut self.drafts else {
+            return;
+        };
+        if drafts.remove(project).is_none() {
+            return;
+        }
+        if let Err(why) = drafts::write(&self.home, drafts) {
+            self.toast = Some((why, "Its prompt is still in that file."));
+        }
+    }
+
+    /// Save every project's unsent prompt, when one changed. A sent or
+    /// erased prompt leaves the file.
+    fn keep_drafts(&mut self) {
+        let Some(kept) = &self.drafts else {
+            return;
+        };
+        let mut drafts = kept.clone();
+        let mut put = |project: &str, words: &str| {
+            if words.is_empty() {
+                drafts.remove(project);
+            } else {
+                drafts.insert(project.to_string(), words.to_string());
+            }
+        };
+        for (project, away) in &self.away {
+            put(project, &away.prompt);
+        }
+        // Before the folders are read, nobody knows whose the prompt is.
+        match &self.state.desk.place {
+            Some(place) => put(place, &self.prompt),
+            None if self.state.desk.folders_read => put("", &self.prompt),
+            None => {}
+        }
+        if drafts == *kept {
+            return;
+        }
+        if let Err(why) = drafts::write(&self.home, &drafts) {
+            self.toast = Some((why, "The prompt is kept only while the window is open."));
+        }
+        self.drafts = Some(drafts);
     }
 
     fn added(&self, item: &spiral_core::span::ItemRef) -> bool {
@@ -801,6 +895,7 @@ impl Shell {
         }
         self.away.remove(key);
         self.parked.retain(|one| one.project != key);
+        self.drop_draft(key);
         let desk = &mut self.state.desk;
         desk.folders.remove(key);
         desk.open_projects.remove(key);
@@ -911,8 +1006,10 @@ impl Shell {
         }
         let back = self.away.remove(key).unwrap_or_else(|| {
             self.talks += 1;
+            let saved = self.drafts.as_ref().and_then(|drafts| drafts.get(key));
             Away {
                 talk_id: self.talks,
+                prompt: saved.cloned().unwrap_or_default(),
                 ..Away::default()
             }
         });
@@ -1168,6 +1265,7 @@ impl Shell {
             _command_task: None,
             _folder_task: None,
             prompt: String::new(),
+            drafts: None,
             tree: None,
             conversation_notice: None,
             talk: AgentConversation::default(),
@@ -1286,6 +1384,9 @@ impl Shell {
             // The Settings window's own.
             ShellAction::Look(_) => {}
             ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
+            ShellAction::ToggleArchived => {
+                self.send(Msg::Desk(core_desk::DeskMsg::ToggleArchived), cx)
+            }
             ShellAction::StartRename => self.start_rename(window, cx),
             ShellAction::CommitRename => self.commit_rename(cx),
             ShellAction::CancelRename => self.end_rename(),
@@ -4622,6 +4723,38 @@ impl Shell {
         cx.notify();
     }
 
+    /// Archive the Inspector's item, or restore it (issue #5180). The item
+    /// stays selected, so what was just archived can be restored from there.
+    fn toggle_archived(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.desk_target() else {
+            return;
+        };
+        let Some(was) = self.archived(&item) else {
+            return;
+        };
+        match shelve::set_archived(&self.home, &item, !was) {
+            Ok(view) => {
+                for known in self.every_item.iter_mut().chain(&mut self.state.items) {
+                    if known.item.as_ref() == Some(&item) {
+                        *known = view.clone();
+                    }
+                }
+                let done = if was { "restored" } else { "archived" };
+                self.say_desk(true, format!("{item} {done}"), cx);
+            }
+            Err(why) => self.say_desk(false, why, cx),
+        }
+        self.refresh(cx);
+    }
+
+    /// Whether the item is archived; `None` for one the feed does not know.
+    fn archived(&self, item: &ItemRef) -> Option<bool> {
+        let mut items = self.state.items.iter();
+        items
+            .find(|view| view.item.as_ref() == Some(item))
+            .map(|view| view.archived)
+    }
+
     fn run_desk(&mut self, effect: DeskEffect, cx: &mut Context<Self>) {
         self.run_effect(
             self.desk_gh.unwrap_or(|| Box::new(GhCli::default())),
@@ -4673,6 +4806,21 @@ impl Shell {
     fn stream(&self) -> Option<bool> {
         let any = self.unreadable || self.last_ingest.is_some();
         self.healthy.filter(|healthy| *healthy || any)
+    }
+
+    /// The header's way to the archived items (issue #5180).
+    fn archived_chip(&self) -> Option<SharedString> {
+        let items = self.state.items.iter();
+        // One with a live run is listed anyway.
+        let count = items
+            .filter(|view| view.archived)
+            .filter_map(|view| view.item.as_ref())
+            .filter(|item| core_desk::live_run(&self.state, item).is_none())
+            .count();
+        (count > 0).then(|| match self.state.desk.show_archived {
+            true => "Hide archived".into(),
+            false => format!("Show archived ({count})").into(),
+        })
     }
 
     /// What stands in place of the work items while none show.
@@ -5260,6 +5408,8 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whatever changed the prompt, what shows is what is saved.
+        self.keep_drafts();
         self.note_screen();
         if !self.focused_once {
             window.focus(&self.root_focus, cx);
@@ -5344,6 +5494,15 @@ impl Render for Shell {
                 } else {
                     "Stop run".into()
                 };
+                (label, std::rc::Rc::new(listener) as DeskAction)
+            });
+        let archive = desk_target
+            .as_ref()
+            .and_then(|item| self.archived(item))
+            .map(|archived| {
+                let listener =
+                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_archived(cx));
+                let label: SharedString = if archived { "Restore" } else { "Archive" }.into();
                 (label, std::rc::Rc::new(listener) as DeskAction)
             });
         // The conversation pane (issue #3783): the Inspector opens the
@@ -5464,6 +5623,7 @@ impl Render for Shell {
                                 conversation: run_conversation,
                                 diff,
                                 stop,
+                                archive,
                                 rename: {
                                     let target = desk_target.clone().map(Target::Item);
                                     self.rename_shown(target.as_ref(), search(Field::Rename))
@@ -5693,6 +5853,7 @@ impl Render for Shell {
                                                         stage: self.state.desk.stage.label(),
                                                         sort: self.state.desk.sort.label(),
                                                         agent: self.state.desk.agent.as_deref(),
+                                                        archived: self.archived_chip(),
                                                         blank,
                                                         assigning,
                                                         scroll: &self.list_scroll,
@@ -6809,6 +6970,114 @@ mod tests {
 
     fn wide(cx: &mut VisualTestContext, part: &'static str) -> Option<f32> {
         cx.debug_bounds(part).map(|at| f32::from(at.size.width))
+    }
+
+    /// Issue #5180: the Inspector archives its item and restores it; an
+    /// archived one leaves the lists until the header asks for it.
+    #[gpui::test]
+    fn an_item_is_archived_hidden_and_restored(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let home = desk_home("archive-item");
+        shell.update(cx, |shell, cx| {
+            shell.home = home.clone();
+            shell.state.selected = Some(item(3));
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        let before = shown(&shell, cx);
+        assert!(cx.debug_bounds("archived").is_none(), "nothing to show yet");
+        click(cx, "desk-archive");
+        assert!(!shown(&shell, cx).contains(&3));
+        assert_eq!(target(&shell, cx), Some(3), "it can be restored from here");
+        click(cx, "archived");
+        assert_eq!(shown(&shell, cx).len(), before.len());
+        click(cx, "desk-archive");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.archived(&item(3)), Some(false));
+        });
+        assert!(cx.debug_bounds("archived").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Issue #5086: what was typed and not sent is there after a restart,
+    /// each project's its own.
+    #[gpui::test]
+    fn an_unsent_prompt_survives_a_restart(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let home = desk_home("drafts");
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let start = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.home = home.clone();
+                shell.restore_drafts();
+                shell.take(Default::default());
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        start(&shell, cx);
+        cx.simulate_keystrokes("f i x");
+        cx.run_until_parked();
+        let restarted = cx.update(|_, cx| gpui::AppContext::new(cx, Shell::idle));
+        start(&restarted, cx);
+        restarted.read_with(cx, |shell, _| {
+            assert_eq!(shell.prompt, "fix");
+            assert_eq!(shell.search_text(Field::Prompt).caret, 3);
+        });
+        // A project's words wait under its own name, and leave once erased.
+        restarted.update(cx, |shell, _| {
+            shell.state.desk.place = Some("o/r".into());
+            shell.prompt = "gate".into();
+            shell.keep_drafts();
+            shell.prompt.clear();
+            shell.state.desk.place = Some("o/s".into());
+            shell.keep_drafts();
+        });
+        let kept = spiral_gpui::drafts::read(&home).unwrap_or_default();
+        assert_eq!(kept.get("o/r").map(String::as_str), Some("gate"));
+        restarted.update(cx, |shell, _| {
+            shell.state.desk.place = Some("o/r".into());
+            shell.prompt.clear();
+            shell.keep_drafts();
+        });
+        assert!(!spiral_gpui::drafts::read(&home)
+            .unwrap_or_default()
+            .contains_key("o/r"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Words typed before the folders are read do not replace the saved
+    /// ones, and removing a project takes its draft along.
+    #[gpui::test]
+    fn early_typing_keeps_the_saved_draft_and_removal_drops_it(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let home = desk_home("drafts-early");
+        let saved = spiral_gpui::drafts::Drafts::from([("".into(), "saved".into())]);
+        assert!(spiral_gpui::drafts::write(&home, &saved).is_ok());
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update(cx, |shell, cx| {
+            shell.home = home.clone();
+            shell.restore_drafts();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("n e w");
+        shell.update(cx, |shell, cx| {
+            shell.take(Default::default());
+            // A later read adds nothing twice.
+            shell.take(Default::default());
+            assert_eq!(shell.prompt, "saved\nnew");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            shell.state.desk.place = Some("o/r".into());
+            shell.keep_drafts();
+            shell.drop_draft("o/r");
+        });
+        let kept = spiral_gpui::drafts::read(&home).unwrap_or_default();
+        assert!(!kept.contains_key("o/r"), "{kept:?}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn click(cx: &mut VisualTestContext, part: &'static str) {

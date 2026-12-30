@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::AppState;
-use crate::desk::{agent_of, live_run, repo_of, state_now, usage_limited, Desk};
+use crate::desk::{agent_of, live_run, repo_of, shelved, state_now, usage_limited, Desk};
 use crate::span::{ts_key, ItemRef};
 use crate::state::ItemState;
 
@@ -194,7 +194,7 @@ pub fn projects(state: &AppState) -> Vec<Project> {
     for key in state.desk.folders.keys().chain(own) {
         found.entry(key.clone()).or_default();
     }
-    for view in &state.items {
+    for view in state.items.iter().filter(|view| !shelved(state, view)) {
         let Some(item) = &view.item else { continue };
         let sessions = found.entry(repo_of(item)).or_default();
         let live = live_run(state, item).is_some();

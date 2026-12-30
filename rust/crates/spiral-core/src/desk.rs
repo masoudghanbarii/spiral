@@ -180,6 +180,8 @@ pub struct Desk {
     pub issues: BTreeMap<String, BTreeMap<u64, IssueFacts>>,
     pub stage: StageFilter,
     pub sort: SortBy,
+    /// Archived work items are listed too (issue #5180); hidden by default.
+    pub show_archived: bool,
     /// Only this agent's items; `None` shows every agent.
     pub agent: Option<String>,
     /// The work items whose run drill-down is open (issue #1545), keyed
@@ -219,6 +221,8 @@ pub enum DeskMsg {
     },
     CycleStage,
     CycleSort,
+    /// Show or hide the archived work items (issue #5180).
+    ToggleArchived,
     /// Filter to one agent; the same agent again clears the filter.
     ToggleAgent(String),
     /// Open or close one item's run drill-down (issue #1545).
@@ -254,6 +258,7 @@ pub fn fold(state: &mut AppState, msg: DeskMsg) -> Vec<Effect> {
         },
         DeskMsg::CycleStage => state.desk.stage = state.desk.stage.next(),
         DeskMsg::CycleSort => state.desk.sort = state.desk.sort.next(),
+        DeskMsg::ToggleArchived => state.desk.show_archived = !state.desk.show_archived,
         DeskMsg::ToggleAgent(agent) => {
             state.desk.agent = if state.desk.agent.as_ref() == Some(&agent) {
                 None
@@ -487,6 +492,16 @@ impl DeskRow {
     }
 }
 
+/// Whether the lists leave an item out for being archived (issue #5180).
+/// One with a live run never leaves: work under way stays in sight.
+pub(crate) fn shelved(state: &AppState, view: &ItemView) -> bool {
+    let running = view
+        .item
+        .as_ref()
+        .is_some_and(|item| live_run(state, item).is_some());
+    view.archived && !state.desk.show_archived && !running
+}
+
 /// The Work items list: filtered by stage, agent and search, then sorted.
 pub fn rows(state: &AppState) -> Vec<DeskRow> {
     listed(state, &state.filter.query, true)
@@ -574,7 +589,7 @@ fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
     for view in &state.items {
         let Some(item) = &view.item else { continue };
         let now = state_with(state, &queue, view);
-        if narrowed && !state.desk.stage.matches(now) {
+        if narrowed && (shelved(state, view) || !state.desk.stage.matches(now)) {
             continue;
         }
         let agent = agent_of(state, view);
@@ -741,7 +756,7 @@ pub fn agents(state: &AppState) -> Vec<DeskAgent> {
     type Newest = (bool, Option<(u64, u64, u64, u64, u64, u64, u64)>);
     let queue = QueueIndex::new(state);
     let mut by_name: BTreeMap<String, (DeskAgent, Newest)> = BTreeMap::new();
-    for view in &state.items {
+    for view in state.items.iter().filter(|view| !shelved(state, view)) {
         let name = agent_of(state, view).unwrap_or_else(|| UNASSIGNED.to_string());
         let live = view
             .item
@@ -867,6 +882,37 @@ pub fn overview(state: &AppState) -> Overview {
 mod tests {
     use super::*;
     use crate::app::{update, Msg};
+
+    /// Issue #5180: an archived item leaves the list, the sidebar and the
+    /// agents until asked for; a search still finds it.
+    #[test]
+    fn an_archived_item_shows_only_when_asked_for() {
+        let mut state = AppState::default();
+        let mut shelved = view(1, ItemState::Archived, "2026-12-01T00:00:00Z");
+        shelved.archived = true;
+        shelved.agent = Some("agent".into());
+        state.items = vec![shelved];
+        let seen = |state: &AppState| {
+            let sidebar = crate::projects::projects(state);
+            let sessions: usize = sidebar.iter().map(|project| project.sessions.len()).sum();
+            (rows(state).len(), agents(state).len(), sessions)
+        };
+        assert_eq!(seen(&state), (0, 0, 0));
+        assert_eq!(search(&state, "#1").len(), 1);
+        fold(&mut state, DeskMsg::ToggleArchived);
+        assert_eq!(seen(&state), (1, 1, 1));
+        fold(&mut state, DeskMsg::ToggleArchived);
+        state.desk.daemon = Some(DaemonSnapshot {
+            live: vec![LiveRun {
+                item: item(1),
+                run: 1,
+                started: 0,
+                agent: None,
+            }],
+            ..DaemonSnapshot::default()
+        });
+        assert_eq!(seen(&state), (1, 1, 1), "a live run stays in sight");
+    }
 
     fn item(issue: u64) -> ItemRef {
         ItemRef {
