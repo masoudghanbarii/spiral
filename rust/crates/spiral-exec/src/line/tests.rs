@@ -672,6 +672,20 @@ fn documentation_that_did_not_go_out_goes_out_later() -> Try {
 }
 
 #[test]
+fn a_lines_agent_is_told_which_machine_it_is_on() -> Try {
+    let shop = shop()?;
+    let seen = shop.at.path().join("seen");
+    let script = format!("cat > '{}'; echo step >> code.txt", seen.display());
+    shop.rewrite_agent("claude", &script)?;
+    let (_, how, why) = shop.end("steps:\n  - {id: build, block: agent.coding}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let prompt = std::fs::read_to_string(&seen).map_err(words)?;
+    let note = crate::harness::host_note();
+    assert!(prompt.starts_with(&note), "{prompt}");
+    Ok(())
+}
+
+#[test]
 fn an_amended_commit_and_a_secret_stay_in() -> Try {
     let shop = shop()?;
     shop.connect_all()?;

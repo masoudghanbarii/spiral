@@ -432,11 +432,12 @@ impl Desk<'_> {
             .map_err(Trouble::for_good)?;
         let key = harness::key_of(self.hands.connector.vault(), &name).map_err(Trouble::failed)?;
         let mut log = self.log()?;
+        let prompt = format!("{}\n\n{prompt}", harness::host_note());
         let said = harness::run(harness::Job {
             agent: &agent,
             may,
             dir,
-            prompt,
+            prompt: &prompt,
             session: None,
             key: key.as_deref(),
             limit: LONGEST,

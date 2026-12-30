@@ -4274,6 +4274,8 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
         "{prompt}"
     );
     assert!(prompt.contains("DONE"), "{prompt}");
+    let host = spiral_exec::harness::host_note();
+    assert!(prompt.contains(&host), "{prompt}");
     // The queue-ack named the retry's shape and the idle position.
     assert!(gh.comments().iter().any(|comment| {
         comment.body.contains("Queued `retry/retry`")

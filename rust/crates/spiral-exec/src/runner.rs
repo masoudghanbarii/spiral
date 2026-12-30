@@ -2571,7 +2571,13 @@ pub fn run_one(
     let deadline = config
         .command_deadline_seconds
         .min(config.run_minutes.saturating_mul(60).max(1));
-    let guard = spiral_core::cmd_safety::contract_block(deadline);
+    // Which machine this is (issue #5237) rides with the contract, inside
+    // the budget, so no cut takes it.
+    let guard = format!(
+        "{}\n\n{}",
+        crate::harness::host_note(),
+        spiral_core::cmd_safety::contract_block(deadline)
+    );
     let guard_chars = guard.chars().count();
     let control_section = release
         .map(|block| {
