@@ -1196,8 +1196,11 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#5293, merged tree): panicking_calls 6875 -> 6881 for the
 # branch-switch checkpoint's regression tests; no product code panics; every
 # other limit is untouched.
+# Ratchet (#5324): panicking_calls 6881 -> 6883 for the lost-pipeline
+# reconnect and idle-wait regression tests; no product code panics; every
+# other limit is untouched.
 name = "panicking_calls"
-limit = 6881
+limit = 6883
 since = "2026-12-30T00:00:00Z"
 
 [[quality_budget.metrics]]
