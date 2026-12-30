@@ -1,6 +1,7 @@
 //! One module per Kite frame.
 
 pub mod blocks;
+pub mod dashboard;
 pub mod factory;
 pub mod factory_controls;
 pub mod factory_start;
