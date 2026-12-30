@@ -1,6 +1,6 @@
 ---
 issue: 5293
-pr: 0
+pr: 5423
 area: factory
 status: shipped
 date: 2026-12-30
