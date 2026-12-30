@@ -158,12 +158,13 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// person's own short names for hosts.
 fn remote_of(dir: &Path) -> Option<String> {
     let written = git(dir, &["config", "--get", "remote.origin.url"])?;
-    let key = repo_of(&written, ssh_host)?;
-    if key.matches('/').count() == 1 {
-        return Some(key);
+    let key = repo_of(&written, ssh_host);
+    let github = |key: &String| key.matches('/').count() == 1;
+    if key.as_ref().is_some_and(github) {
+        return key;
     }
     let read = git(dir, &["remote", "get-url", "origin"]);
-    read.and_then(|url| repo_of(&url, ssh_host)).or(Some(key))
+    read.and_then(|url| repo_of(&url, ssh_host)).or(key)
 }
 
 /// `owner/repo` for a repository at GitHub, which is where the work items
@@ -173,7 +174,8 @@ fn remote_of(dir: &Path) -> Option<String> {
 /// the person's ssh settings stands for.
 fn repo_of(url: &str, ssh: impl Fn(&str) -> Option<String>) -> Option<String> {
     let (host, path) = work::remote(url)?;
-    let host = host.split(':').next()?.to_ascii_lowercase();
+    // As written: ssh's `Host` names mind the case.
+    let host = host.split(':').next()?;
     // Nothing from `file:///path`, one letter from `C:/path`.
     if host.len() < 2 {
         return None;
@@ -184,10 +186,10 @@ fn repo_of(url: &str, ssh: impl Fn(&str) -> Option<String>) -> Option<String> {
             .any(|one| host.eq_ignore_ascii_case(one))
     };
     let over_ssh = url.starts_with("ssh://") || !url.contains("://");
-    let at_github = github(&host) || (over_ssh && ssh(&host).is_some_and(|real| github(&real)));
+    let at_github = github(host) || (over_ssh && ssh(host).is_some_and(|real| github(&real)));
     match at_github && path.matches('/').count() == 1 {
         true => Some(path),
-        false => Some(format!("{host}/{path}")),
+        false => Some(format!("{}/{path}", host.to_ascii_lowercase())),
     }
 }
 
@@ -224,7 +226,11 @@ mod tests {
 
     #[test]
     fn only_a_github_remote_is_an_owner_and_a_repository() {
-        let ssh = |name: &str| (name == "work").then(|| "github.com".to_string());
+        let ssh = |name: &str| {
+            ["work", "GitHubWork"]
+                .contains(&name)
+                .then(|| "github.com".to_string())
+        };
         for url in [
             "git@github.com:o/spiral.git",
             "https://github.com/o/spiral",
@@ -232,11 +238,12 @@ mod tests {
             "ssh://git@github.com/o/spiral.git/",
             "ssh://git@ssh.github.com:443/o/spiral.git",
             "git@work:o/spiral.git",
+            "git@GitHubWork:o/spiral.git",
         ] {
             assert_eq!(repo_of(url, ssh).as_deref(), Some("o/spiral"), "{url}");
         }
         for (url, key) in [
-            ("git@gitlab.com:o/spiral.git", "gitlab.com/o/spiral"),
+            ("git@GitLab.com:o/spiral.git", "gitlab.com/o/spiral"),
             ("https://mirror.example/o/spiral", "mirror.example/o/spiral"),
             (
                 "https://proxy.example/github.com/o/spiral",
@@ -257,6 +264,19 @@ mod tests {
         ] {
             assert_eq!(repo_of(url, ssh), None, "{url}");
         }
+    }
+
+    #[test]
+    fn gits_short_name_for_an_owner_is_read_out() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("spiral-short-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        git(&dir, &["init"]);
+        git(&dir, &["config", "url.git@github.com:o/.insteadOf", "gh:"]);
+        git(&dir, &["remote", "add", "origin", "gh:spiral"]);
+        let key = remote_of(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(key.as_deref(), Some("o/spiral"));
+        Ok(())
     }
 
     #[test]
