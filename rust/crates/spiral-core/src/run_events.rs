@@ -95,6 +95,11 @@ pub struct RunEvent {
     pub boundary: bool,
     /// The dropped range `[from, upto]` a gap marker names.
     pub gap: Option<(u64, u64)>,
+    /// When the event's content was produced (issue #5323), RFC 3339
+    /// UTC: set once by the producer and replayed unchanged, so a
+    /// consumer never substitutes its own clock. `None` when the
+    /// producer has no reliable instant (and on gap markers).
+    pub ts: Option<String>,
 }
 
 impl RunEvent {
@@ -110,6 +115,9 @@ impl RunEvent {
         }
         if let Some((from, upto)) = self.gap {
             wire["gap"] = serde_json::json!({ "from": from, "upto": upto });
+        }
+        if let Some(ts) = &self.ts {
+            wire["ts"] = serde_json::json!(ts);
         }
         wire["payload"] = self.payload.clone();
         wire.to_string()
@@ -246,6 +254,19 @@ impl RunEventPipeline {
     /// its lagging consumer reads a gap marker. A closed pipeline drops
     /// the event with [`PublishOutcome::Closed`].
     pub fn publish(&self, kind: &str, payload: Value, boundary: bool) -> PublishOutcome {
+        self.publish_at(kind, payload, boundary, None)
+    }
+
+    /// [`RunEventPipeline::publish`] with the event's production instant
+    /// ([`RunEvent::ts`]). The pipeline has no clock: the producer says
+    /// when.
+    pub fn publish_at(
+        &self,
+        kind: &str,
+        payload: Value,
+        boundary: bool,
+        ts: Option<String>,
+    ) -> PublishOutcome {
         let mut inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return PublishOutcome::Closed,
@@ -261,6 +282,7 @@ impl RunEventPipeline {
             payload,
             boundary,
             gap: None,
+            ts,
         });
         if inner.ring.len() > self.capacity {
             inner.ring.pop_front();
@@ -534,6 +556,7 @@ impl RunStreamWriter {
                         payload: serde_json::json!({ "reason": "outpaced" }),
                         boundary: true,
                         gap: Some((self.cursor + 1, front - 1)),
+                        ts: None,
                     });
                     self.cursor = front - 1;
                 }
@@ -1236,5 +1259,35 @@ mod tests {
             pipeline.publish(KIND_SPAN, serde_json::json!({}), false),
             PublishOutcome::Buffered
         );
+    }
+
+    /// Issue #5323: the stamp is the producer's, not the reader's - a
+    /// late drain and a reconnect's replay carry it unchanged, and an
+    /// unstamped event has no `ts` on the wire.
+    #[test]
+    fn the_production_stamp_survives_a_late_read_and_a_replay() {
+        const AT: &str = "2026-01-01T00:00:01Z";
+        let pipeline = RunEventPipeline::create("o/r#1", 8);
+        let Acquired::Active { mut writer, .. } = pipeline.acquire("s", None) else {
+            unreachable!("a fresh session is active");
+        };
+        pipeline.publish_at(KIND_SPAN, serde_json::json!({}), false, Some(AT.into()));
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        std::thread::sleep(Duration::from_millis(20));
+        let mut harness = Harness::new();
+        assert!(writer.drain(&mut harness).is_ok());
+        let frames = harness.frames();
+        assert_eq!(frames[0]["ts"], AT);
+        assert!(frames[1].get("ts").is_none(), "absent stays absent");
+
+        let Acquired::Active { replay, .. } = pipeline.acquire("s", Some(1)) else {
+            unreachable!("the floor is still in the ring");
+        };
+        assert_eq!(replay[0].ts, None);
+        pipeline.publish_at(KIND_STATE, serde_json::json!({}), true, Some(AT.into()));
+        let Acquired::Active { replay, .. } = pipeline.acquire("s", Some(2)) else {
+            unreachable!("the floor is still in the ring");
+        };
+        assert_eq!(replay[0].ts.as_deref(), Some(AT));
     }
 }

@@ -14639,7 +14639,7 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
     let poll = Duration::from_millis(EVENT_WATCH_POLL_MS);
     // Per-item last (state, last_ts) between polls: the watcher is one
     // long-lived thread, so a local map carries the diff keys.
-    let mut previous: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    let mut previous = SeenItems::new();
     let mut ticks: u64 = 0;
     loop {
         std::thread::sleep(poll);
@@ -14666,43 +14666,72 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
             let Some(entry) = refs.get(&item) else {
                 continue;
             };
-            let trace = store.read_item(entry);
-            let view = state::fold(&trace.spans);
-            let state_text = view
-                .state
-                .and_then(|state| serde_json::to_value(state).ok())
-                .and_then(|value| value.as_str().map(str::to_string));
-            let was = previous
-                .insert(item.clone(), (state_text.clone(), view.last_ts.clone()))
-                .unwrap_or((None, None));
-            if was.0 != state_text {
-                pipeline.publish(
-                    KIND_STATE,
-                    serde_json::json!({
-                        "state": state_text,
-                        "previous": was.0,
-                        "last_ts": view.last_ts,
-                    }),
-                    true,
-                );
-            } else if was.1 != view.last_ts {
-                pipeline.publish(
-                    KIND_SPAN,
-                    serde_json::json!({ "last_ts": view.last_ts }),
-                    false,
-                );
-            }
+            publish_item_events(pipeline, &store.read_item(entry).spans, &mut previous);
         }
         if ticks.is_multiple_of(EVENT_HEALTH_TICKS) {
             for pipeline in &pipelines {
-                let _ = pipeline.publish(
+                let _ = pipeline.publish_at(
                     KIND_HEALTH,
                     serde_json::json!({ "health": "ok", "poll_ms": EVENT_WATCH_POLL_MS }),
                     false,
+                    production_stamp(),
                 );
             }
         }
     }
+}
+
+/// The last (state, last_ts) the event watcher saw per item.
+type SeenItems = HashMap<String, (Option<String>, Option<String>)>;
+
+/// Publish what one item's spans changed since the last poll. Each event
+/// carries the stored span's own stamp (issue #5323), never this poll's
+/// clock: a state event the span that entered the state, a span event the
+/// newest span. So a restarted server answers the same instants.
+fn publish_item_events(pipeline: &RunEventPipeline, spans: &[Span], previous: &mut SeenItems) {
+    let mut moves = Vec::new();
+    let view = state::fold_traced(spans, Some(&mut moves));
+    let state_text = view
+        .state
+        .and_then(|state| serde_json::to_value(state).ok())
+        .and_then(|value| value.as_str().map(str::to_string));
+    let was = previous
+        .insert(
+            pipeline.item().to_string(),
+            (state_text.clone(), view.last_ts.clone()),
+        )
+        .unwrap_or((None, None));
+    if was.0 != state_text {
+        let entered = moves
+            .pop()
+            .filter(|last| last.to == view.state)
+            .map(|last| last.ts);
+        pipeline.publish_at(
+            KIND_STATE,
+            serde_json::json!({
+                "state": state_text,
+                "previous": was.0,
+                "last_ts": view.last_ts,
+            }),
+            true,
+            entered,
+        );
+    } else if was.1 != view.last_ts {
+        pipeline.publish_at(
+            KIND_SPAN,
+            serde_json::json!({ "last_ts": view.last_ts }),
+            false,
+            view.last_ts,
+        );
+    }
+}
+
+/// The stamp of an event this process produces itself (health ticks and
+/// worktree batches). `None` on a clock before the epoch: absent, never a
+/// made-up 1970.
+fn production_stamp() -> Option<String> {
+    let now = system_now_f64();
+    (now > 0.0).then(|| format_rfc3339_utc_secs(now as u64))
 }
 
 /// Per-item watch state the worktree watcher keeps between polls: the
@@ -14845,7 +14874,7 @@ fn publish_worktree_batch(
             }
         })
         .unwrap_or_default();
-    pipeline.publish(
+    pipeline.publish_at(
         KIND_WORKTREE,
         serde_json::json!({
             "freshness": state.freshness.to_value(),
@@ -14853,6 +14882,7 @@ fn publish_worktree_batch(
             "diff": diff,
         }),
         false,
+        production_stamp(),
     );
 }
 
@@ -15642,6 +15672,81 @@ mod run_stream_tests {
             pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 2 }), false),
             spiral_core::run_events::PublishOutcome::Buffered
         );
+    }
+}
+
+#[cfg(test)]
+mod event_stamp_tests {
+    use super::*;
+
+    fn span(kind: &str, ts: &str) -> Span {
+        Span::new(
+            span_id("test", kind),
+            ts.to_string(),
+            None,
+            Some(1),
+            Stage::Run,
+            kind,
+            "test",
+            "test",
+            Default::default(),
+        )
+    }
+
+    /// The `ts` of every event one watcher poll publishes, as a client
+    /// reading `delay` late gets it.
+    fn stamps(spans: &[&[Span]], delay: Duration) -> Vec<(String, String)> {
+        struct Wire(Vec<u8>);
+        impl Transport for Wire {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                self.0.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let pipeline = RunEventPipeline::create("o/r#1", 8);
+        let Acquired::Active { mut writer, .. } = pipeline.acquire("s", None) else {
+            return Vec::new();
+        };
+        let mut previous = SeenItems::new();
+        for poll in spans {
+            publish_item_events(&pipeline, poll, &mut previous);
+        }
+        std::thread::sleep(delay);
+        let mut wire = Wire(Vec::new());
+        let _ = writer.drain(&mut wire);
+        String::from_utf8_lossy(&wire.0)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|frame| {
+                let text = |key: &str| frame[key].as_str().unwrap_or_default().to_string();
+                (text("kind"), text("ts"))
+            })
+            .collect()
+    }
+
+    /// Issue #5323: events carry the stored spans' instants - not the
+    /// read time, and the same after a restart. A state event names the
+    /// span that entered the state, not a newer one in the same poll.
+    #[test]
+    fn events_carry_the_stored_span_stamp() {
+        let spans = [
+            span("queued", "2026-01-01T00:00:01Z"),
+            span("run_started", "2026-01-01T00:00:05Z"),
+            span("run_progress", "2026-01-01T00:00:09Z"),
+            span("run_note", "2026-01-01T00:00:12Z"),
+        ];
+        let polls: [&[Span]; 3] = [&spans[..1], &spans[..3], &spans];
+        let want = [
+            (KIND_STATE, "2026-01-01T00:00:01Z"),
+            (KIND_STATE, "2026-01-01T00:00:05Z"),
+            (KIND_SPAN, "2026-01-01T00:00:12Z"),
+        ]
+        .map(|(kind, ts)| (kind.to_string(), ts.to_string()));
+        assert_eq!(stamps(&polls, Duration::ZERO), want);
+        assert_eq!(stamps(&polls, Duration::from_millis(1100)), want);
     }
 }
 
