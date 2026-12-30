@@ -1084,6 +1084,11 @@ pub fn scorecard_line(card: &Scorecard) -> String {
             plural::count_phrase(card.verdicts_failed, "failed verdict", "failed verdicts")
         )
     };
+    let speed = card
+        .throughput
+        .and_then(|t| t.tokens_per_second)
+        .map(|rate| format!(" · {rate:.0} tok/s incl. thinking"))
+        .unwrap_or_default();
     let duration = card
         .duration_s
         .map(|seconds| format!(" · {seconds:.0}s"))
@@ -1118,7 +1123,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} · {} red{verdicts}{duration}{context}",
+        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
@@ -7816,6 +7821,11 @@ mod tests {
             line.contains("ctx 4000 final / 12000 peak · 2 compactions"),
             "the readings and the count ride the line: {line}"
         );
+        metered.throughput = Some(crate::throughput::Throughput {
+            tokens_per_second: Some(41.6),
+            ..Default::default()
+        });
+        assert!(scorecard_line(&metered).contains(" · 42 tok/s incl. thinking · ctx "));
         // A recorded run with no compaction names the zero honestly.
         metered.compaction_count = 0;
         assert!(scorecard_line(&metered).contains(" · no compaction"));
@@ -9611,6 +9621,7 @@ mod tests {
             desktop_id: None,
             desktop_disk_bytes: 0,
             desktop_boot_seconds: 0.0,
+            throughput: None,
             principal: None,
             environment: None,
         }

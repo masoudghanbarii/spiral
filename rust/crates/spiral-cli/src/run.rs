@@ -133,6 +133,14 @@ pub fn run(flags: &[String]) -> i32 {
     // (`opencode_path`, default `opencode`; issue #29). The health prober
     // of the post-release watch, built once too (issue #34).
     let home = spiral_home();
+    // One reactor per data folder (issue #5304).
+    let _owner = match spiral_store::owner_lock::claim(&home, "run") {
+        Ok(owner) => owner,
+        Err(why) => {
+            eprintln!("spiral run: {why}");
+            return 1;
+        }
+    };
     let agent = OpenCodeRunner::from_home(&home);
     let prober = CurlProber::new();
     // The required-check readiness warning of issue #237: once per

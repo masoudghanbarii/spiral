@@ -33,6 +33,7 @@ pub mod notifications;
 pub mod observability_store;
 pub mod outbox;
 pub mod owner_directory;
+pub mod owner_lock;
 pub mod pipeline_store;
 /// The server-side plugin-catalog store (issue #293): the resolution
 /// state the validation layer reads, schema-stamped, 0600, written

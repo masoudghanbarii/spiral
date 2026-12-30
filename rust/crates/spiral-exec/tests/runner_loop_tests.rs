@@ -14,6 +14,8 @@ use spiral_core::runner::{
 };
 use spiral_core::scheduler::SchedulingConfig;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_core::throughput::Turn;
+use spiral_core::usage::TokenBuckets;
 use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, StepTuning};
 use spiral_exec::github::{FakeGitHub, GitHub, Issue};
 use spiral_exec::runner::{
@@ -1317,11 +1319,58 @@ impl AgentRunner for TuneRecordingHarness {
             code,
             terminating_signal: None,
             terminator: None,
-            session: None,
+            session: Some("ses_tuned".into()),
             log: "tuned-harness.log".into(),
             duration_s: 1.0,
         })
     }
+
+    fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
+        assert_eq!(session, "ses_tuned");
+        Ok(vec![Turn {
+            usage: TokenBuckets {
+                output: 40,
+                ..TokenBuckets::default()
+            },
+            start_ms: Some(since_ms),
+            end_ms: Some(since_ms + 2_000),
+        }])
+    }
+}
+
+#[test]
+fn a_runs_scorecard_reads_what_the_transcript_reported() {
+    let gh = FakeGitHub::new();
+    let agent = TuneRecordingHarness {
+        fail_once: vec!["test/alpha".into()],
+        calls: RefCell::default(),
+    };
+    let store = store("throughput");
+    let mut now = clock(&[
+        1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+    ]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &config(&["test/alpha", "test/beta"]),
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    // One span per attempt, the failed one included, and both summed.
+    let spans = store.read_item(&item()).spans;
+    let turns = spans.iter().filter(|span| span.kind == "model_turns");
+    assert_eq!(turns.count(), 2);
+    let cards = spiral_core::scorecard::scorecards(&spans);
+    let throughput = cards[0].throughput.expect("the run reported turns");
+    assert_eq!(throughput.usage.output, 80);
+    assert!(throughput.tokens_per_second.is_some());
 }
 
 #[test]

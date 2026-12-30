@@ -1095,6 +1095,29 @@ pub fn agent_exit_span(
     )
 }
 
+/// `model_turns` (issue #5292): the model turns one attempt's transcript
+/// reported - tokens and streaming window each.
+pub fn model_turns_span(
+    item: &ItemRef,
+    run: u64,
+    attempt: usize,
+    turns: &[crate::throughput::Turn],
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("turns".into(), json!(turns));
+    runner_span(
+        format!("model_turns:{}:{run}:{attempt}:{ts}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        crate::throughput::MODEL_TURNS_KIND,
+        attrs,
+        factory_version,
+    )
+}
+
 /// `run_finished` (issue #41): the chain is done - `attrs.status` is
 /// `success`, `failed` or `timeout` (the builder hit its limit).
 /// Routed like the daemon's record: `run_id` → the run, and no `repo`/
