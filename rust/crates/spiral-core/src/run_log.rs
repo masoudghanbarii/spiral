@@ -344,13 +344,22 @@ pub(crate) fn ago(seconds: u64) -> String {
     }
 }
 
-/// `950`, `13.9k`, `1.2M`.
+/// `950`, `13.9k`, `1.2M`, `3.0B`: one decimal, rounded half up in whole
+/// numbers. The dashboard's `compactCount` (`spiral-cli/src/page.rs`) is
+/// the same rule.
 pub fn compact_count(count: u64) -> String {
-    match count {
-        0..=999 => count.to_string(),
-        1000..=999_999 => format!("{:.1}k", count as f64 / 1000.0),
-        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
+    if count < 1000 {
+        return count.to_string();
     }
+    // Tenths of a unit, `step` being a tenth of it.
+    let tenths = |step: u64| count / step + u64::from(count % step >= step / 2);
+    // A count that rounds to `1000.0` of a unit reads as the next one.
+    let (tenths, suffix) = [(100, 'k'), (100_000, 'M')]
+        .into_iter()
+        .map(|(step, suffix)| (tenths(step), suffix))
+        .find(|(tenths, _)| *tenths < 10_000)
+        .unwrap_or_else(|| (tenths(100_000_000), 'B'));
+    format!("{}.{}{suffix}", tenths / 10, tenths % 10)
 }
 
 /// How a run of the agent's words reads.

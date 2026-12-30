@@ -2488,17 +2488,15 @@ impl GitHub for GhCli {
             "all".into(),
             "--head".into(),
             branch.into(),
+            // `--head` matches the branch name alone, forks' included
+            // (issue #5132): read them all, so a cap cannot hide ours
+            // behind theirs before they are dropped.
             "--limit".into(),
-            "5".into(),
+            "1000".into(),
             "--json".into(),
-            "number,title,body,headRefOid,state,createdAt,mergedAt".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt,isCrossRepository".into(),
         ];
-        let value = self.gh_json(&args)?;
-        let mut prs = parse_pr_list(&value)?;
-        // Newest first on the client side, so the newest PR of the branch
-        // wins whichever order gh listed in.
-        prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
-        Ok(prs.into_iter().next())
+        newest_own_pr(&self.gh_json(&args)?)
     }
 
     /// One pull request by number (issue #182): the reconciliation pass's
@@ -3509,6 +3507,21 @@ fn parse_pr_view(value: &Value) -> Option<PullRequest> {
     })
 }
 
+/// The newest pull request of a listing whose head lives in the repository
+/// itself. A fork's, or an entry that does not say, is never ours (issue
+/// #5132).
+fn newest_own_pr(value: &Value) -> Result<Option<PullRequest>, GhError> {
+    let mut listed = value.clone();
+    if let Some(entries) = listed.as_array_mut() {
+        entries.retain(|e| e.get("isCrossRepository").and_then(Value::as_bool) == Some(false));
+    }
+    let mut prs = parse_pr_list(&listed)?;
+    // Newest first on the client side, so the newest PR of the branch
+    // wins whichever order gh listed in.
+    prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
+    Ok(prs.into_iter().next())
+}
+
 /// gh's `pr list --json number,title,body,headRefOid,state,createdAt,mergedAt`.
 fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
     let entries = value
@@ -3986,6 +3999,19 @@ mod tests {
         );
         assert_eq!(runs[1].conclusion, None);
         assert_eq!(runs[1].completed_at, None);
+    }
+
+    #[test]
+    fn a_forks_pull_request_is_never_the_branchs() -> Result<(), GhError> {
+        let pr = |number: u64, at: &str, fork: Value| json!({"number": number, "headRefOid": "a", "state": "OPEN", "createdAt": at, "isCrossRepository": fork});
+        let fork = pr(9, "2026-12-12T00:00:00Z", json!(true));
+        let unsaid = pr(8, "2026-12-11T00:00:00Z", Value::Null);
+        let ours = pr(7, "2026-12-10T00:00:00Z", json!(false));
+        let found = newest_own_pr(&json!([fork, unsaid, ours]))?;
+        assert_eq!(found.map(|pr| pr.number), Some(7));
+        assert_eq!(newest_own_pr(&json!([fork, unsaid]))?, None);
+        assert!(newest_own_pr(&json!({"oops": 1})).is_err());
+        Ok(())
     }
 
     #[test]

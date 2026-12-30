@@ -99,6 +99,8 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <script>
 const esc=s=>(s==null)?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtS=s=>s==null?'-':(s<90?s+'s':(s<5400?(s/60).toFixed(1)+'m':(s/3600).toFixed(1)+'h'));
+// Every token and item total reads through this: `spiral_core::run_log::compact_count`.
+const compactCount=v=>{if(v==null)return '-';if(v<1000)return String(v);let i=0,step=100,t=Math.floor((v+50)/100);while(t>=10000&&i<2){i++;step*=1000;t=Math.floor((v+step/2)/step);}return Math.floor(t/10)+'.'+(t%10)+'kMB'[i];};
 const shortIso=s=>s?esc(String(s).replace('T',' ').slice(0,19)):'-';
 function pill(cls,txt){return '<span class="pill '+cls+'">'+esc(txt)+'</span>';}
 // The run pill of the in-flight/queue tables (issue #217): ok=success,
@@ -256,7 +258,7 @@ esc(qe.event||'')+'/'+esc(qe.action||'')+'</td><td class="dim">'+
 esc(String(qe.repo||'').split('/')[1]||'')+'</td><td class="dim">'+esc(qe.agent||'-')+(qe.turn!=null?' <span class="pill">turn '+esc(qe.turn)+'</span>':'')+'</td><td>'+shortIso(qe.ts)+
 (qe.stale?' <span class="pill warn">stale (daemon restarted)</span>':'')+'</td><td>'+fmtS(qe.elapsed_s)+'</td></tr>').join('')+'</table>'+
 ((d.queue_drops||[]).length?'<div class="dim" style="padding:6px 8px 0">recent queue_full_drop events: '+
-esc(d.queue_drops.length)+'</div>':'');
+compactCount(d.queue_drops.length)+'</div>':'');
 const rr=document.getElementById('runs');
 if(!d.recent_runs.length)rr.innerHTML='<span class="dim">no runs recorded (empty or missing daemon log + ledger)</span>';
 else{rows='';d.recent_runs.forEach(r=>{const det=runDetail(r);
@@ -768,7 +770,7 @@ BOARD.forEach(function(stage){cols[stage]=[];});
 items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
 let out='<table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){const clickable=stage!=='failed';
-const count='<span class="dim">'+cols[stage].length+'</span>';
+const count='<span class="dim">'+compactCount(cols[stage].length)+'</span>';
 out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage+
  '" title="open stage history">'+stage+' '+count+'</button></th>')
 :('<th>'+stage+' '+count+'</th>');});
@@ -802,19 +804,18 @@ const cls=cl.category==='failure'?'bad':(cl.category==='success'?'ok':
 return pill(cls,esc(String(o||'-').replace('_',' ')));}
 // Issue #5292: input counts the cached prompt, output the thinking tokens.
 function tokCells(t){if(!t)return '<td>-</td><td>-</td>';
-return '<td>'+ctxToks(t.input+t.cached_input)+' / '+ctxToks(t.output+t.reasoning)+'</td><td>'+
+return '<td>'+compactCount(t.input+t.cached_input)+' / '+compactCount(t.output+t.reasoning)+'</td><td>'+
 (t.tokens_per_second==null?'-':Math.round(t.tokens_per_second))+'</td>';}
 function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];
 if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
 '<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
-'<td>'+fmtS(c.duration_s)+'</td>'+tokCells(c.throughput)+'<td>'+esc(c.ci_runs||0)+'</td><td>'+ctxToks(c.final_context_fill)+' / '+ctxToks(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
+'<td>'+fmtS(c.duration_s)+'</td>'+tokCells(c.throughput)+'<td>'+esc(c.ci_runs||0)+'</td><td>'+compactCount(c.final_context_fill)+' / '+compactCount(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
 '<td>'+esc(c.sandbox_allocation||'-')+'</td>'+
 '<td>'+esc(c.runner||'-')+'</td><td>'+shortIso(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>tokens in / out (incl. thinking)</th><th>tok/s (incl. thinking)</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>sandbox</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">'+esc(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
-function ctxToks(v){return v==null?'-':v.toLocaleString('en-US');}
+'<div class="dim" style="padding:6px 8px 0">'+compactCount(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
 async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
 if(!res.ok)throw new Error('HTTP '+res.status);
 renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=
