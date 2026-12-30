@@ -10,8 +10,9 @@ date: 2026-12-28
 `GET /api/items/{item}/branch` (scope `read:branch`) reads the branch of the worktree of the
 item's newest run at the moment of asking; when that one is gone, an older run's never stands
 in. The newest run is told by the time stamp in the worktree's name, not by its run number. `state` is `on_branch`, `unborn`, `detached`,
-`rebase_in_progress`, `merge_in_progress`, `not_a_repository` or `missing_path`; `branch` is
-`null`, with a `reason`, whenever HEAD names no certain branch. A failing Git is a `502`.
+`rebase_in_progress`, `bisect_in_progress`, `merge_in_progress`, `not_a_repository` or
+`missing_path`. During a rebase or bisect `branch` is the branch Git reserves, beside the
+`reason`; it is `null` whenever no branch is certain. A failing Git is a `502`.
 The branch recorded at dispatch is the checkout's, and is returned apart under `recorded`,
 marked historical.
 
