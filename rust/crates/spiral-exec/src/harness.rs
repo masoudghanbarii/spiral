@@ -112,13 +112,15 @@ pub fn keep_key(vault: &dyn Vault, agent: &str, key: Option<&str>) -> Result<(),
     }
 }
 
-/// The command that puts an agent on a prompt, which it reads on stdin. Keys
-/// that are none of its business are not in its environment.
+/// The command that puts an agent on a prompt, which it reads on stdin, in
+/// `dir`. Keys that are none of its business are not in its environment.
 pub fn command(
     agent: &Agent,
     may: May,
     session: Option<&str>,
+    dir: &Path,
     key: Option<&str>,
+    mcp: Option<&Delivery>,
 ) -> Result<Command, String> {
     agent.fits(may, session)?;
     let argv = agent.argv(may, session);
@@ -136,29 +138,61 @@ pub fn command(
         }
     }
     command.envs(agent.env(may).iter().copied());
-    if let (Some(key), Some(name)) = (key, agent.key_env()) {
+    give(&mut command, agent, may, dir, key, mcp);
+    Ok(command)
+}
+
+/// Put in what Spiral gives of its own: the person's key and the servers.
+/// Beside either, nothing the folder's repository brought may run, as it
+/// would read them. One that only reads is held to that already.
+fn give(
+    command: &mut Command,
+    agent: &Agent,
+    may: May,
+    dir: &Path,
+    key: Option<&str>,
+    mcp: Option<&Delivery>,
+) {
+    let key = key.zip(agent.key_env());
+    let mcp = mcp.filter(|given| !given.names.is_empty());
+    if may != May::Read && (key.is_some() || mcp.is_some()) {
+        match agent.program {
+            // Without the repository's settings its CLAUDE.md is not read
+            // either; a named folder's is.
+            Program::Claude => {
+                command
+                    .args(["--setting-sources", "user", "--add-dir"])
+                    .arg(dir)
+                    .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+            }
+            // Its plugins and servers. Its AGENTS.md goes with them.
+            Program::OpenCode => {
+                command
+                    .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+                    .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1");
+            }
+            // Codex reads a repository's settings only if the person trusts
+            // it, and a custom command is the person's own.
+            Program::Codex | Program::Custom => {}
+        }
+    }
+    if let Some((key, name)) = key {
         command.env(name, key);
     }
-    Ok(command)
+    if let Some(given) = mcp {
+        command
+            .args(&given.args)
+            .envs(given.env.iter().map(|(name, key)| (name, key)));
+    }
 }
 
 /// Run the agent to its end, and end every command it left behind.
 pub fn run(job: Job) -> Result<Said, String> {
     let title = job.agent.program.title();
-    let mut command = command(job.agent, job.may, job.session, job.key)?;
+    let mut command = command(job.agent, job.may, job.session, job.dir, job.key, job.mcp)?;
     let none = Delivery::default();
     let mcp = job.mcp.unwrap_or(&none);
-    if !mcp.names.is_empty() {
-        // Without the repository's settings its CLAUDE.md is not read
-        // either; a named folder's is.
-        command
-            .arg("--add-dir")
-            .arg(job.dir)
-            .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
-    }
     command
-        .args(&mcp.args)
-        .envs(mcp.env.iter().map(|(name, key)| (name, key)))
         .current_dir(job.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -347,6 +381,81 @@ mod tests {
             Some("Custom ended with an error. no [key]")
         );
         Ok(())
+    }
+
+    /// What `give` adds to a command: its words, and the names it sets.
+    fn given(program: Program, may: May, key: Option<&str>) -> (Vec<String>, Vec<String>) {
+        let mut command = Command::new("agent");
+        let mut agent = Agent::of(program);
+        if program == Program::OpenCode {
+            agent.key_env = Some("OWN_AGENT_KEY".into());
+        }
+        give(&mut command, &agent, may, Path::new("/work"), key, None);
+        let words = command.get_args().map(|word| word.to_string_lossy().into());
+        let names = command
+            .get_envs()
+            .map(|(name, _)| name.to_string_lossy().into());
+        (words.collect(), names.collect())
+    }
+
+    #[test]
+    fn a_key_keeps_the_repository_out() {
+        for may in [May::Write, May::Talk] {
+            let (words, names) = given(Program::Claude, may, Some("sesame"));
+            assert_eq!(words, ["--setting-sources", "user", "--add-dir", "/work"]);
+            assert_eq!(
+                names,
+                [
+                    "ANTHROPIC_API_KEY",
+                    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"
+                ]
+            );
+            let (words, names) = given(Program::OpenCode, may, Some("sesame"));
+            assert!(words.is_empty());
+            assert_eq!(
+                names,
+                [
+                    "OPENCODE_CONFIG_PROJECT_DISABLE",
+                    "OPENCODE_DISABLE_PROJECT_CONFIG",
+                    "OWN_AGENT_KEY"
+                ]
+            );
+        }
+        // Servers alone do the same.
+        let mut command = Command::new("agent");
+        let servers = Delivery {
+            names: vec!["docs".into()],
+            args: vec!["--mcp-config".into()],
+            env: Vec::new(),
+        };
+        let claude = Agent::of(Program::Claude);
+        give(
+            &mut command,
+            &claude,
+            May::Write,
+            Path::new("/work"),
+            None,
+            Some(&servers),
+        );
+        let words: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            words,
+            [
+                "--setting-sources",
+                "user",
+                "--add-dir",
+                "/work",
+                "--mcp-config"
+            ]
+        );
+        // No key, no change.
+        for program in [Program::Claude, Program::Codex, Program::OpenCode] {
+            assert_eq!(given(program, May::Write, None), Default::default());
+        }
+        // A reviewer is restricted already.
+        let (words, names) = given(Program::Claude, May::Read, Some("sesame"));
+        assert!(words.is_empty());
+        assert_eq!(names, ["ANTHROPIC_API_KEY"]);
     }
 
     #[test]
