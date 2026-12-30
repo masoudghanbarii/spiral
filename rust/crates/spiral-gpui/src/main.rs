@@ -1162,6 +1162,7 @@ impl Shell {
             ShellAction::Edit(field) => {
                 if field == Field::Items {
                     // The search is over the list, so the list must show.
+                    self.drop_wires();
                     self.screen = Screen::Fleet;
                     self.overlay = None;
                     self.close_pane(cx);
@@ -1485,12 +1486,14 @@ impl Shell {
             }
             Act::ShowFile => {
                 reveal(line);
+                line.draft.armed = None;
                 self.screen = Screen::FactoryFile;
                 self.field = None;
                 cx.notify();
                 return;
             }
             Act::ShowCanvas => {
+                line.draft.armed = None;
                 self.screen = Screen::Factory;
                 self.field = None;
                 cx.notify();
@@ -1731,12 +1734,16 @@ impl Shell {
         cx.notify();
     }
 
-    fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen = screen;
-        // A wire in hand stays on the screen it was taken up on.
+    /// A wire in hand stays on the screen it was taken up on.
+    fn drop_wires(&mut self) {
         for line in self.factories.values_mut() {
             line.draft.armed = None;
         }
+    }
+
+    fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = screen;
+        self.drop_wires();
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
         }
@@ -3104,6 +3111,7 @@ impl Shell {
             Route::Item(item) => (ItemRef::parse(&item).ok(), false),
             Route::LiveRun(item) => (ItemRef::parse(&item).ok(), true),
         };
+        self.drop_wires();
         self.screen = Screen::Fleet;
         self.field = None;
         self.picked_first = true;

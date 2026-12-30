@@ -113,6 +113,31 @@ fn catchers<'a>(line: &'a Line, id: &'a str) -> impl Iterator<Item = &'a Step> {
     })
 }
 
+/// The wires the file's order draws, by the ids they join.
+fn ordered_wires(line: &Line) -> Vec<(String, String)> {
+    let id = |at: usize| line.steps.get(at).map(|step| step.id.clone());
+    check::edges(line)
+        .into_iter()
+        .filter(|edge| edge.way == check::Way::Next)
+        .filter_map(|edge| Some((id(edge.from?)?, id(edge.to?)?)))
+        .collect()
+}
+
+/// Refuses an edit that would make the file's order draw a wire nobody asked
+/// for: such a wire cannot be removed afterwards.
+fn no_new_order(line: &Line, edited: &str, asked: Option<(&str, &str)>) -> Result<(), Problem> {
+    let before = ordered_wires(line);
+    let new = ordered_wires(&read(edited)?)
+        .into_iter()
+        .find(|wire| !before.contains(wire) && asked != Some((wire.0.as_str(), wire.1.as_str())));
+    match new {
+        Some((from, to)) => Err(say(format!(
+            "The order of the file would then lead from `{from}` to `{to}`. Move a step first."
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The text with a wire drawn from the port `out` of `from` to the card `to`.
 /// A port that already has its one wire moves it. A wire the line cannot
 /// carry is refused with the reason.
@@ -230,6 +255,8 @@ pub fn wire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String, P
     if let Some(problem) = new.into_iter().find(|one| !before.contains(&one.message)) {
         return Err(say(problem.message));
     }
+    let asked = (*out == Out::Next).then_some((id, target));
+    no_new_order(&line, &wired, asked)?;
     Ok(wired)
 }
 
@@ -246,7 +273,7 @@ pub fn unwire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String,
     let ordered = || {
         say("This way follows the order of the file. Move the step, or wire this port elsewhere.")
     };
-    match out {
+    let cut = match out {
         Out::Error if source.text("on-error") == Some(target) => set(text, id, "on-error", None),
         Out::Error => {
             let handler = catchers(&line, id)
@@ -275,7 +302,16 @@ pub fn unwire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String,
             Some(step) if step.text("after") == Some(id) => set(text, target, "after", None),
             _ => Err(ordered()),
         },
+    };
+    let cut = cut?;
+    // The same way can stand by the file's order as well as by `after`.
+    let still = |wire: &(String, String)| wire.0 == id && wire.1 == target;
+    if *out == Out::Next && ordered_wires(&read(&cut)?).iter().any(still) {
+        return Err(ordered());
     }
+    let asked = Some((id, target));
+    no_new_order(&line, &cut, asked.filter(|_| *out == Out::Next))?;
+    Ok(cut)
 }
 
 #[cfg(test)]
@@ -374,6 +410,33 @@ done:
         let second = wire(LINE, &step("build"), &Out::Next, &step("ship"));
         assert!(second.is_err_and(|problem| problem.message.contains("order")));
         Ok(())
+    }
+
+    #[test]
+    fn a_rewire_never_leaves_a_wire_the_order_drew() {
+        let line = "version: 1
+name: wires
+trigger:
+  - type: prompt
+steps:
+  - id: draft
+    block: agent.coding
+  - id: asked
+    block: flow.condition
+    when: draft.tests == passed
+    yes: ready
+    no: ready
+  - id: ready
+    block: gate.ci
+    requires: [draft]
+";
+        let moved = wire(line, &step("asked"), &Out::Field("no"), &step("draft"));
+        if let Ok(text) = &moved {
+            let before = parse(line).unwrap_or_default();
+            let after = parse(text).unwrap_or_default();
+            let old = super::ordered_wires(&before);
+            assert!(super::ordered_wires(&after).iter().all(|w| old.contains(w)));
+        }
     }
 
     #[test]
