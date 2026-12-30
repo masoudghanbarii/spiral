@@ -8,6 +8,7 @@
 //! `update` is the pull-based self-delivery command (ADR-0001 D16).
 //! `assignment` is the rotation's operator edge (issue #107).
 
+pub mod agent_usage;
 pub mod agents;
 pub mod analyze;
 pub mod assignment;

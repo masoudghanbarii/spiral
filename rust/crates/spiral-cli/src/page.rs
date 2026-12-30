@@ -99,6 +99,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
+<h2>Usage by agent</h2><div class="panel"><label>from <input id="usageFrom" type="date"></label> <label>to <input id="usageTo" type="date"></label> <span class="dim">UTC days, both included</span><div id="usage"></div></div>
 <h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
@@ -991,6 +992,17 @@ rows.map(function(p){
  return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'-')+'</code></td><td>'+esc(p.kind||'-')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
 function pollProviders(){return latest('providers',()=>getJson('/api/providers'),renderProviders,panelFailed('providers','providers'));}
+function renderUsage(d){const el=document.getElementById('usage');
+if(d.error){el.innerHTML='<span class="bad">'+esc(d.error)+'</span>';return;}
+const rows=d.agents.concat(d.unattributed);
+el.innerHTML='<table><tr><th>agent</th><th>input</th><th>cache read</th><th>cache write</th><th>output</th><th>reasoning</th><th>est. cost</th><th>unpriced tokens</th></tr>'+
+rows.map(r=>'<tr><td>'+esc(r.agent==null?'unattributed':r.agent)+'</td>'+[r.input_tokens,r.cache_read_tokens,r.cache_write_tokens,r.output_tokens,r.reasoning_tokens].map(n=>'<td>'+compactCount(n)+'</td>').join('')+
+'<td>'+r.cost.toFixed(2)+'</td><td>'+compactCount(r.unpriced_tokens)+'</td></tr>').join('')+'</table>';}
+function pollUsage(){const q=new URLSearchParams({from:document.getElementById('usageFrom').value,to:document.getElementById('usageTo').value});
+return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usage','usage'));}
+function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
+for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
+pollUsage();setInterval(pollUsage,30000);}
 function renderOutbox(d){const el=document.getElementById('outbox');
 const c=d.counts||{};
 if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
@@ -1022,6 +1034,7 @@ pollPipelines();setInterval(pollPipelines,5000);
 pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
+initUsage();
 setInterval(tickTimes,5000);
 initBuildCheck();
 </script></body></html>

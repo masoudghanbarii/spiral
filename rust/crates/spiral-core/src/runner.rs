@@ -1101,11 +1101,13 @@ pub fn model_turns_span(
     item: &ItemRef,
     run: u64,
     attempt: usize,
+    model: &str,
     turns: &[crate::throughput::Turn],
     ts: &str,
     factory_version: &str,
 ) -> Span {
     let mut attrs = Map::new();
+    attrs.insert("model".into(), json!(model));
     attrs.insert("turns".into(), json!(turns));
     runner_span(
         format!("model_turns:{}:{run}:{attempt}:{ts}", item_key(item)),

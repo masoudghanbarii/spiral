@@ -3478,7 +3478,7 @@ pub fn run_one(
             match agent.model_turns(session, (attempt_start * 1000.0) as u64) {
                 Ok(turns) if !turns.is_empty() => append(
                     store,
-                    &model_turns_span(item, run, attempts - 1, &turns, &ts, version),
+                    &model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version),
                 ),
                 Ok(_) => {}
                 Err(why) => eprintln!("spiral runner: run {run} token counts: {why}"),
