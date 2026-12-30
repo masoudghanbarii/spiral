@@ -911,7 +911,7 @@ const defs=list.pipelines||[];
 const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
 return [list,loopGroups];}
-function pollPipelines(){return latest('pipelines',readPipelines,d=>renderPipelines(d[0],d[1]),panelFailed('pipelines','pipelines'));}
+async function pollPipelines(){return latest('pipelines',readPipelines,d=>renderPipelines(d[0],d[1]),panelFailed('pipelines','pipelines'));}
 // The automations section (issue #1650): the `automation/` store's
 // declared automations with their live state, read from the list
 // endpoint - the same strictly-opt-in read GET /api/automations
