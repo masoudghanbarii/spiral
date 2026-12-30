@@ -780,6 +780,11 @@ impl AgentRunner for OpenCodeRunner {
                     kill_group(pid, false);
                 }
                 let status = child.wait().map_err(|e| AgentError::Spawn(e.to_string()))?;
+                // A builder that ended on its own leaves its background
+                // children in the group this spawn made (issue #5156).
+                if finished {
+                    reclaim_group(pid);
+                }
                 // A process that outlived an interrupt stays on record for
                 // the next start to stop.
                 if let Some(path) = context.process_record.as_deref() {
@@ -1584,6 +1589,41 @@ fn kill_group(pid: u32, term: bool) {
     #[cfg(not(unix))]
     {
         let _ = (pid, term);
+    }
+}
+
+/// End what is left of a finished builder's own process group: TERM, a
+/// grace, KILL. Only that group, which this process created: a helper
+/// that detached into a group of its own (a shared agent server) is not
+/// provably the run's and is left alone. An empty group is not signalled
+/// again.
+fn reclaim_group(group: u32) {
+    #[cfg(unix)]
+    {
+        let signal = |signal: &str| {
+            Command::new("kill")
+                .arg(signal)
+                .arg(format!("-{group}"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if !signal("-TERM") {
+            return;
+        }
+        let asked = std::time::Instant::now();
+        while asked.elapsed() < STOP_GRACE {
+            std::thread::sleep(Duration::from_millis(100));
+            if !signal("-0") {
+                return;
+            }
+        }
+        signal("-KILL");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = group;
     }
 }
 

@@ -370,3 +370,37 @@ fn the_invocation_params_ride_the_builder_argv_never_the_env_or_settings() {
         "no tuning reaches the settings file: {settings}"
     );
 }
+
+/// A builder that ends on its own takes the children it left in its
+/// process group with it, one that ignores TERM included (issue #5156).
+#[cfg(unix)]
+#[test]
+fn a_finished_run_leaves_no_child_in_its_group() {
+    let _scope = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = PathGuard::new();
+    let pids = home.home.join("pids");
+    let script = format!(
+        "sleep 60 >/dev/null 2>&1 &\necho $! >>'{0}'\n\
+         (trap '' TERM; exec sleep 60) >/dev/null 2>&1 &\necho $! >>'{0}'",
+        pids.display()
+    );
+    let runner = runner_with_script(&home.home, &script);
+    let exit = call(&runner, 30);
+    assert_eq!((exit.code, exit.terminator), (0, None));
+    let pids = std::fs::read_to_string(pids).unwrap_or_default();
+    assert_eq!(pids.lines().count(), 2, "{pids}");
+    for pid in pids.lines() {
+        // A killed orphan may wait a moment for init to reap it.
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let stat = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output();
+            stat.is_ok_and(|out| {
+                let stat = String::from_utf8_lossy(&out.stdout);
+                stat.trim().is_empty() || stat.trim().starts_with('Z')
+            })
+        });
+        assert!(gone, "child {pid} survived");
+    }
+}

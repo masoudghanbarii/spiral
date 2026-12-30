@@ -9424,6 +9424,26 @@ fn scheduling_payload(home: &PathBuf) -> Value {
     })
 }
 
+// ------------------------------------------- usage per agent (issue #5127)
+
+/// GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD - fail-soft like every
+/// read here.
+fn api_usage(options: &Options, query: &str) -> Vec<u8> {
+    let bound = |key: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+    };
+    let payload =
+        crate::agent_usage::usage_payload(&resolve_home(options), bound("from"), bound("to"))
+            .unwrap_or_else(|e| serde_json::json!({"agents": [], "error": e}));
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 // ------------------------------------------------------ the DORA read (#239)
 
 /// GET /api/dora (issue #239) - the DORA delivery metrics per
@@ -13043,7 +13063,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 55] = [
+pub const DASHBOARD_SCOPES: [&str; 56] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13085,6 +13105,8 @@ pub const DASHBOARD_SCOPES: [&str; 55] = [
     // The DORA metrics console (issue #239): the dashboard reads the
     // per-repository weekly delivery metrics for its fleet panel.
     "read:dora",
+    // Token usage and cost per agent (issue #5127): a read off the traces.
+    "read:usage",
     // The integrations console (issue #209): the dashboard reads the
     // observability catalog and the fan-out's per-destination delivery
     // health.
@@ -13258,6 +13280,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // and last probe time for every factory.toml provider.
         ("GET", "/api/providers") => resource_route("providers"),
         ("GET", "/api/dora") => resource_route("dora"), // issue #239
+        ("GET", "/api/usage") => resource_route("usage"), // issue #5127
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         // The work-session list (issue #1646): the session-centric fleet
@@ -15507,6 +15530,8 @@ fn handle_conn(
         api_credits(options, &query)
     } else if path == "/api/dora" {
         api_dora(options, &query) // issue #239
+    } else if path == "/api/usage" {
+        api_usage(options, &query) // issue #5127
     } else if path == "/api/integrations" {
         api_integrations(options) // issue #209
     } else if path == "/metrics" {

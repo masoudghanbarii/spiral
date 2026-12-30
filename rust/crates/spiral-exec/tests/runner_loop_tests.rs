@@ -1333,6 +1333,7 @@ impl AgentRunner for TuneRecordingHarness {
                 output: 40,
                 ..TokenBuckets::default()
             },
+            cache_write: 0,
             start_ms: Some(since_ms),
             end_ms: Some(since_ms + 2_000),
         }])

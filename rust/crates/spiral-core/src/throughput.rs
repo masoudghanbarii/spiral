@@ -24,12 +24,20 @@ const MIN_WINDOW_MS: u64 = 100;
 /// Less timed generation than this in a whole run gives no stable rate.
 const MIN_GENERATION_MS: u64 = 1_000;
 
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
 /// One model turn as the transcript reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     /// Its token counts; `output` leaves reasoning out.
     #[serde(flatten)]
     pub usage: TokenBuckets,
+    /// The part of `usage.cached_input` that was written to the cache,
+    /// not read from it (issue #5127).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
     /// Unix milliseconds of the first streamed token; absent when the
     /// agent reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +82,7 @@ pub fn turns_of(messages: &[Value], since_ms: u64) -> Vec<Turn> {
                     output: count("/output"),
                     reasoning: count("/reasoning"),
                 },
+                cache_write: count("/cache/write"),
                 start_ms: message["time"]["firstToken"].as_u64(),
                 end_ms: message["time"]["streamed"].as_u64(),
             })
@@ -138,6 +147,7 @@ mod tests {
                 reasoning,
                 ..TokenBuckets::default()
             },
+            cache_write: 0,
             start_ms: window.map(|w| w.0),
             end_ms: window.map(|w| w.1),
         }

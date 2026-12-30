@@ -484,7 +484,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 12] = [
+const ROUTES: [(&str, &str, &str); 13] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -498,6 +498,7 @@ const ROUTES: [(&str, &str, &str); 12] = [
     ("hooks", "/api/hooks", "read:hooks"),
     ("triggers", "/api/triggers", "read:triggers"), // issue #131
     ("dora", "/api/dora", "read:dora"),             // issue #239
+    ("usage", "/api/usage", "read:usage"),          // issue #5127
     (
         "integrations",
         "/api/integrations",
