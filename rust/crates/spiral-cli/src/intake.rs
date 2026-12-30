@@ -2774,7 +2774,10 @@ fn judge_signed(
                                 job.item.issue,
                                 &builder_runner::queued_ack_comment(
                                     run,
-                                    &wiring.chain,
+                                    &spiral_core::model_pin::chain_for(
+                                        &wiring.chain,
+                                        &store.read_item(&job.item).spans,
+                                    ),
                                     &message,
                                     &wiring.marker,
                                 ),

@@ -17,7 +17,7 @@
 //!     already queued for the SHA whose run has not re-reported, the
 //!     per-PR lock the issue asks for;
 //!   - [`retried_span`] / [`exhausted_span`], the spans the edge appends.
-//!     A retried span is identified per item, SHA and round: two
+//!     A retried span is identified per item, PR, SHA and round: two
 //!     concurrent requeues compute the same round from the same store
 //!     state, produce the same span id, and the store's id-dedup drops
 //!     the second - one append wins, so the retries serialize per PR
@@ -369,8 +369,8 @@ fn tail_lines_of(tail: &str, lines: usize) -> Vec<String> {
     tail_lines(tail, lines)
 }
 
-/// The retried span (issue #212, handoff 2): one span per item, SHA and
-/// round - the id two concurrent requeues both compute, so the store's
+/// The retried span (issue #212, handoff 2): one span per item, PR, SHA
+/// and round - the id two concurrent requeues both compute, so the store's
 /// id-dedup serializes them. attrs carry the PR, the SHA, the round and
 /// the bounded tail the edge gathered (never more than the plan's
 /// own cut).
@@ -389,7 +389,7 @@ pub fn retried_span(item: &ItemRef, plan: &FeedbackPlan, factory_version: &str, 
     Span::new(
         span_id(
             "ci_feedback",
-            &format!("{item}:{}:round{}", plan.sha, plan.round),
+            &format!("{item}:pr{}:{}:round{}", plan.pr, plan.sha, plan.round),
         ),
         ts.to_string(),
         Some(item.clone()),

@@ -5755,7 +5755,12 @@ pub fn reconcile_manual_runs(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: manual run {item} enqueued (run {run}, position {position})");
@@ -6146,7 +6151,12 @@ pub fn reconcile_retries(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: retry {item} enqueued (run {run}, position {position})");

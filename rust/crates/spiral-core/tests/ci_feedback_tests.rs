@@ -329,6 +329,18 @@ fn retried_span_ids_dedup_per_sha_and_round() {
     assert_ne!(first.id, other_sha.id, "a new SHA → a new id");
 }
 
+/// A second PR from the same head has its own round ids, so the store
+/// keeps its rounds and its budget advances.
+#[test]
+fn a_second_pr_on_the_same_head_records_its_own_rounds() {
+    let first = round_span("2026-12-14T09:01:00Z", "abc123", 1);
+    let mut other = plan("abc123", 1);
+    other.pr = 72;
+    let second = retried_span(&item_ref(), &other, "3fa9c1e2b7d0", "2026-12-14T09:02:00Z");
+    assert_ne!(first.id, second.id);
+    assert_eq!(retries_used(&[first, second], 72), 1);
+}
+
 /// The exhausted line is once per item and PR - no round or SHA in the id.
 #[test]
 fn exhausted_span_ids_are_once_per_pr() {
