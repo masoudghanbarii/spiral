@@ -195,6 +195,12 @@ struct Factory {
     flow: gpui::ScrollHandle,
     /// Where the canvas drew each card.
     drawn: factory::Spots,
+    /// The port whose wire is in hand, and the card the keys point it at.
+    armed: Option<(
+        spiral_core::factory_line::canvas::Place,
+        spiral_core::factory_line::wiring::Out,
+    )>,
+    aim: Option<spiral_core::factory_line::canvas::Place>,
     pan: factory::Pan,
     file: gpui::ScrollHandle,
     /// Where the editor is scrolled to.
@@ -1188,6 +1194,8 @@ impl Shell {
                     folded: false,
                     flow: Default::default(),
                     drawn: Default::default(),
+                    armed: None,
+                    aim: None,
                     pan: Default::default(),
                     file: Default::default(),
                     page: Default::default(),
@@ -1351,6 +1359,31 @@ impl Shell {
         };
         let before = line.draft.picked.clone();
         let done = match act {
+            Act::Drop(Dragged::Wire(from, out, _), on, _) => match on {
+                Some(to) => {
+                    line.armed = None;
+                    line.draft.wire(&from, &out, &to)
+                }
+                // Let go beside every card, the wire stays as it was.
+                None => Ok(()),
+            },
+            Act::Arm(from, out) => {
+                line.draft.picked = Some(from.clone());
+                line.armed = Some((from, out));
+                line.aim = None;
+                self.field = None;
+                cx.notify();
+                return;
+            }
+            Act::Disarm => {
+                line.armed = None;
+                cx.notify();
+                return;
+            }
+            Act::Unwire => match line.armed.take() {
+                Some((from, out)) => line.draft.unwire(&from, &out),
+                None => Ok(()),
+            },
             Act::Drop(dragged, on, at) => {
                 let shown = canvas::canvas(line.draft.line());
                 let free = shown.cards.iter().any(|card| card.at.is_some());
@@ -1363,6 +1396,8 @@ impl Shell {
                     .filter_map(|card| Some((card.place.clone(), *drawn.get(&card.place.key())?)))
                     .collect();
                 match dragged {
+                    // Taken above.
+                    Dragged::Wire(..) => Ok(()),
                     // Onto a card, a block goes before it; anywhere else it
                     // stands where it was let go.
                     Dragged::New(new, _) if free || on.is_none() => {
@@ -1393,6 +1428,11 @@ impl Shell {
                 }
             }
             Act::Append(new) => line.draft.add(new, None),
+            // With a wire in hand, the card clicked is where it goes.
+            Act::Pick(place) if line.armed.is_some() => match line.armed.take() {
+                Some((from, out)) if from != place => line.draft.wire(&from, &out, &place),
+                _ => Ok(()),
+            },
             Act::Pick(place) => {
                 line.draft.pick(place);
                 reveal(line);
@@ -1520,6 +1560,25 @@ impl Shell {
         let Some(line) = self.factory() else {
             return false;
         };
+        if !writes && !command && wire_key(line, &keys.key) {
+            let done = match keys.key.as_str() {
+                "enter" => match (line.armed.take(), line.aim.take()) {
+                    (Some((from, out)), Some(to)) => line.draft.wire(&from, &out, &to),
+                    (armed, _) => {
+                        line.armed = armed;
+                        Ok(())
+                    }
+                },
+                "backspace" | "delete" => match line.armed.take() {
+                    Some((from, out)) => line.draft.unwire(&from, &out),
+                    None => Ok(()),
+                },
+                _ => Ok(()),
+            };
+            self.say_problem(done, "The line is as it was.");
+            cx.notify();
+            return true;
+        }
         match keys.key.as_str() {
             "z" if command && keys.modifiers.shift => {
                 line.draft.redo();
@@ -1721,6 +1780,8 @@ impl Shell {
             origin: draft.origin().into(),
             unsaved: draft.unsaved(),
             picked: draft.picked.clone(),
+            armed: line.armed.clone(),
+            aim: line.aim.clone(),
             text: draft.text().to_string().into(),
             problem,
             problems: draft.problems().len(),
@@ -4293,6 +4354,55 @@ fn main() {
     });
 }
 
+/// The canvas's keys for wiring. `w` takes the picked card's next port in
+/// hand; with one in hand the arrows choose a card and escape lets go. True
+/// when the key was one; `enter` and `backspace` are then the caller's.
+fn wire_key(line: &mut Factory, key: &str) -> bool {
+    use spiral_core::factory_line::canvas;
+    let shown = canvas::canvas(line.draft.line());
+    if key == "w" {
+        let Some(card) = shown
+            .cards
+            .iter()
+            .find(|card| Some(&card.place) == line.draft.picked.as_ref())
+        else {
+            return false;
+        };
+        let next = line
+            .armed
+            .as_ref()
+            .and_then(|(_, out)| card.ports.iter().position(|one| one == out))
+            .map_or(0, |at| at + 1);
+        line.armed = card
+            .ports
+            .get(next % card.ports.len().max(1))
+            .map(|out| (card.place.clone(), out.clone()));
+        line.aim = None;
+        return true;
+    }
+    if line.armed.is_none() {
+        return false;
+    }
+    let count = shown.cards.len();
+    let aimed = shown
+        .cards
+        .iter()
+        .position(|card| Some(&card.place) == line.aim.as_ref().or(line.draft.picked.as_ref()));
+    let step = match key {
+        "right" | "down" => 1,
+        "left" | "up" => count.saturating_sub(1),
+        "escape" => {
+            line.armed = None;
+            return true;
+        }
+        "enter" | "backspace" | "delete" => return true,
+        _ => return false,
+    };
+    let at = (aimed.unwrap_or(0) + step) % count.max(1);
+    line.aim = shown.cards.get(at).map(|card| card.place.clone());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::{desk, read_ingest_from, Blank, Field, Pane, Screen, Shell};
@@ -5959,6 +6069,59 @@ mod tests {
             assert_eq!(name.as_deref(), Some("blank"));
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wire taken by its port goes to the card it is dropped or clicked on,
+    /// a refused one says why, and the keys do the same.
+    #[gpui::test]
+    fn a_wire_is_drawn_by_mouse_and_keys(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::canvas::Place;
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            let pick = super::factory::Act::Pick(Place::Step("build".into()));
+            shell.act_on_factory(pick, cx);
+        });
+        cx.run_until_parked();
+        let text = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory().map(|line| line.draft.text().to_string());
+                line.unwrap_or_default()
+            })
+        };
+        let first = text(cx);
+        // `w` takes the picked card's port in hand, the arrows choose a card.
+        cx.simulate_keystrokes("w");
+        shell.update(cx, |shell, _| {
+            assert!(shell.factory().is_some_and(|line| line.armed.is_some()));
+        });
+        // The step itself: refused, and the line stays.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(cx), first);
+        // By mouse: the port, then a card.
+        let port = cx.debug_bounds("port-build.made-next");
+        assert!(port.is_some(), "the card has its port");
+        if let Some(port) = port {
+            cx.simulate_click(port.center(), Modifiers::default());
+        }
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            assert!(shell.factory().is_some_and(|line| line.armed.is_some()));
+            let trigger = super::factory::Act::Pick(Place::Trigger);
+            shell.act_on_factory(trigger, cx);
+            let said = shell.toast.as_ref().map(|(title, _)| title.clone());
+            assert!(said.is_some_and(|said| said.contains("trigger")));
+        });
+        assert_eq!(text(cx), first);
     }
 
     /// A real drag from the palette onto the canvas, then the keys, then the

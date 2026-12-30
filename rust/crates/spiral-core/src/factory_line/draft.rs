@@ -4,6 +4,7 @@
 use super::canvas::{self, New, Place};
 use super::check::read;
 use super::edit::Layout;
+use super::wiring::{self, Out};
 use super::writing::{self, Caret, Key, Move};
 use super::{parse, Line, Problem};
 
@@ -317,6 +318,32 @@ impl Draft {
         if new.is_some() {
             self.picked = new;
         }
+        Ok(())
+    }
+
+    /// Draw the wire from a port to a card, or move the one it has.
+    pub fn wire(&mut self, from: &Place, out: &Out, to: &Place) -> Result<(), Problem> {
+        self.change(wiring::wire(&self.text, from, out, to)?);
+        Ok(())
+    }
+
+    /// Remove every wire that leaves a port. One step back takes it all.
+    pub fn unwire(&mut self, from: &Place, out: &Out) -> Result<(), Problem> {
+        let shown = canvas::canvas(&self.line);
+        let ends: Vec<Place> = shown
+            .links
+            .iter()
+            .filter(|link| shown.cards[link.from].place == *from && link.out == *out)
+            .map(|link| shown.cards[link.to].place.clone())
+            .collect();
+        if ends.is_empty() {
+            return Err(Problem::new(None, "No wire leaves this port."));
+        }
+        let mut text = self.text.clone();
+        for to in ends {
+            text = wiring::unwire(&text, from, out, &to)?;
+        }
+        self.change(text);
         Ok(())
     }
 
