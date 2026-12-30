@@ -5345,6 +5345,117 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     }
 }
 
+/// GET /api/runs/{item}/activity (issue #5310) - the tool calls the
+/// newest run (or `?run=N`) has started and not ended, with their
+/// arguments so far. Each answer replaces the one before it. A finished
+/// run has none. Authorized like the logs route.
+fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let spans = store.read_item(&item).spans;
+    let runs = spiral_core::state::fold(&spans).runs;
+    let run = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "run")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .or_else(|| runs.last().copied());
+    let Some(run) = run.filter(|run| runs.contains(run)) else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_run", "message": format!("{item_text}: no such run")}),
+        );
+    };
+    let answer = |ended: bool, calls: Vec<spiral_core::run_activity::UnfinishedCall>| {
+        json(
+            200,
+            serde_json::json!({"ok": true, "item": item_text, "run": run,
+                "ended": ended, "calls": calls}),
+        )
+    };
+    // The newest of the run's two boundary spans says whether it is over.
+    let ended = spans
+        .iter()
+        .rev()
+        .filter(|span| span.run == Some(run))
+        .find(|span| span.kind == "run_started" || span.kind == "run_finished")
+        .is_some_and(|span| span.kind == "run_finished");
+    if ended || runs.last() != Some(&run) {
+        return answer(true, Vec::new());
+    }
+    match unfinished_tool_calls(options, store.home(), run, item.issue) {
+        Ok(calls) => answer(false, calls),
+        Err(e) => json(
+            502,
+            serde_json::json!({"error": "transcript", "message": e}),
+        ),
+    }
+}
+
+/// The run's session, named by its log, read from the agent's transcript.
+/// A run that has written no session yet has no calls.
+fn unfinished_tool_calls(
+    options: &Options,
+    home: &std::path::Path,
+    run: u64,
+    issue: u64,
+) -> Result<Vec<spiral_core::run_activity::UnfinishedCall>, String> {
+    // Where a run log is written live: the daemon's runs directory and
+    // `spiral run`'s own. The store's mirror is the last resort.
+    let daemon = Some(options.daemon_dir.clone())
+        .filter(|dir| !dir.is_empty())
+        .or_else(|| find_daemon_home(options))
+        .map(|dir| PathBuf::from(dir).join(run_logs::RUNS));
+    let live = [
+        Some(PathBuf::from(&options.logs_dir)).filter(|dir| !dir.as_os_str().is_empty()),
+        daemon,
+        Some(home.join("runs")),
+        Some(home.join(run_logs::RUNS)),
+    ];
+    let Some(log) = live
+        .iter()
+        .flatten()
+        .find_map(|dir| run_logs::newest_run_log(dir, run, issue))
+    else {
+        return Ok(Vec::new());
+    };
+    let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
+        .map_err(|e| format!("log read: {e}"))?;
+    let lines = window.lines.iter().map(String::as_str);
+    let Some(session) = spiral_core::run_activity::session_id(lines) else {
+        return Ok(Vec::new());
+    };
+    let agent = spiral_exec::agent::OpenCodeRunner::from_home(home);
+    let base = format!("/api/session/{session}");
+    let info = agent.transcript_get(&base)?;
+    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit=10"))?;
+    Ok(spiral_core::run_activity::unfinished_calls(
+        &info, &messages,
+    ))
+}
+
 /// GET /api/runs/{item}/result (issue #2033) - the workflow's top-level
 /// output value for one finished run. The result is persisted only at
 /// terminal states (merged, released, closed, failed, rolled back);
@@ -13480,6 +13591,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // The live tool calls of one run (issue #5310): transcript
+            // content, scoped like the log.
+            if let Some(item) = item_segment(path, "/api/runs/", "/activity") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "runs",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The result retrieval route of issue #2033: the workflow's
             // top-level output for one finished run (a `?run=` query picks one).
             if let Some(item) = item_segment(path, "/api/runs/", "/result") {
@@ -15299,7 +15421,7 @@ fn handle_conn(
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/activity") {
-        crate::activity_endpoint::api_run_activity(&item, &query) // issue #1857
+        api_run_activity(options, &item, &query) // issue #5310
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/result") {
         api_run_result(options, &item, &query) // issue #2033
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {

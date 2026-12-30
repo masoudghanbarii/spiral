@@ -31,7 +31,12 @@ pub const RUNS: &str = "logs/runs";
 /// `None` - also when the runs directory does not exist, or when
 /// nothing matches - reads as "no transcript for this run".
 pub fn find_run_log(root: &Path, run: u64, issue: u64) -> Option<PathBuf> {
-    let entries = fs::read_dir(root.join(RUNS)).ok()?;
+    newest_run_log(&root.join(RUNS), run, issue)
+}
+
+/// [`find_run_log`] on the directory that holds the logs itself.
+pub fn newest_run_log(dir: &Path, run: u64, issue: u64) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(fs::Metadata, PathBuf)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();

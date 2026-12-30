@@ -7,4 +7,4 @@ date: 2026-12-21
 ---
 # Live tool-call visibility in the run view
 
-The dashboard now shows in-flight tool calls with their streaming arguments in real time. Users can watch tool arguments build up as they stream, see which tools are currently running, and review the activity timeline for any run.
+A run's timeline drawer on the dashboard shows the tool calls that are running right now, with their arguments, also when you open it mid-run. A finished run shows none. Argument text appears as the agent records it, not character by character (issue #5310).
