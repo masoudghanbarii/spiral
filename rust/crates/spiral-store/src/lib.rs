@@ -27,6 +27,7 @@ pub mod intake_claims;
 pub mod line_runs;
 pub mod line_templates;
 pub mod liveness;
+pub mod lock_holder;
 pub mod memory_store;
 pub mod migrate;
 pub mod notifications;

@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use spiral_core::factory_line::engine::{Event, What};
 
+use crate::lock_holder;
+
 /// What a run is for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -183,13 +185,21 @@ impl LineRuns {
 
     /// Take the run to drive it; `None` while another program does.
     pub fn drive(&self, id: &str) -> io::Result<Option<Driving>> {
-        let file = File::create(self.folder(id)?.join("driver.lock"))?;
+        // Not truncated on open: the file names the program that holds it.
+        let file = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.folder(id)?.join("driver.lock"))?;
         // A program being started holds its parent's locks for a moment, so
         // one that was just given back may not be free yet.
         let end = Instant::now() + Duration::from_secs(1);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(Driving { _lock: file })),
+                Ok(()) => {
+                    lock_holder::record(&file);
+                    return Ok(Some(Driving { _lock: file }));
+                }
                 Err(TryLockError::WouldBlock) if Instant::now() < end => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -197,6 +207,15 @@ impl LineRuns {
                 Err(TryLockError::Error(error)) => return Err(error),
             }
         }
+    }
+
+    /// The program that drives the run, as words for a refusal.
+    pub fn driver(&self, id: &str) -> String {
+        let folder = self.folder(id);
+        folder.map_or_else(
+            |_| String::new(),
+            |folder| lock_holder::words(&folder.join("driver.lock")),
+        )
     }
 
     /// Whether a program drives the run now.

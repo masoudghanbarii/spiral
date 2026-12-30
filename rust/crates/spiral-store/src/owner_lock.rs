@@ -8,8 +8,10 @@
 //! The process id in the file only names the owner in the refusal.
 
 use std::fs::{File, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
+
+use crate::lock_holder;
 
 /// The held role; free again when dropped.
 #[derive(Debug)]
@@ -34,11 +36,7 @@ pub fn claim(home: &Path, role: &str) -> Result<OwnerLock, String> {
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            let mut pid = String::new();
-            let owner = match file.read_to_string(&mut pid) {
-                Ok(_) if !pid.trim().is_empty() => format!(" (process {})", pid.trim()),
-                _ => String::new(),
-            };
+            let owner = lock_holder::words(&path);
             return Err(format!(
                 "another `spiral {role}`{owner} already works for {}; \
                  stop it first, or set SPIRAL_HOME to another folder",

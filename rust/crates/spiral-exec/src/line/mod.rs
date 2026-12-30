@@ -207,7 +207,8 @@ impl Runner {
     ) -> Result<Option<(How, String)>, String> {
         let words = |error: std::io::Error| error.to_string();
         let Some(_driving) = self.runs.drive(id).map_err(words)? else {
-            return Err("Another program runs it already.".into());
+            let holder = self.runs.driver(id);
+            return Err(format!("Another program{holder} runs it already."));
         };
         let about = self.runs.about(id).map_err(words)?;
         let yaml = self.runs.yaml(id).map_err(words)?;

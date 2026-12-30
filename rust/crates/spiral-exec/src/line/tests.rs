@@ -1303,3 +1303,18 @@ fn a_server_that_stops_reading_is_let_go() -> Try {
     assert!(begun.elapsed() < Duration::from_secs(8));
     Ok(())
 }
+
+#[test]
+fn a_run_another_program_drives_is_refused_by_its_process() -> Try {
+    let (at, _, runner) = faked(&[])?;
+    let yaml = format!("{HEAD}steps:\n  - {{id: a, block: agent.docs}}\n");
+    let (id, _) = runner.begin(at.path(), &yaml, start("one"))?;
+    let words = |error: std::io::Error| error.to_string();
+    let _held = runner.runs().drive(&id).map_err(words)?.ok_or("not free")?;
+    let pid = std::process::id();
+    assert_eq!(
+        runner.drive(&id, &patience()),
+        Err(format!("Another program (process {pid}) runs it already."))
+    );
+    Ok(())
+}

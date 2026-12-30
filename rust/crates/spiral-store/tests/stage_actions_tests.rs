@@ -1175,3 +1175,44 @@ fn the_off_policy_is_the_factory_unavailable_default() {
     assert_eq!(StagePolicy::off().capability, Mode::Off);
     assert_eq!(StagePolicy::off().cooldown_seconds, 0);
 }
+
+/// The conflict names the process that holds the lock (issue #5287).
+#[test]
+fn a_held_state_lock_names_the_holding_process() {
+    let home = TempHome::new("holder");
+    let store = home.store();
+    let it = item(HOME_ITEM);
+    store
+        .append(&fact("r1", &ts_at(0.0), &it, 1, "queued"))
+        .unwrap();
+    std::fs::create_dir_all(home.lock_dir()).unwrap();
+    let held = File::options()
+        .create(true)
+        .append(true)
+        .open(lock_file(&home, &it, 1))
+        .unwrap();
+    held.try_lock().expect("the test takes the lock first");
+    spiral_store::lock_holder::record(&held);
+
+    let err = home
+        .actor()
+        .execute(
+            &store,
+            &it,
+            1,
+            &scopes(),
+            &request(&it, sa::TargetStage::Verifying),
+            policy_on(0),
+            at(30.0),
+            None,
+            None,
+        )
+        .expect_err("a held lock conflicts");
+    assert_eq!(
+        err,
+        StageActionError::Conflict(format!(
+            "the state lock of {it} (run 1) is held by another mover (process {})",
+            std::process::id()
+        ))
+    );
+}
