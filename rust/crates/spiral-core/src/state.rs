@@ -590,7 +590,7 @@ pub struct ItemView {
     pub park_note: Option<String>,
     /// Count of `ci_feedback_retried` spans (issue #212): the CI
     /// failure feedback loop's revise rounds this item's PRs have
-    /// spent. The per-PR round limit counts per SHA in
+    /// spent. The per-PR round limit counts per PR in
     /// `ci_feedback`; the view count is the item-level sum every
     /// listing shows.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
