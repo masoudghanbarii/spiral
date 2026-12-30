@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("fix"));
         assert_eq!(pull.state, "draft");
         let rerun = r#"{"number":7,"state":"OPEN","statusCheckRollup":[
-            {"name":"a","conclusion":"FAILURE","startedAt":"2026-12-01T10:00:00Z"},
+            {"name":"a","conclusion":"CANCELLED","startedAt":"2026-12-01T10:00:00Z"},
             {"name":"a","conclusion":"SUCCESS","startedAt":"2026-12-01T11:00:00Z"}]}"#;
         let (_, rerun) = parse_pull(rerun).ok_or("no pull")?;
         assert_eq!(rerun.checks, [("a".to_string(), CheckState::Passed)]);

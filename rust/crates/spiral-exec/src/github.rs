@@ -3630,7 +3630,12 @@ fn parse_check_run(entry: &Value) -> Result<CheckRun, GhError> {
 /// (`status`/`conclusion`) and commit-status entries (`state`). Entries
 /// without a usable name are skipped.
 fn parse_check(entry: &Value) -> Option<Check> {
-    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+    // A check run has a `name`, a commit status a `context`.
+    let name = entry
+        .get("name")
+        .or_else(|| entry.get("context"))
+        .and_then(Value::as_str)?
+        .to_string();
     if let Some(status) = entry.get("status").and_then(Value::as_str) {
         let conclusion = entry
             .get("conclusion")
@@ -4051,12 +4056,12 @@ mod tests {
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "guard",
+                    "context": "guard",
                     "state": "SUCCESS"
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "pending-thing",
+                    "context": "pending-thing",
                     "state": "EXPECTED"
                 }
             ]
@@ -4067,6 +4072,7 @@ mod tests {
         assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[1].status, "in_progress");
         assert_eq!(checks[1].conclusion, None);
+        assert_eq!(checks[2].name, "guard");
         assert_eq!(checks[2].status, "completed");
         assert_eq!(checks[2].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[3].status, "expected"); // not completed
@@ -4086,6 +4092,15 @@ mod tests {
         let checks = parse_checks(&doc)?;
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_checks_keeps_a_failing_commit_status() -> Result<(), GhError> {
+        let doc = json!({"statusCheckRollup": [{"context": "guard", "state": "FAILURE"}]});
+        let checks = parse_checks(&doc)?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("failure"));
         Ok(())
     }
 

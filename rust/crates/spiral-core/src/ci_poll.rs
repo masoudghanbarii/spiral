@@ -44,14 +44,22 @@ use std::collections::HashMap;
 
 // ------------------------------------------------------------- the rollup
 
-/// gh's `statusCheckRollup` without superseded runs (issue #5042): one
-/// entry per check - a check run by workflow and name, a commit status by
-/// its context. The run that started last wins, a run that has not ended
-/// and has no start yet beats every other, and a tie goes to the later
-/// entry. Entries with no name pass through; the order is the rollup's.
+/// gh's `statusCheckRollup` without the cancelled runs that a newer run of
+/// the same check replaced (issue #5042). A check is a check run of one
+/// workflow and name, or a commit status of one context. The newest run is
+/// the one that started last; a run that has not ended and has no start yet
+/// beats every other, and a tie goes to the later entry. Every other entry
+/// stays, in the rollup's order: two events can run jobs of one name, and a
+/// later skip must not hide a failure.
 pub fn newest_checks(rollup: &[Value]) -> Vec<&Value> {
     fn word<'a>(entry: &'a Value, key: &str) -> &'a str {
         entry.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+    fn key(entry: &Value) -> (bool, &str, &str) {
+        match word(entry, "name") {
+            "" => (true, "", word(entry, "context")),
+            name => (false, word(entry, "workflowName"), name),
+        }
     }
     fn age(entry: &Value) -> (bool, &str) {
         // gh writes a missing time as year 1.
@@ -61,26 +69,20 @@ pub fn newest_checks(rollup: &[Value]) -> Vec<&Value> {
             && matches!(word(entry, "state"), "" | "PENDING" | "EXPECTED");
         (unstarted && running, started)
     }
-    let mut newest: Vec<&Value> = Vec::new();
-    let mut seen = HashMap::new();
-    for entry in rollup {
-        let name = word(entry, "name");
-        let key = match name.is_empty() {
-            true => ("", word(entry, "context")),
-            false => (word(entry, "workflowName"), name),
-        };
-        if key.1.is_empty() {
-            newest.push(entry);
-            continue;
-        }
-        let at = *seen.entry(key).or_insert(newest.len());
-        match newest.get_mut(at) {
-            Some(held) if age(entry) >= age(held) => *held = entry,
-            Some(_) => {}
-            None => newest.push(entry),
+    let mut newest = HashMap::new();
+    for (at, entry) in rollup.iter().enumerate() {
+        let held = newest.entry(key(entry)).or_insert((at, entry));
+        if age(entry) >= age(held.1) {
+            *held = (at, entry);
         }
     }
-    newest
+    let kept = |&(at, entry): &(usize, &Value)| {
+        word(entry, "conclusion") != "CANCELLED"
+            || key(entry).2.is_empty()
+            || newest.get(&key(entry)).is_some_and(|held| held.0 == at)
+    };
+    let entries = rollup.iter().enumerate().filter(kept);
+    entries.map(|(_, entry)| entry).collect()
 }
 
 // --------------------------------------------------------------- statuses
@@ -828,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_run_of_a_check_is_left() {
+    fn only_a_replaced_cancelled_run_is_dropped() {
         let run = |workflow: &str, conclusion: &str, started: &str| {
             json!({"name": "test", "workflowName": workflow,
                 "conclusion": conclusion, "startedAt": started})
@@ -836,21 +838,35 @@ mod tests {
         let old = run("ci", "CANCELLED", "2026-12-01T10:00:00Z");
         let new = run("ci", "SUCCESS", "2026-12-01T11:00:00Z");
         // In either order, and another workflow's job of the same name stays.
-        let other = run("docs", "FAILURE", "2026-12-01T09:00:00Z");
+        let other = run("docs", "CANCELLED", "2026-12-01T09:00:00Z");
         for rollup in [
             [old.clone(), new.clone(), other.clone()],
             [new.clone(), old.clone(), other.clone()],
         ] {
             assert_eq!(newest_checks(&rollup), [&new, &other]);
         }
-        // A re-run that is only queued must not hide behind the old pass.
+        // A later skip, or a later pass, of the same name hides no failure.
+        for later in ["SKIPPED", "SUCCESS"] {
+            let rollup = [
+                run("ci", "FAILURE", "2026-12-01T10:00:00Z"),
+                run("ci", later, "2026-12-01T11:00:00Z"),
+            ];
+            assert_eq!(newest_checks(&rollup).len(), 2, "{later}");
+        }
+        // A re-run that is only queued replaces the cancelled run.
         let queued = run("ci", "", "0001-01-01T00:00:00Z");
-        let rollup = [queued.clone(), new.clone()];
+        let rollup = [queued.clone(), old.clone()];
         assert_eq!(newest_checks(&rollup), [&queued]);
-        // Commit statuses go by their context; a tie goes to the later one.
-        let status = |state: &str| json!({"context": "guard", "state": state});
-        let rollup = [status("FAILURE"), status("SUCCESS")];
-        assert_eq!(newest_checks(&rollup), [&rollup[1]]);
+        // A cancelled run that is the newest stays.
+        let last = run("ci", "CANCELLED", "2026-12-01T12:00:00Z");
+        let rollup = [new.clone(), last.clone()];
+        assert_eq!(newest_checks(&rollup), [&new, &last]);
+        // A check run with no workflow and a commit status are two checks.
+        let rollup = [
+            json!({"name": "guard", "conclusion": "CANCELLED"}),
+            json!({"context": "guard", "state": "SUCCESS"}),
+        ];
+        assert_eq!(newest_checks(&rollup).len(), 2);
     }
 
     #[test]
