@@ -109,8 +109,6 @@ pub fn command(label: &str) -> Option<Command> {
         "Left Panel: Global Search" => Command::Find,
         "Open AI Rules" => Command::Settings(SettingsTab::Knowledge),
         "Open MCP Servers" => Command::Settings(SettingsTab::McpServers),
-        "Open Team Settings" => Command::Settings(SettingsTab::Teams),
-        "View Shared Blocks…" => Command::Settings(SettingsTab::SharedBlocks),
         "Switch to Next Tab" => Command::NextTab,
         "Switch to Previous Tab" => Command::PreviousTab,
         "Clear Blocks" => Command::ClearBlocks,
@@ -265,7 +263,7 @@ mod tests {
         let wired = labels.iter().filter(|label| command(label).is_some());
         // "Open Left Panel", "Open AI Rules" and "Open MCP Servers" are each
         // on more than one menu.
-        assert_eq!(wired.count(), 41);
+        assert_eq!(wired.count(), 39);
     }
 
     /// A keystroke as the drawn hints say it: ⌘ is the platform key,
@@ -355,11 +353,11 @@ mod tests {
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 41 do something and 66 wait, drawn disabled.
+    /// lines, of which 39 do something and 68 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 41));
+        assert_eq!((all.len(), wired.count()), (107, 39));
     }
 }
