@@ -347,7 +347,11 @@ fn row_of(session: &Session, items_show: bool) -> SessionRow {
         name: agent_name(&session.agent).to_string().into(),
         status: status.into(),
         item: format!("#{}", session.item.issue).into(),
-        busy: false,
+        // The states in which a worker is executing: the loader takes the glyph's place.
+        busy: matches!(
+            session.state,
+            Some(ItemState::Building | ItemState::Verifying)
+        ),
         active: session.selected && items_show,
     }
 }
@@ -420,6 +424,7 @@ impl Render for Preview {
 #[cfg(test)]
 mod tests {
     use super::{preview, row_of};
+    use spiral_core::state::ItemState;
 
     #[test]
     fn a_session_is_active_only_while_the_work_items_show() {
@@ -427,5 +432,27 @@ mod tests {
         let session = &view.projects[0].sessions[0];
         assert!(row_of(session, true).active);
         assert!(!row_of(session, false).active);
+    }
+
+    #[test]
+    fn a_work_item_row_is_busy_only_while_a_worker_executes() {
+        let mut session = preview().projects[0].sessions[0].clone();
+        for state in [ItemState::Building, ItemState::Verifying] {
+            session.state = Some(state);
+            assert!(row_of(&session, true).busy, "{state:?}");
+        }
+        for state in [
+            None,
+            Some(ItemState::Planning),
+            Some(ItemState::Queued),
+            Some(ItemState::ReviewPending),
+            Some(ItemState::AwaitingInput),
+            Some(ItemState::Interrupted),
+            Some(ItemState::Stopped),
+            Some(ItemState::Merged),
+        ] {
+            session.state = state;
+            assert!(!row_of(&session, true).busy, "{state:?}");
+        }
     }
 }
