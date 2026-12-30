@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 12 fake, 24 missing, 1 removed, 58 unverified |
-| **Total** | **555** | 10 blocked, 203 fake, 106 missing, 5 removed, 231 unverified |
+| D. Main window controls | 97 | 2 blocked, 12 fake, 21 missing, 1 removed, 61 unverified |
+| **Total** | **555** | 10 blocked, 203 fake, 103 missing, 5 removed, 234 unverified |
 
 ## Slices and acceptance scripts
 
@@ -579,7 +579,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1 |
 | W46 | Factory > connections and port wiring | Draw, follow, delete wires | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W47 | Factory > pan (middle button) | Moves the view | none | none | --E- | unverified | S1 |
-| W48 | Factory > double click a block | Opens its settings (Slack: channel) | none | none | ---- | missing | S1 |
+| W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1 |
 | W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
 | W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W51 | Factory > Event, Polling, Schedule chips | Set the trigger | none | none | ---- | fake | S1 |
@@ -604,7 +604,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W75 | Inspector (block) > add port, add conditional case, conditional outputs | New output appears | spiral.factory.yaml | none | ---- | missing | S1 |
-| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml | none | ---- | missing | S1 |
+| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
 | W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
 | W78 | Dashboard > quality by Spiral version | Real series or empty state | runs | none | ---- | missing | S4 |
 | W79 | Dashboard > Spiral, version and date filters | Filter every panel | memory | none | ---- | missing | S4 |
@@ -625,7 +625,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
-| W97 | Factory > pan with space, and zoom | Moves the view | none | none | ---- | missing | S1 |
+| W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1 |
 | W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
 | W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
 | W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |

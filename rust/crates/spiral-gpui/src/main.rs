@@ -211,6 +211,7 @@ struct Factory {
     /// The port whose wire is in hand, and the card the keys point it at.
     aim: Option<spiral_core::factory_line::canvas::Place>,
     pan: factory::Pan,
+    zoom: factory::Zoom,
     file: gpui::ScrollHandle,
     /// Where the editor is scrolled to.
     page: gpui::ScrollHandle,
@@ -279,6 +280,17 @@ struct Parked {
     project: String,
     id: u64,
     talk: AgentConversation,
+}
+
+/// A card's open settings.
+struct Inspecting {
+    project: String,
+    place: spiral_core::factory_line::canvas::Place,
+    /// The field the keys are on.
+    at: usize,
+    /// What was typed or chosen, by field: how it stood, and how it is now.
+    typed: BTreeMap<&'static str, (String, String)>,
+    error: Option<String>,
 }
 
 struct Shell {
@@ -366,6 +378,9 @@ struct Shell {
     picked_first: bool,
     /// The name being edited in place, if any.
     renaming: Option<Renaming>,
+    settings: Option<Inspecting>,
+    /// The space bar is down on the canvas: a drag moves the view.
+    hand: bool,
     /// The text field the keyboard types into.
     field: Option<Field>,
     /// Where each field's caret stands and what its keys can undo
@@ -1020,6 +1035,8 @@ impl Shell {
             rows: std::rc::Rc::default(),
             picked_first: false,
             renaming: None,
+            settings: None,
+            hand: false,
             field: Some(Field::Prompt),
             edits: std::collections::HashMap::new(),
             list_scroll: items_list(0),
@@ -1241,6 +1258,7 @@ impl Shell {
                     drawn: Default::default(),
                     aim: None,
                     pan: Default::default(),
+                    zoom: Default::default(),
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
@@ -1402,6 +1420,42 @@ impl Shell {
         };
         let before = line.draft.picked.clone();
         let done = match act {
+            Act::Inspect(place) => {
+                self.inspect(place, cx);
+                return;
+            }
+            Act::Field(at) => {
+                self.focus_setting(at, cx);
+                return;
+            }
+            Act::Choose(at, word) => {
+                self.choose(at, word, cx);
+                return;
+            }
+            Act::Apply => {
+                self.apply_settings(cx);
+                return;
+            }
+            Act::CloseSettings => {
+                self.close_settings();
+                cx.notify();
+                return;
+            }
+            Act::ZoomIn => {
+                zoom_to(line, line.zoom.closer());
+                cx.notify();
+                return;
+            }
+            Act::ZoomOut => {
+                zoom_to(line, line.zoom.farther());
+                cx.notify();
+                return;
+            }
+            Act::ZoomReset => {
+                zoom_to(line, Default::default());
+                cx.notify();
+                return;
+            }
             Act::Drop(Dragged::Wire(from, out, _), on, _) => match on {
                 Some(to) => {
                     line.draft.armed = None;
@@ -1477,14 +1531,23 @@ impl Shell {
                 _ => Ok(()),
             },
             Act::Pick(place) => {
-                line.draft.pick(place);
+                line.draft.pick(place.clone());
                 reveal(line);
                 self.field = None;
+                // Another card's settings are not this one's.
+                if self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|open| open.place != place)
+                {
+                    self.settings = None;
+                }
                 cx.notify();
                 return;
             }
             Act::ShowFile => {
                 reveal(line);
+                self.settings = None;
                 self.screen = Screen::FactoryFile;
                 self.field = None;
                 cx.notify();
@@ -1552,6 +1615,251 @@ impl Shell {
         cx.notify();
     }
 
+    /// The settings of the fields the open card has, as the line says them.
+    fn setting_fields(&self) -> Vec<spiral_core::factory_line::draft::Setting> {
+        let Some(open) = &self.settings else {
+            return Vec::new();
+        };
+        let line = self.factories.get(&open.project);
+        line.zip(open.place.step())
+            .and_then(|(line, id)| line.draft.settings(id))
+            .map_or_else(Vec::new, |(_, settings)| settings)
+    }
+
+    fn inspect(&mut self, place: canvas::Place, cx: &mut Context<Self>) {
+        let Some(project) = self.state.desk.place.clone() else {
+            return;
+        };
+        // What a step makes is set on the step.
+        let place = match place {
+            canvas::Place::Made(id) => canvas::Place::Step(id),
+            place => place,
+        };
+        let Some(line) = self.factory() else {
+            return;
+        };
+        line.draft.pick(place.clone());
+        let same = |open: &Inspecting| open.project == project && open.place == place;
+        if !self.settings.as_ref().is_some_and(same) {
+            self.end_rename();
+            self.settings = Some(Inspecting {
+                project,
+                place,
+                at: 0,
+                typed: BTreeMap::new(),
+                error: None,
+            });
+        }
+        self.field = None;
+        self.focus_setting(0, cx);
+    }
+
+    /// Put the keys on a field of the open settings.
+    fn focus_setting(&mut self, at: usize, cx: &mut Context<Self>) {
+        let fields = self.setting_fields();
+        let (Some(open), Some(field)) = (&mut self.settings, fields.get(at)) else {
+            cx.notify();
+            return;
+        };
+        open.at = at;
+        let typed = open.typed.entry(field.name);
+        let (_, now) = typed.or_insert_with(|| (field.value.clone(), field.value.clone()));
+        let edit = fields::Edit::at_end(now);
+        self.edits.insert(Field::Setting, edit);
+        self.field = Some(Field::Setting);
+        cx.notify();
+    }
+
+    fn choose(&mut self, at: usize, word: &str, cx: &mut Context<Self>) {
+        self.focus_setting(at, cx);
+        self.set_setting(word.to_string());
+    }
+
+    /// The text of the field the keys are on.
+    fn setting_text(&self) -> &str {
+        let Some(open) = &self.settings else {
+            return "";
+        };
+        let line = self.factories.get(&open.project);
+        let block = line
+            .zip(open.place.step())
+            .and_then(|(line, id)| line.draft.line().step(id))
+            .and_then(|step| spiral_core::factory_line::blocks::block(&step.block));
+        let settings = block.map(|_| self.setting_fields());
+        let name = settings.and_then(|all| all.get(open.at).map(|field| field.name));
+        let typed = name.and_then(|name| open.typed.get(name));
+        typed.map_or("", |(_, now)| now)
+    }
+
+    fn set_setting(&mut self, text: String) {
+        let fields = self.setting_fields();
+        let Some(open) = &mut self.settings else {
+            return;
+        };
+        let Some(field) = fields.get(open.at) else {
+            return;
+        };
+        let typed = open.typed.entry(field.name);
+        let typed = typed.or_insert_with(|| (field.value.clone(), field.value.clone()));
+        typed.1 = text;
+        open.error = None;
+    }
+
+    /// Put what was typed in the line. False when it was refused.
+    fn apply_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.settings else {
+            return true;
+        };
+        let changed = open.typed.iter().filter(|(_, (was, now))| was != now);
+        let values: Vec<(String, String)> = changed
+            .map(|(name, (_, now))| (name.to_string(), now.clone()))
+            .collect();
+        let id = open.place.step().map(str::to_string);
+        let line = self.factories.get_mut(&open.project);
+        let (Some(line), Some(id)) = (line, id) else {
+            return true;
+        };
+        let done = match values.is_empty() {
+            true => Ok(()),
+            false => line.draft.set_fields(&id, &values),
+        };
+        let applied = done.is_ok();
+        if let Some(open) = &mut self.settings {
+            match done {
+                Ok(()) => {
+                    open.typed.clear();
+                    open.error = None;
+                }
+                Err(problem) => open.error = Some(problem.message),
+            }
+        }
+        if applied && self.field == Some(Field::Setting) {
+            let at = self.settings.as_ref().map_or(0, |open| open.at);
+            self.focus_setting(at, cx);
+        }
+        cx.notify();
+        applied
+    }
+
+    fn close_settings(&mut self) {
+        self.settings = None;
+        if self.field == Some(Field::Setting) {
+            self.field = None;
+        }
+    }
+
+    /// One key while a field of the open settings has the keys.
+    fn setting_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keys = &event.keystroke;
+        // Settings no longer on screen take no key.
+        let here =
+            self.settings.as_ref().map(|open| &open.project) == self.state.desk.place.as_ref();
+        if !here || self.screen != Screen::Factory {
+            self.close_settings();
+            return false;
+        }
+        let fields = self.setting_fields();
+        let at = self.settings.as_ref().map_or(0, |open| open.at);
+        let words = fields.get(at).and_then(|field| field.words);
+        match keys.key.as_str() {
+            "escape" => self.close_settings(),
+            "enter" => {
+                self.apply_settings(cx);
+            }
+            "tab" if !fields.is_empty() => {
+                let step = match keys.modifiers.shift {
+                    true => fields.len() - 1,
+                    false => 1,
+                };
+                self.focus_setting((at + step) % fields.len(), cx);
+            }
+            _ if keys.modifiers.platform && words.is_none() => {
+                return self.type_text(Field::Setting, event, cx)
+            }
+            _ if keys.modifiers.platform => return false,
+            key => match words {
+                Some(words) if !words.is_empty() => {
+                    let now = self.setting_text();
+                    let chosen = words.iter().position(|word| *word == now);
+                    let next = match key {
+                        "left" => chosen.map_or(0, |one| (one + words.len() - 1) % words.len()),
+                        "right" | "space" => chosen.map_or(0, |one| (one + 1) % words.len()),
+                        _ => return true,
+                    };
+                    self.set_setting(words[next].to_string());
+                }
+                _ if fields.get(at).is_some() => return self.type_text(Field::Setting, event, cx),
+                _ => return false,
+            },
+        }
+        cx.notify();
+        true
+    }
+
+    fn release_hand(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.hand) {
+            cx.notify();
+        }
+    }
+
+    /// The open settings as the canvas draws them.
+    fn settings_view(&self, project: &str) -> Option<factory::Settings> {
+        let open = self.settings.as_ref()?;
+        if open.project != project {
+            return None;
+        }
+        let line = self.factories.get(project)?;
+        let found = open.place.step().and_then(|id| {
+            let (block, settings) = line.draft.settings(id)?;
+            Some((id, block, settings))
+        });
+        let Some((id, block, settings)) = found else {
+            let (title, why) = match &open.place {
+                canvas::Place::Trigger => ("Trigger", "The trigger is set in the file."),
+                canvas::Place::Done => ("Done", "What counts as done is set in the file."),
+                _ => (
+                    "Step",
+                    "This step is not in the line any more, or its block is unknown.",
+                ),
+            };
+            return Some(factory::Settings {
+                title: title.into(),
+                about: "".into(),
+                none: Some(why.into()),
+                fields: Vec::new(),
+                error: None,
+                changed: false,
+            });
+        };
+        let fields = settings.iter().enumerate().map(|(at, field)| {
+            let typed = open.typed.get(field.name);
+            let typed = typed.filter(|(was, now)| was != now);
+            let text = typed.map_or(&field.value, |(_, now)| now).clone();
+            let active = self.field == Some(Field::Setting) && open.at == at;
+            let line = match active {
+                true => self.search_text(Field::Setting),
+                false => SearchText {
+                    text,
+                    ..Default::default()
+                },
+            };
+            factory::SettingField {
+                name: field.name,
+                required: field.required,
+                words: field.words,
+                line,
+            }
+        });
+        Some(factory::Settings {
+            title: format!("{} · {id}", block.title).into(),
+            about: block.about.into(),
+            none: None,
+            fields: fields.collect(),
+            error: open.error.clone().map(Into::into),
+            changed: open.typed.values().any(|(was, now)| was != now),
+        })
+    }
+
     fn say_problem(&mut self, done: Result<(), Problem>, body: &'static str) {
         if let Err(problem) = done {
             self.toast = Some((problem.message, body));
@@ -1599,6 +1907,11 @@ impl Shell {
         if writes && self.write_key(event, cx) {
             return true;
         }
+        if !writes && keys.key == "escape" && self.settings.is_some() {
+            self.close_settings();
+            cx.notify();
+            return true;
+        }
         let back = self.session;
         let Some(line) = self.factory() else {
             return false;
@@ -1623,6 +1936,20 @@ impl Shell {
             return true;
         }
         match keys.key.as_str() {
+            "=" | "+" if command && !writes => zoom_to(line, line.zoom.closer()),
+            "-" if command && !writes => zoom_to(line, line.zoom.farther()),
+            "0" if command && !writes => zoom_to(line, Default::default()),
+            "space" if !command && !writes => self.hand = true,
+            "left" | "right" | "up" | "down" if !command && !writes => pan_by(line, &keys.key),
+            "i" if !command && !writes => match line.draft.picked.clone() {
+                Some(place) => self.inspect(place, cx),
+                None => {
+                    self.toast = Some((
+                        "No card is picked".into(),
+                        "Click a card, then press I for its settings.",
+                    ))
+                }
+            },
             "z" if command && keys.modifiers.shift => {
                 line.draft.redo();
             }
@@ -1741,6 +2068,8 @@ impl Shell {
             self.session = screen;
         }
         self.renaming = None;
+        self.settings = None;
+        self.hand = false;
         self.field = self.own_field();
         self.conversation_notice = None;
         self.overlay = None;
@@ -1818,6 +2147,9 @@ impl Shell {
         let view = factory::View {
             drawn: line.drawn.clone(),
             pan: line.pan.clone(),
+            zoom: line.zoom,
+            hand: self.hand && self.field.is_none(),
+            settings: self.settings_view(&place),
             project: place
                 .rsplit('/')
                 .next()
@@ -2620,6 +2952,7 @@ impl Shell {
             Field::Command => &self.command_line,
             Field::Palette => &self.palette_query,
             Field::Rename => self.renaming.as_ref().map_or("", |name| &name.text),
+            Field::Setting => self.setting_text(),
         }
     }
 
@@ -2632,6 +2965,11 @@ impl Shell {
             }
             Field::Palette => {
                 self.palette_query = text;
+                cx.notify();
+                return;
+            }
+            Field::Setting => {
+                self.set_setting(text);
                 cx.notify();
                 return;
             }
@@ -2872,6 +3210,12 @@ impl Shell {
                 cx.notify();
             }
             Id::SaveLine if self.field.is_none() => self.save_factory(cx),
+            // What is typed goes in first; refused, nothing is written.
+            Id::SaveLine if self.field == Some(Field::Setting) => {
+                if self.apply_settings(cx) {
+                    self.save_factory(cx);
+                }
+            }
             Id::OpenDashboard => self.show(Screen::Overview, window, cx),
             Id::GoToConversation => self.show(Screen::NewConversation, window, cx),
             Id::GoToTerminal => self.show(Screen::Terminal, window, cx),
@@ -4072,6 +4416,11 @@ impl Render for Shell {
                 .debug_selector(|| "content".into())
                 .children(over),
             )
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" {
+                    this.release_hand(cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 // A Backspace held after it went back must not go on to erase
@@ -4133,6 +4482,10 @@ impl Render for Shell {
                 }
                 // An open name owns its keys, over an overlay too.
                 if this.field == Some(Field::Rename) && this.type_key(Field::Rename, event, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.field == Some(Field::Setting) && this.setting_key(event, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -4362,7 +4715,14 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         ..window_options("Spiral", bounds)
     };
-    let opening = cx.open_window(options, |_, cx| cx.new(|cx| Shell::new(cx, payload)));
+    let opening = cx.open_window(options, |window, cx| {
+        cx.new(|cx| {
+            // A space bar let go in another window is not heard here.
+            cx.observe_window_activation(window, |shell: &mut Shell, _, cx| shell.release_hand(cx))
+                .detach();
+            Shell::new(cx, payload)
+        })
+    });
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
@@ -4588,6 +4948,33 @@ fn main() {
         close_settings_with_main(cx);
         open_main_window(cx, payload);
     });
+}
+
+/// Draw the canvas at another size, what is in the middle of it staying there.
+fn zoom_to(line: &mut Factory, zoom: factory::Zoom) {
+    let ratio = zoom.scale() / line.zoom.scale();
+    let (seen, offset) = (line.flow.bounds().size, line.flow.offset());
+    let kept = |half: f32, at: gpui::Pixels| px((half - (half - f32::from(at)) * ratio).min(0.0));
+    line.flow.set_offset(gpui::point(
+        kept(f32::from(seen.width) / 2.0, offset.x),
+        kept(f32::from(seen.height) / 2.0, offset.y),
+    ));
+    line.zoom = zoom;
+}
+
+/// How far an arrow key moves the view.
+const PAN_STEP: f32 = 80.0;
+
+fn pan_by(line: &mut Factory, key: &str) {
+    let (x, y) = match key {
+        "left" => (PAN_STEP, 0.0),
+        "right" => (-PAN_STEP, 0.0),
+        "up" => (0.0, PAN_STEP),
+        _ => (0.0, -PAN_STEP),
+    };
+    let to = line.flow.offset() + gpui::point(px(x), px(y));
+    line.flow
+        .set_offset(gpui::point(to.x.min(px(0.0)), to.y.min(px(0.0))));
 }
 
 /// The canvas's keys for wiring. `w` takes the picked card's next port in
@@ -5860,6 +6247,7 @@ mod tests {
                     drawn: Default::default(),
                     aim: None,
                     pan: Default::default(),
+                    zoom: Default::default(),
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
@@ -6575,6 +6963,225 @@ mod tests {
             assert!(said.is_some_and(|said| said.contains("trigger")));
         });
         assert_eq!(text(cx), first);
+    }
+
+    /// A window on a small line of its own: one agent, one Slack block.
+    fn canvas_on<'a>(
+        dir: &std::path::Path,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<Shell>, &'a mut VisualTestContext) {
+        use spiral_core::projects::ProjectFolder;
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.state.desk.place = Some("o/a".into());
+            shell.open_factory(window, cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    const SMALL_LINE: &str = "version: 1\nname: ship\ntrigger:\n  type: prompt\nsteps:\n  - id: build\n    block: agent.coding\n  - id: tell\n    block: notify.slack\n    channel: \"#old\"\n    message: Done\n";
+
+    fn middle(cx: &mut VisualTestContext, part: &'static str) -> gpui::Point<gpui::Pixels> {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(part);
+        assert!(bounds.is_some(), "{part} is not drawn");
+        bounds.map(|bounds| bounds.center()).unwrap_or_default()
+    }
+
+    fn clicks(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, times: usize) {
+        for click_count in 1..=times {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                click_count,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn slack_field(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext, name: &str) -> String {
+        shell.update(cx, |shell, _| {
+            let line = shell.factory().map(|line| line.draft.line().clone());
+            let step = line.as_ref().and_then(|line| line.step("tell"));
+            step.and_then(|step| step.text(name))
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
+    #[gpui::test]
+    fn a_slack_block_is_set_by_double_click_and_kept_over_a_restart(cx: &mut TestAppContext) {
+        let dir = desk_home("slack-settings");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let (shell, window) = canvas_on(&dir, cx);
+        let card = middle(window, "card-tell");
+        clicks(window, card, 2);
+        assert!(window.debug_bounds("factory-settings").is_some());
+        // The keys are on the channel; a needed field cannot be emptied.
+        window.simulate_keystrokes("cmd-backspace enter");
+        let error = shell.read_with(window, |shell, _| {
+            shell.settings.as_ref().and_then(|open| open.error.clone())
+        });
+        assert_eq!(error.as_deref(), Some("`channel` is needed."));
+        window.simulate_keystrokes("cmd-s");
+        assert_eq!(
+            factory_file::read(&dir).ok().flatten().as_deref(),
+            Some(SMALL_LINE)
+        );
+        window.simulate_input("#shipped");
+        window.simulate_keystrokes("tab cmd-backspace");
+        window.simulate_input("It is out");
+        // ⌘S takes what is typed with it.
+        window.simulate_keystrokes("cmd-s");
+        assert_eq!(slack_field(&shell, window, "channel"), "#shipped");
+        let saved = factory_file::read(&dir).ok().flatten().unwrap_or_default();
+        assert!(
+            saved.contains("#shipped") && saved.contains("It is out"),
+            "{saved}"
+        );
+        window.simulate_keystrokes("escape escape");
+        let open = shell.read_with(window, |shell, _| shell.settings.is_some());
+        assert!(!open);
+        // Another window on the same folder is the app after a restart.
+        let (again, window) = canvas_on(&dir, cx);
+        assert_eq!(slack_field(&again, window, "channel"), "#shipped");
+        assert_eq!(slack_field(&again, window, "message"), "It is out");
+        let card = middle(window, "card-tell");
+        clicks(window, card, 1);
+        window.simulate_keystrokes("i");
+        let shown = again.update(window, |shell, _| {
+            let view = shell.settings_view("o/a");
+            let fields = view.map(|view| view.fields).unwrap_or_default();
+            fields
+                .into_iter()
+                .map(|field| field.line.text)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            shown.get(..2),
+            Some(&["#shipped".to_string(), "It is out".into()][..])
+        );
+        // A card with nothing to set says where it is set.
+        let trigger = middle(window, "card-trigger.card");
+        clicks(window, trigger, 2);
+        let none = again.read_with(window, |shell, _| {
+            shell.settings_view("o/a").and_then(|view| view.none)
+        });
+        assert_eq!(none.as_deref(), Some("The trigger is set in the file."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn the_canvas_zooms_and_a_card_still_lands_where_it_is_let_go(cx: &mut TestAppContext) {
+        let dir = desk_home("canvas-zoom");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let (shell, cx) = canvas_on(&dir, cx);
+        let width = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("card-build")
+                .map(|card| f32::from(card.size.width))
+        };
+        assert_eq!(width(cx), Some(205.0));
+        cx.simulate_keystrokes("cmd-=");
+        assert_eq!(width(cx), Some(256.0));
+        cx.simulate_keystrokes("cmd-- cmd--");
+        assert_eq!(width(cx), Some(184.5));
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(width(cx), Some(205.0));
+        // The buttons do the same, and stop at the largest.
+        for _ in 0..12 {
+            let larger = middle(cx, "factory-zoom-in");
+            clicks(cx, larger, 1);
+        }
+        assert_eq!(width(cx), Some(410.0));
+        for _ in 0..3 {
+            let smaller = middle(cx, "factory-zoom-out");
+            clicks(cx, smaller, 1);
+        }
+        assert_eq!(width(cx), Some(256.0));
+        // Held where its title is and let go 100 right, 200 down.
+        let from = middle(cx, "card-build");
+        let to = from + gpui::point(gpui::px(100.0), gpui::px(200.0));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(3.0), gpui::px(3.0)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        let now = middle(cx, "card-build");
+        let off = now - to;
+        assert!(
+            f32::from(off.x).abs() < 5.0 && f32::from(off.y).abs() < 5.0,
+            "{off:?}"
+        );
+        let at = shell.update(cx, |shell, _| {
+            let line = shell.factory()?;
+            let canvas = spiral_core::factory_line::canvas::canvas(line.draft.line());
+            let card = canvas
+                .cards
+                .iter()
+                .find(|card| card.title.contains("oding"));
+            card.and_then(|card| card.at)
+        });
+        assert!(at.is_some(), "the place is in the line");
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(width(cx), Some(205.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn space_and_a_drag_move_the_view_and_no_card(cx: &mut TestAppContext) {
+        let dir = desk_home("canvas-pan");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let (shell, cx) = canvas_on(&dir, cx);
+        cx.simulate_keystrokes("cmd-= cmd-= cmd-= cmd-= cmd-=");
+        let offset = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let at = shell.factory().map(|line| line.flow.offset());
+                at.map(|at| (f32::from(at.x), f32::from(at.y)))
+                    .unwrap_or_default()
+            })
+        };
+        let start = offset(cx);
+        cx.simulate_keystrokes("space");
+        let from = middle(cx, "factory-hand");
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let to = from - gpui::point(gpui::px(120.0), gpui::px(0.0));
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+        let dragged = offset(cx);
+        assert_eq!(dragged.0, start.0 - 120.0, "{start:?} {dragged:?}");
+        let space = gpui::Keystroke::parse("space").unwrap_or_default();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |shell, _| shell.hand));
+        assert!(cx.debug_bounds("factory-hand").is_none());
+        // The arrows are the keys' way.
+        cx.simulate_keystrokes("left");
+        assert_eq!(offset(cx).0, (dragged.0 + 80.0).min(0.0));
+        let unsaved = shell.update(cx, |shell, _| {
+            shell.factory().map(|line| line.draft.unsaved())
+        });
+        assert_eq!(unsaved, Some(false), "moving the view changes no file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A real drag from the palette onto the canvas, then the keys, then the

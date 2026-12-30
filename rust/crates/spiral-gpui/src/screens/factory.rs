@@ -21,7 +21,9 @@ use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
 use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
-use crate::shell::{acts, framed_screen, inert, rename_control, OnAction, Rename, ShellAction};
+use crate::shell::{
+    acts, framed_screen, inert, rename_control, OnAction, Rename, SearchText, ShellAction,
+};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
     FONT_MONO, FONT_UI, GOLD400, GOLD500, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD,
@@ -57,6 +59,7 @@ const SPACE: f32 = 28.0;
 const TRACK: f32 = 20.0;
 /// The most of the file the panel shows at once.
 const PANEL_LINES: f32 = 211.0;
+const SETTINGS_WIDTH: f32 = 300.0;
 
 /// What a person can do on this screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +87,18 @@ pub enum Act {
     Scopes,
     /// Save the newest run's proof where the person says.
     SaveProof,
+    /// Open a card's settings.
+    Inspect(Place),
+    /// Type in this field of the open settings.
+    Field(usize),
+    /// Give a field that takes set words one of them.
+    Choose(usize, &'static str),
+    /// Put the settings in the line.
+    Apply,
+    CloseSettings,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     /// Put the caret at a place in the file; `true` stretches the selection.
     Point(usize, bool),
     /// Select the word there; `true` takes the whole line.
@@ -106,7 +121,59 @@ pub type Grab = Rc<Cell<(i64, i64)>>;
 /// Where each card was drawn last, by its name in the file's `layout`.
 pub type Spots = Rc<RefCell<BTreeMap<String, (i64, i64)>>>;
 
-/// Where the middle button was last, while it pans.
+/// The sizes the canvas can be drawn at, in percent.
+const ZOOMS: [u16; 9] = [50, 60, 75, 90, 100, 125, 150, 175, 200];
+
+/// How large the canvas is drawn, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zoom(pub u16);
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom(100)
+    }
+}
+
+impl Zoom {
+    pub fn scale(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+
+    /// The next size up; the same one at the largest.
+    pub fn closer(self) -> Zoom {
+        let next = ZOOMS.iter().find(|size| **size > self.0);
+        Zoom(next.copied().unwrap_or(self.0))
+    }
+
+    /// The next size down; the same one at the smallest.
+    pub fn farther(self) -> Zoom {
+        let next = ZOOMS.iter().rev().find(|size| **size < self.0);
+        Zoom(next.copied().unwrap_or(self.0))
+    }
+}
+
+/// The open settings of a card.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub title: SharedString,
+    pub about: SharedString,
+    /// Why there is nothing to set.
+    pub none: Option<SharedString>,
+    pub fields: Vec<SettingField>,
+    pub error: Option<SharedString>,
+    /// Something typed is not in the line yet.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingField {
+    pub name: &'static str,
+    pub required: bool,
+    pub words: Option<&'static [&'static str]>,
+    pub line: SearchText,
+}
+
+/// Where the pointer was last, while it pans.
 pub type Pan = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
 
 impl Render for Dragged {
@@ -134,6 +201,10 @@ pub struct View {
     /// Filled as the cards are drawn.
     pub drawn: Spots,
     pub pan: Pan,
+    pub zoom: Zoom,
+    /// The space bar is down: a drag moves the view.
+    pub hand: bool,
+    pub settings: Option<Settings>,
     pub canvas: Canvas,
     /// How many cards stand side by side.
     pub columns: usize,
@@ -181,19 +252,13 @@ pub fn factory(
     let rows = view.canvas.rows(view.columns);
     let to_end = on.clone();
     let under = flow.clone();
-    let (panned, from) = (flow.clone(), view.pan.clone());
-    let area = div()
-        .id("factory-flow")
-        .flex_1()
-        .min_h(px(0.0))
-        .track_scroll(flow)
-        .map(|area| match free {
-            true => area.overflow_scroll(),
-            false => area.overflow_y_scroll(),
-        })
-        // The middle button takes hold of the canvas and moves it.
-        .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, _| {
-            let held = event.pressed_button == Some(gpui::MouseButton::Middle);
+    let zoom = view.zoom;
+    let z = zoom.scale();
+    // What the pointer drags the view by.
+    let pan = |button: gpui::MouseButton| {
+        let (panned, from) = (flow.clone(), view.pan.clone());
+        move |event: &gpui::MouseMoveEvent, window: &mut Window, _: &mut App| {
+            let held = event.pressed_button == Some(button);
             if let Some(from) = from.replace(held.then_some(event.position)) {
                 if held {
                     let to = panned.offset() + (event.position - from);
@@ -201,9 +266,20 @@ pub fn factory(
                     window.refresh();
                 }
             }
+        }
+    };
+    let area = div()
+        .id("factory-flow")
+        .size_full()
+        .track_scroll(flow)
+        .map(|area| match free || zoom.0 > 100 {
+            true => area.overflow_scroll(),
+            false => area.overflow_y_scroll(),
         })
+        // The middle button takes hold of the canvas and moves it.
+        .on_mouse_move(pan(gpui::MouseButton::Middle))
         .on_drop(move |dragged: &Dragged, window, cx| {
-            let at = point_of(&under, window, dragged);
+            let at = point_of(&under, window, dragged, zoom);
             let act = Act::Drop(dragged.clone(), None, at);
             to_end(ShellAction::Factory(act), window, cx)
         })
@@ -212,17 +288,49 @@ pub fn factory(
             false => div()
                 .flex()
                 .flex_col()
-                .py(px(FLOW_TOP))
-                .px(px(FLOW_SIDE))
+                .flex_shrink_0()
+                .py(px(FLOW_TOP * z))
+                .px(px(FLOW_SIDE * z))
+                // Wider than the window once drawn larger: it scrolls to it.
+                .when(zoom.0 > 100, |rows| {
+                    let wide = view.columns as f32 * (CARD + ARROW) + 2.0 * FLOW_SIDE;
+                    rows.w(px(wide * z))
+                })
                 .children(rows.into_iter().enumerate().map(|(at, row)| {
                     div()
-                        .child(space(at, &row.above, view.columns))
+                        .child(space(at, &row.above, view.columns, z))
                         .child(cards(view, row.cards, flow, on))
                 }))
                 .into_any_element(),
         })
         // The panel lies over the end of the line; this lets it scroll out.
         .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
+    // While space is down the whole canvas is one thing to drag, its cards
+    // too.
+    let hand = view.hand.then(|| {
+        div()
+            .id("factory-hand")
+            .debug_selector(|| "factory-hand".into())
+            .absolute()
+            .inset_0()
+            .occlude()
+            .cursor_grab()
+            .on_mouse_move(pan(gpui::MouseButton::Left))
+    });
+    let area = div()
+        .relative()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(area)
+        .children(hand)
+        // The corner the file's panel leaves free.
+        .child(
+            div()
+                .absolute()
+                .left(px(12.0))
+                .bottom(px(16.0))
+                .child(zoom_control(view.zoom, on)),
+        );
     div()
         .flex()
         .flex_row()
@@ -245,7 +353,8 @@ pub fn factory(
                 .child(modes(view))
                 .children(wiring_bar(view, on))
                 .child(area)
-                .child(panel(view, file, on)),
+                .child(panel(view, file, on))
+                .children(view.settings.as_ref().map(|open| inspector(open, on))),
         )
 }
 
@@ -379,6 +488,230 @@ fn modes(view: &View) -> impl IntoElement {
         .child(pill("⚡ Event · webhook", 23.0))
         .child(pill("◷ Polling · 30s fallback", 19.0))
         .child(pill("◷ Schedule · cron", 19.0))
+}
+
+/// Smaller, the size now (click for 100%), larger.
+fn zoom_control(zoom: Zoom, on: &OnAction) -> impl IntoElement {
+    let part = |id: &'static str, words: String, tip: &'static str, what: Act, live: bool| {
+        let words = div()
+            .debug_selector(move || id.into())
+            .px(px(6.0))
+            .text_color(rgb(if live { TEXT } else { TEXT_MUTED }))
+            .child(words);
+        div()
+            .id((id, 0usize))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .child(acts(id, on, act(what), Feel::Words, words))
+    };
+    let (smallest, largest) = (zoom.farther() == zoom, zoom.closer() == zoom);
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .py(px(3.0))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(RADIUS_MD))
+        .bg(rgb(SURFACE1))
+        .font_family(FONT_UI)
+        .text_size(px(LABEL_SIZE))
+        .occlude()
+        .child(part(
+            "factory-zoom-out",
+            "−".into(),
+            match smallest {
+                true => "This is the smallest size",
+                false => "Zoom out (⌘−)",
+            },
+            Act::ZoomOut,
+            !smallest,
+        ))
+        .child(part(
+            "factory-zoom-reset",
+            format!("{}%", zoom.0),
+            "Back to 100% (⌘0)",
+            Act::ZoomReset,
+            true,
+        ))
+        .child(part(
+            "factory-zoom-in",
+            "+".into(),
+            match largest {
+                true => "This is the largest size",
+                false => "Zoom in (⌘=)",
+            },
+            Act::ZoomIn,
+            !largest,
+        ))
+}
+
+/// A card's settings, over the right of the canvas.
+fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
+    let small = || {
+        div()
+            .text_size(px(CAPTION_SIZE))
+            .line_height(px(CAPTION_LINE))
+            .text_color(rgb(TEXT_MUTED))
+    };
+    let button = |id: &'static str, words: &'static str, tip: &'static str, what: Act| {
+        let words = div()
+            .debug_selector(move || id.into())
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(RADIUS_CONTROL))
+            .text_color(rgb(TEXT))
+            .child(words);
+        div()
+            .id((id, 0usize))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .child(acts(id, on, act(what), Feel::Fitted(RADIUS_CONTROL), words))
+    };
+    let field = |(at, field): (usize, &SettingField)| {
+        let name = match field.required {
+            true => format!("{} · needed", field.name),
+            false => field.name.to_string(),
+        };
+        let value: gpui::AnyElement = match field.words {
+            None => {
+                let selector = format!("factory-setting-{}", field.name);
+                acts(
+                    ("factory-setting", at),
+                    on,
+                    act(Act::Field(at)),
+                    Feel::Field,
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_CONTROL))
+                        .border_1()
+                        .border_color(rgb(match field.line.active {
+                            true => BORDER_STRONG,
+                            false => BORDER,
+                        }))
+                        .bg(rgb(GROUND))
+                        .text_color(rgb(TEXT))
+                        .child(field.line.element("Not set", true)),
+                )
+                .into_any_element()
+            }
+            Some(words) => div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(4.0))
+                .children(words.iter().enumerate().map(|(choice, word)| {
+                    let chosen = field.line.text == *word;
+                    let part = div()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .border_1()
+                        .border_color(rgb(if chosen { BORDER_STRONG } else { BORDER }))
+                        .rounded(px(RADIUS_CONTROL))
+                        .text_color(rgb(if chosen { TEXT } else { TEXT_MUTED }))
+                        .child(match chosen {
+                            true => format!("✓ {word}"),
+                            false => word.to_string(),
+                        });
+                    acts(
+                        ("factory-choice", at * 64 + choice),
+                        on,
+                        act(Act::Choose(at, word)),
+                        Feel::Fitted(RADIUS_CONTROL),
+                        part,
+                    )
+                }))
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .mt(px(10.0))
+            .child(small().child(name))
+            .child(value)
+    };
+    div()
+        .id("factory-settings")
+        .debug_selector(|| "factory-settings".into())
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(SETTINGS_WIDTH))
+        .overflow_y_scroll()
+        .occlude()
+        .p(px(16.0))
+        .border_l_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE1))
+        .text_size(px(LABEL_SIZE))
+        .line_height(px(16.0))
+        .child(
+            div()
+                .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                .text_size(px(BODY_SIZE))
+                .text_color(rgb(TEXT))
+                .child(open.title.clone()),
+        )
+        .child(small().child(open.about.clone()))
+        .children(
+            open.none
+                .clone()
+                .map(|why| div().mt(px(10.0)).text_color(rgb(TEXT_SOFT)).child(why)),
+        )
+        .children(open.fields.iter().enumerate().map(field))
+        .children(open.error.clone().map(|error| {
+            div()
+                .mt(px(10.0))
+                .text_color(rgb(WARNING))
+                .child(format!("■ {error}"))
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .mt(px(14.0))
+                .when(!open.fields.is_empty(), |row| {
+                    row.child(button(
+                        "factory-apply",
+                        "Apply ⏎",
+                        "Put these in the line. Save blueprint keeps them.",
+                        Act::Apply,
+                    ))
+                })
+                .when(open.fields.is_empty(), |row| {
+                    row.child(button(
+                        "factory-settings-file",
+                        "Open the file",
+                        "Change this card in spiral.factory.yaml",
+                        Act::ShowFile,
+                    ))
+                })
+                .child(button(
+                    "factory-settings-close",
+                    "Close esc",
+                    "Close the settings, and drop what is not applied",
+                    Act::CloseSettings,
+                )),
+        )
+        .when(open.changed, |panel| {
+            panel.child(small().mt(px(8.0)).child("Not applied yet."))
+        })
+        .when(!open.fields.is_empty(), |panel| {
+            panel.child(
+                small()
+                    .mt(px(8.0))
+                    .child("Tab moves on. Save blueprint (⌘S) keeps the line."),
+            )
+        })
 }
 
 fn pill(words: SharedString, size: f32, height: f32) -> Div {
@@ -552,7 +885,7 @@ fn done_block() -> Div {
 }
 
 /// Where on the canvas what is dragged would be put.
-fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i64) {
+fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged, zoom: Zoom) -> (i64, i64) {
     let origin = flow.bounds().origin + flow.offset();
     let at = window.mouse_position() - origin;
     // A new card has no hold yet: it lands with the mouse in its title.
@@ -561,8 +894,8 @@ fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i6
         Dragged::New(..) | Dragged::Wire(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
     };
     (
-        (f32::from(at.x) - FLOW_SIDE).round() as i64 - x,
-        (f32::from(at.y) - FLOW_TOP).round() as i64 - y,
+        (f32::from(at.x) / zoom.scale() - FLOW_SIDE).round() as i64 - x,
+        (f32::from(at.y) / zoom.scale() - FLOW_TOP).round() as i64 - y,
     )
 }
 
@@ -635,6 +968,7 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         })
         .collect();
     let color = |fails: bool| rgb(if fails { WARNING } else { TEXT_MUTED });
+    let z = view.zoom.scale();
     let labels: Vec<_> = wires
         .iter()
         .filter(|(_, _, name)| !name.is_empty())
@@ -642,9 +976,9 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
             let (x, y) = turns[turns.len() / 2];
             div()
                 .absolute()
-                .left(px(FLOW_SIDE + x + 3.0))
-                .top(px(FLOW_TOP + y - 14.0))
-                .text_size(px(BADGE_SIZE))
+                .left(px((FLOW_SIDE + x + 3.0) * z))
+                .top(px((FLOW_TOP + y - 14.0) * z))
+                .text_size(px(BADGE_SIZE * z))
                 .text_color(rgb(if *fails { WARNING } else { TEXT_SOFT }))
                 .child(name.clone())
         })
@@ -653,7 +987,9 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             let origin = bounds.origin;
-            let at = |(x, y): (f32, f32)| origin + gpui::point(px(FLOW_SIDE + x), px(FLOW_TOP + y));
+            let at = |(x, y): (f32, f32)| {
+                origin + gpui::point(px((FLOW_SIDE + x) * z), px((FLOW_TOP + y) * z))
+            };
             for (turns, fails, _) in &wires {
                 let mut path = gpui::PathBuilder::stroke(px(1.0));
                 for (step, turn) in turns.iter().enumerate() {
@@ -678,15 +1014,16 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
     .size_full();
     div()
         .relative()
-        .w(px(wide + 2.0 * FLOW_SIDE))
-        .h(px(high + ROW_PITCH + 2.0 * FLOW_TOP))
+        .flex_shrink_0()
+        .w(px((wide + 2.0 * FLOW_SIDE) * z))
+        .h(px((high + ROW_PITCH + 2.0 * FLOW_TOP) * z))
         .child(lines)
         .children(labels)
         .children(spots.iter().enumerate().map(|(at, (x, y))| {
             div()
                 .absolute()
-                .left(px(FLOW_SIDE + x))
-                .top(px(FLOW_TOP + y))
+                .left(px((FLOW_SIDE + x) * z))
+                .top(px((FLOW_TOP + y) * z))
                 .child(card(view, at, flow, on))
         }))
 }
@@ -710,13 +1047,13 @@ fn cards(
                 .items_center()
                 .child(card(view, at, flow, on))
                 .when(at + 1 < last, |pair| {
-                    pair.child(arrow(&view.canvas.next(at)))
+                    pair.child(arrow(&view.canvas.next(at), view.zoom.scale()))
                 })
         }))
 }
 
 /// The ways from a card to the one beside it; an empty place when none goes.
-fn arrow(ways: &[&Link]) -> impl IntoElement {
+fn arrow(ways: &[&Link], z: f32) -> impl IntoElement {
     let names: Vec<&str> = ways
         .iter()
         .map(|way| way.name.as_str())
@@ -725,15 +1062,15 @@ fn arrow(ways: &[&Link]) -> impl IntoElement {
     let fails = !ways.is_empty() && ways.iter().all(|way| way.fails);
     div()
         .flex_shrink_0()
-        .w(px(ARROW))
+        .w(px(ARROW * z))
         .text_center()
         .when(!names.is_empty(), |edge| {
             edge.child(
                 div()
                     .truncate()
                     .font_weight(FontWeight(HEADING_WEIGHT as f32))
-                    .text_size(px(BADGE_SIZE))
-                    .line_height(px(12.0))
+                    .text_size(px(BADGE_SIZE * z))
+                    .line_height(px(12.0 * z))
                     .text_color(rgb(if fails { WARNING } else { TEXT_SOFT }))
                     .child(names.join(" / ")),
             )
@@ -741,8 +1078,8 @@ fn arrow(ways: &[&Link]) -> impl IntoElement {
         .when(!ways.is_empty(), |edge| {
             edge.child(
                 div()
-                    .text_size(px(BODY_SIZE))
-                    .line_height(px(17.0))
+                    .text_size(px(BODY_SIZE * z))
+                    .line_height(px(17.0 * z))
                     .text_color(rgb(if fails { WARNING } else { TEXT_MUTED }))
                     .child("→"),
             )
@@ -751,6 +1088,8 @@ fn arrow(ways: &[&Link]) -> impl IntoElement {
 
 fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
     let card: &Card = &view.canvas.cards[at];
+    let zoom = view.zoom;
+    let z = zoom.scale();
     let live = card.place.step().and_then(|id| view.live.get(id));
     let live = live.filter(|_| matches!(card.place, Place::Step(_)));
     let held = card.place.step().and_then(|id| view.held.get(id));
@@ -766,30 +1105,30 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         (None, false, false) => BORDER,
     };
     let look = div()
-        .w(px(CARD))
-        .min_h(px(CARD_HEIGHT))
-        .py(px(12.0))
-        .px(px(14.0))
+        .w(px(CARD * z))
+        .min_h(px(CARD_HEIGHT * z))
+        .py(px(12.0 * z))
+        .px((px(14.0)) * z)
         .border_1()
         .border_color(rgb(edge))
-        .rounded(px(CARD_RADIUS))
+        .rounded(px(CARD_RADIUS * z))
         .bg(rgb(if strong { SURFACE3 } else { SURFACE2 }))
-        .child(kind_line(card, live, held.is_some()))
+        .child(kind_line(card, live, held.is_some(), z))
         .child(
             div()
-                .mt(px(5.0))
+                .mt(px(5.0 * z))
                 .font_weight(FontWeight(HEADING_WEIGHT as f32))
-                .text_size(px(BODY_SIZE))
-                .line_height(px(17.0))
+                .text_size(px(BODY_SIZE * z))
+                .line_height(px(17.0 * z))
                 .text_color(rgb(TEXT))
                 .child(card.title.clone()),
         )
         .when(!card.about.is_empty(), |look| {
             look.child(
                 div()
-                    .mt(px(3.0))
-                    .text_size(px(NOTE_SIZE))
-                    .line_height(px(NOTE_LINE))
+                    .mt(px(3.0 * z))
+                    .text_size(px(NOTE_SIZE * z))
+                    .line_height(px(NOTE_LINE * z))
                     .text_color(rgb(TEXT_MUTED))
                     .child(card.about.clone()),
             )
@@ -800,23 +1139,24 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
                 Mode::Polling | Mode::Schedule => "◷",
             };
             let words = format!("{sign} {words}").into();
-            let badge = pill(words, BADGE_SIZE, 23.0).px(px(7.0)).bg(rgb(SURFACE1));
-            div().flex().flex_row().mt(px(8.0)).child(badge)
+            let badge = pill(words, BADGE_SIZE * z, 23.0 * z)
+                .px((px(7.0)) * z)
+                .bg(rgb(SURFACE1));
+            div().flex().flex_row().mt(px(8.0 * z)).child(badge)
         }))
         .when(card.place == Place::Trigger, |look| {
             look.children(
                 view.heard
                     .iter()
-                    .map(|(works, words)| note(if *works { "●" } else { "■" }, words, *works)),
+                    .map(|(works, words)| note(if *works { "●" } else { "■" }, words, *works, z)),
             )
         })
-        .when_some(held, |look, why| look.child(note("■", why, false)))
+        .when_some(held, |look, why| look.child(note("■", why, false, z)))
         .when(!card.criteria.is_empty(), |look| {
-            look.child(div().h(px(6.0))).children(
-                card.criteria.iter().map(|(name, words)| {
-                    criterion(words.clone().into(), view.proven.contains(name))
-                }),
-            )
+            look.child(div().h(px(6.0 * z)))
+                .children(card.criteria.iter().map(|(name, words)| {
+                    criterion(words.clone().into(), view.proven.contains(name), z)
+                }))
         });
     let place = card.place.clone();
     let dropped = on.clone();
@@ -831,7 +1171,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         .on_drop({
             let place = place.clone();
             move |dragged: &Dragged, window, cx| {
-                let at = point_of(&under, window, dragged);
+                let at = point_of(&under, window, dragged, zoom);
                 let what = Act::Drop(dragged.clone(), Some(place.clone()), at);
                 dropped(act(what), window, cx)
             }
@@ -842,8 +1182,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         move |bounds, _, _| {
             let at = bounds.origin - (within.bounds().origin + within.offset());
             let at = (
-                (f32::from(at.x) - FLOW_SIDE).round() as i64,
-                (f32::from(at.y) - FLOW_TOP).round() as i64,
+                (f32::from(at.x) / z - FLOW_SIDE).round() as i64,
+                (f32::from(at.y) / z - FLOW_TOP).round() as i64,
             );
             drawn.borrow_mut().insert(name, at);
         },
@@ -852,14 +1192,29 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
     part = part.child(noted.absolute().top_0().left_0().size_full());
     let grab = Grab::default();
     let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
-    part = part.on_drag(dragged, |dragged, hold, _, cx: &mut App| {
+    part = part.on_drag(dragged, move |dragged, hold, _, cx: &mut App| {
         if let Dragged::Card(_, _, grab) = dragged {
-            let (x, y) = (f32::from(hold.x), f32::from(hold.y));
+            let (x, y) = (f32::from(hold.x) / z, f32::from(hold.y) / z);
             grab.set((x.round() as i64, y.round() as i64));
         }
         cx.new(|_| dragged.clone())
     });
-    let part = pressed(part, CARD_RADIUS, act(Act::Pick(place)), on);
+    // A second click opens its settings.
+    let selector = format!("card-{}", place.key());
+    let answer = on.clone();
+    let part = part
+        .debug_selector(move || selector.clone())
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Double-click or press I for settings".into()))
+                .into()
+        });
+    let part = press(part, Feel::Fitted(CARD_RADIUS), move |click, window, cx| {
+        let what = match click.click_count() {
+            1 => Act::Pick(place.clone()),
+            _ => Act::Inspect(place.clone()),
+        };
+        answer(act(what), window, cx)
+    });
     // Beside the card, not in it: a click here is not a click on the card.
     let id = match &card.place {
         Place::Step(id) if view.picked.as_ref() == Some(&card.place) => Some(id),
@@ -883,7 +1238,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             .absolute()
             .top_full()
             .left_0()
-            .w(px(CARD))
+            .w(px(CARD * z))
             .mt(px(4.0))
             .px(px(10.0))
             .pb(px(8.0))
@@ -905,7 +1260,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
                 square(BORDER_STRONG)
                     .absolute()
                     .left(px(-PORT_SIDE / 2.0))
-                    .top(px(PORT - PORT_SIDE / 2.0)),
+                    .top(px(PORT * z - PORT_SIDE / 2.0)),
             )
         })
         .children((0..card.ports.len()).map(|port_at| port(view, at, port_at, on)))
@@ -956,8 +1311,10 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
         .id(("factory-port", card_at * 64 + at))
         .debug_selector(move || selector.clone())
         .absolute()
-        .left(px(CARD - PORT_REACH / 2.0))
-        .top(px(port_top(&card.ports, at) - PORT_REACH / 2.0))
+        .left(px(CARD * view.zoom.scale() - PORT_REACH / 2.0))
+        .top(px(
+            port_top(&card.ports, at) * view.zoom.scale() - PORT_REACH / 2.0
+        ))
         .size(px(PORT_REACH))
         .flex()
         .items_center()
@@ -1027,24 +1384,24 @@ fn wiring_bar(view: &View, on: &OnAction) -> Option<impl IntoElement> {
 }
 
 /// What there is to say about a card now, below what it is.
-fn note(sign: &str, words: &SharedString, well: bool) -> impl IntoElement {
+fn note(sign: &str, words: &SharedString, well: bool, z: f32) -> impl IntoElement {
     div()
-        .mt(px(5.0))
-        .text_size(px(NOTE_SIZE))
-        .line_height(px(NOTE_LINE))
+        .mt(px(5.0 * z))
+        .text_size(px(NOTE_SIZE * z))
+        .line_height(px(NOTE_LINE * z))
         .text_color(rgb(if well { TEXT_MUTED } else { WARNING }))
         .child(format!("{sign} {words}"))
 }
 
-fn kind_line(card: &Card, live: Option<&SharedString>, held: bool) -> impl IntoElement {
+fn kind_line(card: &Card, live: Option<&SharedString>, held: bool, z: f32) -> impl IntoElement {
     let set = |words: &'static str| {
         Letters {
             family: FONT_UI,
-            size: BADGE_SIZE,
+            size: BADGE_SIZE * z,
             weight: 400.0,
             color: TEXT_MUTED,
-            line: 12.0,
-            spacing: 1.2,
+            line: 12.0 * z,
+            spacing: 1.2 * z,
             centered: false,
         }
         .set(words)
@@ -1058,7 +1415,7 @@ fn kind_line(card: &Card, live: Option<&SharedString>, held: bool) -> impl IntoE
     div()
         .flex()
         .flex_row()
-        .child(div().flex_1().min_w(px(0.0)).child(set(card.kind)))
+        .child(div().flex_1().min_w(px(0.0 * z)).child(set(card.kind)))
         .when(live.is_some() || held, |line| {
             let (words, color) = match live.filter(|_| !held) {
                 Some(live) => (format!("● {live}"), GOLD500),
@@ -1067,15 +1424,15 @@ fn kind_line(card: &Card, live: Option<&SharedString>, held: bool) -> impl IntoE
             line.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(BADGE_SIZE))
-                    .line_height(px(12.0))
+                    .text_size(px(BADGE_SIZE * z))
+                    .line_height(px(12.0 * z))
                     .text_color(rgb(color))
                     .child(words),
             )
         })
 }
 
-fn criterion(words: SharedString, proven: bool) -> impl IntoElement {
+fn criterion(words: SharedString, proven: bool, z: f32) -> impl IntoElement {
     let (sign, color, state) = match proven {
         true => ("✓", SUCCESS, "evidence"),
         false => ("○", TEXT_MUTED, "waiting"),
@@ -1084,29 +1441,29 @@ fn criterion(words: SharedString, proven: bool) -> impl IntoElement {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(7.0))
-        .h(px(18.0))
-        .text_size(px(NOTE_SIZE))
+        .gap(px(7.0 * z))
+        .h(px(18.0 * z))
+        .text_size(px(NOTE_SIZE * z))
         .text_color(rgb(TEXT_SOFT))
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(9.0))
+                .w(px(9.0 * z))
                 .text_color(rgb(color))
                 .child(sign),
         )
-        .child(div().flex_1().min_w(px(0.0)).truncate().child(words))
+        .child(div().flex_1().min_w(px(0.0 * z)).truncate().child(words))
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(BADGE_SIZE))
+                .text_size(px(BADGE_SIZE * z))
                 .text_color(rgb(TEXT_MUTED))
                 .child(state),
         )
 }
 
 /// The space above a row, with the ways that do not go to the next card.
-fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
+fn space(row: usize, tracks: &[Track], columns: usize, z: f32) -> impl IntoElement {
     let height = match (row, tracks.len()) {
         (0, 0) => 0.0,
         (_, count) => SPACE + TRACK * count.saturating_sub(1) as f32,
@@ -1114,7 +1471,7 @@ fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
     let wide = columns as f32 * (CARD + ARROW) - ARROW;
     div()
         .relative()
-        .h(px(height))
+        .h(px(height * z))
         .children(tracks.iter().enumerate().map(|(at, track)| {
             // Ways that share a column stand side by side.
             let middle =
@@ -1132,10 +1489,10 @@ fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
             let line = |x: f32, top: f32, width: f32, tall: f32| {
                 div()
                     .absolute()
-                    .left(px(x))
-                    .top(px(top))
-                    .w(px(width.max(1.0)))
-                    .h(px(tall.max(1.0)))
+                    .left(px(x * z))
+                    .top(px(top * z))
+                    .w(px((width.max(1.0)) * z))
+                    .h(px((tall.max(1.0)) * z))
                     .border_color(rgb(BORDER_STRONG))
                     .border_dashed()
             };
@@ -1147,18 +1504,18 @@ fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
             // At the last column the words stand left of the line.
             let label = div()
                 .absolute()
-                .top(px(y - 6.0))
-                .px(px(8.0))
-                .py(px(1.0))
+                .top(px((y - 6.0) * z))
+                .px((px(8.0)) * z)
+                .py(px(1.0 * z))
                 .bg(rgb(GROUND))
                 .whitespace_nowrap()
                 .font_weight(FontWeight(HEADING_WEIGHT as f32))
-                .text_size(px(SMALL_SIZE))
-                .line_height(px(SMALL_LINE))
+                .text_size(px(SMALL_SIZE * z))
+                .line_height(px(SMALL_LINE * z))
                 .text_color(rgb(TEXT_SOFT))
                 .map(|label| match words + 180.0 > wide && wide > 400.0 {
-                    true => label.right(px(wide - from + 14.0)),
-                    false => label.left(px(words)),
+                    true => label.right(px((wide - from + 14.0) * z)),
+                    false => label.left(px(words * z)),
                 })
                 .child(track.words.clone());
             div()
@@ -1174,12 +1531,12 @@ fn space(row: usize, tracks: &[Track], columns: usize) -> impl IntoElement {
                     way.child(down(to, below)).child(
                         div()
                             .absolute()
-                            .left(px(to - 10.0))
-                            .w(px(20.0))
-                            .top(px(top))
+                            .left(px((to - 10.0) * z))
+                            .w(px(20.0 * z))
+                            .top(px(top * z))
                             .text_center()
-                            .text_size(px(CAPTION_SIZE))
-                            .line_height(px(CAPTION_LINE))
+                            .text_size(px(CAPTION_SIZE * z))
+                            .line_height(px(CAPTION_LINE * z))
                             .text_color(rgb(TEXT_MUTED))
                             .child(sign),
                     )
