@@ -468,6 +468,71 @@ pub fn rows(state: &AppState) -> Vec<DeskRow> {
     listed(state, &state.filter.query, true)
 }
 
+/// A query that names one work item exactly (issue #5177): `12`, `#12`,
+/// `repo#12`, `owner/repo#12`, or a GitHub issue or pull request link.
+struct Lookup<'a> {
+    owner: Option<&'a str>,
+    repo: Option<&'a str>,
+    number: u64,
+    pull: bool,
+}
+
+impl<'a> Lookup<'a> {
+    /// `None` for free text. `query` is already lowercase.
+    fn parse(query: &'a str) -> Option<Self> {
+        let query = query.trim();
+        let bare = |number, owner, repo| Lookup {
+            owner,
+            repo,
+            number,
+            pull: false,
+        };
+        let digits = query.strip_prefix('#').unwrap_or(query);
+        if let Ok(number) = digits.parse() {
+            return Some(bare(number, None, None));
+        }
+        if let Some((slug, number)) = query.split_once('#') {
+            // The palette's labels drop the owner: `repo#12`.
+            let (owner, repo) = match slug.split_once('/') {
+                Some((owner, repo)) => (Some(owner), repo),
+                None => (None, slug),
+            };
+            let full = format!("{}/{repo}#{number}", owner.unwrap_or("o"));
+            if ItemRef::parse(&full).is_ok() {
+                return Some(bare(number.parse().ok()?, owner, Some(repo)));
+            }
+        }
+        let link = query
+            .strip_prefix("https://")
+            .or_else(|| query.strip_prefix("http://"))
+            .unwrap_or(query);
+        let path = link.strip_prefix("github.com/")?;
+        let mut parts = path.split(['?', '#']).next()?.split('/');
+        let (owner, repo) = (parts.next()?, parts.next()?);
+        let pull = match parts.next()? {
+            "issues" => false,
+            "pull" => true,
+            _ => return None,
+        };
+        Some(Lookup {
+            owner: Some(owner),
+            repo: Some(repo),
+            number: parts.next()?.parse().ok()?,
+            pull,
+        })
+    }
+
+    fn names(&self, view: &ItemView, item: &ItemRef) -> bool {
+        let here = self
+            .owner
+            .is_none_or(|owner| item.owner.eq_ignore_ascii_case(owner))
+            && self
+                .repo
+                .is_none_or(|repo| item.repo.eq_ignore_ascii_case(repo));
+        here && (item.issue == self.number || (self.pull && view.pr == Some(self.number)))
+    }
+}
+
 /// Every work item `query` names, whatever narrows the list: what the
 /// command palette jumps to.
 pub fn search(state: &AppState, query: &str) -> Vec<DeskRow> {
@@ -475,11 +540,11 @@ pub fn search(state: &AppState, query: &str) -> Vec<DeskRow> {
 }
 
 fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
-    let terms: Vec<String> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let query = query.to_lowercase();
+    // An exact reference never falls back to a text match: a miss is an
+    // empty list, not some other item.
+    let lookup = Lookup::parse(&query);
+    let terms: Vec<String> = query.split_whitespace().map(str::to_string).collect();
     let queue = QueueIndex::new(state);
     let mut found: Vec<(&ItemView, DeskRow)> = Vec::new();
     for view in &state.items {
@@ -496,7 +561,11 @@ fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
         }
         let title = title(state, Some(item));
         let usage_limit = usage_limited(now, view);
-        if !terms.is_empty() {
+        if let Some(lookup) = &lookup {
+            if !lookup.names(view, item) {
+                continue;
+            }
+        } else if !terms.is_empty() {
             let text = format!(
                 "{title} {item} {} {}",
                 agent.as_deref().unwrap_or(""),
@@ -1075,5 +1144,44 @@ mod tests {
         state.filter.query = "no such words".into();
         assert!(rows(&state).is_empty());
         assert_eq!(search(&state, "failed").len(), 1);
+    }
+
+    #[test]
+    fn a_number_or_link_names_exactly_that_item() {
+        let mut state = desk_state();
+        state.items = [1, 12, 112]
+            .map(|issue| view(issue, ItemState::Failed, "2026-12-24T11:00:00Z"))
+            .into();
+        state.items[2].pr = Some(40);
+        for query in [
+            "12",
+            " #12 ",
+            "o/r#12",
+            "R#12",
+            "https://github.com/O/R/issues/12",
+            "github.com/o/r/pull/12/files#diff",
+        ] {
+            assert_eq!(issues_of(&search(&state, query)), [12], "{query}");
+        }
+        assert_eq!(
+            issues_of(&search(&state, "https://github.com/o/r/pull/40?w=1")),
+            [112]
+        );
+        // A miss is empty, never the items whose text holds the digits.
+        for query in [
+            "2",
+            "#40",
+            "o/x#12",
+            "x#12",
+            "r#1120",
+            "https://github.com/o/r/issues/40",
+        ] {
+            assert!(search(&state, query).is_empty(), "{query}");
+        }
+        // The list's filters still apply to the named item.
+        state.filter.query = "#12".into();
+        assert_eq!(issues_of(&rows(&state)), [12]);
+        state.desk.agent = Some("nobody".into());
+        assert!(rows(&state).is_empty());
     }
 }

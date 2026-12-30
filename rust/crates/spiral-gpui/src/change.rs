@@ -230,11 +230,9 @@ fn parse_pull(json: &str) -> Option<(Option<String>, PullFacts)> {
     };
     let draft = pull.get("isDraft").and_then(Value::as_bool) == Some(true);
     let state = word(&pull, "state")?.to_lowercase();
-    let checks = pull
-        .get("statusCheckRollup")
-        .and_then(Value::as_array)
+    let rollup = pull.get("statusCheckRollup").and_then(Value::as_array);
+    let checks = spiral_core::ci_poll::newest_checks(rollup.map_or(&[], Vec::as_slice))
         .into_iter()
-        .flatten()
         .filter_map(|check| {
             let name = word(check, "name").or_else(|| word(check, "context"))?;
             // A check run has a conclusion once it ended; a status a state.
@@ -326,6 +324,11 @@ mod tests {
         let (branch, pull) = parse_pull(json).ok_or("no pull")?;
         assert_eq!(branch.as_deref(), Some("fix"));
         assert_eq!(pull.state, "draft");
+        let rerun = r#"{"number":7,"state":"OPEN","statusCheckRollup":[
+            {"name":"a","conclusion":"CANCELLED","startedAt":"2026-12-01T10:00:00Z"},
+            {"name":"a","conclusion":"SUCCESS","startedAt":"2026-12-01T11:00:00Z"}]}"#;
+        let (_, rerun) = parse_pull(rerun).ok_or("no pull")?;
+        assert_eq!(rerun.checks, [("a".to_string(), CheckState::Passed)]);
         let states: Vec<CheckState> = pull.checks.iter().map(|(_, state)| *state).collect();
         assert_eq!(
             states,

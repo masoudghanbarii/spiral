@@ -3630,7 +3630,12 @@ fn parse_check_run(entry: &Value) -> Result<CheckRun, GhError> {
 /// (`status`/`conclusion`) and commit-status entries (`state`). Entries
 /// without a usable name are skipped.
 fn parse_check(entry: &Value) -> Option<Check> {
-    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+    // A check run has a `name`, a commit status a `context`.
+    let name = entry
+        .get("name")
+        .or_else(|| entry.get("context"))
+        .and_then(Value::as_str)?
+        .to_string();
     if let Some(status) = entry.get("status").and_then(Value::as_str) {
         let conclusion = entry
             .get("conclusion")
@@ -3669,7 +3674,8 @@ fn parse_checks(value: &Value) -> Result<Vec<Check>, GhError> {
         .get("statusCheckRollup")
         .and_then(Value::as_array)
         .ok_or_else(|| GhError::Json("no statusCheckRollup array".into()))?;
-    Ok(rollup.iter().filter_map(parse_check).collect())
+    let newest = spiral_core::ci_poll::newest_checks(rollup);
+    Ok(newest.into_iter().filter_map(parse_check).collect())
 }
 
 /// gh's `issue view --json number,createdAt,updatedAt,state,title,body,closedAt,author`.
@@ -4050,12 +4056,12 @@ mod tests {
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "guard",
+                    "context": "guard",
                     "state": "SUCCESS"
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "pending-thing",
+                    "context": "pending-thing",
                     "state": "EXPECTED"
                 }
             ]
@@ -4066,10 +4072,36 @@ mod tests {
         assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[1].status, "in_progress");
         assert_eq!(checks[1].conclusion, None);
+        assert_eq!(checks[2].name, "guard");
         assert_eq!(checks[2].status, "completed");
         assert_eq!(checks[2].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[3].status, "expected"); // not completed
         assert_eq!(checks[3].conclusion, None);
+    }
+
+    #[test]
+    fn parse_checks_drops_a_superseded_run() -> Result<(), GhError> {
+        let run = |conclusion: &str, at: &str| {
+            json!({"name": "test", "workflowName": "ci", "status": "COMPLETED",
+                "conclusion": conclusion, "startedAt": at, "completedAt": at})
+        };
+        let doc = json!({"statusCheckRollup": [
+            run("CANCELLED", "2026-12-01T10:00:00Z"),
+            run("SUCCESS", "2026-12-01T11:00:00Z"),
+        ]});
+        let checks = parse_checks(&doc)?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_checks_keeps_a_failing_commit_status() -> Result<(), GhError> {
+        let doc = json!({"statusCheckRollup": [{"context": "guard", "state": "FAILURE"}]});
+        let checks = parse_checks(&doc)?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("failure"));
+        Ok(())
     }
 
     #[test]
