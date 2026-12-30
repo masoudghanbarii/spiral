@@ -210,8 +210,8 @@ pub fn run_with(repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
     let key = item.to_string();
-    let trace = store.read_item(&item);
-    if let Some(message) = subscription_flag_off(&args.root, &trace.spans) {
+    let spans = spiral_exec::run_control::trail(&store, &item, &store.fleet_spans());
+    if let Some(message) = subscription_flag_off(&args.root, &spans) {
         eprintln!("spiral: {message}");
         return REFUSED;
     }
@@ -219,7 +219,7 @@ pub fn run_with(repo_root: &Path, flags: &[String]) -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    match spiral_core::retry::plan(&trace.spans) {
+    match spiral_core::retry::plan(&spans) {
         Ok(plan) => {
             let mut attrs = serde_json::Map::new();
             attrs.insert(

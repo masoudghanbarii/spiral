@@ -85,6 +85,48 @@ pub fn newest_checks(rollup: &[Value]) -> Vec<&Value> {
     entries.map(|(_, entry)| entry).collect()
 }
 
+// ---------------------------------------------------------------- endings
+
+/// What one word of a check's status, conclusion or state means (issue
+/// #5012). [`ending`] is the one list of these words: the waits, the reruns
+/// and the views all ask it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Passed,
+    /// Ended without a pass or a fail: holds no gate.
+    Neutral,
+    Failed,
+    /// Has not ended.
+    Running,
+}
+
+/// Read a provider's word, in either case: a check run's conclusion, a
+/// commit status's state or a GitLab pipeline's status. A word this does not
+/// know is a failure (`failure`, `error`, `timed_out`, `cancelled`,
+/// `startup_failure`, `stale`, `action_required`, ...): nothing unknown is
+/// green.
+pub fn ending(word: &str) -> Ending {
+    match word.to_ascii_lowercase().as_str() {
+        "success" => Ending::Passed,
+        "neutral" | "skipped" => Ending::Neutral,
+        ""
+        | "pending"
+        | "expected"
+        | "queued"
+        | "requested"
+        | "waiting"
+        | "in_progress"
+        | "created"
+        | "preparing"
+        | "waiting_for_resource"
+        | "running"
+        | "canceling"
+        | "scheduled"
+        | "manual" => Ending::Running,
+        _ => Ending::Failed,
+    }
+}
+
 // --------------------------------------------------------------- statuses
 
 /// The poller's check-status vocabulary (issue #233), derived from gh's
@@ -136,9 +178,10 @@ impl CheckStatus {
     /// are terminal without being failures.
     pub fn from_gh(status: &str, conclusion: Option<&str>) -> CheckStatus {
         match status {
-            "completed" => match conclusion {
-                Some("success") => CheckStatus::Success,
-                Some("neutral") | Some("skipped") => CheckStatus::Neutral,
+            "completed" => match conclusion.map(ending) {
+                Some(Ending::Passed) => CheckStatus::Success,
+                Some(Ending::Neutral) => CheckStatus::Neutral,
+                // Completed with no readable conclusion is no pass.
                 _ => CheckStatus::Failure,
             },
             "in_progress" => CheckStatus::InProgress,
@@ -721,6 +764,32 @@ mod tests {
         assert!(rolled.running.is_empty());
         assert!(rolled.checks[0].dependent && rolled.checks[0].status.is_terminal());
         assert_eq!(evaluate(&Grace::new(300), 120, 30, &rolled), Verdict::Ready);
+    }
+
+    /// Issue #5012: the providers' own words, as they send them.
+    #[test]
+    fn every_raw_word_reads_one_way() {
+        for word in [
+            "FAILURE",
+            "failure",
+            "ERROR",
+            "TIMED_OUT",
+            "CANCELLED",
+            "canceled",
+            "failed",
+            "STARTUP_FAILURE",
+            "STALE",
+            "ACTION_REQUIRED",
+            "something_new",
+        ] {
+            assert_eq!(ending(word), Ending::Failed, "{word}");
+        }
+        assert_eq!(ending("SUCCESS"), Ending::Passed);
+        assert_eq!(ending("SKIPPED"), Ending::Neutral);
+        assert_eq!(ending("NEUTRAL"), Ending::Neutral);
+        for word in ["", "PENDING", "EXPECTED", "queued", "in_progress", "manual"] {
+            assert_eq!(ending(word), Ending::Running, "{word}");
+        }
     }
 
     #[test]

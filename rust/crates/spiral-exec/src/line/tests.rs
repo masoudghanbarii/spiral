@@ -71,6 +71,8 @@ struct Services {
     conflicted: AtomicBool,
     /// No check ever starts.
     unchecked: AtomicBool,
+    /// Checks fail: two workflow runs and a status of another program.
+    red: Mutex<Red>,
 }
 
 impl Services {
@@ -140,6 +142,28 @@ impl Services {
                 )
             }
             ("GET", path) if path.contains("/reviews") => (200, json!([])),
+            ("POST", path) if path.ends_with("/rerun-failed-jobs") => {
+                let workflow = path.rsplit('/').nth(1).and_then(|one| one.parse().ok());
+                let mut red = self.red.lock().unwrap_or_else(PoisonError::into_inner);
+                let workflow = workflow.unwrap_or_default();
+                red.asked.push(workflow);
+                match red.refuses == Some(workflow) {
+                    true => (403, json!({ "message": "too old to rerun" })),
+                    false => (201, json!({})),
+                }
+            }
+            ("GET", path)
+                if path.contains("/check-runs") && self.red.lock().is_ok_and(|red| red.on) =>
+            {
+                let mut red = self.red.lock().unwrap_or_else(PoisonError::into_inner);
+                (200, red.runs())
+            }
+            ("GET", path)
+                if path.contains("/status") && self.red.lock().is_ok_and(|red| red.status) =>
+            {
+                let one = json!({ "context": "guard", "state": "error" });
+                (200, json!({ "statuses": [one] }))
+            }
             ("GET", path)
                 if path.contains("/check-runs") && self.unchecked.load(Ordering::Relaxed) =>
             {
@@ -245,6 +269,45 @@ impl Http for Services {
 
 /// A desk with real git, agents that are shell scripts, and services that
 /// live in memory.
+#[derive(Default)]
+struct Red {
+    on: bool,
+    /// The workflow runs asked for again.
+    asked: Vec<u64>,
+    /// This one is refused.
+    refuses: Option<u64>,
+    /// A status that no rerun reaches fails too.
+    status: bool,
+    /// Looks at the list that still show the first attempt after a rerun.
+    stale: usize,
+    /// The new attempt no longer lists `lint`.
+    gone: bool,
+}
+
+impl Red {
+    fn runs(&mut self) -> Value {
+        let again = !self.asked.is_empty() && self.stale == 0;
+        self.stale = self
+            .stale
+            .saturating_sub(usize::from(!self.asked.is_empty()));
+        let run = |name: &str, id: u64, workflow: u64, how: &str| {
+            let url = format!("https://github.com/o/r/actions/runs/{workflow}/job/{id}");
+            let (id, how) = if again {
+                (id + 10, "success")
+            } else {
+                (id, how)
+            };
+            json!({ "id": id, "name": name, "status": "completed", "conclusion": how,
+                "app": { "slug": "github-actions" }, "details_url": url })
+        };
+        let mut runs = vec![run("tests", 1, 7, "failure")];
+        if !(again && self.gone) {
+            runs.push(run("lint", 2, 8, "startup_failure"));
+        }
+        json!({ "check_runs": runs })
+    }
+}
+
 struct Shop {
     at: tempfile::TempDir,
     project: PathBuf,
@@ -1728,6 +1791,103 @@ fn a_look_that_was_not_allowed_is_said() -> Try {
         said.starts_with("Merge conflicts were not looked for"),
         "{said}"
     );
+    Ok(())
+}
+
+const CHECKED: &str =
+    "steps:\n  - {id: build, block: agent.coding}\n  - {id: ci, block: gate.ci}\n";
+
+/// A shop whose checks fail, and that may or may not start workflows again.
+fn red_shop(rerun: bool, red: Red) -> Result<Shop, String> {
+    let shop = shop()?;
+    shop.connect("github", &["github-code", "github-pr", "github-checks"])?;
+    if rerun {
+        shop.connect("github-actions", &["github-actions"])?;
+    }
+    *shop.services.red.lock().map_err(|e| e.to_string())? = Red { on: true, ..red };
+    Ok(shop)
+}
+
+fn asked_again(shop: &Shop) -> Result<Vec<u64>, String> {
+    Ok(shop
+        .services
+        .red
+        .lock()
+        .map_err(|e| e.to_string())?
+        .asked
+        .clone())
+}
+
+/// Issue #5012: each failed workflow is asked for once, the old answer of
+/// the list is waited out, and the gate goes on.
+#[test]
+fn failed_checks_are_run_again_once() -> Try {
+    let shop = red_shop(
+        true,
+        Red {
+            stale: 2,
+            ..Red::default()
+        },
+    )?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(asked_again(&shop)?, [7, 8]);
+    Ok(())
+}
+
+#[test]
+fn without_the_grant_nothing_is_run_again() -> Try {
+    let shop = red_shop(false, Red::default())?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert!(why.contains("These checks failed: tests, lint."), "{why}");
+    assert_eq!(asked_again(&shop)?, Vec::<u64>::new());
+    Ok(())
+}
+
+/// One refusal leaves the other workflow to be asked for.
+#[test]
+fn a_refused_rerun_is_said() -> Try {
+    let red = Red {
+        refuses: Some(7),
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert_eq!(asked_again(&shop)?, [7, 8]);
+    assert!(why.contains("check `tests` was not rerun:"), "{why}");
+    assert!(why.contains("too old to rerun"), "{why}");
+    assert!(!why.contains("`lint` was not rerun"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn a_foreign_failure_leaves_nothing_to_rerun() -> Try {
+    let red = Red {
+        status: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert_eq!(asked_again(&shop)?, Vec::<u64>::new());
+    assert!(why.contains("not a GitHub Actions job: guard."), "{why}");
+    Ok(())
+}
+
+/// A check that was asked for and never comes back has not passed, however
+/// green the rest is.
+#[test]
+fn a_rerun_check_that_disappears_stays_red() -> Try {
+    let red = Red {
+        gone: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert!(why.contains("These checks failed: lint."), "{why}");
     Ok(())
 }
 

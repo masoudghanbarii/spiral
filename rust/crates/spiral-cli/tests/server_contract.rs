@@ -1957,6 +1957,66 @@ fn test_retry_endpoint_carries_the_follow_up_steering() {
     let _ = std::fs::remove_dir_all(&home2);
 }
 
+/// The runner records a run's finish on the fleet file, without an
+/// item. A failed item whose runs finished there is retryable, not
+/// "in flight" - for every run, not only the newest.
+#[test]
+fn test_retry_reads_the_run_finishes_on_the_fleet_file() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("retry-fleet-finish");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home)?;
+        for (run, ts, kind, attrs) in [
+            (
+                51,
+                "2026-12-10T21:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            (
+                52,
+                "2026-12-11T21:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            (
+                52,
+                "2026-12-11T21:10:00Z",
+                "action_failed",
+                serde_json::json!({"status": "failed"}),
+            ),
+        ] {
+            store.append(&work_span(item, Some(run), ts, kind, attrs))?;
+        }
+        for (run, ts) in [(51, "2026-12-10T21:20:00Z"), (52, "2026-12-11T21:20:00Z")] {
+            let mut finish = work_span(
+                item,
+                Some(run),
+                ts,
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            );
+            finish.item = None;
+            store.append(&finish)?;
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| format!("{e:?}"))?;
+    let port = httpd.listener.local_addr()?.port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!(payload["items"][0]["retry"]["allowed"], true, "{payload}");
+    let (status, body, _) = post(port, RETRY_PATH, b"");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!(payload["of_run"], 52);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
 /// The in-flight guard answers steering too (issue #174's pitfall): a
 /// follow-up against a work item whose run is in the building state is
 /// rejected 409 `attempt_in_flight` - and nothing is appended.
