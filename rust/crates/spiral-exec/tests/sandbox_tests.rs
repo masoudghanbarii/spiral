@@ -1301,7 +1301,12 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
     ]);
     let served_count = Rc::new(RefCell::new(0u64));
     let counter = Rc::clone(&served_count);
+    // What the intake's capacity gate sees at every loop top (issue #4694).
+    let waiting = Rc::new(RefCell::new(Vec::new()));
+    let (seen, line) = (Rc::clone(&waiting), queue.clone());
     let mut stop = move || {
+        seen.borrow_mut()
+            .push((line.len(), line.waiting_jobs().len()));
         *counter.borrow_mut() += 1;
         *counter.borrow() > 12
     };
@@ -1319,6 +1324,13 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
     );
 
     assert_eq!(served, 2, "both parked runs re-dispatched and served");
+    let waiting = waiting.borrow();
+    assert_eq!(waiting.first(), Some(&(2, 2)), "{waiting:?}");
+    assert!(
+        waiting.contains(&(0, 2)),
+        "both parked jobs left the line and still count: {waiting:?}"
+    );
+    assert_eq!(waiting.last(), Some(&(0, 0)), "{waiting:?}");
     assert_eq!(agent.build_calls(), 2, "both resumed runs built");
     let stats = coordinator.stats();
     assert_eq!(stats.created, 2, "the fleet answered the resumed creates");

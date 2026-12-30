@@ -591,6 +591,10 @@ struct QueueInner {
     mirror: Mutex<Option<PathBuf>>,
     /// Set when the host hands this queue the held jobs itself.
     handoff: std::sync::atomic::AtomicBool,
+    /// The jobs the runner took out of the line to wait for a throttled
+    /// image pull (issue #205). They have not started, so the intake's
+    /// capacity gate still counts them (issue #4694).
+    parked: Mutex<Vec<IntakeJob>>,
 }
 
 /// The run in flight (issue #41): the queue-ack comment's `current`
@@ -765,6 +769,35 @@ impl JobQueue {
             .iter()
             .cloned()
             .collect()
+    }
+
+    /// Every job that has not started: the waiting line, then the jobs
+    /// parked for a throttled pull. The intake's capacity gate judges
+    /// this (issue #4694); a popped job stops counting.
+    pub fn waiting_jobs(&self) -> Vec<IntakeJob> {
+        let mut waiting: Vec<IntakeJob> = self.snapshot().into_iter().map(|(job, _)| job).collect();
+        waiting.extend(
+            self.inner
+                .parked
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .cloned(),
+        );
+        waiting
+    }
+
+    /// Publish the runner's pull side line for [`JobQueue::waiting_jobs`].
+    fn set_parked(&self, side_line: &BTreeMap<u64, Vec<(IntakeJob, u64)>>) {
+        *self
+            .inner
+            .parked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = side_line
+            .values()
+            .flatten()
+            .map(|(job, _)| job.clone())
+            .collect();
     }
 
     /// Pop the first resume or continuation of a held item (issue
@@ -6145,6 +6178,7 @@ pub fn serve(
                 for key in expired {
                     pull_parked.remove(&key);
                 }
+                queue.set_parked(&pull_parked);
                 if let Some((opened, reason, parked)) = burst.take() {
                     let (job, run) = due.first().expect("a due entry");
                     let gate_open = sandbox
@@ -6463,6 +6497,7 @@ pub fn serve(
             let tick = now();
             if let Err(wait) = runtime.pull_gate(&job.item, tick) {
                 park_throttled_pull(
+                    queue,
                     store,
                     config,
                     &mut parked_notices,
@@ -6524,6 +6559,7 @@ pub fn serve(
             };
             let tick = now();
             park_throttled_pull(
+                queue,
                 store,
                 config,
                 &mut parked_notices,
@@ -6673,6 +6709,7 @@ pub fn serve(
 /// keeps it.
 #[allow(clippy::too_many_arguments)]
 fn park_throttled_pull(
+    queue: &JobQueue,
     store: &TraceStore,
     config: &RunnerConfig,
     notices: &mut BTreeSet<(String, u64, String)>,
@@ -6701,6 +6738,7 @@ fn park_throttled_pull(
     // waits out (the gate would park it again).
     let due = tick.ceil() as u64 + wait.retry_after_seconds.max(1);
     pull_parked.entry(due).or_default().push((job.clone(), run));
+    queue.set_parked(pull_parked);
     match burst {
         None => *burst = Some((tick, wait.reason.clone(), 1)),
         Some((_, _, parked)) => *parked += 1,
@@ -6716,6 +6754,7 @@ fn reinject_pull_parked(queue: &JobQueue, pull_parked: &mut BTreeMap<u64, Vec<(I
         all.append(entries);
     }
     pull_parked.clear();
+    queue.set_parked(pull_parked);
     for (job, run) in all.into_iter().rev() {
         queue.requeue_front(job, run);
     }
