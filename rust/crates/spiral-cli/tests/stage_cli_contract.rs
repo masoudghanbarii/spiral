@@ -24,11 +24,17 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique(label: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let path = std::env::temp_dir().join(format!(
         "spiral-stage-cli-{}-{}-{label}",
         std::process::id(),
         id
-    ))
+    ));
+    // A reused pid (long-lived self-hosted runner) names an earlier run's
+    // leftovers: every test starts from nothing.
+    match std::fs::remove_dir_all(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("clearing {path:?}: {e}"),
+        _ => path,
+    }
 }
 
 fn item(text: &str) -> ItemRef {
