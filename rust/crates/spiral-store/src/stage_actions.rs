@@ -44,6 +44,7 @@
 //! (ADR-0001 D2). Flock availability of the toolchain is the
 //! assignment store's contract (`std 1.100` file locks).
 
+use crate::lock_holder;
 use crate::trace::{spiral_home, AppendStatus, TraceStore};
 use spiral_core::factory::Mode;
 use spiral_core::span::{ItemRef, Span};
@@ -186,9 +187,13 @@ impl ItemRunLock {
             .mode(0o600)
             .open(&path)?;
         match file.try_lock() {
-            Ok(()) => Ok(ItemRunLock { file }),
+            Ok(()) => {
+                lock_holder::record(&file);
+                Ok(ItemRunLock { file })
+            }
             Err(TryLockError::WouldBlock) => Err(io::Error::other(format!(
-                "the state lock of {item} (run {run}) is held by another mover"
+                "the state lock of {item} (run {run}) is held by another mover{}",
+                lock_holder::words(&path)
             ))),
             Err(TryLockError::Error(e)) => Err(e),
         }

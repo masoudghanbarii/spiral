@@ -25,6 +25,7 @@ use spiral_core::intake::verify_signature;
 use spiral_core::redact::redact;
 use spiral_core::span::span_id;
 use spiral_store::connections;
+use spiral_store::lock_holder;
 use spiral_store::watches::{self, Health, Watched};
 
 use super::{read, tree, Runner, Start};
@@ -134,10 +135,19 @@ impl Watcher {
     ) -> Result<(), String> {
         let words = |error: std::io::Error| error.to_string();
         std::fs::create_dir_all(self.home()).map_err(words)?;
-        let lock = std::fs::File::create(self.home().join("watcher.lock")).map_err(words)?;
+        // Not truncated on open: the file names the program that holds it.
+        let path = self.home().join("watcher.lock");
+        let lock = std::fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(words)?;
         if lock.try_lock().is_err() {
-            return Err("Another Spiral watches already.".into());
+            let holder = lock_holder::words(&path);
+            return Err(format!("Another Spiral{holder} watches already."));
         }
+        lock_holder::record(&lock);
         let listener = TcpListener::bind(("127.0.0.1", PORT));
         let listener = listener.and_then(|one| one.set_nonblocking(true).map(|()| one));
         if let Err(error) = &listener {
