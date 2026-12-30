@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{div, rgb, AnyElement};
 use spiral_core::connectors::page::{counts, sections, standing, Filter, Fold, Folds};
 use spiral_core::connectors::page::{Row, Section, State};
-use spiral_core::connectors::sheet::{Does, Sheet};
+use spiral_core::connectors::sheet::{Does, Field, Sheet};
 use spiral_core::connectors::Connections;
 
 use crate::kit::letters::Letters;
@@ -34,6 +34,8 @@ pub enum Act {
     Connect(&'static str),
     /// A button of the Connect sheet.
     Sheet(Does),
+    /// Write into a field of the sheet.
+    Type(Field),
 }
 
 /// What the page shows.
@@ -44,6 +46,8 @@ pub struct View {
     pub folds: Folds,
     pub search: SearchText,
     pub sheet: Option<Sheet>,
+    /// The sheet's fields, by [`Field::at`]; the key already as dots.
+    pub fields: [SearchText; 3],
 }
 
 pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
@@ -140,7 +144,7 @@ pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
         })
 }
 
-const PLACEHOLDER: &str = "⌕ Search 187 connectors";
+const PLACEHOLDER: &str = "⌕ Search 17 connectors";
 
 fn pill(words: String, filter: Filter, view: &View, on: &OnAction) -> impl IntoElement {
     let on_now = view.filter == filter;
@@ -286,10 +290,6 @@ fn row(row: Row, on: &OnAction) -> impl IntoElement {
         .into_any_element()
     };
     let state = match row.state {
-        State::Planned => div()
-            .text_color(rgb(TEXT_MUTED))
-            .child("Planned")
-            .into_any_element(),
         State::Connect => connect(
             button(BORDER_STRONG, div().px(px(SPACE_S3)))
                 .font_weight(gpui::FontWeight(HEADING_WEIGHT as f32))

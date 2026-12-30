@@ -20,9 +20,9 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 37 removed, 70 unverified |
-| C. Settings items | 291 | 8 blocked, 8 fake, 11 missing, 151 removed, 113 unverified |
+| C. Settings items | 291 | 8 blocked, 159 removed, 124 unverified |
 | D. Main window controls | 100 | 2 blocked, 2 missing, 2 removed, 94 unverified |
-| **Total** | **558** | 10 blocked, 8 fake, 13 missing, 207 removed, 320 unverified |
+| **Total** | **558** | 10 blocked, 2 missing, 215 removed, 331 unverified |
 
 ## Slices and acceptance scripts
 
@@ -424,24 +424,24 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI195 | third-party-cli-agents > Toggle: submit rich input with ctrl enter | Switches "submit rich input with ctrl enter" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
 | SI196 | third-party-cli-agents > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
 | SI197 | Connectors > GitHub: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI198 | Connectors > GitHub: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI198 | Connectors > GitHub: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI199 | Connectors > GitHub Actions: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI200 | Connectors > GitHub Actions: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI200 | Connectors > GitHub Actions: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI201 | Connectors > GitHub Issues: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI202 | Connectors > GitHub Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI202 | Connectors > GitHub Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI203 | Connectors > GitLab: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI204 | Connectors > GitLab: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI204 | Connectors > GitLab: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI205 | Connectors > GitLab CI: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI206 | Connectors > GitLab CI: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI206 | Connectors > GitLab CI: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI207 | Connectors > GitLab Issues: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI208 | Connectors > GitLab Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI208 | Connectors > GitLab Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI209 | Connectors > Linear: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI210 | Connectors > Linear: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI210 | Connectors > Linear: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI211 | Connectors > Slack: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI212 | Connectors > Slack: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
-| SI213 | Connectors > Jira (OAuth and API token, needs site and email) | Connect from the app | keychain reference | none | ---- | missing | S5 |
-| SI214 | Connectors > REST (token, needs host) | Connect from the app | keychain reference | none | ---- | missing | S5 |
-| SI215 | Connectors > Webhook out (secret, needs host) | Connect from the app | keychain reference | none | ---- | missing | S5 |
+| SI212 | Connectors > Slack: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
+| SI213 | Connectors > Jira (OAuth and API token, needs site and email) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: API token by test, not clicked through; Jira OAuth waits on B5 |
+| SI214 | Connectors > REST (token, needs host) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: by test, not clicked through; kept unchecked, the service has no check |
+| SI215 | Connectors > Webhook out (secret, needs host) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: by test, not clicked through; kept unchecked, the service has no check |
 | SI216 | Connectors > Local Git: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI217 | Connectors > Local tests: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI218 | Connectors > Shell: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
@@ -510,14 +510,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI286 | Connectors > MCP: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI288 | Connectors > MCP: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI289 | Connectors > MCP: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
-| SI290 | Connectors > catalog TICKETING & ISSUES: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI291 | Connectors > catalog SOURCE CONTROL: 7 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI292 | Connectors > catalog CHAT & NOTIFICATIONS: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI293 | Connectors > catalog CI/CD: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI294 | Connectors > catalog CLOUD & DEPLOY: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI295 | Connectors > catalog MODELS & AGENTS: 25 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI296 | Connectors > catalog DOCS & KNOWLEDGE: 10 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI297 | Connectors > catalog MORE GROUPS: 76 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
+| SI290 | Connectors > catalog TICKETING & ISSUES: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI291 | Connectors > catalog SOURCE CONTROL: 7 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI292 | Connectors > catalog CHAT & NOTIFICATIONS: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI293 | Connectors > catalog CI/CD: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI294 | Connectors > catalog CLOUD & DEPLOY: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI295 | Connectors > catalog MODELS & AGENTS: 25 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI296 | Connectors > catalog DOCS & KNOWLEDGE: 10 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI297 | Connectors > catalog MORE GROUPS: 76 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
 | SI298 | Connectors > MCP Servers page + Add, server card + | Adds a server | + Add opens ~/.spiral/mcp.toml; the sample server cards are removed | listed.rs what_is_listed_is_what_the_files_say | ---- | unverified | S3: click through the editor opening |
 | SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no header toolbar layout to edit |
 | SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no prompt chip layout to edit; the frame's chips were samples |

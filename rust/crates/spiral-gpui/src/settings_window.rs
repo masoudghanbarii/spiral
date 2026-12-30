@@ -12,8 +12,9 @@ use gpui::{
     PathPromptOptions, Pixels, ScrollHandle, SharedString, Size, Subscription, Task, Window,
     WindowHandle, WindowOptions,
 };
-use spiral_core::connectors::sheet::{self, Does, Sheet};
-use spiral_core::connectors::{Connection, Reach};
+use spiral_core::connectors::sheet::{self, Does, Field, Sheet};
+use spiral_core::connectors::{Connection, Flow, Reach};
+use spiral_core::redact::redact;
 use spiral_core::settings_tabs::friend_address;
 use spiral_core::settings_tabs::{self, SettingsTab};
 use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
@@ -90,6 +91,8 @@ enum Search {
     Servers,
     /// A provider's key.
     Key(provider_keys::Provider),
+    /// A field of the connect sheet.
+    Sheet(Field),
 }
 
 /// A `mailto:` draft to `address` that says where to get Spiral. Whatever
@@ -148,6 +151,9 @@ pub struct SettingsWindow {
     typing: Option<Search>,
     blink: Blink<Search>,
     connectors: connectors::View,
+    /// What is written on the connect sheet, by [`Field::at`]. It is dropped
+    /// with the sheet, and the key is never drawn as it is.
+    written: [Line; 3],
     /// The Connectors tab's search.
     wanted: Line,
     /// The Shortcuts tab's search.
@@ -199,6 +205,7 @@ impl SettingsWindow {
             typing: None,
             blink: Blink::default(),
             connectors: Default::default(),
+            written: Default::default(),
             wanted: Line::default(),
             find: Line::default(),
             recording: None,
@@ -364,30 +371,31 @@ impl SettingsWindow {
     }
 
     fn close_sheet(&mut self) {
+        self.written = Default::default();
+        if matches!(self.typing, Some(Search::Sheet(_))) {
+            self.typing = None;
+        }
         self.trip = None;
         self.connectors.sheet = None;
     }
 
     fn open_sheet(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        // Nothing written for one service goes to another.
+        self.close_sheet();
         self.read_connections();
+        // The page offers no name without a connector.
         let entry = spiral_core::connectors::entry(name);
         let Some(manifest) = entry.and_then(|entry| entry.manifest()) else {
-            // Two of them are triggers, and need no connection.
-            let trigger = match name {
-                "Schedule" => Some("Add a schedule trigger to your line. It needs no connection."),
-                "Webhook in" => Some("Add a webhook trigger to your line. `spiral factory line watch hook` shows its address and secret."),
-                _ => None,
-            };
-            if let Some(words) = trigger {
-                return self.say(name, words, cx);
-            }
-            let (title, body) = crate::shell::not_built(name);
-            return self.say(title, body, cx);
+            return;
         };
         let connection = self.connectors.connections.get(&manifest.id).cloned();
         let folder = (self.outside.folder)(cx);
         let host = connection.as_ref().and_then(|one| one.host.as_deref());
         let signs_in = self.outside.connector.signs_in(&manifest.id, host);
+        let flow = manifest.auth().map(|auth| auth.flow);
+        // Both ways are offered; a sign-in Spiral is not registered for says
+        // so when it is picked.
+        let offered = signs_in || matches!(flow, Some(Flow::Device | Flow::Pkce));
         self.connectors.sheet = Some(Sheet {
             manifest,
             reach: connection
@@ -396,11 +404,40 @@ impl SettingsWindow {
             was: connection.clone(),
             step: match connection {
                 Some(connection) => sheet::Step::Connected(connection),
-                None if signs_in => sheet::Step::Ready,
+                None if offered => sheet::Step::Ready,
                 None => sheet::Step::Key,
             },
             project: folder.and_then(|dir| connect::project_of(&dir).ok()),
         });
+        if !offered {
+            self.write_key();
+        }
+    }
+
+    /// Put up the key form, with what is known of an earlier connection, and
+    /// the keyboard in its first empty field.
+    fn write_key(&mut self) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        sheet.step = sheet::Step::Key;
+        let fields = sheet.fields();
+        if let Some(was) = &sheet.was {
+            for field in &fields {
+                let known = match field {
+                    Field::Host => was.host.clone().unwrap_or_default(),
+                    Field::Account => was.account.clone(),
+                    Field::Key => String::new(),
+                };
+                let line = &mut self.written[field.at()];
+                line.edit = Edit::at_end(&known);
+                line.text = known;
+            }
+        }
+        let empty = fields
+            .iter()
+            .find(|field| self.written[field.at()].text.is_empty());
+        self.typing = empty.or(fields.first()).map(|field| Search::Sheet(*field));
     }
 
     fn act_on_sheet(&mut self, does: Does, cx: &mut Context<Self>) {
@@ -411,8 +448,11 @@ impl SettingsWindow {
         match does {
             Does::Close => self.close_sheet(),
             Does::Reach => {
-                // A sign-in on its way was begun with the reach it had.
-                if matches!(sheet.step, sheet::Step::Waiting(_)) {
+                // A key on its way was begun with the reach it had.
+                if matches!(
+                    sheet.step,
+                    sheet::Step::Waiting(_) | sheet::Step::Checking | sheet::Step::Removing
+                ) {
                     return;
                 }
                 let reach = sheet.turned();
@@ -425,18 +465,7 @@ impl SettingsWindow {
                 sheet.reach = reach;
                 self.read_connections();
             }
-            Does::Disconnect => {
-                if let Err(why) = self.outside.connector.disconnect(&id) {
-                    return self.say("Still connected", why, cx);
-                }
-                self.close_sheet();
-                self.read_connections();
-            }
-            Does::CopyCommand => {
-                let command = sheet.command();
-                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                self.say("Copied. Run it in a terminal", command, cx);
-            }
+            Does::Disconnect => self.disconnect(cx),
             Does::MakeKey => {
                 if let Err(why) = connect::open(&sheet.page().unwrap_or_default()) {
                     self.say("The page did not open", why, cx);
@@ -446,8 +475,126 @@ impl SettingsWindow {
             Does::Authorize if self.outside.connector.signs_in(&id, sheet.host()) => {
                 self.sign_in(String::new(), cx)
             }
-            Does::Authorize => sheet.step = sheet::Step::Key,
+            Does::Authorize
+                if sheet.has_sign_in() && !sheet.was.as_ref().is_some_and(|one| one.by_hand) =>
+            {
+                sheet.step = sheet::Step::Failed(format!(
+                    "Signing in needs Spiral registered with {}, which is not done yet. Use a token.",
+                    sheet.manifest.name
+                ));
+            }
+            Does::Authorize | Does::UseToken => self.write_key(),
+            Does::SaveToken => self.save_token(cx),
         }
+    }
+
+    /// Try what was written, and keep it. The service and the keychain are
+    /// asked off this window's thread.
+    fn save_token(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        let fields = sheet.fields();
+        if fields.is_empty() {
+            return;
+        }
+        let written = |field: Field| {
+            let shown = fields.contains(&field);
+            shown.then(|| self.written[field.at()].text.trim().to_string())
+        };
+        let host = written(Field::Host).or_else(|| sheet.host().map(str::to_string));
+        let account = written(Field::Account).unwrap_or_default();
+        let key = written(Field::Key).unwrap_or_default();
+        // The host and the account are written to a file; a key there is not.
+        let stray = [host.as_deref().unwrap_or(""), account.as_str()]
+            .iter()
+            .any(|words| redact(words) != *words);
+        if stray {
+            sheet.step = sheet::Step::Refused("That looks like a key in the wrong field.".into());
+            return;
+        }
+        let wish = Wish {
+            id: sheet.manifest.id.clone(),
+            scopes: sheet.scopes(),
+            reach: sheet.reach.clone(),
+            host,
+            account,
+        };
+        sheet.step = sheet::Step::Checking;
+        self.typing = None;
+        let connector = self.outside.connector.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    connector.with_key_unless(&wish, &key, &|| stopped.load(Ordering::Relaxed))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.key_tried(made, cx));
+        });
+        self.trip = Some(Trip { stop, _task: task });
+    }
+
+    fn key_tried(&mut self, made: Result<Connection, String>, cx: &mut Context<Self>) {
+        let why = made.as_ref().err().cloned();
+        self.signed_in(made, cx);
+        match why {
+            // What was written stays, to be put right.
+            Some(why) => {
+                self.write_again(why);
+            }
+            None => self.written = Default::default(),
+        }
+    }
+
+    fn write_again(&mut self, why: String) {
+        if let Some(sheet) = &mut self.connectors.sheet {
+            sheet.step = sheet::Step::Refused(why);
+            self.typing = Some(Search::Sheet(Field::Key));
+        }
+    }
+
+    /// Take the key away, off this window's thread: the keychain may wait on
+    /// the person. Closing the sheet does not stop it.
+    fn disconnect(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.connectors.sheet else {
+            return;
+        };
+        let sheet::Step::Connected(was) = sheet.step.clone() else {
+            return;
+        };
+        sheet.step = sheet::Step::Removing;
+        let id = sheet.manifest.id.clone();
+        let connector = self.outside.connector.clone();
+        cx.spawn(async move |this, cx| {
+            let gone = {
+                let id = id.clone();
+                cx.background_executor()
+                    .spawn(async move { connector.disconnect(&id) })
+                    .await
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.read_connections();
+                let open = this.connectors.sheet.as_mut();
+                let open = open.filter(|sheet| sheet.manifest.id == id);
+                match (gone, open) {
+                    (Ok(()), Some(sheet)) if sheet.step == sheet::Step::Removing => {
+                        this.close_sheet();
+                    }
+                    (Err(why), open) => {
+                        if let Some(sheet) = open {
+                            sheet.step = sheet::Step::Connected(was);
+                        }
+                        this.say("Still connected", why, cx);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Ask which folder a run may put files into, then allow it.
@@ -776,6 +923,10 @@ impl SettingsWindow {
 
     /// The search the keyboard types into.
     fn line(&mut self) -> Option<&mut Line> {
+        // The sheet lies over the page: nothing meant for it lands below.
+        if self.connectors.sheet.is_some() && !matches!(self.typing, Some(Search::Sheet(_))) {
+            return None;
+        }
         match self.typing? {
             Search::Tabs => Some(&mut self.query),
             Search::Connectors => Some(&mut self.wanted),
@@ -783,6 +934,7 @@ impl SettingsWindow {
             Search::Friend => Some(&mut self.friend),
             Search::Servers => Some(&mut self.servers),
             Search::Key(provider) => Some(&mut self.keys[provider.at()]),
+            Search::Sheet(field) => Some(&mut self.written[field.at()]),
         }
     }
 
@@ -798,6 +950,10 @@ impl SettingsWindow {
             }
             Act::Connect(name) => self.open_sheet(name, cx),
             Act::Sheet(does) => self.act_on_sheet(does, cx),
+            Act::Type(field) => {
+                self.typing = Some(Search::Sheet(field));
+                window.focus(&self.focus, cx);
+            }
         }
     }
 
@@ -806,6 +962,7 @@ impl SettingsWindow {
         cx.notify();
         match action {
             ShellAction::Menu(command) => self.run(command, window, cx),
+            ShellAction::SearchSettings if self.connectors.sheet.is_some() => {}
             ShellAction::SearchSettings => {
                 self.typing = Some(Search::Tabs);
                 window.focus(&self.focus, cx);
@@ -976,8 +1133,10 @@ impl SettingsWindow {
             | Command::Paste
             | Command::SelectAll => {
                 // A key does not go back out to the clipboard.
-                if matches!(self.typing, Some(Search::Key(_)))
-                    && matches!(command, Command::Copy | Command::Cut)
+                if matches!(
+                    self.typing,
+                    Some(Search::Key(_) | Search::Sheet(Field::Key))
+                ) && matches!(command, Command::Copy | Command::Cut)
                 {
                     return;
                 }
@@ -1001,6 +1160,49 @@ impl SettingsWindow {
         }
     }
 
+    /// The sheet's keys: Tab walks its fields, or asks for them, and Enter
+    /// presses its gold button.
+    fn sheet_key(&mut self, keys: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let command = keys.modifiers.platform;
+        let Some(sheet) = &self.connectors.sheet else {
+            return false;
+        };
+        let fields = sheet.fields();
+        let buttons = sheet.buttons();
+        let at = fields
+            .iter()
+            .position(|field| self.typing == Some(Search::Sheet(*field)));
+        match keys.key.as_str() {
+            "tab" if !fields.is_empty() => {
+                let len = fields.len();
+                let next = match at {
+                    Some(at) if keys.modifiers.shift => (at + len - 1) % len,
+                    Some(at) => (at + 1) % len,
+                    None => 0,
+                };
+                self.typing = fields.get(next).map(|field| Search::Sheet(*field));
+            }
+            "tab" if buttons.iter().any(|one| one.1 == Does::UseToken) => {
+                self.act_on_sheet(Does::UseToken, cx)
+            }
+            "enter" => {
+                if let Some((_, does)) = buttons.last() {
+                    self.act_on_sheet(*does, cx)
+                }
+            }
+            _ => {
+                let Some(Line { text, edit }) = self.line() else {
+                    return false;
+                };
+                match Step::of(&keys.key, keys.modifiers.alt, command) {
+                    Some(step) => edit.move_by(step, keys.modifiers.shift, text),
+                    None => return edit.take(text, keys),
+                }
+            }
+        }
+        true
+    }
+
     /// `false` leaves the key to the bound commands.
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let keys = &event.keystroke;
@@ -1011,7 +1213,7 @@ impl SettingsWindow {
             "escape" if had_toast => {}
             "escape" if self.connectors.sheet.is_some() => self.close_sheet(),
             // The sheet lies over the page and its searches.
-            _ if self.connectors.sheet.is_some() => return false,
+            _ if self.connectors.sheet.is_some() => return self.sheet_key(keys, cx),
             "escape" if self.typing == Some(Search::Connectors) => {
                 self.typing = None;
                 self.wanted = Line::default();
@@ -1123,6 +1325,14 @@ impl Render for SettingsWindow {
                         .query
                         .shown(self.typing == Some(Search::Tabs), self.blink.dark()),
                     connectors: connectors::View {
+                        fields: Field::ALL.map(|field| {
+                            let active = self.typing == Some(Search::Sheet(field));
+                            let shown = self.written[field.at()].shown(active, self.blink.dark());
+                            match field {
+                                Field::Key => provider_keys::masked(shown),
+                                _ => shown,
+                            }
+                        }),
                         search: self
                             .wanted
                             .shown(self.typing == Some(Search::Connectors), self.blink.dark()),
@@ -1182,8 +1392,37 @@ mod tests {
 
     type Sent = Rc<RefCell<Vec<Command>>>;
 
+    /// Takes the one token `good`, and says the same for Slack and the rest.
+    struct Service;
+
+    impl Http for Service {
+        fn send(&self, request: &Request) -> Result<Response, String> {
+            let good = request
+                .headers
+                .iter()
+                .any(|(_, value)| value.ends_with("good"));
+            Ok(Response {
+                status: if good { 200 } else { 401 },
+                headers: Vec::new(),
+                body: if good {
+                    r#"{"login":"ada"}"#.into()
+                } else {
+                    "{}".into()
+                },
+            })
+        }
+    }
+
     fn window(
         cx: &mut TestAppContext,
+    ) -> (gpui::Entity<SettingsWindow>, Sent, &mut VisualTestContext) {
+        window_of(cx, Arc::new(Silent), Arc::new(Memory::default()))
+    }
+
+    fn window_of(
+        cx: &mut TestAppContext,
+        http: Arc<dyn Http>,
+        vault: Arc<Memory>,
     ) -> (gpui::Entity<SettingsWindow>, Sent, &mut VisualTestContext) {
         cx.update(gpui_component::init);
         cx.update(crate::menus::native::bind);
@@ -1202,7 +1441,7 @@ mod tests {
         let outside = Outside {
             forward,
             folder: Rc::new(|_| None),
-            connector: Connector::new(home, Arc::new(Memory::default()), Arc::new(Silent)),
+            connector: Connector::new(home, vault, http),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = SettingsWindow::new(SettingsTab::Account, outside, cx);
@@ -1418,15 +1657,14 @@ mod tests {
                 let sheet = view.connectors.sheet.as_ref();
                 sheet.map(|sheet| sheet.step.clone())
             };
-            // No registration here: a key is the way in.
-            assert_eq!(step(view), Some(sheet::Step::Key));
-            view.act(act(Act::Sheet(Does::CopyCommand)), window, cx);
-            let held = cx.read_from_clipboard().and_then(|item| item.text());
-            assert_eq!(held.as_deref(), Some("spiral connect github --key-stdin"));
+            // Nobody registered it here, so signing in says why it cannot.
+            assert_eq!(step(view), Some(sheet::Step::Ready));
+            view.act(act(Act::Sheet(Does::Authorize)), window, cx);
+            assert!(matches!(step(view), Some(sheet::Step::Failed(_))));
         });
         cx.run_until_parked();
-        // First what was said goes, then the sheet; the window stays.
-        cx.simulate_keystrokes("escape x");
+        // The sheet keeps the keys from the page below; the window stays.
+        cx.simulate_keystrokes("x cmd-f y");
         view.read_with(cx, |view, _| {
             assert!(view.connectors.sheet.is_some() && view.wanted.text.is_empty());
         });
@@ -1710,6 +1948,147 @@ mod tests {
             assert!(view.listed.no_project);
         });
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    fn connect(
+        view: &mut SettingsWindow,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<SettingsWindow>,
+    ) {
+        view.act(ShellAction::Connectors(Act::Connect(name)), window, cx);
+    }
+
+    fn step(view: &SettingsWindow) -> Option<sheet::Step> {
+        let sheet = view.connectors.sheet.as_ref();
+        sheet.map(|sheet| sheet.step.clone())
+    }
+
+    /// Matrix SI198 to SI212: paste, check, keep in the vault, stay
+    /// connected after a restart, and disconnect.
+    #[gpui::test]
+    fn a_token_is_pasted_hidden_checked_kept_and_taken_away(cx: &mut TestAppContext) {
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Service), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Connectors, cx);
+            connect(view, "GitHub", window, cx);
+        });
+        // Tab asks for the token field, which then has the keyboard.
+        cx.simulate_keystrokes("tab");
+        cx.write_to_clipboard(ClipboardItem::new_string("bad".into()));
+        cx.simulate_keystrokes("cmd-v cmd-a cmd-c cmd-x cmd-f");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.written[Field::Key.at()].text, "bad");
+            assert!(view.wanted.text.is_empty() && view.query.text.is_empty());
+        });
+        let held = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(held.as_deref(), Some("bad"), "nothing was copied out");
+        // A refused token leaves the form up for another try.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(step(view), Some(sheet::Step::Refused(_))));
+        });
+        assert_eq!(vault.get("github").map(|key| key.is_some()), Ok(false));
+        cx.write_to_clipboard(ClipboardItem::new_string("good".into()));
+        cx.simulate_keystrokes("cmd-a cmd-v enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(step(view), Some(sheet::Step::Connected(_))));
+            assert!(view.written[Field::Key.at()].text.is_empty());
+        });
+        let kept = vault.get("github").ok().flatten().map(|key| key.key);
+        assert_eq!(kept.as_deref(), Some("good"));
+        let file = std::fs::read_to_string(home.join("connections.json")).unwrap_or_default();
+        assert!(file.contains("ada") && !file.contains("good"), "{file}");
+        // A restart reads the connection again.
+        view.update_in(cx, |view, window, cx| {
+            view.close_sheet();
+            view.connectors.connections.clear();
+            view.show(SettingsTab::Connectors, cx);
+            connect(view, "GitHub", window, cx);
+            assert!(matches!(step(view), Some(sheet::Step::Connected(_))));
+            view.act(
+                ShellAction::Connectors(Act::Sheet(Does::Disconnect)),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.connectors.sheet.is_none() && view.connectors.connections.is_empty());
+        });
+        assert_eq!(vault.get("github").map(|key| key.is_some()), Ok(false));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI213 to SI215: the services that also want a host or an email.
+    #[gpui::test]
+    fn a_host_and_an_email_stand_beside_the_token(cx: &mut TestAppContext) {
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Silent), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Connectors, cx);
+            connect(view, "Jira", window, cx);
+            assert_eq!(view.typing, Some(Search::Sheet(Field::Host)));
+        });
+        cx.simulate_keystrokes("a tab b tab c enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.written.each_ref().map(|line| line.text.as_str()),
+                ["a", "b", "c"]
+            );
+            // Nobody answers here: nothing is kept, and it is said.
+            assert!(matches!(step(view), Some(sheet::Step::Refused(_))));
+        });
+        // What was written for one service does not reach the next.
+        view.update_in(cx, |view, window, cx| {
+            connect(view, "REST", window, cx);
+            assert!(view.written.iter().all(|line| line.text.is_empty()));
+        });
+        // A key in the host field is refused before it reaches any file.
+        let stray = format!("ghp_{}", "a1B2".repeat(9));
+        view.update(cx, |view, cx| {
+            view.written[Field::Host.at()].text = stray.clone();
+            view.written[Field::Key.at()].text = "s3".into();
+            view.act_on_sheet(Does::SaveToken, cx);
+            assert!(matches!(step(view), Some(sheet::Step::Refused(_))));
+            view.written[Field::Host.at()].text = "api.example.com".into();
+            view.act_on_sheet(Does::SaveToken, cx);
+        });
+        cx.run_until_parked();
+        for (name, id) in [("REST", "rest"), ("Webhook out", "webhook-out")] {
+            view.update_in(cx, |view, window, cx| {
+                if id == "webhook-out" {
+                    connect(view, name, window, cx);
+                    view.written[Field::Host.at()].text = "hooks.example.com".into();
+                    view.written[Field::Key.at()].text = "s3".into();
+                    view.act_on_sheet(Does::SaveToken, cx);
+                }
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(view.connectors.connections.contains_key(id), "{id}");
+            });
+            assert_eq!(vault.get(id).map(|key| key.is_some()), Ok(true));
+        }
+        let file = std::fs::read_to_string(home.join("connections.json")).unwrap_or_default();
+        assert!(!file.contains("s3") && !file.contains(&stray), "{file}");
+        // Reconnect puts the form up again with the host it had.
+        view.update_in(cx, |view, window, cx| {
+            connect(view, "REST", window, cx);
+            view.act_on_sheet(Does::Authorize, cx);
+            assert_eq!(view.written[Field::Host.at()].text, "api.example.com");
+            assert_eq!(view.typing, Some(Search::Sheet(Field::Key)));
+        });
         let _ = std::fs::remove_dir_all(home);
     }
 }
