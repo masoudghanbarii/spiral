@@ -151,6 +151,9 @@ fn list(connector: &Connector) -> Result<(), String> {
     let all = connections::read(connector.home()).map_err(|error| error.to_string())?;
     for one in manifests() {
         println!("{}  {}", one.id, state(all.get(&one.id)));
+        if let Some(why) = renewal_trouble(connector, &one.id, all.get(&one.id)) {
+            println!("  the last key renewal failed: {why}");
+        }
         for scope in &one.scopes {
             let granted = all.get(&one.id);
             let granted = granted.is_some_and(|got| got.scopes.contains(&scope.id));
@@ -166,6 +169,14 @@ fn list(connector: &Connector) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why the newest renewal failed, unless the connection was made or found
+/// working since.
+fn renewal_trouble(connector: &Connector, id: &str, one: Option<&Connection>) -> Option<String> {
+    let last = connections::last_refresh(connector.home(), id)?;
+    let checked = one?.checked;
+    last.failed.filter(|_| last.at >= checked)
 }
 
 fn state(connection: Option<&Connection>) -> String {

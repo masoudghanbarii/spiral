@@ -629,7 +629,8 @@ rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" clas
 rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>';
+'<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
+((d.unreadable_items||[]).length?'<div class="warnbar" role="alert">⚠ history could not be read for '+esc(d.unreadable_items.join(', '))+': their state is unknown, not empty</div>':'');
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
 const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};

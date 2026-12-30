@@ -1378,7 +1378,7 @@ fn only_so_many_worktrees_are_made_at_once() -> Try {
         Ok(dir)
     };
     let make = |folder: &Path, id: &str, stop: &dyn Fn() -> bool| {
-        Tree::of(&making, folder, &project, ("line", id), stop)
+        Tree::of(&making, folder, &project, ("line", id), stop, &|_| {})
     };
     let waits = |made: Result<Tree, Trouble>, word: &str| match made {
         Err(Trouble::Blocked(why)) => {
@@ -1426,5 +1426,219 @@ fn only_so_many_worktrees_are_made_at_once() -> Try {
     for (folder, id) in [(extra, "extra"), (temp.path().join("run0"), "run0")] {
         make(&folder, id, &|| false).map_err(|error| format!("{error:?}"))?;
     }
+    Ok(())
+}
+
+/// Fetches over SSH: each of the first ones says its word of `words` and ends,
+/// the ones after reach `origin`. The file it gives counts them.
+fn over_ssh(at: &Path, project: &Path, words_said: &[&str]) -> Result<PathBuf, String> {
+    let (count, script) = (at.join("fetches"), at.join("ssh.sh"));
+    for (nth, word) in words_said.iter().enumerate() {
+        write(&at.join(format!("said{nth}")), &format!("{word}\n"))?;
+    }
+    let text = format!(
+        "n=$(cat '{count}' 2>/dev/null || echo 0)\necho $((n+1)) > '{count}'\n\
+         [ -f '{said}'$n ] && {{ cat '{said}'$n >&2; exit 255; }}\nexec git upload-pack '{origin}'\n",
+        count = count.display(),
+        said = at.join("said").display(),
+        origin = at.join("origin.git").display(),
+    );
+    write(&script, &text)?;
+    let ssh = format!("sh '{}'", script.display());
+    git(project, &["config", "core.sshCommand", &ssh])?;
+    git(project, &["config", "ssh.variant", "simple"])?;
+    let url = "ssh://git@github.com/o/r.git";
+    git(project, &["remote", "set-url", "origin", url])?;
+    Ok(count)
+}
+
+/// A commit at the origin that the project has not seen.
+fn newer(at: &Path) -> Result<String, String> {
+    let origin = at.join("origin.git");
+    let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.test"];
+    let make = ["commit-tree", "main^{tree}", "-p", "main", "-m", "second"];
+    let commit = git(&origin, &[&who[..], &make[..]].concat())?;
+    git(&origin, &["update-ref", "refs/heads/main", &commit])?;
+    Ok(commit)
+}
+
+/// The base a new run's worktree begins at, and what the fetch had to tell.
+fn made(at: &Path, project: &Path) -> (Result<String, String>, Vec<String>) {
+    let told = Mutex::new(Vec::new());
+    let lost = |why: &str| {
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.push(why.to_string());
+    };
+    let folder = at.join("run");
+    let made = std::fs::create_dir_all(&folder)
+        .map_err(words)
+        .and_then(|()| {
+            let making = tree::Making::default();
+            let name = ("line", "one");
+            tree::Tree::of(&making, &folder, project, name, &|| false, &lost)
+                .map(|tree| tree.base)
+                .map_err(|trouble| format!("{trouble:?}"))
+        });
+    let told = told.into_inner().unwrap_or_else(PoisonError::into_inner);
+    (made, told)
+}
+
+fn count(path: &Path) -> Result<String, String> {
+    Ok(std::fs::read_to_string(path).map_err(words)?.trim().into())
+}
+
+#[test]
+fn a_dropped_fetch_is_tried_once_more_and_begins_at_the_newest_commit() -> Try {
+    for word in [
+        "Connection closed by 192.0.2.1 port 22",
+        "Connection reset by 192.0.2.1 port 22",
+        "client_loop: send disconnect: Broken pipe",
+        "fatal: unable to access 'https://x/': LibreSSL SSL_read: unexpected eof while reading",
+        "fatal: unable to access 'https://x/': GnuTLS recv error (-110): \
+         The TLS connection was non-properly terminated.",
+    ] {
+        let temp = tempfile::tempdir().map_err(words)?;
+        let project = project(temp.path())?;
+        let fetches = over_ssh(temp.path(), &project, &[word])?;
+        let newest = newer(temp.path())?;
+        let (base, told) = made(temp.path(), &project);
+        assert_eq!(base?, newest, "{word}");
+        assert_eq!(count(&fetches)?, "2", "{word}");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("tried once more"), "{told:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fetch_dropped_twice_does_not_begin_at_an_old_commit() -> Try {
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let word = "Connection closed by 192.0.2.1 port 22";
+    let fetches = over_ssh(temp.path(), &project, &[word, word])?;
+    let (base, _) = made(temp.path(), &project);
+    let why = base.err().ok_or("it began")?;
+    assert!(why.contains("git fetch"), "{why}");
+    assert_eq!(count(&fetches)?, "2");
+    assert!(!temp.path().join("run/tree").exists());
+    Ok(())
+}
+
+#[test]
+fn a_fetch_that_was_refused_is_not_tried_again() -> Try {
+    for word in [
+        "ssh: connect to host github.com port 22: Connection refused",
+        "git@github.com: Permission denied (publickey).",
+        "Host key verification failed.",
+        "ssh: connect to host connection-reset.test port 22: Operation timed out",
+        "remote: broken pipe",
+        "ssh: Could not resolve hostname jump: nodename nor servname provided\n\
+         Connection closed by UNKNOWN port 65535",
+        "ssh: connect to host jump port 22: Network is unreachable\n\
+         Connection closed by UNKNOWN port 65535",
+        "ssh: connect to host jump port 22: No route to host\n\
+         Connection closed by UNKNOWN port 65535",
+        "Connection closed by UNKNOWN port 65535",
+        "fatal: unable to access 'https://broken pipe/': The requested URL returned error: 500",
+    ] {
+        let temp = tempfile::tempdir().map_err(words)?;
+        let project = project(temp.path())?;
+        let fetches = over_ssh(temp.path(), &project, &[word])?;
+        let old = git(&project, &["rev-parse", "origin/main"])?;
+        let (base, told) = made(temp.path(), &project);
+        assert_eq!(base?, old, "offline, the last known state: {word}");
+        assert_eq!(count(&fetches)?, "1", "{word}");
+        assert!(told[0].contains("last known state"), "{told:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_failure_that_is_no_drop_keeps_the_last_known_state() -> Try {
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let drop = "Connection closed by 192.0.2.1 port 22";
+    let gone = "ssh: Could not resolve hostname github.com: unknown";
+    let fetches = over_ssh(temp.path(), &project, &[drop, gone])?;
+    let old = git(&project, &["rev-parse", "origin/main"])?;
+    newer(temp.path())?;
+    let (base, told) = made(temp.path(), &project);
+    assert_eq!(base?, old);
+    assert_eq!(count(&fetches)?, "2");
+    assert!(told[1].contains("last known state"), "{told:?}");
+    Ok(())
+}
+
+#[test]
+fn what_is_told_of_a_failed_fetch_has_no_password() -> Try {
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let word = "fatal: unable to access https://ada:hunter2@example.test/o/r: error 500";
+    over_ssh(temp.path(), &project, &[word])?;
+    let (_, told) = made(temp.path(), &project);
+    assert!(told[0].contains("https://example.test/o/r"), "{told:?}");
+    assert!(!told[0].contains("hunter2"), "{told:?}");
+    Ok(())
+}
+
+/// The other transport: an HTTP server that drops the first connection.
+#[test]
+fn a_dropped_fetch_over_http_is_tried_once_more() -> Try {
+    use std::io::{Read, Write};
+
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let newest = newer(temp.path())?;
+    let origin = temp.path().join("origin.git");
+    git(&origin, &["update-server-info"])?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").map_err(words)?;
+    let url = format!("http://{}/o.git", server.local_addr().map_err(words)?);
+    git(&project, &["remote", "set-url", "origin", &url])?;
+    git(&project, &["config", "http.proxy", ""])?;
+    let connections = Arc::new(AtomicUsize::new(0));
+    let seen = connections.clone();
+    // It ends with the test's process.
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut part = [0; 8192];
+            let size = stream.read(&mut part).unwrap_or(0);
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                continue;
+            }
+            let request = String::from_utf8_lossy(&part[..size]);
+            let path = request.split([' ', '?']).nth(1).unwrap_or("");
+            let file = path.strip_prefix("/o.git/").map(|path| origin.join(path));
+            let (status, body) = match file.and_then(|file| std::fs::read(file).ok()) {
+                Some(body) => ("200 OK", body),
+                None => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    let (base, told) = made(temp.path(), &project);
+    assert_eq!(base?, newest);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(connections.load(Ordering::SeqCst) > 1);
+    Ok(())
+}
+
+#[test]
+fn a_dropped_fetch_stands_in_the_runs_trace() -> Try {
+    let shop = shop()?;
+    let word = "Connection closed by 192.0.2.1 port 22";
+    over_ssh(shop.at.path(), &shop.project, &[word])?;
+    let (_, how, why) = shop.end("steps:\n  - {id: build, block: agent.coding}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let store = TraceStore::open(shop.at.path().join("home")).map_err(words)?;
+    let told = store.fleet_spans().into_iter().any(|span| {
+        let action = span.attrs.get("action").and_then(Value::as_str);
+        span.kind == "line.action" && action.is_some_and(|action| action.contains(word))
+    });
+    assert!(told);
     Ok(())
 }

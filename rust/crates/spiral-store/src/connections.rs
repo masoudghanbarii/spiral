@@ -2,6 +2,7 @@
 //! signed in, what was granted and for which projects. A key is never in it:
 //! keys stand in the system's keychain (issue #3997).
 
+use serde::{Deserialize, Serialize};
 use spiral_core::connectors::Connections;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,46 @@ pub fn change<T>(home: &Path, change: impl FnOnce(&mut Connections) -> T) -> io:
     file.sync_all()?;
     std::fs::rename(&staged, path(home))?;
     Ok(out)
+}
+
+/// How one renewal of a key ended. It holds no key, address or answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refresh {
+    pub at: u64,
+    pub id: String,
+    /// The reason's category; `None` when the key was renewed.
+    pub failed: Option<String>,
+}
+
+/// The log is put aside (one earlier file stays) when it grows past this.
+const LOG_LIMIT: u64 = 1 << 20;
+
+pub fn refresh_log_path(home: &Path) -> PathBuf {
+    home.join("connection-refreshes.jsonl")
+}
+
+/// Add one line to the log of key renewals.
+pub fn log_refresh(home: &Path, one: &Refresh) -> io::Result<()> {
+    let path = refresh_log_path(home);
+    if std::fs::metadata(&path).is_ok_and(|found| found.len() > LOG_LIMIT) {
+        std::fs::rename(&path, path.with_extension("jsonl.old"))?;
+    }
+    let mut line = serde_json::to_string(one).map_err(io::Error::from)?;
+    line.push('\n');
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(line.as_bytes())
+}
+
+/// The newest renewal of one connection's key. A line that does not read
+/// (a cut-off write) is passed over.
+pub fn last_refresh(home: &Path, id: &str) -> Option<Refresh> {
+    let text = std::fs::read_to_string(refresh_log_path(home)).ok()?;
+    let lines = text.lines().rev();
+    let mut all = lines.filter_map(|line| serde_json::from_str::<Refresh>(line).ok());
+    all.find(|one| one.id == id)
 }
 
 #[cfg(test)]
