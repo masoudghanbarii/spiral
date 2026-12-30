@@ -1189,8 +1189,11 @@ since = "2026-12-26T10:00:34Z"
 # throughput tests (the transcript paging, scorecard and runner-loop cases)
 # on top of #5332's tree; no product code panics; every other limit is
 # untouched.
+# Ratchet (#5293): panicking_calls 6871 -> 6875 for the branch-switch
+# checkpoint's regression test; no product code panics; every other limit is
+# untouched.
 name = "panicking_calls"
-limit = 6871
+limit = 6875
 since = "2026-12-30T00:00:00Z"
 
 [[quality_budget.metrics]]

@@ -609,6 +609,7 @@ impl AgentRunner for OpenCodeRunner {
     ) -> Result<AgentExit, AgentError> {
         let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
+        mark_checkpoint(repo_dir, worktree);
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
         let home = self
@@ -1124,6 +1125,29 @@ impl AgentRunner for OpenCodeRunner {
     }
 }
 
+/// The refs that keep where the checkout stood when `worktree`'s
+/// attempts started. Refs, so a later process reads them too and a
+/// deleted or rewritten branch does not take the commit away.
+fn checkpoint_refs(worktree: &str) -> String {
+    format!("refs/spiral/checkpoint/{worktree}")
+}
+
+/// Keep the checkout's HEAD before an attempt. Fails open, as the gates
+/// that read it do.
+fn mark_checkpoint(repo_dir: &std::path::Path, worktree: &str) {
+    if let Some(head) = git_line(repo_dir, &["rev-parse", "-q", "--verify", "HEAD"]) {
+        let name = format!("{}/{head}", checkpoint_refs(worktree));
+        let _ = git_line(repo_dir, &["update-ref", &name, &head]);
+    }
+}
+
+fn checkpoints(repo_dir: &std::path::Path, worktree: &str) -> Vec<String> {
+    let refs = checkpoint_refs(worktree);
+    let args = ["for-each-ref", "--format=%(objectname)", &refs];
+    let found = git_line(repo_dir, &args).unwrap_or_default();
+    found.lines().map(str::to_string).collect()
+}
+
 /// One line of git's answer in `repo_dir`; `None` when git refuses.
 fn git_line(repo_dir: &std::path::Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
@@ -1272,9 +1296,10 @@ impl OpenCodeRunner {
     }
 
     /// What the run itself committed: the revisions to leave out, and
-    /// its tips. Left out are the checkout's HEAD and the remote's
-    /// default branch, so upstream commits a run rebased or merged in
-    /// are never counted as its own. `None` when that hides every
+    /// its tips. Left out are where the checkout stood as each attempt
+    /// started (issue #5293), where it stands now, and the remote's
+    /// default branch, so neither a branch switch mid-run nor upstream
+    /// commits a run rebased or merged in count as its own. `None` when that hides every
     /// commit past HEAD: merged work and pulled commits look alike, and
     /// the gates fail open.
     fn run_work(
@@ -1285,6 +1310,7 @@ impl OpenCodeRunner {
         let base = git_line(repo_dir, &["rev-parse", "HEAD"])?;
         let tips = self.worktree_tips(repo_dir, worktree);
         let mut excluded = vec![base];
+        excluded.extend(checkpoints(repo_dir, worktree));
         let upstream = ["rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD"];
         if let Some(upstream) = git_line(repo_dir, &upstream) {
             let past_head = commit_count(repo_dir, &tips, &excluded)?;
@@ -2713,6 +2739,51 @@ mod tests {
         assert_eq!(runner.worktree_commit_count(&repo, name), Some(1));
         let summary = runner.worktree_diff_summary(&repo, name).expect("a diff");
         assert_eq!(summary.files_changed, 1);
+        let rows = runner.worktree_numstat(&repo, name).expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "ship.txt");
+    }
+
+    /// A branch switch in the checkout mid-run does not move where the
+    /// run is measured from (issue #5293).
+    #[cfg(unix)]
+    #[test]
+    fn worktree_reads_keep_the_start_checkpoint_across_a_branch_switch() {
+        let repo = git_repo("switch");
+        let name = "issue-41-251213120006";
+        let git = |args: &[&str]| assert!(git_line(&repo, args).is_some(), "git {args:?}");
+        git(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(repo.join("before.txt"), "before\n").expect("the file");
+        git(&["add", "before.txt"]);
+        git(&["commit", "-q", "-m", "before the run"]);
+
+        let builder = OpenCodeRunner {
+            home: Some(repo.join("home")),
+            ..OpenCodeRunner::with_binary("true")
+        };
+        builder.set_builder_context(BuilderContext {
+            log: "switch.log".into(),
+            ..BuilderContext::default()
+        });
+        let tuning = StepTuning {
+            effort: None,
+            advisor: None,
+        };
+        builder
+            .run_build(&repo, name, "", "prompt", 30, tuning)
+            .expect("the build");
+        add_worktree(&repo, name);
+        // `add_worktree` checks nothing out: fill the tree first.
+        let inside = repo.join("wt").join(name);
+        assert!(git_line(&inside, &["reset", "-q", "--hard"]).is_some());
+        commit_in_worktree(&repo, name);
+        git(&["checkout", "-q", "master"]);
+
+        // A new runner: the checkpoint outlives the one that took it.
+        let runner = OpenCodeRunner::with_binary("opencode");
+        assert_eq!(runner.worktree_commit_count(&repo, name), Some(1));
+        let authors = runner.worktree_commit_authors(&repo, name);
+        assert_eq!(authors.expect("authors").len(), 1);
         let rows = runner.worktree_numstat(&repo, name).expect("rows");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, "ship.txt");
