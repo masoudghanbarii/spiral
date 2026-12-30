@@ -2488,17 +2488,15 @@ impl GitHub for GhCli {
             "all".into(),
             "--head".into(),
             branch.into(),
+            // `--head` matches the branch name alone, forks' included
+            // (issue #5132): read them all, so a cap cannot hide ours
+            // behind theirs before they are dropped.
             "--limit".into(),
-            "5".into(),
+            "1000".into(),
             "--json".into(),
-            "number,title,body,headRefOid,state,createdAt,mergedAt".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt,isCrossRepository".into(),
         ];
-        let value = self.gh_json(&args)?;
-        let mut prs = parse_pr_list(&value)?;
-        // Newest first on the client side, so the newest PR of the branch
-        // wins whichever order gh listed in.
-        prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
-        Ok(prs.into_iter().next())
+        newest_own_pr(&self.gh_json(&args)?)
     }
 
     /// One pull request by number (issue #182): the reconciliation pass's
@@ -3509,6 +3507,21 @@ fn parse_pr_view(value: &Value) -> Option<PullRequest> {
     })
 }
 
+/// The newest pull request of a listing whose head lives in the repository
+/// itself. A fork's, or an entry that does not say, is never ours (issue
+/// #5132).
+fn newest_own_pr(value: &Value) -> Result<Option<PullRequest>, GhError> {
+    let mut listed = value.clone();
+    if let Some(entries) = listed.as_array_mut() {
+        entries.retain(|e| e.get("isCrossRepository").and_then(Value::as_bool) == Some(false));
+    }
+    let mut prs = parse_pr_list(&listed)?;
+    // Newest first on the client side, so the newest PR of the branch
+    // wins whichever order gh listed in.
+    prs.sort_by_key(|pr| std::cmp::Reverse(ordered_ts(&pr.created_at)));
+    Ok(prs.into_iter().next())
+}
+
 /// gh's `pr list --json number,title,body,headRefOid,state,createdAt,mergedAt`.
 fn parse_pr_list(value: &Value) -> Result<Vec<PullRequest>, GhError> {
     let entries = value
@@ -3617,7 +3630,12 @@ fn parse_check_run(entry: &Value) -> Result<CheckRun, GhError> {
 /// (`status`/`conclusion`) and commit-status entries (`state`). Entries
 /// without a usable name are skipped.
 fn parse_check(entry: &Value) -> Option<Check> {
-    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+    // A check run has a `name`, a commit status a `context`.
+    let name = entry
+        .get("name")
+        .or_else(|| entry.get("context"))
+        .and_then(Value::as_str)?
+        .to_string();
     if let Some(status) = entry.get("status").and_then(Value::as_str) {
         let conclusion = entry
             .get("conclusion")
@@ -3656,7 +3674,8 @@ fn parse_checks(value: &Value) -> Result<Vec<Check>, GhError> {
         .get("statusCheckRollup")
         .and_then(Value::as_array)
         .ok_or_else(|| GhError::Json("no statusCheckRollup array".into()))?;
-    Ok(rollup.iter().filter_map(parse_check).collect())
+    let newest = spiral_core::ci_poll::newest_checks(rollup);
+    Ok(newest.into_iter().filter_map(parse_check).collect())
 }
 
 /// gh's `issue view --json number,createdAt,updatedAt,state,title,body,closedAt,author`.
@@ -3989,6 +4008,19 @@ mod tests {
     }
 
     #[test]
+    fn a_forks_pull_request_is_never_the_branchs() -> Result<(), GhError> {
+        let pr = |number: u64, at: &str, fork: Value| json!({"number": number, "headRefOid": "a", "state": "OPEN", "createdAt": at, "isCrossRepository": fork});
+        let fork = pr(9, "2026-12-12T00:00:00Z", json!(true));
+        let unsaid = pr(8, "2026-12-11T00:00:00Z", Value::Null);
+        let ours = pr(7, "2026-12-10T00:00:00Z", json!(false));
+        let found = newest_own_pr(&json!([fork, unsaid, ours]))?;
+        assert_eq!(found.map(|pr| pr.number), Some(7));
+        assert_eq!(newest_own_pr(&json!([fork, unsaid]))?, None);
+        assert!(newest_own_pr(&json!({"oops": 1})).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn parse_pr_list_no_prs_is_an_empty_list() {
         assert_eq!(
             parse_pr_list(&json!([])).expect("[]"),
@@ -4024,12 +4056,12 @@ mod tests {
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "guard",
+                    "context": "guard",
                     "state": "SUCCESS"
                 },
                 {
                     "__typename": "StatusContext",
-                    "name": "pending-thing",
+                    "context": "pending-thing",
                     "state": "EXPECTED"
                 }
             ]
@@ -4040,10 +4072,36 @@ mod tests {
         assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[1].status, "in_progress");
         assert_eq!(checks[1].conclusion, None);
+        assert_eq!(checks[2].name, "guard");
         assert_eq!(checks[2].status, "completed");
         assert_eq!(checks[2].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[3].status, "expected"); // not completed
         assert_eq!(checks[3].conclusion, None);
+    }
+
+    #[test]
+    fn parse_checks_drops_a_superseded_run() -> Result<(), GhError> {
+        let run = |conclusion: &str, at: &str| {
+            json!({"name": "test", "workflowName": "ci", "status": "COMPLETED",
+                "conclusion": conclusion, "startedAt": at, "completedAt": at})
+        };
+        let doc = json!({"statusCheckRollup": [
+            run("CANCELLED", "2026-12-01T10:00:00Z"),
+            run("SUCCESS", "2026-12-01T11:00:00Z"),
+        ]});
+        let checks = parse_checks(&doc)?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_checks_keeps_a_failing_commit_status() -> Result<(), GhError> {
+        let doc = json!({"statusCheckRollup": [{"context": "guard", "state": "FAILURE"}]});
+        let checks = parse_checks(&doc)?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("failure"));
+        Ok(())
     }
 
     #[test]

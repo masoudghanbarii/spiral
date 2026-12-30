@@ -27,12 +27,14 @@ pub mod intake_claims;
 pub mod line_runs;
 pub mod line_templates;
 pub mod liveness;
+pub mod lock_holder;
 pub mod memory_store;
 pub mod migrate;
 pub mod notifications;
 pub mod observability_store;
 pub mod outbox;
 pub mod owner_directory;
+pub mod owner_lock;
 pub mod pipeline_store;
 /// The server-side plugin-catalog store (issue #293): the resolution
 /// state the validation layer reads, schema-stamped, 0600, written

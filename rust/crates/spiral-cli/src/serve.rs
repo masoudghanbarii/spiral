@@ -83,7 +83,7 @@ use spiral_store::run_logs;
 use spiral_store::session_cache::SessionCache;
 use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
-use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
+use spiral_store::trace::{expand_tilde, spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
 use spiral_store::user_state::{UpsertOutcome, UserStateError, UserStateStore};
 
@@ -315,7 +315,10 @@ pub fn load_options(
             .or_else(|| env_get(env, "ISSUE_AGENT_DIR"))
             .unwrap_or_default(),
         daemon_dir_hint: String::new(),
-        home: env_get(env, "SPIRAL_HOME").unwrap_or_default(),
+        home: env_get(env, "SPIRAL_HOME")
+            .map(|raw| expand_tilde(&raw, env_get(env, "HOME").as_deref()))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         observability: String::new(),
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
@@ -1200,6 +1203,29 @@ pub enum StartError {
     PortBindFailed { port: i64, reason: String },
 }
 
+impl StartError {
+    /// The one line a failed start prints (issue #5246): plain words, no
+    /// variant or type name.
+    pub fn message(&self) -> String {
+        match self {
+            StartError::ForeignBind(host) => refusal_message(host).trim_end().to_string(),
+            StartError::OSError(why) => format!("spiral serve: {why}"),
+            StartError::PortBindFailed { port, reason } => format!(
+                "spiral serve: failed to bind to port {port}: {reason} \
+                 (the port may be in use or require elevated privileges)"
+            ),
+        }
+    }
+
+    /// The exit code launchers key off; the words may change, this may not.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            StartError::ForeignBind(_) => 2,
+            StartError::OSError(_) | StartError::PortBindFailed { .. } => 1,
+        }
+    }
+}
+
 /// The in-memory pending-event guard of the retry endpoint (issue #115):
 /// the item refs whose retries this server process accepted, each with
 /// the wall-clock second it was accepted at. A POST inside
@@ -2066,7 +2092,7 @@ impl AgentDashboard {
             resolve_bind_result(bind).map_err(|_| StartError::ForeignBind(bind.to_string()))?;
         if !(0..=65535).contains(&port) {
             return Err(StartError::OSError(format!(
-                "[Errno 24] port {} out of range / not available",
+                "port {} is out of range (use 0 to 65535)",
                 port
             )));
         }
@@ -5333,6 +5359,116 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     }
 }
 
+/// GET /api/runs/{item}/activity (issue #5310) - the tool calls the
+/// newest run (or `?run=N`) has started and not ended, with their
+/// arguments so far. Each answer replaces the one before it. A finished
+/// run has none. Authorized like the logs route.
+fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return classified_error_response(&spiral_core::api_error::from_parse_error(
+                item_text, &e,
+            ))
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let spans = store.read_item(&item).spans;
+    let runs = spiral_core::state::fold(&spans).runs;
+    let run = parse_query(query)
+        .iter()
+        .find(|(name, _)| name == "run")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .or_else(|| runs.last().copied());
+    let Some(run) = run.filter(|run| runs.contains(run)) else {
+        return json(
+            404,
+            serde_json::json!({"error": "no_run", "message": format!("{item_text}: no such run")}),
+        );
+    };
+    let answer = |ended: bool, calls: Vec<spiral_core::run_activity::UnfinishedCall>| {
+        json(
+            200,
+            serde_json::json!({"ok": true, "item": item_text, "run": run,
+                "ended": ended, "calls": calls}),
+        )
+    };
+    // The newest of the run's two boundary spans says whether it is over.
+    let ended = spans
+        .iter()
+        .rev()
+        .filter(|span| span.run == Some(run))
+        .find(|span| span.kind == "run_started" || span.kind == "run_finished")
+        .is_some_and(|span| span.kind == "run_finished");
+    if ended || runs.last() != Some(&run) {
+        return answer(true, Vec::new());
+    }
+    match unfinished_tool_calls(options, store.home(), &item, run) {
+        Ok(calls) => answer(false, calls),
+        Err(e) => json(
+            502,
+            serde_json::json!({"error": "transcript", "message": e}),
+        ),
+    }
+}
+
+/// The run's session, named by its log, read from the agent's transcript.
+/// A run that has written no session yet has no calls.
+fn unfinished_tool_calls(
+    options: &Options,
+    home: &std::path::Path,
+    item: &ItemRef,
+    run: u64,
+) -> Result<Vec<spiral_core::run_activity::UnfinishedCall>, String> {
+    // Where a run log may be: the daemon's runs directory, `spiral run`'s
+    // own and the store's mirror.
+    let daemon = Some(options.daemon_dir.clone())
+        .filter(|dir| !dir.is_empty())
+        .or_else(|| find_daemon_home(options))
+        .map(|dir| PathBuf::from(dir).join(run_logs::RUNS));
+    let dirs: Vec<PathBuf> = [
+        Some(PathBuf::from(&options.logs_dir)).filter(|dir| !dir.as_os_str().is_empty()),
+        daemon,
+        Some(home.join("runs")),
+        Some(home.join(run_logs::RUNS)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
+        return Ok(Vec::new());
+    };
+    let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
+        .map_err(|e| format!("log read: {e}"))?;
+    let lines = window.lines.iter().map(String::as_str);
+    let Some(session) = spiral_core::run_activity::session_id(lines) else {
+        return Ok(Vec::new());
+    };
+    let agent = spiral_exec::agent::OpenCodeRunner::from_home(home);
+    let base = format!("/api/session/{session}");
+    let info = agent.transcript_get(&base)?;
+    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit=10"))?;
+    Ok(spiral_core::run_activity::unfinished_calls(
+        item, &info, &messages,
+    ))
+}
+
 /// GET /api/runs/{item}/result (issue #2033) - the workflow's top-level
 /// output value for one finished run. The result is persisted only at
 /// terminal states (merged, released, closed, failed, rolled back);
@@ -6499,27 +6635,30 @@ fn read_worktree_diff(
         .args(["status", "--porcelain", "--untracked-files=all"])
         .output()
         .map_err(|e| format!("git status failed to spawn: {e}"))?;
-    let mut files: Vec<Value> = if status.status.success() {
-        String::from_utf8_lossy(&status.stdout)
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                // Porcelain v1: the XY status is columns 0..3, the path
-                // follows (with rename arrows kept whole).
-                let path = line
-                    .get(3..)
-                    .unwrap_or("")
-                    .trim_start()
-                    .rsplit(" -> ")
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // A failed read is not a clean tree (issue #5196).
+    if !status.status.success() {
+        return Err(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    let mut files: Vec<Value> = String::from_utf8_lossy(&status.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            // Porcelain v1: the XY status is columns 0..3, the path
+            // follows (with rename arrows kept whole).
+            let path = line
+                .get(3..)
+                .unwrap_or("")
+                .trim_start()
+                .rsplit(" -> ")
+                .next()
+                .unwrap_or("")
+                .to_string();
+            serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
+        })
+        .collect();
     files.truncate(DIFF_MAX_FILES);
     // The raw scan (pitfall 1): the worktree as it is *now*, stamped
     // against the previous scan. The scan's own snapshot is returned so
@@ -9745,13 +9884,8 @@ fn api_review_decision(options: &Options, request: &Request) -> Vec<u8> {
 
 // ---------------------------------------------------- alias API (#1673)
 
-/// Span kinds stamped by the alias routes (issue #1673). `alias_set` rides
-/// on a written alias (attrs carry the new alias and the previous one);
-/// `alias_cleared` rides on removing one. Both are pure display history:
-/// `state::fold` has no arm for them, so a rollback or a state-fold replay
-/// never touches the alias table they describe.
-pub const ALIAS_SET_KIND: &str = "alias_set";
-pub const ALIAS_CLEARED_KIND: &str = "alias_cleared";
+use spiral_core::rename::{alias_cleared_span, alias_span};
+pub use spiral_core::rename::{ALIAS_CLEARED_KIND, ALIAS_SET_KIND};
 
 /// GET /api/aliases (issue #1673): the whole per-repo display-alias table.
 /// `{"aliases": {"owner/repo#issue": "alias", ...}}` - an empty or missing
@@ -10445,45 +10579,6 @@ fn api_operations_list(operations: &Arc<OperationRegistry>) -> Vec<u8> {
             .to_string()
             .as_bytes(),
         "application/json; charset=utf-8",
-    )
-}
-
-/// The `alias_set` span of a written edit (issue #1673): one per change,
-/// attrs carrying the new alias and the previous one (when there was one).
-fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
-    let mut attrs = serde_json::Map::new();
-    attrs.insert("alias".into(), serde_json::json!(alias));
-    if let Some(previous) = previous {
-        attrs.insert("previous".into(), serde_json::json!(previous));
-    }
-    Span::new(
-        span_id("spiral", &format!("alias_set:{}:{}", item, now)),
-        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
-        Some(item.clone()),
-        None,
-        Stage::Run,
-        ALIAS_SET_KIND,
-        "spiral",
-        "unknown",
-        attrs,
-    )
-}
-
-/// The `alias_cleared` span of a removal (issue #1673): attrs carry the
-/// alias that was removed.
-fn alias_cleared_span(item: &ItemRef, alias: &str, now: f64) -> Span {
-    let mut attrs = serde_json::Map::new();
-    attrs.insert("alias".into(), serde_json::json!(alias));
-    Span::new(
-        span_id("spiral", &format!("alias_cleared:{}:{}", item, now)),
-        lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string()),
-        Some(item.clone()),
-        None,
-        Stage::Run,
-        ALIAS_CLEARED_KIND,
-        "spiral",
-        "unknown",
-        attrs,
     )
 }
 
@@ -13468,6 +13563,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // The live tool calls of one run (issue #5310): transcript
+            // content, scoped like the log.
+            if let Some(item) = item_segment(path, "/api/runs/", "/activity") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "runs",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The result retrieval route of issue #2033: the workflow's
             // top-level output for one finished run (a `?run=` query picks one).
             if let Some(item) = item_segment(path, "/api/runs/", "/result") {
@@ -14531,7 +14637,10 @@ fn spawn_event_writer(
     std::thread::spawn(move || {
         let mut transport = SocketTransport { socket };
         loop {
-            pipeline.wait(Duration::from_millis(EVENT_WATCH_POLL_MS * 4));
+            pipeline.wait(
+                writer.delivered(),
+                Duration::from_millis(EVENT_WATCH_POLL_MS * 4),
+            );
             match writer.drain(&mut transport) {
                 Ok(DrainOutcome::Sent { .. }) => continue,
                 // A disconnecting client stops its stream (issue #3915):
@@ -14562,7 +14671,7 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
     let poll = Duration::from_millis(EVENT_WATCH_POLL_MS);
     // Per-item last (state, last_ts) between polls: the watcher is one
     // long-lived thread, so a local map carries the diff keys.
-    let mut previous: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    let mut previous = SeenItems::new();
     let mut ticks: u64 = 0;
     loop {
         std::thread::sleep(poll);
@@ -14589,43 +14698,72 @@ fn run_event_watcher(hub: Arc<RunEventHub>) {
             let Some(entry) = refs.get(&item) else {
                 continue;
             };
-            let trace = store.read_item(entry);
-            let view = state::fold(&trace.spans);
-            let state_text = view
-                .state
-                .and_then(|state| serde_json::to_value(state).ok())
-                .and_then(|value| value.as_str().map(str::to_string));
-            let was = previous
-                .insert(item.clone(), (state_text.clone(), view.last_ts.clone()))
-                .unwrap_or((None, None));
-            if was.0 != state_text {
-                pipeline.publish(
-                    KIND_STATE,
-                    serde_json::json!({
-                        "state": state_text,
-                        "previous": was.0,
-                        "last_ts": view.last_ts,
-                    }),
-                    true,
-                );
-            } else if was.1 != view.last_ts {
-                pipeline.publish(
-                    KIND_SPAN,
-                    serde_json::json!({ "last_ts": view.last_ts }),
-                    false,
-                );
-            }
+            publish_item_events(pipeline, &store.read_item(entry).spans, &mut previous);
         }
         if ticks.is_multiple_of(EVENT_HEALTH_TICKS) {
             for pipeline in &pipelines {
-                let _ = pipeline.publish(
+                let _ = pipeline.publish_at(
                     KIND_HEALTH,
                     serde_json::json!({ "health": "ok", "poll_ms": EVENT_WATCH_POLL_MS }),
                     false,
+                    production_stamp(),
                 );
             }
         }
     }
+}
+
+/// The last (state, last_ts) the event watcher saw per item.
+type SeenItems = HashMap<String, (Option<String>, Option<String>)>;
+
+/// Publish what one item's spans changed since the last poll. Each event
+/// carries the stored span's own stamp (issue #5323), never this poll's
+/// clock: a state event the span that entered the state, a span event the
+/// newest span. So a restarted server answers the same instants.
+fn publish_item_events(pipeline: &RunEventPipeline, spans: &[Span], previous: &mut SeenItems) {
+    let mut moves = Vec::new();
+    let view = state::fold_traced(spans, Some(&mut moves));
+    let state_text = view
+        .state
+        .and_then(|state| serde_json::to_value(state).ok())
+        .and_then(|value| value.as_str().map(str::to_string));
+    let was = previous
+        .insert(
+            pipeline.item().to_string(),
+            (state_text.clone(), view.last_ts.clone()),
+        )
+        .unwrap_or((None, None));
+    if was.0 != state_text {
+        let entered = moves
+            .pop()
+            .filter(|last| last.to == view.state)
+            .map(|last| last.ts);
+        pipeline.publish_at(
+            KIND_STATE,
+            serde_json::json!({
+                "state": state_text,
+                "previous": was.0,
+                "last_ts": view.last_ts,
+            }),
+            true,
+            entered,
+        );
+    } else if was.1 != view.last_ts {
+        pipeline.publish_at(
+            KIND_SPAN,
+            serde_json::json!({ "last_ts": view.last_ts }),
+            false,
+            view.last_ts,
+        );
+    }
+}
+
+/// The stamp of an event this process produces itself (health ticks and
+/// worktree batches). `None` on a clock before the epoch: absent, never a
+/// made-up 1970.
+fn production_stamp() -> Option<String> {
+    let now = system_now_f64();
+    (now > 0.0).then(|| format_rfc3339_utc_secs(now as u64))
 }
 
 /// Per-item watch state the worktree watcher keeps between polls: the
@@ -14768,7 +14906,7 @@ fn publish_worktree_batch(
             }
         })
         .unwrap_or_default();
-    pipeline.publish(
+    pipeline.publish_at(
         KIND_WORKTREE,
         serde_json::json!({
             "freshness": state.freshness.to_value(),
@@ -14776,6 +14914,7 @@ fn publish_worktree_batch(
             "diff": diff,
         }),
         false,
+        production_stamp(),
     );
 }
 
@@ -15133,9 +15272,13 @@ fn handle_conn(
                 client_unavailable_page(reason).as_bytes(),
                 "text/html; charset=utf-8",
             ),
+            // The page carries the stamp of the client it is (issue #5041),
+            // so an open tab can tell when the server serves another one.
             _ => send(
                 200,
-                crate::page::PAGE.as_bytes(),
+                crate::page::PAGE
+                    .replacen("__SPIRAL_CLIENT__", client.version().unwrap_or(""), 1)
+                    .as_bytes(),
                 "text/html; charset=utf-8",
             ),
         }
@@ -15287,7 +15430,7 @@ fn handle_conn(
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/logs") {
         api_run_logs(options, &item, &query) // issue #124
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/activity") {
-        crate::activity_endpoint::api_run_activity(&item, &query) // issue #1857
+        api_run_activity(options, &item, &query) // issue #5310
     } else if let Some(item) = item_segment(&path, "/api/runs/", "/result") {
         api_run_result(options, &item, &query) // issue #2033
     } else if let Some(item) = item_segment(&path, "/api/items/", "/trace") {
@@ -15565,6 +15708,81 @@ mod run_stream_tests {
             pipeline.publish(KIND_HEALTH, serde_json::json!({ "tick": 2 }), false),
             spiral_core::run_events::PublishOutcome::Buffered
         );
+    }
+}
+
+#[cfg(test)]
+mod event_stamp_tests {
+    use super::*;
+
+    fn span(kind: &str, ts: &str) -> Span {
+        Span::new(
+            span_id("test", kind),
+            ts.to_string(),
+            None,
+            Some(1),
+            Stage::Run,
+            kind,
+            "test",
+            "test",
+            Default::default(),
+        )
+    }
+
+    /// The `ts` of every event one watcher poll publishes, as a client
+    /// reading `delay` late gets it.
+    fn stamps(spans: &[&[Span]], delay: Duration) -> Vec<(String, String)> {
+        struct Wire(Vec<u8>);
+        impl Transport for Wire {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+                self.0.extend_from_slice(bytes);
+                Ok(())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let pipeline = RunEventPipeline::create("o/r#1", 8);
+        let Acquired::Active { mut writer, .. } = pipeline.acquire("s", None) else {
+            return Vec::new();
+        };
+        let mut previous = SeenItems::new();
+        for poll in spans {
+            publish_item_events(&pipeline, poll, &mut previous);
+        }
+        std::thread::sleep(delay);
+        let mut wire = Wire(Vec::new());
+        let _ = writer.drain(&mut wire);
+        String::from_utf8_lossy(&wire.0)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|frame| {
+                let text = |key: &str| frame[key].as_str().unwrap_or_default().to_string();
+                (text("kind"), text("ts"))
+            })
+            .collect()
+    }
+
+    /// Issue #5323: events carry the stored spans' instants - not the
+    /// read time, and the same after a restart. A state event names the
+    /// span that entered the state, not a newer one in the same poll.
+    #[test]
+    fn events_carry_the_stored_span_stamp() {
+        let spans = [
+            span("queued", "2026-01-01T00:00:01Z"),
+            span("run_started", "2026-01-01T00:00:05Z"),
+            span("run_progress", "2026-01-01T00:00:09Z"),
+            span("run_note", "2026-01-01T00:00:12Z"),
+        ];
+        let polls: [&[Span]; 3] = [&spans[..1], &spans[..3], &spans];
+        let want = [
+            (KIND_STATE, "2026-01-01T00:00:01Z"),
+            (KIND_STATE, "2026-01-01T00:00:05Z"),
+            (KIND_SPAN, "2026-01-01T00:00:12Z"),
+        ]
+        .map(|(kind, ts)| (kind.to_string(), ts.to_string()));
+        assert_eq!(stamps(&polls, Duration::ZERO), want);
+        assert_eq!(stamps(&polls, Duration::from_millis(1100)), want);
     }
 }
 

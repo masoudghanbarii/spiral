@@ -2,16 +2,18 @@
 //! without the project's hooks, and with a key only for the one call that
 //! needs it.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use spiral_core::factory_line::work;
 use spiral_core::redact::redact;
 use spiral_store::connections;
 
+use super::Trouble;
 use crate::harness::Group;
 
 /// How long one git command may take, and how long one that asks a server.
@@ -178,42 +180,100 @@ pub struct Tree {
     pub branch: String,
 }
 
+/// How many worktrees one program makes at once. Each is a fetch and a
+/// checkout, and lines run lines side by side.
+pub(super) const MOST_MAKING: usize = 4;
+
+/// The worktrees being made now.
+#[derive(Debug, Default)]
+pub struct Making(Mutex<BTreeSet<PathBuf>>);
+
+/// A worktree's turn to be made. It ends when this is dropped.
+struct Turn<'a>(&'a Making, PathBuf);
+
+impl Making {
+    fn held(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` when `made` says there is nothing left to make. One worktree
+    /// is made once at a time, and at most `MOST_MAKING` are made at once.
+    fn turn(&self, dir: &Path, made: impl Fn() -> bool) -> Result<Option<Turn<'_>>, Trouble> {
+        let mut held = self.held();
+        let wait = |why: String| Err(Trouble::Blocked(vec![why]));
+        // Asked first: a worktree half made looks like a whole one.
+        if held.contains(dir) {
+            return wait("Another step makes this worktree.".into());
+        }
+        if made() {
+            return Ok(None);
+        }
+        if held.len() >= MOST_MAKING {
+            return wait(format!(
+                "{MOST_MAKING} worktrees are being made. This one waits for its turn."
+            ));
+        }
+        held.insert(dir.to_path_buf());
+        Ok(Some(Turn(self, dir.to_path_buf())))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.held().remove(&self.1);
+    }
+}
+
 impl Tree {
     /// The run's worktree, made when it is not there yet.
     pub fn of(
+        making: &Making,
         folder: &Path,
         project: &Path,
         (line, id): (&str, &str),
         stop: &dyn Fn() -> bool,
-    ) -> Result<Tree, String> {
+    ) -> Result<Tree, Trouble> {
         let short: String = id.chars().take(8).collect();
         let branch = format!("spiral/{line}-{short}");
-        Tree::named(folder, project, "tree", branch, &|| start(project, stop))
+        Tree::named(making, folder, project, "tree", branch, &|| {
+            start(project, stop)
+        })
     }
 
     /// A second worktree for what comes after the merge, from `base`.
-    pub fn after(folder: &Path, project: &Path, first: &Tree, base: &str) -> Result<Tree, String> {
+    pub fn after(
+        making: &Making,
+        folder: &Path,
+        project: &Path,
+        first: &Tree,
+        base: &str,
+    ) -> Result<Tree, Trouble> {
         let branch = format!("{}-docs", first.branch);
         let from = || Ok((first.onto.clone(), base.to_string()));
-        Tree::named(folder, project, "docs", branch, &from)
+        Tree::named(making, folder, project, "docs", branch, &from)
     }
 
     fn named(
+        making: &Making,
         folder: &Path,
         project: &Path,
         name: &str,
         branch: String,
         from: &dyn Fn() -> Result<(String, String), String>,
-    ) -> Result<Tree, String> {
+    ) -> Result<Tree, Trouble> {
         let dir = folder.join(name);
         let note = folder.join(format!("{name}.base"));
+        let _turn = making.turn(&dir, || dir.join(".git").exists() && note.exists())?;
         let known = std::fs::read_to_string(&note).unwrap_or_default();
         let (onto, base) = match known.split_once('\n') {
             Some((onto, base)) => (onto.to_string(), base.trim().to_string()),
-            None => from()?,
+            None => {
+                let (onto, base) = from().map_err(Trouble::failed)?;
+                let text = format!("{onto}\n{base}\n");
+                std::fs::write(&note, text).map_err(|error| Trouble::failed(error.to_string()))?;
+                (onto, base)
+            }
         };
-        let text = format!("{onto}\n{base}\n");
-        std::fs::write(&note, text).map_err(|error| error.to_string())?;
         if !dir.join(".git").exists() {
             let path = dir.display().to_string();
             // What a stop halfway left behind.
@@ -228,12 +288,13 @@ impl Tree {
                 ],
             );
             match had {
-                Ok(_) => git(project, &["worktree", "add", &path, &branch])?,
+                Ok(_) => git(project, &["worktree", "add", &path, &branch]),
                 Err(_) => git(
                     project,
                     &["worktree", "add", "--no-track", "-b", &branch, &path, &base],
-                )?,
-            };
+                ),
+            }
+            .map_err(Trouble::failed)?;
         }
         Ok(Tree {
             dir,

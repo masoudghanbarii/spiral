@@ -393,7 +393,8 @@ impl Desk<'_> {
         let about = self.work.about;
         let project = Path::new(&about.project);
         let name = (&*about.line, &*about.id);
-        Tree::of(self.work.folder, project, name, self.work.stop).map_err(Trouble::failed)
+        let (making, folder) = (self.work.making, self.work.folder);
+        Tree::of(making, folder, project, name, self.work.stop)
     }
 
     fn task<'b>(&'b self, instructions: &'b Option<String>) -> Task<'b> {
@@ -581,7 +582,7 @@ impl Desk<'_> {
                     false => Code::of(self)?.fetch(&tree)?,
                 };
                 let project = Path::new(&self.work.about.project);
-                Tree::after(self.work.folder, project, &tree, &onto).map_err(Trouble::failed)?
+                Tree::after(self.work.making, self.work.folder, project, &tree, &onto)?
             }
             None => tree,
         };

@@ -39,7 +39,51 @@
 //! (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+// ------------------------------------------------------------- the rollup
+
+/// gh's `statusCheckRollup` without the cancelled runs that a newer run of
+/// the same check replaced (issue #5042). A check is a check run of one
+/// workflow and name, or a commit status of one context. The newest run is
+/// the one that started last; a run that has not ended and has no start yet
+/// beats every other, and a tie goes to the later entry. Every other entry
+/// stays, in the rollup's order: two events can run jobs of one name, and a
+/// later skip must not hide a failure.
+pub fn newest_checks(rollup: &[Value]) -> Vec<&Value> {
+    fn word<'a>(entry: &'a Value, key: &str) -> &'a str {
+        entry.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+    fn key(entry: &Value) -> (bool, &str, &str) {
+        match word(entry, "name") {
+            "" => (true, "", word(entry, "context")),
+            name => (false, word(entry, "workflowName"), name),
+        }
+    }
+    fn age(entry: &Value) -> (bool, &str) {
+        // gh writes a missing time as year 1.
+        let started = word(entry, "startedAt");
+        let unstarted = started.is_empty() || started.starts_with("0001-");
+        let running = word(entry, "conclusion").is_empty()
+            && matches!(word(entry, "state"), "" | "PENDING" | "EXPECTED");
+        (unstarted && running, started)
+    }
+    let mut newest = HashMap::new();
+    for (at, entry) in rollup.iter().enumerate() {
+        let held = newest.entry(key(entry)).or_insert((at, entry));
+        if age(entry) >= age(held.1) {
+            *held = (at, entry);
+        }
+    }
+    let kept = |&(at, entry): &(usize, &Value)| {
+        word(entry, "conclusion") != "CANCELLED"
+            || key(entry).2.is_empty()
+            || newest.get(&key(entry)).is_some_and(|held| held.0 == at)
+    };
+    let entries = rollup.iter().enumerate().filter(kept);
+    entries.map(|(_, entry)| entry).collect()
+}
 
 // --------------------------------------------------------------- statuses
 
@@ -783,6 +827,46 @@ mod tests {
         assert_eq!(span.kind, "ci_grace_expired");
         assert_eq!(span.attrs.get("reason"), Some(&json!(GRACE_EXPIRED_REASON)));
         assert_eq!(span.attrs.get("missing"), Some(&json!(["ci/verify"])));
+    }
+
+    #[test]
+    fn only_a_replaced_cancelled_run_is_dropped() {
+        let run = |workflow: &str, conclusion: &str, started: &str| {
+            json!({"name": "test", "workflowName": workflow,
+                "conclusion": conclusion, "startedAt": started})
+        };
+        let old = run("ci", "CANCELLED", "2026-12-01T10:00:00Z");
+        let new = run("ci", "SUCCESS", "2026-12-01T11:00:00Z");
+        // In either order, and another workflow's job of the same name stays.
+        let other = run("docs", "CANCELLED", "2026-12-01T09:00:00Z");
+        for rollup in [
+            [old.clone(), new.clone(), other.clone()],
+            [new.clone(), old.clone(), other.clone()],
+        ] {
+            assert_eq!(newest_checks(&rollup), [&new, &other]);
+        }
+        // A later skip, or a later pass, of the same name hides no failure.
+        for later in ["SKIPPED", "SUCCESS"] {
+            let rollup = [
+                run("ci", "FAILURE", "2026-12-01T10:00:00Z"),
+                run("ci", later, "2026-12-01T11:00:00Z"),
+            ];
+            assert_eq!(newest_checks(&rollup).len(), 2, "{later}");
+        }
+        // A re-run that is only queued replaces the cancelled run.
+        let queued = run("ci", "", "0001-01-01T00:00:00Z");
+        let rollup = [queued.clone(), old.clone()];
+        assert_eq!(newest_checks(&rollup), [&queued]);
+        // A cancelled run that is the newest stays.
+        let last = run("ci", "CANCELLED", "2026-12-01T12:00:00Z");
+        let rollup = [new.clone(), last.clone()];
+        assert_eq!(newest_checks(&rollup), [&new, &last]);
+        // A check run with no workflow and a commit status are two checks.
+        let rollup = [
+            json!({"name": "guard", "conclusion": "CANCELLED"}),
+            json!({"context": "guard", "state": "SUCCESS"}),
+        ];
+        assert_eq!(newest_checks(&rollup).len(), 2);
     }
 
     #[test]

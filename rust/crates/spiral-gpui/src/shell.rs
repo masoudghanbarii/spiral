@@ -8,10 +8,13 @@ use std::process::Command;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, list, px, rgb, App, FollowMode, ListAlignment, ListState, SharedString, Window};
+use gpui::{
+    div, list, px, rgb, App, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Window,
+};
 
+use spiral_core::app::AppState;
 use spiral_core::branch_status::BranchStatus;
-use spiral_core::desk::{DeskRow, InspectorView};
+use spiral_core::desk::{self as core_desk, status_name, DeskRow, InspectorView};
 use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
@@ -19,8 +22,8 @@ use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::press::{press, Feel};
 use crate::kit::{
-    block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
-    BlockLine, ButtonKind,
+    badge, block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip,
+    BlockCard, BlockLine, ButtonKind, Tip,
 };
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::menus;
@@ -46,6 +49,11 @@ pub enum ShellAction {
     /// Type into a search field.
     Edit(Field),
     ToggleAgent(String),
+    /// Open the name of the Inspector's item, or of the picked step.
+    StartRename,
+    /// Keep the name that is typed.
+    CommitRename,
+    CancelRename,
     Select(ItemRef),
     /// Open or close a row's run drill-down (issue #1545).
     ToggleExpanded(ItemRef),
@@ -125,6 +133,8 @@ pub enum Field {
     Command,
     /// The command palette's query line.
     Palette,
+    /// The name being given to a work item or a step.
+    Rename,
 }
 
 /// Where the painters send their [`ShellAction`]s.
@@ -791,7 +801,14 @@ pub(crate) fn message(title: SharedString, body: SharedString) -> impl IntoEleme
 
 /// The state's paint triple: glyph, label and color come from the same fold,
 /// so a state flip turns all three in one render pass.
-pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u32) {
+pub(crate) fn state_parts(
+    state: Option<ItemState>,
+    usage_limit: bool,
+) -> (&'static str, String, u32) {
+    if usage_limit {
+        let label = status_name(state, true).unwrap_or_default();
+        return ("⚡", label, crate::theme::WARNING);
+    }
     let Some(state) = state else {
         return ("○", "-".to_string(), TEXT_MUTED);
     };
@@ -820,7 +837,8 @@ pub(crate) fn state_parts(state: Option<ItemState>) -> (&'static str, String, u3
         ItemState::Parked => "⚡",
         _ => spiral_core::app::glyph(state),
     };
-    (glyph, state.as_name().replace('_', " "), color)
+    let label = status_name(Some(state), false).unwrap_or_default();
+    (glyph, label, color)
 }
 
 /// Position on the frame's linear lifecycle; `None` for states that leave
@@ -885,6 +903,8 @@ pub struct PaneView {
     pub dropped: u64,
     /// Stands in place of the cards while there are none.
     pub blank: Blank,
+    /// The card a new list opens at (issue #5306): the followed file.
+    pub follow: Option<usize>,
 }
 
 /// A core card as the kit paints it.
@@ -979,6 +999,12 @@ impl PaneScroll {
                 Pane::Conversation => FollowMode::Tail,
                 Pane::Diff => FollowMode::Normal,
             });
+            if let Some(item_ix) = view.follow {
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.0),
+                });
+            }
         } else {
             self.list.splice(0..gone, 0);
             let kept = known - gone;
@@ -988,6 +1014,11 @@ impl PaneScroll {
         }
         self.key.clone_from(&view.key);
         self.dropped = view.dropped;
+    }
+
+    /// The card at the top of the list.
+    pub fn top(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
     }
 
     pub fn scroll_by(&self, distance: f32) {
@@ -1021,6 +1052,7 @@ pub fn pane_panel(
     scroll: &PaneScroll,
     on_close: Option<DeskAction>,
     on_open_github: Option<DeskAction>,
+    on_follow: Option<DeskAction>,
 ) -> impl IntoElement {
     let body = if view.cards.is_empty() && view.blank.reading() {
         // The run log is a session's; the diff is not.
@@ -1089,6 +1121,18 @@ pub fn pane_panel(
                         .text_color(rgb(TEXT_MUTED))
                         .child(view.subtitle.clone()),
                 )
+                .children(on_follow.map(|on_follow| {
+                    let (words, kind) = match view.follow {
+                        Some(_) => ("✓ Following latest", ButtonKind::Primary),
+                        None => ("Follow latest", ButtonKind::Secondary),
+                    };
+                    let button = compact_button(words.into(), kind, 12.0, 4.0);
+                    press(
+                        div().id("follow-latest").flex_shrink_0().child(button),
+                        Feel::Fitted(RADIUS_MD),
+                        move |event, window, cx| on_follow(event, window, cx),
+                    )
+                }))
                 .children(on_open_github.map(|on_open| {
                     let button =
                         compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
@@ -1364,7 +1408,7 @@ pub fn work_items_panel(
 /// The kit row for one item. Issue #1545: the expander is a direct row
 /// affordance (pitfall 3), the chevron on the row itself.
 fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
-    let (glyph, label, color) = state_parts(row.state);
+    let (glyph, label, color) = state_parts(row.state, row.usage_limit);
     let item = row.item.clone();
     let on = on.clone();
     crate::kit::work_item_row(
@@ -1394,7 +1438,7 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
         // The indeterminate marker (pitfall 2): a run with no child spans
         // still resolves to one named row, never to an empty or
         // falsely-busy expansion.
-        let (_, label, _) = state_parts(row.state);
+        let (_, label, _) = state_parts(row.state, row.usage_limit);
         return vec![crate::kit::work_item_child_row(
             "◌".into(),
             TEXT_MUTED,
@@ -1413,6 +1457,101 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
         .collect()
 }
 
+/// How a title can be renamed where it stands.
+#[derive(Debug, Clone, Default)]
+pub enum Rename {
+    /// No control, as the frames draw it.
+    #[default]
+    Off,
+    Offered,
+    Editing {
+        line: SearchText,
+        /// Why the last save was refused.
+        error: Option<SharedString>,
+    },
+}
+
+/// The rename trigger, or the open editor with its save and cancel.
+/// `hint` says what saving does.
+pub(crate) fn rename_control(
+    rename: &Rename,
+    tip: &'static str,
+    hint: &'static str,
+    on: &OnAction,
+) -> Option<gpui::AnyElement> {
+    let words = |id: &'static str, words: &'static str, act: ShellAction| {
+        acts(
+            id,
+            on,
+            act,
+            Feel::Words,
+            div()
+                .debug_selector(move || id.into())
+                .text_color(rgb(TEXT_SOFT))
+                .child(words),
+        )
+    };
+    let small = || {
+        div()
+            .text_size(px(CAPTION_SIZE))
+            .line_height(px(14.0))
+            .text_color(rgb(TEXT_MUTED))
+    };
+    match rename {
+        Rename::Off => None,
+        Rename::Offered => Some(
+            small()
+                .id("rename-offer")
+                .mt(px(4.0))
+                .flex()
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                .child(words("rename-start", "✎ Rename", ShellAction::StartRename))
+                .into_any_element(),
+        ),
+        Rename::Editing { line, error } => Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .mt(px(6.0))
+                .child(acts(
+                    "rename-field",
+                    on,
+                    ShellAction::Edit(Field::Rename),
+                    Feel::Field,
+                    div()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_CONTROL))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .bg(rgb(GROUND))
+                        .text_size(px(LABEL_SIZE))
+                        .line_height(px(16.0))
+                        .child(line.element("New name", true)),
+                ))
+                .children(
+                    error
+                        .clone()
+                        .map(|error| small().text_color(rgb(WARNING)).child(error)),
+                )
+                .child(
+                    small()
+                        .flex()
+                        .gap(px(12.0))
+                        .child(words("rename-save", "Save ⏎", ShellAction::CommitRename))
+                        .child(words(
+                            "rename-cancel",
+                            "Cancel esc",
+                            ShellAction::CancelRename,
+                        )),
+                )
+                .child(small().child(hint))
+                .into_any_element(),
+        ),
+    }
+}
+
 /// What the Inspector's buttons say and do; `None` paints the button inert,
 /// or for `stop` leaves it out.
 #[derive(Default)]
@@ -1423,6 +1562,14 @@ pub struct InspectorActions {
     pub diff: Option<(SharedString, DeskAction)>,
     /// Ends the live run (issue #3783).
     pub stop: Option<(SharedString, DeskAction)>,
+    /// The title's rename (issue #5316).
+    pub rename: Rename,
+}
+
+/// The badge of the live run's worktree (issue #5299); `None` when no
+/// worktree was read.
+fn ownership(branch: Option<&Result<BranchStatus, String>>) -> Option<&'static str> {
+    branch.map(|read| read.as_ref().map_or("unknown", BranchStatus::ownership))
 }
 
 /// The core's Details rows with what was last read of the item's change
@@ -1486,8 +1633,9 @@ pub fn inspector(
         conversation,
         diff,
         stop,
+        rename,
     } = actions;
-    let (glyph, label, color) = state_parts(view.state);
+    let (glyph, label, color) = state_parts(view.state, view.usage_limit);
     let item = &view.item;
     let details = inspector_details(view, change, branch);
     let mut lifecycle = div().flex().flex_col().text_color(rgb(TEXT));
@@ -1612,6 +1760,12 @@ pub fn inspector(
                 .line_height(px(20.0))
                 .child(view.title.clone()),
         )
+        .children(rename_control(
+            &rename,
+            "Rename this work item (⏎)",
+            "Leave it empty to show the issue's title again.",
+            on,
+        ))
         .child(
             div()
                 .flex()
@@ -1650,6 +1804,7 @@ pub fn inspector(
                 .child("Details"),
         )
         .children(details.into_iter().map(|(name, value)| {
+            let owner = ownership(branch).filter(|_| name == "Branch");
             div()
                 .flex()
                 .flex_row()
@@ -1661,7 +1816,13 @@ pub fn inspector(
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
                 .child(div().text_color(rgb(TEXT_MUTED)).child(name))
-                .child(div().font_family(FONT_MONO).child(value))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .children(owner.map(|owner| badge(owner.into())))
+                        .child(div().font_family(FONT_MONO).child(value)),
+                )
         }))
         .child(
             div()
@@ -1821,6 +1982,7 @@ impl Render for ThreeZonePreview {
             children: Vec::new(),
             expanded: false,
             indeterminate: false,
+            usage_limit: false,
         };
         use ItemState::*;
         let mut rows = vec![
@@ -1874,6 +2036,7 @@ impl Render for ThreeZonePreview {
             item: rows[1].item.clone(),
             title: rows[1].title.clone(),
             state: rows[1].state,
+            usage_limit: false,
             elapsed: rows[1].elapsed.clone(),
             reached: vec!["21:02".into(), "21:03".into()],
             agent: agent.clone(),
@@ -1992,6 +2155,7 @@ impl Render for ConversationPreview {
             key: "preview".into(),
             dropped: 0,
             blank: Blank::default(),
+            follow: None,
         };
         let mut scroll = PaneScroll::default();
         scroll.sync(&view);
@@ -2011,13 +2175,20 @@ impl Render for ConversationPreview {
                 &scroll,
                 None,
                 None,
+                None,
             )))
     }
 }
 
 /// What a palette row does in the shell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PaletteAction {
+    /// A work item the query names, with the status it reads as.
+    OpenItem {
+        item: ItemRef,
+        state: Option<ItemState>,
+        usage_limit: bool,
+    },
     Fleet,
     Work,
     Inspector,
@@ -2096,9 +2267,42 @@ pub fn matching_commands<'a>(
     let needle = query.to_lowercase();
     entries
         .iter()
-        .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
+        .filter(|(label, _, action)| {
+            // A work item row was matched when it was listed
+            // ([`core_desk::search`]), on more than its label.
+            matches!(action, PaletteAction::OpenItem { .. })
+                || label.to_lowercase().contains(&needle)
+        })
         .collect()
 }
+
+/// The palette's rows for the work items `query` names; none until it
+/// says something.
+pub fn palette_items(
+    state: &AppState,
+    query: &str,
+) -> Vec<(SharedString, SharedString, PaletteAction)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    core_desk::search(state, query)
+        .into_iter()
+        .take(PALETTE_ITEMS)
+        .map(|row| {
+            let label = format!("{} · {}#{}", row.title, row.item.repo, row.item.issue);
+            let (glyph, status, _) = state_parts(row.state, row.usage_limit);
+            let action = PaletteAction::OpenItem {
+                item: row.item,
+                state: row.state,
+                usage_limit: row.usage_limit,
+            };
+            (label.into(), format!("{glyph} {status}").into(), action)
+        })
+        .collect()
+}
+
+/// The palette does not scroll, so it lists this many work items at most.
+const PALETTE_ITEMS: usize = 8;
 
 /// Where a palette pick goes - a row's click as much as ⏎ (issue #3950).
 pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
@@ -2124,7 +2328,13 @@ pub fn command_palette(
     } else {
         for (index, (label, shortcut, action)) in filtered.iter().enumerate() {
             let on_pick = pick.clone();
-            let action = *action;
+            let action = action.clone();
+            let color = match &action {
+                PaletteAction::OpenItem {
+                    state, usage_limit, ..
+                } => state_parts(*state, *usage_limit).2,
+                _ => TEXT_MUTED,
+            };
             let row = div()
                 .id(("palette-row", index))
                 .flex()
@@ -2135,12 +2345,14 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT))
-                .child(label.clone())
+                .gap(px(SPACE_S4))
+                .child(div().min_w(px(0.0)).truncate().child(label.clone()))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_family(FONT_MONO)
                         .text_size(px(CAPTION_SIZE))
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(color))
                         .child(shortcut.clone()),
                 );
             let row = if index == selected {
@@ -2152,7 +2364,7 @@ pub fn command_palette(
             };
             // A click runs the row under it, as ⏎ does (issue #3950).
             list = list.child(press(row, Feel::Fitted(0.0), move |_, window, cx| {
-                on_pick(action, window, cx)
+                on_pick(action.clone(), window, cx)
             }));
         }
     }
@@ -2345,6 +2557,7 @@ mod tests {
             item: spiral_core::span::ItemRef::parse("o/r#11")?,
             title: "Fix".into(),
             state: None,
+            usage_limit: false,
             elapsed: None,
             reached: Vec::new(),
             agent: None,
@@ -2359,6 +2572,11 @@ mod tests {
         let filled = super::inspector_details(&view, Some(&change), None);
         // A worktree's branch comes from the live read alone.
         assert_eq!(filled[0], ("Branch", "-".to_string()));
+        assert_eq!(super::ownership(None), None);
+        let held = Ok(BranchStatus::RebaseInProgress(Some("fix".into())));
+        assert_eq!(super::ownership(Some(&held)), Some("reserved"));
+        let bad = Err("bad config".to_string());
+        assert_eq!(super::ownership(Some(&bad)), Some("unknown"));
         let detached = Ok(BranchStatus::Detached);
         let live = super::inspector_details(&view, Some(&change), Some(&detached));
         assert_eq!(live[0], ("Branch", "unknown (detached HEAD)".to_string()));
@@ -2382,11 +2600,11 @@ mod tests {
     fn parked_and_failed_paint_as_the_frame_draws_them() {
         use spiral_core::state::ItemState;
         assert_eq!(
-            super::state_parts(Some(ItemState::Parked)),
+            super::state_parts(Some(ItemState::Parked), false),
             ("⚡", "parked".to_string(), crate::theme::WARNING)
         );
         assert_eq!(
-            super::state_parts(Some(ItemState::Failed)),
+            super::state_parts(Some(ItemState::Failed), false),
             ("⚡", "failed".to_string(), crate::theme::ERROR)
         );
     }
@@ -2439,6 +2657,7 @@ mod tests {
             children,
             expanded: false,
             indeterminate: view.indeterminate,
+            usage_limit: false,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
         // Every child names the span that carries it - the traceable
@@ -2474,5 +2693,32 @@ mod tests {
         row.expanded = true;
         assert_eq!(super::child_rows(&row).len(), 3);
         assert!(!view.indeterminate, "a resolved run is not indeterminate");
+    }
+
+    /// Issue #5279: a palette row for a work item carries the status the
+    /// list row carries, and filtering keeps it however it was matched.
+    #[test]
+    fn the_palette_reads_an_item_as_the_list_does() -> Result<(), String> {
+        use spiral_core::desk as core_desk;
+        use spiral_core::state::ItemState;
+        let mut state = spiral_core::app::AppState::default();
+        state.items = vec![spiral_core::state::ItemView {
+            item: spiral_core::span::ItemRef::parse("o/r#11").ok(),
+            state: Some(ItemState::Failed),
+            ..Default::default()
+        }];
+        assert!(super::palette_items(&state, "  ").is_empty());
+        let row = core_desk::rows(&state).pop().ok_or("no list row")?;
+        let (glyph, label, _) = super::state_parts(row.state, row.usage_limit);
+        let entries = super::palette_items(&state, "failed");
+        let shown = super::matching_commands("failed", &entries);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].1.as_ref(), format!("{glyph} {label}"));
+        assert!(matches!(
+            &shown[0].2,
+            super::PaletteAction::OpenItem { item, state, usage_limit }
+                if *item == row.item && *state == row.state && *usage_limit == row.usage_limit
+        ));
+        Ok(())
     }
 }

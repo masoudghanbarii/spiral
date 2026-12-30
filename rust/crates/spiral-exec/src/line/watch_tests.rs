@@ -359,3 +359,23 @@ fn a_slow_sender_is_let_go() -> Try {
     assert!(begun.elapsed() < Duration::from_secs(5));
     Ok(())
 }
+
+#[test]
+fn a_second_watcher_is_told_which_process_watches() -> Result<(), String> {
+    let desk = desk("{type: prompt}")?;
+    let home = desk.watcher.home();
+    let words = |error: std::io::Error| error.to_string();
+    std::fs::create_dir_all(home).map_err(words)?;
+    let held = std::fs::File::create(home.join("watcher.lock")).map_err(words)?;
+    held.try_lock().map_err(|error| error.to_string())?;
+    spiral_store::lock_holder::record(&held);
+    let pid = std::process::id();
+    // Asked twice: a refused start must not wipe the holder's name.
+    for _ in 0..2 {
+        assert_eq!(
+            desk.watcher.run(&|| true, &|_| {}),
+            Err(format!("Another Spiral (process {pid}) watches already."))
+        );
+    }
+    Ok(())
+}

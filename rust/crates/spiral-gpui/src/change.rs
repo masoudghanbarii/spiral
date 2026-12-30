@@ -7,12 +7,15 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use spiral_core::branch_status::BranchStatus;
-use spiral_core::run_diff::{Change, CheckState, PullFacts};
+use spiral_core::run_diff::{frozen_paths, Change, CheckState, PullFacts};
 use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
 
 /// New files shown beside the tracked changes.
 const MAX_NEW_FILES: usize = 50;
+
+/// Where a repository declares its frozen paths.
+const DEFINITION: &str = "factory/factory.toml";
 
 /// How long one `git` or `gh` call may take before the read gives up.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -26,7 +29,14 @@ pub struct Reading {
     pub change: Result<Option<Change>, String>,
 }
 
-pub fn read(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Reading {
+/// `frozen` is what an earlier read of this item learned, so GitHub is asked
+/// for a pull request's definition once.
+pub fn read(
+    item: &ItemRef,
+    worktree: Option<&str>,
+    pull: Option<u64>,
+    frozen: Option<Vec<String>>,
+) -> Reading {
     let dir = worktree.map(Path::new);
     let branch = dir.map(spiral_exec::branch_status::read);
     let change = match (dir, &branch) {
@@ -40,18 +50,24 @@ pub fn read(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Readin
         {
             worktree_change(dir).map(Some)
         }
-        _ => pulled_change(item, pull),
+        _ => pulled_change(item, pull, frozen),
     };
     Reading { branch, change }
 }
 
-fn pulled_change(item: &ItemRef, pull: Option<u64>) -> Result<Option<Change>, String> {
+fn pulled_change(
+    item: &ItemRef,
+    pull: Option<u64>,
+    frozen: Option<Vec<String>>,
+) -> Result<Option<Change>, String> {
     let repo = format!("{}/{}", item.owner, item.repo);
     let number = match pull {
         Some(number) => Some(number),
         None => find_pull(&repo, item.issue)?,
     };
-    number.map(|number| pull_change(&repo, number)).transpose()
+    number
+        .map(|number| pull_change(&repo, number, frozen))
+        .transpose()
 }
 
 fn text(mut command: Command) -> Result<String, String> {
@@ -99,6 +115,11 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
     })
     .unwrap_or_else(|_| "origin/main".to_string());
     let base = text(git(dir, &["merge-base", "HEAD", &default]))?;
+    // The base's definition: a run cannot unfreeze a path it edits.
+    let definition = format!("{}:{DEFINITION}", base.trim());
+    let frozen = text(git(dir, &["show", &definition]))
+        .map(|definition| frozen_paths(&definition))
+        .unwrap_or_default();
     let mut args = PLAIN.to_vec();
     args.push(base.trim());
     let mut diff = text(git(dir, &args))?;
@@ -110,7 +131,32 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
     // The branch is the live read's to tell (`Reading::branch`).
-    Ok(Change::new(None, None, &diff))
+    let mut change = Change::guarded(None, None, &diff, Some(frozen));
+    change.latest = latest_written(dir, &change);
+    Ok(change)
+}
+
+/// The card of the file written last; a deleted file has no time.
+fn latest_written(dir: &Path, change: &Change) -> Option<usize> {
+    let cards = change.cards.iter().enumerate();
+    cards
+        .filter_map(|(at, card)| {
+            let written = std::fs::symlink_metadata(dir.join(&card.title)).ok()?;
+            Some((written.modified().ok()?, at))
+        })
+        .max()
+        .map(|(_, at)| at)
+}
+
+/// The frozen paths on the pull request's base branch; `None` when GitHub
+/// did not say, none when the repository has no definition.
+fn pull_frozen(repo: &str, base: &str) -> Option<Vec<String>> {
+    let path = format!("repos/{repo}/contents/{DEFINITION}?ref={base}");
+    let raw = "Accept: application/vnd.github.raw+json";
+    match text(gh(&["api", &path, "-H", raw])) {
+        Ok(definition) => Some(frozen_paths(&definition)),
+        Err(error) => error.contains("HTTP 404").then(Vec::new),
+    }
 }
 
 fn gh(args: &[&str]) -> Command {
@@ -153,7 +199,7 @@ fn newest_pull_for(list: &str, issue: u64) -> Option<u64> {
         .max()
 }
 
-fn pull_change(repo: &str, number: u64) -> Result<Change, String> {
+fn pull_change(repo: &str, number: u64, frozen: Option<Vec<String>>) -> Result<Change, String> {
     let id = number.to_string();
     let facts = text(gh(&[
         "pr",
@@ -162,11 +208,15 @@ fn pull_change(repo: &str, number: u64) -> Result<Change, String> {
         "--repo",
         repo,
         "--json",
-        "number,title,state,isDraft,headRefName,statusCheckRollup",
+        "number,title,state,isDraft,headRefName,baseRefName,statusCheckRollup",
     ]))?;
     let (branch, pull) = parse_pull(&facts).ok_or("gh answered in an unknown shape")?;
     let diff = text(gh(&["pr", "diff", &id, "--repo", repo, "--color", "never"]))?;
-    Ok(Change::new(branch, Some(pull), &diff))
+    let frozen = frozen.or_else(|| {
+        let facts: Value = serde_json::from_str(&facts).ok()?;
+        pull_frozen(repo, facts.get("baseRefName")?.as_str()?)
+    });
+    Ok(Change::guarded(branch, Some(pull), &diff, frozen))
 }
 
 fn parse_pull(json: &str) -> Option<(Option<String>, PullFacts)> {
@@ -180,11 +230,9 @@ fn parse_pull(json: &str) -> Option<(Option<String>, PullFacts)> {
     };
     let draft = pull.get("isDraft").and_then(Value::as_bool) == Some(true);
     let state = word(&pull, "state")?.to_lowercase();
-    let checks = pull
-        .get("statusCheckRollup")
-        .and_then(Value::as_array)
+    let rollup = pull.get("statusCheckRollup").and_then(Value::as_array);
+    let checks = spiral_core::ci_poll::newest_checks(rollup.map_or(&[], Vec::as_slice))
         .into_iter()
-        .flatten()
         .filter_map(|check| {
             let name = word(check, "name").or_else(|| word(check, "context"))?;
             // A check run has a conclusion once it ended; a status a state.
@@ -230,6 +278,8 @@ mod tests {
         };
         run(&["init", "-q", "-b", "work"])?;
         std::fs::write(dir.join("a.txt"), "one\n")?;
+        std::fs::create_dir_all(dir.join("factory"))?;
+        std::fs::write(dir.join(DEFINITION), "[frozen]\npaths = [\"b.txt\"]\n")?;
         run(&["add", "."])?;
         run(&["commit", "-qm", "base"])?;
         run(&["update-ref", "refs/remotes/origin/master", "HEAD"])?;
@@ -246,6 +296,14 @@ mod tests {
             .map(|card| card.title.as_str())
             .collect();
         assert_eq!(titles, ["a.txt", "b.txt", "c.txt"]);
+        assert_eq!(change.cards[1].meta, "frozen · new · +1 -0");
+        // The file written last is the one to follow.
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))?
+            .set_modified(later)?;
+        assert_eq!(worktree_change(&dir)?.latest, Some(0));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
@@ -266,6 +324,11 @@ mod tests {
         let (branch, pull) = parse_pull(json).ok_or("no pull")?;
         assert_eq!(branch.as_deref(), Some("fix"));
         assert_eq!(pull.state, "draft");
+        let rerun = r#"{"number":7,"state":"OPEN","statusCheckRollup":[
+            {"name":"a","conclusion":"CANCELLED","startedAt":"2026-12-01T10:00:00Z"},
+            {"name":"a","conclusion":"SUCCESS","startedAt":"2026-12-01T11:00:00Z"}]}"#;
+        let (_, rerun) = parse_pull(rerun).ok_or("no pull")?;
+        assert_eq!(rerun.checks, [("a".to_string(), CheckState::Passed)]);
         let states: Vec<CheckState> = pull.checks.iter().map(|(_, state)| *state).collect();
         assert_eq!(
             states,

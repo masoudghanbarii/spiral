@@ -71,7 +71,7 @@ fn a_switched_branch_is_read_live_and_a_detached_head_names_none() -> Tested {
 }
 
 #[test]
-fn a_stopped_rebase_and_an_open_merge_name_no_branch() -> Tested {
+fn a_stopped_rebase_reserves_its_branch_and_a_merge_names_none() -> Tested {
     let scratch = Scratch::new("midway")?;
     let dir = scratch.0.join("r");
     repo(&dir)?;
@@ -84,10 +84,66 @@ fn a_stopped_rebase_and_an_open_merge_name_no_branch() -> Tested {
     git(&dir, &["merge", "--abort"])?;
     for backend in ["--merge", "--apply"] {
         assert!(git(&dir, &["rebase", backend, "side"]).is_err());
-        assert_eq!(read(&dir)?, BranchStatus::RebaseInProgress, "{backend}");
+        let held = BranchStatus::RebaseInProgress(Some("main".into()));
+        assert_eq!(read(&dir)?, held, "{backend}");
         git(&dir, &["rebase", "--abort"])?;
+        // Started on a detached HEAD, it returns to no branch.
+        git(&dir, &["switch", "-q", "--detach"])?;
+        assert!(git(&dir, &["rebase", backend, "side"]).is_err());
+        assert_eq!(read(&dir)?, BranchStatus::RebaseInProgress(None));
+        git(&dir, &["rebase", "--abort"])?;
+        git(&dir, &["switch", "-q", "main"])?;
     }
     assert_eq!(read(&dir)?, on("main"));
+    Ok(())
+}
+
+#[test]
+fn a_bisect_reserves_the_branch_it_started_on() -> Tested {
+    let scratch = Scratch::new("bisect")?;
+    let dir = scratch.0.join("r");
+    repo(&dir)?;
+    commit(&dir, "a", "two")?;
+    commit(&dir, "a", "three")?;
+    let tree = scratch.0.join("tree");
+    add(&dir, &tree)?;
+    git(&tree, &["bisect", "start", "HEAD", "HEAD~2"])?;
+    let held = BranchStatus::BisectInProgress(Some("opencode/tree".into()));
+    assert_eq!(read(&tree)?, held);
+    // The other worktree's bisect is not this one's.
+    assert_eq!(read(&dir)?, on("main"));
+    git(&tree, &["bisect", "reset"])?;
+    git(&tree, &["switch", "-q", "--detach"])?;
+    git(&tree, &["bisect", "start", "HEAD", "HEAD~2"])?;
+    assert_eq!(read(&tree)?, BranchStatus::BisectInProgress(None));
+    Ok(())
+}
+
+#[test]
+fn unicode_whitespace_in_a_branch_name_survives_every_read() -> Tested {
+    use spiral_exec::runner::checkout_base_branch;
+    let scratch = Scratch::new("spaces")?;
+    let dir = scratch.0.join("r");
+    repo(&dir)?;
+    for name in ["a\u{a0}b\u{a0}", "a\u{3000}b\u{3000}"] {
+        git(&dir, &["switch", "-qc", name, "main"])?;
+        assert_eq!(read(&dir)?, on(name));
+        let base = checkout_base_branch(&dir.to_string_lossy());
+        assert_eq!(base.as_deref(), Some(name));
+        git(&dir, &["bisect", "start"])?;
+        let held = BranchStatus::BisectInProgress(Some(name.into()));
+        assert_eq!(read(&dir)?, held);
+        git(&dir, &["bisect", "reset"])?;
+        commit(&dir, "a", name)?;
+        git(&dir, &["switch", "-q", "main"])?;
+        commit(&dir, "a", &format!("main past {name}"))?;
+        git(&dir, &["switch", "-q", name])?;
+        assert!(git(&dir, &["rebase", "main"]).is_err(), "it conflicts");
+        let held = BranchStatus::RebaseInProgress(Some(name.into()));
+        assert_eq!(read(&dir)?, held);
+        git(&dir, &["rebase", "--abort"])?;
+        git(&dir, &["switch", "-q", "main"])?;
+    }
     Ok(())
 }
 

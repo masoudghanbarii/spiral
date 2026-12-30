@@ -95,6 +95,11 @@ pub struct RunEvent {
     pub boundary: bool,
     /// The dropped range `[from, upto]` a gap marker names.
     pub gap: Option<(u64, u64)>,
+    /// When the event's content was produced (issue #5323), RFC 3339
+    /// UTC: set once by the producer and replayed unchanged, so a
+    /// consumer never substitutes its own clock. `None` when the
+    /// producer has no reliable instant (and on gap markers).
+    pub ts: Option<String>,
 }
 
 impl RunEvent {
@@ -110,6 +115,9 @@ impl RunEvent {
         }
         if let Some((from, upto)) = self.gap {
             wire["gap"] = serde_json::json!({ "from": from, "upto": upto });
+        }
+        if let Some(ts) = &self.ts {
+            wire["ts"] = serde_json::json!(ts);
         }
         wire["payload"] = self.payload.clone();
         wire.to_string()
@@ -246,6 +254,19 @@ impl RunEventPipeline {
     /// its lagging consumer reads a gap marker. A closed pipeline drops
     /// the event with [`PublishOutcome::Closed`].
     pub fn publish(&self, kind: &str, payload: Value, boundary: bool) -> PublishOutcome {
+        self.publish_at(kind, payload, boundary, None)
+    }
+
+    /// [`RunEventPipeline::publish`] with the event's production instant
+    /// ([`RunEvent::ts`]). The pipeline has no clock: the producer says
+    /// when.
+    pub fn publish_at(
+        &self,
+        kind: &str,
+        payload: Value,
+        boundary: bool,
+        ts: Option<String>,
+    ) -> PublishOutcome {
         let mut inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return PublishOutcome::Closed,
@@ -261,6 +282,7 @@ impl RunEventPipeline {
             payload,
             boundary,
             gap: None,
+            ts,
         });
         if inner.ring.len() > self.capacity {
             inner.ring.pop_front();
@@ -301,6 +323,9 @@ impl RunEventPipeline {
         // The replay decision reads the locked ring, then the lock is
         // released before the transport ever sees anything.
         let (replay, missed) = Self::replay_from(&inner, from_seq.unwrap_or(0));
+        // Read with the replay: an event published after the unlock
+        // must still be ahead of the cursor.
+        let head = inner.next_seq - 1;
         drop(inner);
 
         // The writer's opening cursor: `None` is a fresh subscription -
@@ -309,15 +334,9 @@ impl RunEventPipeline {
         // writer sits past the replay batch (the acquisition answer
         // carries it - a drain must never send it twice); a sync answer
         // sits at the head.
-        let cursor = match (from_seq, &replay) {
-            (None, _) => self.head(),
-            (Some(_), replay) if !replay.is_empty() && missed.is_none() => {
-                replay.last().and_then(|event| event.seq).unwrap_or(0)
-            }
-            (Some(_), _) => {
-                let head = self.head();
-                head.max(from_seq.unwrap_or(0))
-            }
+        let cursor = match replay.last().and_then(|event| event.seq) {
+            Some(last) if from_seq.is_some() => last,
+            _ => head,
         };
         let writer = RunStreamWriter::new(self, session.to_string(), epoch, cursor);
         match missed {
@@ -336,12 +355,16 @@ impl RunEventPipeline {
         if from_seq == 0 {
             return (Vec::new(), None);
         }
+        // A floor past the head was never granted here: it comes from a
+        // pipeline lost to a server restart or a hub eviction. Keeping
+        // it as the cursor would skip every new event up to it.
+        let head = inner.next_seq - 1;
+        if from_seq > head {
+            return (Vec::new(), Some((from_seq, head)));
+        }
         let wanted = from_seq + 1;
         match inner.ring.front().and_then(|event| event.seq) {
-            Some(front) if front > wanted => (
-                Vec::new(),
-                Some((from_seq, inner.next_seq.saturating_sub(1))),
-            ),
+            Some(front) if front > wanted => (Vec::new(), Some((from_seq, head))),
             // The whole (or the requested tail of the) ring replays in order.
             Some(_) => (
                 inner
@@ -352,10 +375,7 @@ impl RunEventPipeline {
                     .collect(),
                 None,
             ),
-            None => (
-                Vec::new(),
-                Some((from_seq, inner.next_seq.saturating_sub(1))),
-            ),
+            None => (Vec::new(), Some((from_seq, head))),
         }
     }
 
@@ -415,14 +435,15 @@ impl RunEventPipeline {
             .unwrap_or(0)
     }
 
-    /// Park until an event, a close, or the timeout. The serve writer
-    /// loop calls this between drains.
-    pub fn wait(&self, timeout: Duration) {
+    /// Park until an event newer than `seen` (the writer's
+    /// [`RunStreamWriter::delivered`]), a close, or the timeout. The serve
+    /// writer loop calls this between drains.
+    pub fn wait(&self, seen: u64, timeout: Duration) {
         let inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return,
         };
-        if inner.closed || !inner.ring.is_empty() {
+        if inner.closed || inner.next_seq - 1 > seen {
             return;
         }
         let _ = self.available.wait_timeout(inner, timeout);
@@ -534,6 +555,7 @@ impl RunStreamWriter {
                         payload: serde_json::json!({ "reason": "outpaced" }),
                         boundary: true,
                         gap: Some((self.cursor + 1, front - 1)),
+                        ts: None,
                     });
                     self.cursor = front - 1;
                 }
@@ -723,6 +745,48 @@ mod tests {
 
     fn wire_seq(frame: &Value) -> u64 {
         frame["seq"].as_u64().unwrap_or(u64::MAX)
+    }
+
+    /// Issue #5324: a client reconnecting with a floor from before a
+    /// server restart gets a resync, then every new event - the stale
+    /// floor never becomes the cursor. Ring empty and ring restarted.
+    #[test]
+    fn a_floor_from_a_lost_pipeline_syncs_and_skips_nothing_new() {
+        for published in [0, 2] {
+            let pipeline = RunEventPipeline::create("o/r#12", 8);
+            for n in 0..published {
+                pipeline.publish(KIND_SPAN, serde_json::json!({ "n": n }), false);
+            }
+            let (mut writer, missed) = match pipeline.acquire("s", Some(40)) {
+                Acquired::Sync { writer, missed } => (writer, missed),
+                other => panic!("expected a sync, got {other:?}"),
+            };
+            assert_eq!(missed, (40, published));
+            pipeline.publish(KIND_STATE, serde_json::json!({ "state": "merged" }), true);
+            let mut harness = Harness::new();
+            writer.drain(&mut harness).expect("drain");
+            let seqs: Vec<u64> = harness.frames().iter().map(wire_seq).collect();
+            assert_eq!(seqs, vec![published + 1]);
+        }
+    }
+
+    /// A writer that drained everything parks: events still held in the
+    /// ring are not news to it, or the serve writer loop spins.
+    #[test]
+    fn wait_parks_a_writer_that_drained_the_ring() {
+        let pipeline = RunEventPipeline::create("o/r#12", 8);
+        let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        writer.drain(&mut Harness::new()).expect("drain");
+        let (woke, parked) = std::sync::mpsc::channel();
+        let waiter = pipeline.clone();
+        let seen = writer.delivered();
+        std::thread::spawn(move || {
+            waiter.wait(seen, Duration::from_secs(5));
+            let _ = woke.send(());
+        });
+        assert!(parked.recv_timeout(Duration::from_millis(100)).is_err());
+        pipeline.close();
     }
 
     /// (a) Throughput: 1000 events with no boundaries go out in one
@@ -1005,7 +1069,7 @@ mod tests {
                 background.publish(KIND_HEALTH, serde_json::json!({ "t": 1 }), false);
             }
         });
-        pipeline.wait(Duration::from_millis(250));
+        pipeline.wait(0, Duration::from_millis(250));
         publisher.join().expect("publisher");
         assert!(pipeline.head() >= 1);
     }
@@ -1236,5 +1300,35 @@ mod tests {
             pipeline.publish(KIND_SPAN, serde_json::json!({}), false),
             PublishOutcome::Buffered
         );
+    }
+
+    /// Issue #5323: the stamp is the producer's, not the reader's - a
+    /// late drain and a reconnect's replay carry it unchanged, and an
+    /// unstamped event has no `ts` on the wire.
+    #[test]
+    fn the_production_stamp_survives_a_late_read_and_a_replay() {
+        const AT: &str = "2026-01-01T00:00:01Z";
+        let pipeline = RunEventPipeline::create("o/r#1", 8);
+        let Acquired::Active { mut writer, .. } = pipeline.acquire("s", None) else {
+            unreachable!("a fresh session is active");
+        };
+        pipeline.publish_at(KIND_SPAN, serde_json::json!({}), false, Some(AT.into()));
+        pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
+        std::thread::sleep(Duration::from_millis(20));
+        let mut harness = Harness::new();
+        assert!(writer.drain(&mut harness).is_ok());
+        let frames = harness.frames();
+        assert_eq!(frames[0]["ts"], AT);
+        assert!(frames[1].get("ts").is_none(), "absent stays absent");
+
+        let Acquired::Active { replay, .. } = pipeline.acquire("s", Some(1)) else {
+            unreachable!("the floor is still in the ring");
+        };
+        assert_eq!(replay[0].ts, None);
+        pipeline.publish_at(KIND_STATE, serde_json::json!({}), true, Some(AT.into()));
+        let Acquired::Active { replay, .. } = pipeline.acquire("s", Some(2)) else {
+            unreachable!("the floor is still in the ring");
+        };
+        assert_eq!(replay[0].ts.as_deref(), Some(AT));
     }
 }

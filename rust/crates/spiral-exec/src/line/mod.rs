@@ -91,6 +91,8 @@ pub struct Work<'a> {
     pub missing: &'a [String],
     /// The run's own folder.
     pub folder: &'a Path,
+    /// The worktrees this program makes now.
+    pub making: &'a tree::Making,
     pub stop: &'a dyn Fn() -> bool,
     /// Tell the trace of a connector's action: connector, scope, what.
     pub note: &'a dyn Fn(&str, &str, &str),
@@ -111,6 +113,7 @@ pub struct Runner {
     hands: Arc<dyn Hands>,
     /// How often a fact from outside is looked up, in seconds.
     look: u64,
+    making: tree::Making,
 }
 
 /// What starts a run.
@@ -142,6 +145,7 @@ impl Runner {
             home,
             hands,
             look: LOOK,
+            making: tree::Making::default(),
         }
     }
 
@@ -207,7 +211,8 @@ impl Runner {
     ) -> Result<Option<(How, String)>, String> {
         let words = |error: std::io::Error| error.to_string();
         let Some(_driving) = self.runs.drive(id).map_err(words)? else {
-            return Err("Another program runs it already.".into());
+            let holder = self.runs.driver(id);
+            return Err(format!("Another program{holder} runs it already."));
         };
         let about = self.runs.about(id).map_err(words)?;
         let yaml = self.runs.yaml(id).map_err(words)?;
@@ -636,6 +641,7 @@ impl Worker<'_> {
             round,
             missing,
             folder: self.folder,
+            making: &self.runner.making,
             stop: &stop,
             note: &note,
         })

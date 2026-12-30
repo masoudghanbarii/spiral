@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 92 | 2 blocked, 12 fake, 24 missing, 1 removed, 53 unverified |
-| **Total** | **550** | 10 blocked, 203 fake, 106 missing, 5 removed, 226 unverified |
+| D. Main window controls | 97 | 2 blocked, 12 fake, 24 missing, 1 removed, 58 unverified |
+| **Total** | **555** | 10 blocked, 203 fake, 106 missing, 5 removed, 231 unverified |
 
 ## Slices and acceptance scripts
 
@@ -626,4 +626,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
 | W97 | Factory > pan with space, and zoom | Moves the view | none | none | ---- | missing | S1 |
-
+| W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
+| W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
+| W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |
+| W101 | Diff pane > Follow latest | While a run works in its worktree, the diff is read every 2 s and opens at the file written last; a press stops it | git, read only | spiral-gpui | ---- | unverified | S4: #5306 |
+| W102 | Diff pane > frozen file card | A file under the repository's frozen paths reads `frozen`, in the error color | factory/factory.toml on the base branch | spiral-gpui | ---- | unverified | S4: #5306 |

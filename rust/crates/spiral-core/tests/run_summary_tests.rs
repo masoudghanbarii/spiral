@@ -415,6 +415,7 @@ fn answered(run: u64) -> Scorecard {
         desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
+        throughput: None,
     }
 }
 

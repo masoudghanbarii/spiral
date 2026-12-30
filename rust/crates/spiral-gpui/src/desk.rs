@@ -126,8 +126,13 @@ pub fn read_log(item: &ItemRef, file: &str, next: u64) -> Option<LogChunk> {
 
 /// Read what the item changed (issue #3787): in `worktree` while its run
 /// works there, else in its pull request, with the worktree's live branch.
-pub fn read_change(item: &ItemRef, worktree: Option<&str>, pull: Option<u64>) -> Reading {
-    crate::change::read(item, worktree, pull)
+pub fn read_change(
+    item: &ItemRef,
+    worktree: Option<&str>,
+    pull: Option<u64>,
+    frozen: Option<Vec<String>>,
+) -> Reading {
+    crate::change::read(item, worktree, pull, frozen)
 }
 
 pub fn read_facts_from(dir: &Path) -> Option<DeskFacts> {

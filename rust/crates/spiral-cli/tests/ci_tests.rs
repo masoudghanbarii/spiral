@@ -217,14 +217,13 @@ fn manifest_of_the_committed_tree_passes() {
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default();
     assert!(unresolved.is_empty(), "{report:?}");
-    // The declared count: the nine workspace members plus the five
-    // frozen paths of the committed definition (the count grew by one
-    // with the activity crate, issue #1857, and the desktop crate,
-    // issue #3783).
+    // The declared count: the eight workspace members plus the five
+    // frozen paths of the committed definition (the desktop crate,
+    // issue #3783, joined; the unused activity crate left, issue #5310).
     assert_eq!(
         report.get("declared").and_then(|v| v.as_u64()),
-        Some(14),
-        "9 members + 5 frozen paths: {report:?}"
+        Some(13),
+        "8 members + 5 frozen paths: {report:?}"
     );
 }
 

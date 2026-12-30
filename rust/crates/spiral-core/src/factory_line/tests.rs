@@ -696,6 +696,26 @@ fn what_a_failure_leads_to_never_waits_for_good() {
 }
 
 #[test]
+fn a_schedule_is_labelled_in_words_when_they_are_true() -> Result<(), Vec<Problem>> {
+    for (cron, label) in [
+        ("*/15 * * * *", "Schedule · Every 15 minutes"),
+        ("0 9 * * 1-5", "Schedule · 0 9 * * 1-5"),
+    ] {
+        let text = SAMPLE.replace(
+            "type: prompt",
+            &format!("type: schedule\n  cron: \"{cron}\""),
+        );
+        let cards = canvas::canvas(&read(&text)?).cards;
+        let modes = cards.first().map(|card| card.modes.clone());
+        assert_eq!(
+            modes,
+            Some(vec![(canvas::Mode::Schedule, label.to_string())])
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_canvas_has_the_blueprints_cards() -> Result<(), Vec<Problem>> {
     let seen = canvas::canvas(&read(SAMPLE)?);
     let cards: Vec<String> = seen
@@ -1083,5 +1103,29 @@ fn a_step_dropped_in_takes_over_what_the_next_one_came_after() -> Result<(), Pro
     assert!(after.contains(&"wait>release".to_string()));
     let back = canvas::remove(&out, &id.unwrap_or_default())?;
     assert_eq!(ways(&back)?, ways(&text)?);
+    Ok(())
+}
+
+#[test]
+fn a_renamed_step_keeps_the_places_of_its_cards() -> Result<(), Problem> {
+    let text = with_steps(
+        "  - id: build\n    block: agent.coding\n    output: draft-pr\nlayout:\n  build: [40, 8]\n",
+    );
+    let place = canvas::Place::Step("build".into());
+    let at = |text: &str, place: &canvas::Place| -> Result<_, Problem> {
+        let line = parse(text).map_err(|mut all| all.remove(0))?;
+        let cards = canvas::canvas(&line).cards;
+        Ok(cards
+            .into_iter()
+            .find(|card| card.place == *place)
+            .and_then(|card| card.at))
+    };
+    let out = canvas::rename(&text, "build", "write")?;
+    assert_eq!(
+        at(&out, &canvas::Place::Step("write".into()))?,
+        at(&text, &place)?
+    );
+    assert!(out.contains("write: [40, 8]"), "{out}");
+    assert!(canvas::rename(&text, "build", "Not A Name").is_err());
     Ok(())
 }

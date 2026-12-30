@@ -15,7 +15,7 @@ use spiral_core::app::{update, AppState, Msg};
 use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
 use spiral_core::factory_line::{
-    canvas,
+    canvas::{self, Place},
     draft::{Draft, TEMPLATES},
     writing, Problem,
 };
@@ -40,6 +40,7 @@ use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use spiral_gpui::menus::{native, Command, MenuCommand};
+use spiral_gpui::rename::{self, Renaming, Target};
 use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
@@ -49,9 +50,10 @@ use spiral_gpui::screens::terminal::{self, terminal};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
     age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
-    palette_entries, pane_panel, title_bar_with, toast, window_options, work_items_panel,
-    working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick, PaletteAction,
-    Pane, PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
+    palette_entries, palette_items, pane_panel, title_bar_with, toast, window_options,
+    work_items_panel, working_tree, Blank, DeskAction, Field, InspectorActions, OnAction, OnPick,
+    PaletteAction, Pane, PaneScroll, PaneView, Rename, SearchText, ShellAction, TitleBarStatus,
+    WorkItems, WorkingTree,
 };
 use spiral_gpui::shortcuts as keys_in_force;
 use spiral_gpui::sidebar::{self, projects_sidebar};
@@ -85,6 +87,9 @@ const REPORT_ISSUE_URL: &str = "https://github.com/masoudghanbarii/spiral/issues
 
 /// How often an open diff, or a live run's, is read again.
 const REVIEW_EVERY_SECONDS: u64 = 20;
+/// The same while the diff follows a worktree's latest file (issue #5306):
+/// only git is asked, on this computer.
+const FOLLOW_EVERY_SECONDS: u64 = 2;
 
 /// How long a desk notice is said in its own row (issue #3949); it goes
 /// away once its time has passed.
@@ -124,6 +129,14 @@ struct Review {
     branch: Option<Result<BranchStatus, String>>,
     /// Counts the reads that changed something: a new list to paint.
     revision: u64,
+    /// The diff opens at the file written last (issue #5306).
+    following: bool,
+}
+
+/// Follow goes on only while reads come from a live worktree that has a
+/// latest file (issue #5306): anything else would ask GitHub at its pace.
+fn keeps_following(live: bool, read: &Result<Option<Change>, String>) -> bool {
+    live && matches!(read, Ok(Some(change)) if change.latest.is_some())
 }
 
 /// Which screen fills the window below the title bar.
@@ -355,6 +368,8 @@ struct Shell {
     /// The first list to arrive picks its first row, once; so does a
     /// notification, which picks its own.
     picked_first: bool,
+    /// The name being edited in place, if any.
+    renaming: Option<Renaming>,
     /// The text field the keyboard types into.
     field: Option<Field>,
     /// Where each field's caret stands and what its keys can undo
@@ -437,9 +452,12 @@ impl Shell {
     fn new(cx: &mut Context<Self>, payload: Option<NotificationPayload>) -> Self {
         // The trace store is read-only here: the engine is the only writer.
         let task = cx.spawn(async move |this, cx| loop {
-            let (read, facts, handoff) = cx
+            let (read, names, facts, handoff) = cx
                 .background_executor()
-                .spawn(async { (read_ingest(), desk::read_facts(), poll_handoff()) })
+                .spawn(async {
+                    let names = rename::read_aliases(&spiral_home());
+                    (read_ingest(), names, desk::read_facts(), poll_handoff())
+                })
                 .await;
             this.update(cx, |this, cx| {
                 loader::follow_reduce_motion(cx);
@@ -468,6 +486,10 @@ impl Shell {
                 // window to come forward rather than opening a second.
                 if focus {
                     this.bring_to_front(cx);
+                }
+                // A table that does not read keeps the names in hand.
+                if let Some(names) = names {
+                    this.state.aliases = names;
                 }
                 match read {
                     Some((views, last)) => {
@@ -889,6 +911,23 @@ impl Shell {
         if !self.panel_shows(Panel::Inspector, width) && self.inspector_focus.is_focused(window) {
             window.focus(&self.root_focus, cx);
         }
+        // A step's editor lives under its picked card. However the pick
+        // moved (a block added, a template, the file read again), the
+        // keys leave a name that no longer shows.
+        if let Some(Renaming {
+            target: Target::Step(place, id),
+            ..
+        }) = &self.renaming
+        {
+            let shown = self.screen == Screen::Factory
+                && self.state.desk.place.as_ref() == Some(place)
+                && self.factories.get(place).is_some_and(
+                    |line| matches!(&line.draft.picked, Some(Place::Step(picked)) if picked == id),
+                );
+            if !shown {
+                self.end_rename();
+            }
+        }
     }
 
     /// An open panel over the content, against its side of it. A press beside
@@ -984,6 +1023,7 @@ impl Shell {
             state: AppState::default(),
             rows: std::rc::Rc::default(),
             picked_first: false,
+            renaming: None,
             field: Some(Field::Prompt),
             edits: std::collections::HashMap::new(),
             list_scroll: items_list(0),
@@ -1042,6 +1082,12 @@ impl Shell {
                 self.fold(Msg::Select(first));
             }
         }
+        // Another row's name is not this editor's to change.
+        let target = self.desk_target();
+        if matches!(&self.renaming, Some(Renaming { target: Target::Item(item), .. }) if Some(item) != target.as_ref())
+        {
+            self.end_rename();
+        }
         self.follow(cx);
         self.read_review(cx);
         self.refresh_pane();
@@ -1054,6 +1100,9 @@ impl Shell {
         cx.notify();
         match action {
             ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
+            ShellAction::StartRename => self.start_rename(window, cx),
+            ShellAction::CommitRename => self.commit_rename(cx),
+            ShellAction::CancelRename => self.end_rename(),
             ShellAction::ToggleLogoMenu => self.logo_menu = !menu_was_open,
             ShellAction::Menu(command) => self.run_menu(command, window, cx),
             ShellAction::ToggleProject(key) => {
@@ -1353,7 +1402,6 @@ impl Shell {
 
     fn act_on_factory(&mut self, act: factory::Act, cx: &mut Context<Self>) {
         use factory::{Act, Dragged};
-        use spiral_core::factory_line::canvas::{self, Place};
         let Some(line) = self.factory() else {
             return;
         };
@@ -1587,6 +1635,9 @@ impl Shell {
                 line.draft.undo();
             }
             "escape" if writes => self.screen = Screen::Factory,
+            "enter" if !command && matches!(line.draft.picked, Some(Place::Step(_))) => {
+                self.start_rename(window, cx)
+            }
             "escape" => {
                 if line.draft.picked.take().is_none() {
                     self.show(back, window, cx);
@@ -1690,6 +1741,7 @@ impl Shell {
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
         }
+        self.renaming = None;
         self.field = self.own_field();
         self.conversation_notice = None;
         self.overlay = None;
@@ -1782,6 +1834,11 @@ impl Shell {
             picked: draft.picked.clone(),
             armed: line.armed.clone(),
             aim: line.aim.clone(),
+            rename: {
+                let step = draft.picked.as_ref().and_then(Place::step);
+                let target = step.map(|id| Target::Step(place.clone(), id.to_string()));
+                self.rename_shown(target.as_ref(), self.search_text(Field::Rename))
+            },
             text: draft.text().to_string().into(),
             problem,
             problems: draft.problems().len(),
@@ -2098,6 +2155,7 @@ impl Shell {
             key: "terminal".into(),
             dropped: self.blocks.dropped(),
             blank: Blank::default(),
+            follow: None,
         });
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -2384,6 +2442,7 @@ impl Shell {
             key: self.talk_id.to_string(),
             dropped: self.talk.dropped(),
             blank: Blank::default(),
+            follow: None,
         });
         if self.talk_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
@@ -2466,6 +2525,10 @@ impl Shell {
     /// item share the desk actions.
     fn palette_pick(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            PaletteAction::OpenItem { item, .. } => {
+                self.close_palette();
+                self.act(ShellAction::OpenItem(item), window, cx);
+            }
             PaletteAction::RemoveProject => {
                 self.close_palette();
                 match self.state.desk.place.clone() {
@@ -2557,6 +2620,7 @@ impl Shell {
             Field::Prompt => &self.prompt,
             Field::Command => &self.command_line,
             Field::Palette => &self.palette_query,
+            Field::Rename => self.renaming.as_ref().map_or("", |name| &name.text),
         }
     }
 
@@ -2572,6 +2636,14 @@ impl Shell {
                 cx.notify();
                 return;
             }
+            Field::Rename => {
+                if let Some(name) = &mut self.renaming {
+                    name.text = text;
+                    name.error = None;
+                }
+                cx.notify();
+                return;
+            }
             Field::Prompt | Field::Command => {
                 match field {
                     Field::Prompt => self.prompt = text,
@@ -2582,6 +2654,106 @@ impl Shell {
             }
         };
         self.narrow(msg, cx);
+    }
+
+    /// A field's line as painted: its words and where the caret stands.
+    fn search_text(&self, field: Field) -> SearchText {
+        let text = self.field_text(field).to_string();
+        let length = text.chars().count();
+        let edit = self.edits.get(&field);
+        SearchText {
+            caret: edit.map_or(0, |edit| edit.caret.min(length)),
+            anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
+            text,
+            active: self.field == Some(field),
+            caret_dark: self.blink.dark(),
+        }
+    }
+
+    /// What the title of `target` offers.
+    fn rename_shown(&self, target: Option<&Target>, line: SearchText) -> Rename {
+        match (&self.renaming, target) {
+            (Some(name), Some(target)) if name.target == *target => Rename::Editing {
+                line,
+                error: name.error.clone().map(Into::into),
+            },
+            (_, Some(_)) => Rename::Offered,
+            (_, None) => Rename::Off,
+        }
+    }
+
+    /// Open the name of the Inspector's item, or the picked step's id, all
+    /// of it selected.
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match self.screen {
+            Screen::Fleet => self.desk_target().map(Target::Item),
+            Screen::Factory => self.state.desk.place.clone().and_then(|place| {
+                let line = self.factories.get(&place)?;
+                let id = line.draft.picked.as_ref().and_then(Place::step)?;
+                Some(Target::Step(place.clone(), id.to_string()))
+            }),
+            _ => None,
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let text = match &target {
+            Target::Item(item) => core_desk::title(&self.state, Some(item)),
+            Target::Step(_, id) => id.clone(),
+        };
+        let mut edit = fields::Edit::at_end(&text);
+        edit.anchor = 0;
+        self.edits.insert(Field::Rename, edit);
+        self.renaming = Some(Renaming::new(target, text));
+        self.field = Some(Field::Rename);
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    fn end_rename(&mut self) {
+        self.renaming = None;
+        if self.field == Some(Field::Rename) {
+            self.field = None;
+        }
+    }
+
+    /// Keep the typed name. A refusal is said under the field, which stays
+    /// open with the words in it.
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.renaming.clone() else {
+            return;
+        };
+        let typed = name.text.trim();
+        if typed == name.was {
+            self.end_rename();
+            cx.notify();
+            return;
+        }
+        let done = match &name.target {
+            Target::Item(item) => rename::save_alias(&self.home, item, typed).map(|alias| {
+                let key = item.to_string();
+                match alias {
+                    Some(alias) => self.state.aliases.insert(key, alias),
+                    None => self.state.aliases.remove(&key),
+                };
+            }),
+            Target::Step(place, id) => match self.factories.get_mut(place) {
+                Some(line) => line.draft.rename(id, typed).map_err(|why| why.message),
+                None => Err("This line is not open any more.".into()),
+            },
+        };
+        match done {
+            Ok(()) => {
+                self.end_rename();
+                self.refresh(cx);
+            }
+            Err(why) => {
+                if let Some(name) = &mut self.renaming {
+                    name.error = Some(why);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// The edit standing for a field: where its caret is, kept inside
@@ -2781,6 +2953,15 @@ impl Shell {
     /// (issue #3947). `false` leaves the key to the window's shortcuts.
     fn type_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keys = &event.keystroke;
+        if field == Field::Rename {
+            match keys.key.as_str() {
+                "escape" | "tab" => self.end_rename(),
+                "enter" => self.commit_rename(cx),
+                _ => return self.type_text(field, event, cx),
+            }
+            cx.notify();
+            return true;
+        }
         match keys.key.as_str() {
             "escape" => {
                 self.field = self.field_after(field);
@@ -3020,20 +3201,31 @@ impl Shell {
         }
         let wanted = worktree.is_some() || self.open_pane == Some(Pane::Diff);
         let now = self.now_secs();
+        // Without a worktree the read asks GitHub: never at the fast pace.
+        let every = match &self.review.change {
+            Some(change) if worktree.is_some() && self.followed(change).is_some() => {
+                FOLLOW_EVERY_SECONDS
+            }
+            _ => REVIEW_EVERY_SECONDS,
+        };
         let due = self
             .review
             .read
-            .is_none_or(|at| now.saturating_sub(at) >= REVIEW_EVERY_SECONDS);
+            .is_none_or(|at| now.saturating_sub(at) >= every);
         if !wanted || !due || self.review.reading {
             return;
         }
         let pull = self.pull_for(&item);
+        let frozen = self.review.change.as_ref().and_then(|c| c.frozen.clone());
         self.review.reading = true;
+        let live = worktree.is_some();
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_executor()
-                .spawn(async move { desk::read_change(&read_item, worktree.as_deref(), pull) })
+                .spawn(
+                    async move { desk::read_change(&read_item, worktree.as_deref(), pull, frozen) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 if this.review.item.as_ref() == Some(&item) {
@@ -3041,6 +3233,7 @@ impl Shell {
                     this.review.read = Some(this.now_secs());
                     // A failed read keeps the old cards, never the old branch.
                     this.review.branch = reading.branch;
+                    this.review.following &= keeps_following(live, &reading.change);
                     match reading.change {
                         Ok(change) => {
                             if this.review.change != change {
@@ -3062,6 +3255,26 @@ impl Shell {
         // `reading` and sets the change; a dropped task is cancelled at
         // once and "Reading the change…" never left.
         task.detach();
+    }
+
+    /// The card the diff follows: none unless asked to (issue #5306).
+    fn followed(&self, change: &Change) -> Option<usize> {
+        change
+            .latest
+            .filter(|_| self.review.following && self.screen == Screen::Fleet)
+            .filter(|_| self.open_pane == Some(Pane::Diff))
+    }
+
+    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.review.following = !self.review.following;
+        // Turning it on starts the list over, at the followed file; turning
+        // it off leaves the reader where they are.
+        if self.review.following {
+            self.review.revision = self.review.revision.wrapping_add(1);
+        }
+        self.refresh_pane();
+        self.read_review(cx);
+        cx.notify();
     }
 
     /// Open the Inspector item's pull request on GitHub, or its issue.
@@ -3136,6 +3349,7 @@ impl Shell {
                     .as_ref()
                     .filter(|_| self.review.item.as_ref() == Some(item));
                 let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                let follow = change.and_then(|change| self.followed(change));
                 PaneView {
                     pane,
                     title: title.clone(),
@@ -3145,6 +3359,7 @@ impl Shell {
                         .unwrap_or_default(),
                     key: format!("{item} diff {}", self.review.revision),
                     dropped: 0,
+                    follow,
                     blank: match (read, change) {
                         (false, _) => Blank::Reading("Reading the change…"),
                         (true, Some(_)) => Blank::Said("Nothing changed yet"),
@@ -3179,6 +3394,7 @@ impl Shell {
                     key: format!("{item} {}", self.follow.log.file),
                     dropped: self.follow.log.dropped,
                     blank,
+                    follow: None,
                 }
             }
         };
@@ -3300,6 +3516,26 @@ impl Shell {
             (true, Some(_)) if self.unreadable => Blank::Said("The trace store cannot be read"),
             (true, Some(_)) => Blank::Said("No work items yet"),
         }
+    }
+
+    /// What ↑, ↓ and ⏎ walk: the rows the palette paints, in its order.
+    fn palette_keyed(&self) -> Vec<PaletteAction> {
+        let mut actions = palette_actions(
+            &self.palette_query,
+            self.has_inspector(),
+            self.queue_any(),
+            self.live_any(),
+        );
+        let items = palette_items(&self.state, &self.palette_query);
+        actions.extend(items.into_iter().map(|(_, _, action)| action));
+        actions
+    }
+
+    /// The selected row as painted: rows that left since the last key
+    /// keep the highlight on the last one.
+    fn palette_at(&self) -> usize {
+        self.palette_selected
+            .min(self.palette_keyed().len().saturating_sub(1))
     }
 
     fn queue_any(&self) -> bool {
@@ -3434,18 +3670,7 @@ impl Render for Shell {
         // kept inside the text, which may have changed from elsewhere.
         self.state.desk.own = self.own_sessions();
         let thinking = self.thinking();
-        let search = |field| {
-            let text = self.field_text(field).to_string();
-            let length = text.chars().count();
-            let edit = self.edits.get(&field);
-            SearchText {
-                caret: edit.map_or(0, |edit| edit.caret.min(length)),
-                anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
-                text,
-                active: self.field == Some(field),
-                caret_dark: self.blink.dark(),
-            }
-        };
+        let search = |field| self.search_text(field);
         let conversation = conversation::View {
             tree: self.tree.clone(),
             prompt: search(Field::Prompt),
@@ -3546,6 +3771,11 @@ impl Render for Shell {
             .change
             .as_ref()
             .filter(|_| self.review.item == desk_target);
+        // Only a worktree has a latest file, so only a live diff offers it.
+        let follow_latest = change.and_then(|change| change.latest).map(|_| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_follow(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
         let branch = self
             .review
             .branch
@@ -3620,6 +3850,10 @@ impl Render for Shell {
                                 conversation: run_conversation,
                                 diff,
                                 stop,
+                                rename: {
+                                    let target = desk_target.clone().map(Target::Item);
+                                    self.rename_shown(target.as_ref(), search(Field::Rename))
+                                },
                             },
                             &on,
                         )
@@ -3782,6 +4016,7 @@ impl Render for Shell {
                                                     &self.pane_scroll,
                                                     close_pane,
                                                     open_on_github,
+                                                    follow_latest,
                                                 )
                                                 .into_any_element(),
                                                 None => work_items_panel(
@@ -3856,28 +4091,14 @@ impl Render for Shell {
                 if this.palette_open {
                     match key {
                         "escape" => this.close_palette(),
-                        "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
+                        "up" => this.palette_selected = this.palette_at().saturating_sub(1),
                         "down" => {
-                            this.palette_selected = (this.palette_selected + 1).min(
-                                palette_actions(
-                                    &this.palette_query,
-                                    this.has_inspector(),
-                                    this.queue_any(),
-                                    this.live_any(),
-                                )
-                                .len()
-                                .saturating_sub(1),
-                            )
+                            this.palette_selected = (this.palette_selected + 1)
+                                .min(this.palette_keyed().len().saturating_sub(1))
                         }
                         "enter" => {
-                            if let Some(action) = palette_actions(
-                                &this.palette_query,
-                                this.has_inspector(),
-                                this.queue_any(),
-                                this.live_any(),
-                            )
-                            .get(this.palette_selected)
-                            .copied()
+                            if let Some(action) =
+                                this.palette_keyed().get(this.palette_at()).cloned()
                             {
                                 this.palette_pick(action, window, cx);
                             }
@@ -3909,6 +4130,11 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                }
+                // An open name owns its keys, over an overlay too.
+                if this.field == Some(Field::Rename) && this.type_key(Field::Rename, event, cx) {
+                    cx.stop_propagation();
+                    return;
                 }
                 if key == "escape" && this.overlay.take().is_some() {
                     this.reflow(window, cx);
@@ -3963,6 +4189,15 @@ impl Render for Shell {
                     }
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
+                    }
+                    ("enter", Screen::Fleet)
+                        if this.field.is_none()
+                            && !event.keystroke.modifiers.modified()
+                            && this.has_inspector() =>
+                    {
+                        this.reveal(Panel::Inspector, window);
+                        this.start_rename(window, cx);
+                        true
                     }
                     (_, Screen::Overview | Screen::Templates | Screen::Fleet) => false,
                 };
@@ -4038,7 +4273,7 @@ impl Render for Shell {
             })
             .when(self.logo_menu, |root| root.child(logo_menu(&on)))
             .when(self.palette_open, |root| {
-                let entries: Vec<(SharedString, SharedString, PaletteAction)> =
+                let mut entries: Vec<(SharedString, SharedString, PaletteAction)> =
                     palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
                         .into_iter()
                         .map(|(label, shortcut, action)| {
@@ -4058,6 +4293,7 @@ impl Render for Shell {
                             (label.into(), shortcut, action)
                         })
                         .collect();
+                entries.extend(palette_items(&self.state, &self.palette_query));
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
                 let weak_pick = cx.weak_entity();
@@ -4405,7 +4641,10 @@ fn wire_key(line: &mut Factory, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{desk, read_ingest_from, Blank, Field, Pane, Screen, Shell};
+    use super::{
+        core_desk, desk, factory, factory_file, read_ingest_from, rename, Blank, Draft, Factory,
+        Field, Msg, Pane, Place, Screen, Shell,
+    };
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::serde_json::json;
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
@@ -5475,6 +5714,36 @@ mod tests {
         assert_eq!(at(cx), before);
     }
 
+    /// Issue #5279: the palette lists the work items a query names, and ⏎
+    /// opens the one under the selection.
+    #[gpui::test]
+    fn the_palette_opens_a_work_item_it_lists(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        assert_eq!(target(&shell, cx), Some(2));
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_input("merged");
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(target(&shell, cx), Some(1));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+    }
+
+    /// Rows can leave under an open palette; ↑ and ⏎ then act from the
+    /// highlighted last row, not from where the selection was.
+    #[gpui::test]
+    fn the_palette_keys_follow_the_highlight_when_rows_leave(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        let rows = shell.read_with(cx, |shell, _| shell.palette_keyed().len());
+        shell.update(cx, |shell, _| shell.palette_selected = rows + 5);
+        cx.simulate_keystrokes("up");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.palette_selected, rows - 2));
+        cx.simulate_input("merged");
+        shell.update(cx, |shell, _| shell.palette_selected = 5);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(target(&shell, cx), Some(1));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+    }
+
     #[gpui::test]
     fn the_search_narrows_the_rows_and_keeps_the_selection(cx: &mut TestAppContext) {
         let (shell, cx) = window(cx);
@@ -5527,6 +5796,122 @@ mod tests {
             shell.refresh(cx);
         });
         assert_eq!(target(&shell, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_work_item_is_renamed_in_place_and_stays_renamed(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let home = desk_home("rename-item");
+        shell.update(cx, |shell, cx| {
+            shell.home = home.clone();
+            shell.state.selected = Some(item(3));
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        // ⏎ opens the name, all of it selected; typing replaces it.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("g a t e");
+        cx.simulate_keystrokes("enter");
+        let named = shell.read_with(cx, |shell, _| {
+            assert!(shell.renaming.is_none());
+            core_desk::title(&shell.state, Some(&item(3)))
+        });
+        assert_eq!(named, "gate");
+        // What a fresh process reads.
+        let read = rename::read_aliases(&home).unwrap_or_default();
+        assert_eq!(
+            read.values().map(String::as_str).collect::<Vec<_>>(),
+            ["gate"]
+        );
+        // The Inspector's own control opens it, and saving nothing over
+        // the name brings the item's title back.
+        click(cx, "rename-start");
+        cx.simulate_keystrokes("backspace");
+        click(cx, "rename-save");
+        assert_eq!(rename::read_aliases(&home), Some(Default::default()));
+        cx.simulate_keystrokes("enter g a t e enter");
+        // Escape leaves it as it was, another row closes the editor.
+        cx.simulate_keystrokes("enter x escape");
+        assert_eq!(rename::read_aliases(&home), Some(read));
+        cx.simulate_keystrokes("enter");
+        shell.update(cx, |shell, cx| shell.send(Msg::Select(item(2)), cx));
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.renaming.is_none() && shell.field.is_none());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[gpui::test]
+    fn a_step_is_renamed_and_saved_in_the_blueprint(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let dir = desk_home("rename-step");
+        let text = "version: 1\nname: ship\ntrigger:\n  type: prompt\nsteps:\n  - id: build\n    block: agent.coding\n    output: draft-pr\n  - id: tests\n    block: gate.ci\nlayout:\n  build: [40, 8]\n";
+        assert!(factory_file::write(&dir, text).is_ok());
+        shell.update_in(cx, |shell, window, cx| {
+            shell.state.desk.place = Some("o/r".into());
+            shell.factories.insert(
+                "o/r".into(),
+                Factory {
+                    dir: dir.clone(),
+                    draft: Draft::open(Some(text.into())),
+                    folded: false,
+                    flow: Default::default(),
+                    drawn: Default::default(),
+                    armed: None,
+                    aim: None,
+                    pan: Default::default(),
+                    file: Default::default(),
+                    page: Default::default(),
+                    committed: None,
+                    shown: Default::default(),
+                    scopes: false,
+                },
+            );
+            shell.screen = Screen::Factory;
+            shell.act_on_factory(factory::Act::Pick(Place::Step("build".into())), cx);
+            window.focus(&shell.root_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        // A block appended meanwhile takes the pick, and with it the editor.
+        shell.update(cx, |shell, cx| {
+            assert!(shell.renaming.is_some());
+            shell.set_field(Field::Rename, "gone".into(), cx);
+            let new = spiral_core::factory_line::canvas::New::Block("agent.review");
+            shell.act_on_factory(factory::Act::Append(new), cx);
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.renaming.is_none() && shell.field.is_none());
+        });
+        // ⏎ now opens the new step's own id; the typed words are gone.
+        cx.simulate_keystrokes("enter enter");
+        shell.update(cx, |shell, cx| {
+            let line = shell.factory().map(|line| line.draft.text().to_string());
+            assert!(line.is_some_and(|text| !text.contains("gone") && text.contains("id: build")));
+            shell.act_on_factory(factory::Act::Pick(Place::Step("build".into())), cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        shell.update(cx, |shell, cx| {
+            // A taken id is refused, and the editor keeps the words.
+            shell.set_field(Field::Rename, "tests".into(), cx);
+            shell.commit_rename(cx);
+            assert!(shell
+                .renaming
+                .as_ref()
+                .is_some_and(|name| name.error.is_some()));
+            shell.set_field(Field::Rename, "write".into(), cx);
+            shell.commit_rename(cx);
+            assert!(shell.renaming.is_none());
+            shell.save_factory(cx);
+            let said = shell.toast.as_ref().map(|toast| toast.0.clone());
+            assert_eq!(said.as_deref(), Some("Blueprint saved"));
+        });
+        let saved = factory_file::read(&dir).ok().flatten().unwrap_or_default();
+        assert!(saved.contains("- id: write\n"), "{saved}");
+        assert!(saved.contains("write: [40, 8]"), "{saved}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5809,6 +6194,57 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_followed_diff_opens_at_the_file_written_last(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.screen = Screen::Fleet;
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Diff, cx);
+            let diff =
+                "diff --git a/a b/a\n@@ -0,0 +1 @@\n+a\ndiff --git a/b b/b\n@@ -0,0 +1 @@\n+b\n";
+            let mut change = spiral_core::run_diff::Change::new(None, None, diff);
+            change.latest = Some(1);
+            shell.review.item = shell.desk_target();
+            shell.review.change = Some(change);
+            shell.review.read = Some(shell.now_secs());
+            let follow = |shell: &Shell| shell.pane_view.as_ref().and_then(|view| view.follow);
+            shell.refresh_pane();
+            assert_eq!(follow(shell), None, "following is asked for");
+            shell.toggle_follow(cx);
+            assert_eq!(follow(shell), Some(1));
+            assert_eq!(shell.pane_scroll.top(), 1, "the list opens at that file");
+            shell.screen = Screen::Overview;
+            shell.refresh_pane();
+            assert_eq!(follow(shell), None, "leaving the screen stops it");
+            shell.screen = Screen::Fleet;
+            shell.refresh_pane();
+            shell.toggle_follow(cx);
+            assert_eq!(follow(shell), None);
+            assert_eq!(shell.pane_scroll.top(), 1, "stopping keeps the place");
+            if let Some(change) = &mut shell.review.change {
+                change.latest = Some(0);
+            }
+            shell.toggle_follow(cx);
+            assert_eq!(shell.pane_scroll.top(), 0, "starting goes to the file");
+        });
+    }
+
+    #[test]
+    fn follow_ends_unless_a_live_worktree_named_a_latest_file() {
+        use super::keeps_following;
+        let mut change = spiral_core::run_diff::Change::new(None, None, "");
+        let without = Ok(Some(change.clone()));
+        change.latest = Some(0);
+        let with = Ok(Some(change));
+        assert!(keeps_following(true, &with));
+        assert!(!keeps_following(false, &with), "the run ended");
+        assert!(!keeps_following(true, &without), "a pull request's diff");
+        assert!(!keeps_following(true, &Ok(None)));
+        assert!(!keeps_following(true, &Err("gh failed".into())));
     }
 
     #[gpui::test]

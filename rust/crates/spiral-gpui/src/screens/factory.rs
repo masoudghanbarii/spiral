@@ -21,7 +21,7 @@ use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
 use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
-use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
+use crate::shell::{acts, framed_screen, inert, rename_control, OnAction, Rename, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
     FONT_MONO, FONT_UI, GOLD400, GOLD500, GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD,
@@ -148,6 +148,8 @@ pub struct View {
     pub armed: Option<(Place, Out)>,
     /// The card the keyboard points that wire at.
     pub aim: Option<Place>,
+    /// The picked step's id, to be renamed under its card.
+    pub rename: Rename,
     /// The file's lines, and the first thing wrong with it.
     pub text: SharedString,
     pub problem: Option<SharedString>,
@@ -857,10 +859,47 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         }
         cx.new(|_| dragged.clone())
     });
+    let part = pressed(part, CARD_RADIUS, act(Act::Pick(place)), on);
+    // Beside the card, not in it: a click here is not a click on the card.
+    let id = match &card.place {
+        Place::Step(id) if view.picked.as_ref() == Some(&card.place) => Some(id),
+        _ => None,
+    };
+    let control = id.and_then(|id| {
+        let control = rename_control(
+            &view.rename,
+            "Rename this step's id (⏎)",
+            "Every step that names it follows. Save blueprint keeps it.",
+            on,
+        )?;
+        let name = div()
+            .mt(px(4.0))
+            .font_family(FONT_MONO)
+            .text_size(px(NOTE_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(format!("id: {id}"));
+        // Laid over what is below, so that no card moves to make room.
+        let popover = div()
+            .absolute()
+            .top_full()
+            .left_0()
+            .w(px(CARD))
+            .mt(px(4.0))
+            .px(px(10.0))
+            .pb(px(8.0))
+            .border_1()
+            .border_color(rgb(BORDER_STRONG))
+            .rounded(px(RADIUS_MD))
+            .bg(rgb(SURFACE1))
+            .occlude()
+            .child(name)
+            .child(control);
+        Some(gpui::deferred(popover))
+    });
     div()
         .relative()
         .flex_shrink_0()
-        .child(pressed(part, CARD_RADIUS, act(Act::Pick(place)), on))
+        .child(part)
         .when(card.place != Place::Trigger, |look| {
             look.child(
                 square(BORDER_STRONG)
@@ -870,6 +909,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             )
         })
         .children((0..card.ports.len()).map(|port_at| port(view, at, port_at, on)))
+        .children(control)
 }
 
 /// How far below its card's top a port stands: the ways on around the

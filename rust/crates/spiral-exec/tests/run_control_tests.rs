@@ -26,6 +26,8 @@ const REPO: &str = "octo/widget";
 /// `session` makes runs report a provider session.
 const STUB: &str = r#"#!/bin/bash
 dir="$(cd "$(dirname "$0")" && pwd)"
+# A transcript read (`api get`) is not a build.
+[ "$1" = api ] && { echo '{"data":[]}'; exit 0; }
 printf '%s\n' "$*" | tr '\n' ' ' >> "$dir/argv.log"
 printf '\n' >> "$dir/argv.log"
 [ -f "$dir/session" ] && printf '{"sessionID":"ses_stub1"}\n'
