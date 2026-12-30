@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
 | B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
 | C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 7 fake, 21 missing, 1 removed, 66 unverified |
-| **Total** | **555** | 10 blocked, 160 fake, 79 missing, 65 removed, 241 unverified |
+| D. Main window controls | 97 | 2 blocked, 5 fake, 19 missing, 1 removed, 70 unverified |
+| **Total** | **555** | 10 blocked, 158 fake, 77 missing, 65 removed, 245 unverified |
 
 ## Slices and acceptance scripts
 
@@ -582,10 +582,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1 |
 | W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
 | W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W51 | Factory > Event, Polling, Schedule chips | Set the trigger | none | none | ---- | fake | S1 |
+| W51 | Factory > Event, Polling, Schedule chips | A lit chip says what the file says and opens it; an unlit one adds that trigger (E, P, S) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; a lit chip does not remove its trigger |
 | W52 | Factory > Save blueprint | Writes the file and says so clearly | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W54 | YAML > edit, caret, live sync with canvas | Both views stay one | draft | spiral-gpui | ---- | unverified | S1 |
-| W55 | YAML > resize panel | Drag to any width, kept | none | none | ---- | missing | S1 |
+| W55 | YAML > resize panel | Drag its left side (or [ and ]), kept; double-click for the drawn width | ~/.spiral/gpui-factory-panel | spiral-gpui | ---- | unverified | S1: the canvas YAML panel; no click-through |
 | W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1 |
 | W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | none | ---- | missing | S4 |
@@ -596,14 +596,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W65 | Fleet > stage filter, sort, agent filter chip, row run drill-down | Each acts | memory | none | ---- | unverified | S4 |
 | W66 | Factory > fold panel, open YAML or canvas | Switches the view | memory | none | ---- | unverified | S1 |
 | W67 | Factory > Scopes, Save proof | Show real scopes; save the proof | factory files | none | ---- | unverified | S1 |
-| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen | spiral.factory.yaml | none | ---- | fake | S1 |
+| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen (click or number key) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
 | W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1 |
 | W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1 |
 | W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W75 | Inspector (block) > add port, add conditional case, conditional outputs | New output appears | spiral.factory.yaml | none | ---- | missing | S1 |
+| W75 | Inspector (block) > add port, add conditional case, conditional outputs | A switch takes and drops cases, a parallel takes branches, a plain step takes a condition; new output appears | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
 | W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
 | W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
 | W78 | Dashboard > quality by Spiral version | Real series or empty state | runs | none | ---- | missing | S4 |

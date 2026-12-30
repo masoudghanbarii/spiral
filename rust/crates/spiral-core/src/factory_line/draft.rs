@@ -69,14 +69,29 @@ pub fn title_of(template: &str) -> String {
 }
 
 impl Draft {
-    /// Start from the file, or from the shared template without one.
+    /// Start from the file; without one there is no line until the person
+    /// chooses a template or writes one.
     pub fn open(disk: Option<String>) -> Draft {
         let mut draft = Draft::default();
-        let text = disk.clone();
-        let text = text.unwrap_or_else(|| template_of(&Line::default()).1.into());
+        let text = disk.clone().unwrap_or_default();
         draft.disk = disk;
         draft.put(text);
         draft
+    }
+
+    /// There is no line: nothing is written and nothing was chosen.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    fn some_line(&self) -> Result<(), Problem> {
+        match self.is_empty() {
+            true => Err(Problem::new(
+                None,
+                "There is no line yet. Choose a template first.",
+            )),
+            false => Ok(()),
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -96,7 +111,7 @@ impl Draft {
     pub fn unsaved(&self) -> bool {
         match &self.disk {
             Some(disk) => *disk != self.text,
-            None => !self.past.is_empty() || !self.shared(),
+            None => !self.is_empty() && (!self.past.is_empty() || !self.shared()),
         }
     }
 
@@ -107,6 +122,9 @@ impl Draft {
 
     /// Where the line comes from, in a sentence.
     pub fn origin(&self) -> String {
+        if self.is_empty() {
+            return "This project has no factory line yet.".into();
+        }
         match (self.shared(), self.line.template()) {
             (true, Some(name)) => format!("Follows the shared template “{}”.", title_of(name)),
             (false, Some(name)) => format!(
@@ -118,9 +136,15 @@ impl Draft {
     }
 
     fn put(&mut self, text: String) {
-        self.problems = read(&text).err().unwrap_or_default();
-        if let Ok(line) = parse(&text) {
-            self.line = line;
+        // No text is no line, and nothing is wrong with that.
+        if text.trim().is_empty() {
+            self.problems = Vec::new();
+            self.line = Line::default();
+        } else {
+            self.problems = read(&text).err().unwrap_or_default();
+            if let Ok(line) = parse(&text) {
+                self.line = line;
+            }
         }
         self.text = text;
         self.armed = None;
@@ -291,6 +315,7 @@ impl Draft {
     }
 
     pub fn add(&mut self, new: New, on: Option<&Place>) -> Result<(), Problem> {
+        self.some_line()?;
         let (text, id) = canvas::add(&self.text, new, on)?;
         self.change(text);
         if let Some(id) = id {
@@ -330,6 +355,7 @@ impl Draft {
         held: &[(Place, (i64, i64))],
         at: (i64, i64),
     ) -> Result<(), Problem> {
+        self.some_line()?;
         let (text, id) = canvas::add(&self.text, new, on)?;
         let mut cards = held.to_vec();
         let new = id.clone().map(Place::Step);
@@ -494,6 +520,7 @@ impl Draft {
     /// The line as a template of the person's own: it follows no other one.
     /// A line that would not run is no template.
     pub fn to_keep(&self) -> Result<(String, String), Problem> {
+        self.some_line()?;
         if let Some(problem) = self.problems.first() {
             return Err(problem.clone());
         }
@@ -540,6 +567,7 @@ impl Draft {
     /// that would not run is not written. Nor is one over a change made
     /// elsewhere, unless it is asked for once more.
     pub fn to_write(&mut self, disk: Option<String>) -> Result<&str, Problem> {
+        self.some_line()?;
         if let Some(problem) = self.problems.first() {
             return Err(problem.clone());
         }
@@ -629,6 +657,18 @@ mod tests {
         assert_eq!(draft.text(), TEMPLATES[0].1);
         assert!(read(&format!("{}layout: nowhere\n", TEMPLATES[0].1)).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_project_is_empty_until_something_is_chosen() {
+        let mut draft = Draft::open(None);
+        assert!(draft.is_empty() && !draft.unsaved() && !draft.shared());
+        assert!(draft.problems().is_empty() && draft.line().steps.is_empty());
+        assert!(draft.add(New::Block("agent.review"), None).is_err());
+        assert!(draft.to_write(None).is_err() && draft.to_keep().is_err());
+        draft.change(TEMPLATES[3].1.into());
+        assert!(draft.unsaved() && draft.line().steps.len() == 1);
+        assert!(draft.undo() && draft.is_empty() && !draft.unsaved());
     }
 
     #[test]
