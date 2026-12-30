@@ -16,13 +16,13 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 
 | Section | Rows | By status |
 |---|---|---|
-| A. Kite: Main window (20 of 20) | 20 | 8 missing, 12 unverified |
+| A. Kite: Main window (20 of 20) | 20 | 7 removed, 13 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
 | C. Settings items | 291 | 8 blocked, 8 fake, 11 missing, 151 removed, 113 unverified |
-| D. Main window controls | 100 | 2 blocked, 1 fake, 3 missing, 1 removed, 93 unverified |
-| **Total** | **558** | 10 blocked, 9 fake, 48 missing, 177 removed, 314 unverified |
+| D. Main window controls | 100 | 2 blocked, 1 fake, 2 missing, 1 removed, 94 unverified |
+| **Total** | **558** | 10 blocked, 9 fake, 39 missing, 184 removed, 316 unverified |
 
 ## Slices and acceptance scripts
 
@@ -61,16 +61,16 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | K8 | Branding: logo and app icon `95ddfcb8` | Matches the frame at the frame size | app icon, kit/loader | none | ---- | unverified | S0 |
 | K9 | Factory blueprint `34203465` | Matches the frame at the frame size | screens/factory.rs | none | ---- | unverified | S1 |
 | K10 | Factory YAML `0b3cfd01` | Matches the frame at the frame size | screens/factory_yaml.rs | none | ---- | unverified | S1 |
-| K11 | Loop 1: Agent loop `022de5cb` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K12 | Loop 2: Verification loop `40b5ff6a` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K13 | Loop 3: Event loop `2e47228f` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
-| K16 | Factory overview `f3132956` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
+| K11 | Loop 1: Agent loop `022de5cb` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K12 | Loop 2: Verification loop `40b5ff6a` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K13 | Loop 3: Event loop `2e47228f` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | removed | S4: explanatory diagram of how Factory, Spirals and the project nest, not an app screen; K16 is the screen |
+| K16 | Factory overview `f3132956` | Matches the frame at the frame size | screens/factory_overview.rs | spiral-exec, spiral-gpui | TKEE | unverified | S4: one card, since a project has one line; no search, proposal chip or New Spiral; no click-through |
 | K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: real figures only; bars instead of the line and scatter charts, repository chips, no eval score, no click-through |
 | K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through |
-| K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
+| K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | removed | S1: a marked sample of a merged line, not an app screen; the factory canvas (K9) draws the project's own line |
+| K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | removed | S1: component specimen with sample data, not an app screen; a card's settings on the canvas are the inspector |
 
 ## A. Kite: Menus (10 of 10)
 
@@ -622,7 +622,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W91 | Hill climb > human approval, proposal reasoning shown at approval | Approve or reject with the analysis visible | approvals | none | ---- | missing | S4 |
 | W92 | Hill climb > boundary policy: may change, never change | Enforced, editable | governance.rs | none | ---- | unverified | S4 |
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
-| W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
+| W94 | Hill climb > rollback | Returns to the earlier version | commits of spiral.factory.yaml | spiral-exec, spiral-gpui | TKEE | unverified | S4: Factory overview, Restore puts that version on the canvas; Save blueprint writes it |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
 | W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1 |
