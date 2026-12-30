@@ -1,6 +1,6 @@
 ---
 issue: 5299
-pr: 0
+pr: 5341
 area: core
 status: shipped
 date: 2026-12-30
