@@ -13,8 +13,7 @@ use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
 use crate::kit::press::{link_text, Feel};
 use crate::kit::{
-    compact_button, line_of, mono_chip, nav_item, select, slider, switch, text_box, ButtonKind,
-    NavItem,
+    compact_button, line_of, nav_item, select, switch, text_box, ButtonKind, NavItem,
 };
 use crate::layout::Panel;
 use crate::look::px;
@@ -80,9 +79,6 @@ enum Part {
         wide: bool,
         label: &'static str,
     },
-    /// A keyboard shortcut.
-    Key(&'static str),
-    Slider(f32),
 }
 
 /// Words in one face and one ink.
@@ -123,8 +119,6 @@ enum Layout {
     SplitCentered,
     Flow(f32),
     FlowCentered(f32),
-    Grow(f32),
-    Fixed(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -528,9 +522,12 @@ impl Painter<'_> {
                     ))
                     .into_any_element()
             }
-            Part::Select(choice) if looks::is_zoom(choice) => place
+            Part::Select(choice) if looks::of_select(choice).is_some() => place
                 .flex_shrink_0()
-                .child(looks::zoom(self.looks, self.on))
+                .children(
+                    looks::of_select(choice)
+                        .map(|control| looks::list(self.looks, control, self.on)),
+                )
                 .into_any_element(),
             Part::Select(choice) => place
                 .flex_shrink_0()
@@ -601,8 +598,6 @@ impl Painter<'_> {
                     place.flex().flex_row().child(button).into_any_element()
                 }
             }
-            Part::Key(keys) => place.child(mono_chip((*keys).into())).into_any_element(),
-            Part::Slider(share) => place.child(slider(*share)).into_any_element(),
         }
     }
 
@@ -646,8 +641,6 @@ impl Painter<'_> {
                 let group = row(place).gap(px(gap));
                 (group.when(!field, |group| group.items_center()), true)
             }
-            Layout::Grow(share) => (place.flex_grow(share).flex_basis(px(0.0)), false),
-            Layout::Fixed(width) => (place.w(px(width)).flex_shrink_0(), false),
         };
         group
             .when(card, |group| {
@@ -950,7 +943,7 @@ mod tests {
             toggles(page.nodes, &mut names);
         }
         let unique: BTreeSet<_> = names.iter().copied().collect();
-        assert!(names.len() > 90, "{}", names.len());
+        assert!(names.len() > 40, "{}", names.len());
         assert_eq!(unique.len(), names.len());
     }
 }

@@ -114,11 +114,14 @@ pub fn px(length: f32) -> gpui::Pixels {
 pub fn load(home: &Path) -> Option<String> {
     match settings_file::read(home) {
         Ok(fields) => {
-            let look = fields.map_or(Look::DEFAULT, |fields| Look::of(&fields));
+            let fields = fields.unwrap_or_default();
+            crate::prefs::take(&fields);
+            let look = Look::of(&fields);
             CURRENT.with(|current| current.set(look));
             None
         }
         Err(error) => {
+            crate::prefs::take(&Map::new());
             CURRENT.with(|current| current.set(Look::DEFAULT));
             Some(format!("settings.json: {error}"))
         }

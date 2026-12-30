@@ -113,6 +113,11 @@ impl TerminalBlocks {
         self.dropped
     }
 
+    /// Run the next command where a new Terminal would.
+    pub fn forget_folder(&mut self) {
+        self.folder = None;
+    }
+
     pub fn folder(&self) -> Option<&str> {
         self.folder.as_deref()
     }

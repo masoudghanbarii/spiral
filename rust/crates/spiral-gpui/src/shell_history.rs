@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use spiral_gpui::history::{self, Project, Projects};
+use spiral_gpui::prefs::{self, Choice, Switch};
 
 use super::{Away, Context, Parked, Shell, Task, TERMINAL_TAB};
 
@@ -15,6 +16,8 @@ const GATHER: Duration = Duration::from_millis(700);
 pub(super) struct Keeper {
     /// The file was read, so it may be written.
     open: bool,
+    /// The person chose not to have the sessions put back at the start.
+    skip: bool,
     /// Projects read whose folder is not there; they are kept as they were.
     unplaced: Projects,
     last: Projects,
@@ -26,6 +29,7 @@ impl Shell {
     pub(super) fn read_history(&mut self) {
         match history::read(&self.home) {
             Ok(kept) => {
+                self.keeper.skip = !prefs::on(Switch::Restore);
                 self.keeper.last = kept.clone();
                 self.keeper.unplaced = kept;
                 self.keeper.open = true;
@@ -41,6 +45,10 @@ impl Shell {
 
     /// Put back what was kept for each project whose folder is here now.
     pub(super) fn place_history(&mut self) {
+        // What was kept stays in the file until new work replaces it.
+        if self.keeper.skip {
+            return;
+        }
         let folders = &self.state.desk.folders;
         let found: Vec<(String, String)> = self
             .keeper
@@ -61,7 +69,11 @@ impl Shell {
         }
     }
 
-    fn place_project(&mut self, key: String, kept: Project) {
+    fn place_project(&mut self, key: String, mut kept: Project) {
+        match prefs::picked(Choice::Folder) {
+            "previous" => {}
+            _ => kept.terminal.forget_folder(),
+        }
         let here = self.state.desk.place.as_ref() == Some(&key);
         let mut current = None;
         let mut ids = Vec::new();

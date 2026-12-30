@@ -25,6 +25,7 @@ use crate::fields::{Edit, Step};
 use crate::look::px;
 use crate::look::{self, Look};
 use crate::menus::{Command, MenuCommand};
+use crate::prefs::{self, Switch};
 use crate::screens::settings::connectors::{self, Act};
 use crate::screens::settings::looks;
 use crate::screens::settings::shortcuts;
@@ -38,6 +39,14 @@ pub const SIZE: Size<Pixels> = Size {
     width: gpui::px(1000.0),
     height: gpui::px(788.0),
 };
+
+/// Whether closing the last window ends the app, as chosen.
+pub fn quit_mode() -> gpui::QuitMode {
+    match prefs::on(Switch::QuitOnClose) {
+        true => gpui::QuitMode::LastWindowClosed,
+        false => gpui::QuitMode::Explicit,
+    }
+}
 
 /// Runs a command that is not this window's own, such as "Open Terminal".
 pub type Forward = Rc<dyn Fn(Command, &mut App)>;
@@ -90,6 +99,7 @@ impl Line {
             caret: self.edit.caret,
             anchor: self.edit.anchor,
             caret_dark,
+            marks: Vec::new(),
         }
     }
 }
@@ -381,6 +391,7 @@ impl SettingsWindow {
         self.stop_search();
         self.close_sheet();
         self.leave_shortcuts();
+        self.looks = Default::default();
         self.toast = None;
         self.read_connections();
         self.read_shortcuts(cx);
@@ -649,36 +660,74 @@ impl SettingsWindow {
     /// Change how the app looks and keep it; a file that does not take it
     /// leaves everything as it is, and says so.
     fn choose(&mut self, change: impl FnOnce(&mut Look), cx: &mut Context<Self>) {
-        match look::change(self.outside.connector.home(), change) {
-            Ok(()) => self.toast = None,
-            Err(why) => self.toast = Some(("Not saved".into(), why.into())),
-        }
+        let saved = look::change(self.outside.connector.home(), change);
         // The main window is drawn by it too.
-        cx.refresh_windows();
-        cx.notify();
+        self.saved(saved, cx);
     }
 
     fn act_on_looks(&mut self, act: looks::Act, cx: &mut Context<Self>) {
+        use looks::{Act, Control};
         match act {
-            looks::Act::Press(looks::Control::Zoom) => self.looks.sizes = !self.looks.sizes,
-            looks::Act::Press(control) => self.choose(|look| control.toggle(look), cx),
-            looks::Act::Zoom(size) => {
-                self.looks.sizes = false;
+            Act::Press(control @ (Control::Zoom | Control::Choice(_))) => {
+                let open = self.looks.open != Some(control);
+                self.looks.open = open.then_some(control);
+            }
+            Act::Press(Control::Switch(switch)) => {
+                let home = self.outside.connector.home();
+                let saved = prefs::set(home, switch, !prefs::on(switch));
+                self.saved(saved, cx);
+                cx.set_quit_mode(quit_mode());
+            }
+            Act::Press(control) => self.choose(|look| control.toggle(look), cx),
+            Act::Zoom(size) => {
+                self.looks.open = None;
                 self.choose(|look| look.zoom = size, cx);
+            }
+            Act::Pick(choice, at) => {
+                self.looks.open = None;
+                let saved = prefs::pick(self.outside.connector.home(), choice, at);
+                self.saved(saved, cx);
             }
         }
     }
 
-    /// The Appearance tab's own keys: Tab walks the wired controls, Enter or
-    /// Space presses one, and ↑ and ↓ step through the open sizes.
+    /// Step the open list by one answer.
+    fn step_list(&mut self, down: bool, cx: &mut Context<Self>) {
+        match self.looks.open {
+            Some(looks::Control::Zoom) => self.choose(
+                |look| look.zoom = if down { look.closer() } else { look.farther() },
+                cx,
+            ),
+            Some(looks::Control::Choice(choice)) => {
+                let answers = choice.answers();
+                let now = answers
+                    .iter()
+                    .position(|one| one.0 == prefs::picked(choice));
+                let now = now.unwrap_or(0);
+                let next = match down {
+                    true => (now + 1).min(answers.len().saturating_sub(1)),
+                    false => now.saturating_sub(1),
+                };
+                let saved = prefs::pick(self.outside.connector.home(), choice, next);
+                self.saved(saved, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys of the Appearance and Features tabs: Tab walks the wired
+    /// controls, Enter or Space presses one, and ↑ and ↓ step through an open
+    /// list.
     fn looks_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        let pages = crate::screens::settings::pages_of(self.tab);
+        let order = looks::order(pages);
         let at = self
             .looks
             .cursor
-            .and_then(|cursor| looks::ORDER.iter().position(|one| *one == cursor));
+            .and_then(|cursor| order.iter().position(|one| *one == cursor));
         match key {
             "tab" => {
-                let len = looks::ORDER.len();
+                let len = order.len().max(1);
                 let next = match at {
                     Some(at) if shift => (at + len - 1) % len,
                     Some(at) => (at + 1) % len,
@@ -687,10 +736,9 @@ impl SettingsWindow {
                 };
                 self.typing = None;
                 self.looks = looks::View {
-                    cursor: looks::ORDER.get(next).copied(),
-                    sizes: false,
+                    cursor: order.get(next).copied(),
+                    open: None,
                 };
-                let pages = crate::screens::settings::pages_of(self.tab);
                 let part = self
                     .looks
                     .cursor
@@ -703,15 +751,19 @@ impl SettingsWindow {
                 Some(control) => self.act_on_looks(looks::Act::Press(control), cx),
                 None => return false,
             },
-            "up" if self.looks.sizes => self.choose(|look| look.zoom = look.farther(), cx),
-            "down" if self.looks.sizes => self.choose(|look| look.zoom = look.closer(), cx),
-            "escape" if self.looks.cursor.is_some() || self.looks.sizes => match self.looks.sizes {
-                true => self.looks.sizes = false,
-                false => self.looks.cursor = None,
-            },
+            "up" | "down" if self.looks.open.is_some() => self.step_list(key == "down", cx),
+            "escape" if self.looks.open.is_some() => self.looks.open = None,
+            "escape" if self.looks.cursor.is_some() => self.looks.cursor = None,
             _ => return false,
         }
         true
+    }
+
+    /// Say when a choice was not saved, and draw both windows by what holds.
+    fn saved(&mut self, saved: Result<(), String>, cx: &mut Context<Self>) {
+        self.toast = saved.err().map(|why| ("Not saved".into(), why.into()));
+        cx.refresh_windows();
+        cx.notify();
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -775,7 +827,7 @@ impl SettingsWindow {
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.shortcuts_key(key, keys.modifiers.shift, window, cx) => {}
-            key if self.tab == SettingsTab::Appearance
+            key if matches!(self.tab, SettingsTab::Appearance | SettingsTab::Features)
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.looks_key(key, keys.modifiers.shift, cx) => {}
@@ -1173,11 +1225,11 @@ mod tests {
         assert_eq!(look::load(&home), None);
         view.update(cx, |view, cx| view.show(SettingsTab::Appearance, cx));
         cx.run_until_parked();
-        // Tab walks the zoom and the four switches; Enter presses.
+        // Tab walks the zoom and the switches; Enter presses.
         cx.simulate_keystrokes("tab enter down enter");
         assert_eq!(look::current().zoom, 110);
-        view.read_with(cx, |view, _| assert!(!view.looks.sizes));
-        cx.simulate_keystrokes("tab enter tab space tab enter tab enter");
+        view.read_with(cx, |view, _| assert!(view.looks.open.is_none()));
+        cx.simulate_keystrokes("tab enter tab space tab enter tab enter tab enter");
         let chosen = Look {
             zoom: 110,
             compact: true,
@@ -1186,6 +1238,7 @@ mod tests {
             blink: false,
         };
         assert_eq!(look::current(), chosen);
+        assert!(!prefs::on(Switch::Ligatures));
         assert!(cx.debug_bounds("setting-blink-focused").is_some());
         // A click does the same, and a restart reads it all.
         view.update_in(cx, |view, window, cx| {
@@ -1212,6 +1265,48 @@ mod tests {
             assert!(view.toast.is_some());
         });
         assert_eq!(look::current().zoom, 100);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn the_features_controls_keep_what_is_chosen(cx: &mut TestAppContext) {
+        use crate::prefs::Choice;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert_eq!(look::load(&home), None);
+        view.update(cx, |view, cx| view.show(SettingsTab::Features, cx));
+        cx.run_until_parked();
+        let pages = crate::screens::settings::pages_of(SettingsTab::Features);
+        assert_eq!(
+            looks::order(pages).len(),
+            17,
+            "every switch and list is wired"
+        );
+        // The first is the default mode: open it, step down, close it.
+        cx.simulate_keystrokes("tab enter");
+        assert!(cx.debug_bounds("setting-mode-list").is_some());
+        cx.simulate_keystrokes("down escape");
+        assert_eq!(prefs::picked(Choice::Mode), "terminal");
+        // The next is the restore switch.
+        cx.simulate_keystrokes("tab space");
+        assert!(!prefs::on(Switch::Restore));
+        // A restart reads both.
+        assert_eq!(look::load(&home), None);
+        assert_eq!(prefs::picked(Choice::Mode), "terminal");
+        assert!(!prefs::on(Switch::Restore));
+        view.update(cx, |view, cx| {
+            let press = looks::Act::Press(looks::Control::Switch(Switch::QuitOnClose));
+            view.act_on_looks(press, cx);
+        });
+        assert_eq!(quit_mode(), gpui::QuitMode::Explicit);
+        // A file that does not read is left, and nothing changes.
+        assert!(std::fs::write(home.join("settings.json"), "{").is_ok());
+        view.update(cx, |view, cx| {
+            let press = looks::Act::Press(looks::Control::Switch(Switch::Bell));
+            view.act_on_looks(press, cx);
+            assert!(view.toast.is_some());
+        });
+        assert!(!prefs::on(Switch::Bell));
         let _ = std::fs::remove_dir_all(home);
     }
 

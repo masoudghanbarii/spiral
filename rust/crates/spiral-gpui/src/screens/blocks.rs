@@ -4,13 +4,44 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, AnyElement};
+use gpui::{div, rgb, AnyElement};
 
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, ButtonKind};
 use crate::look::{self, px};
+use crate::prefs::{self, Switch};
 use crate::shell::{acts, card_list, tipped, OnAction, PaneScroll, PaneView, ShellAction};
-use crate::theme::RADIUS_MD;
+use crate::theme::{BORDER, CAPTION_SIZE, FONT_MONO, RADIUS_MD, SURFACE1};
+
+/// Far enough into a block that its command line is out of sight.
+const HEADER_GONE: f32 = 40.0;
+
+/// The command of the Terminal's block that is being read, once its own line
+/// has left the top.
+fn sticky_header(view: &PaneView, scroll: &PaneScroll, pad: f32) -> Option<gpui::Div> {
+    if view.key != "terminal" || !prefs::on(Switch::StickyHeader) || scroll.into_top() < HEADER_GONE
+    {
+        return None;
+    }
+    let card = view.cards.get(scroll.top())?;
+    Some(
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .px(px(pad))
+            .py(px(6.0))
+            .bg(rgb(SURFACE1))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .font_family(FONT_MONO)
+            .text_size(px(CAPTION_SIZE))
+            .truncate()
+            .debug_selector(|| "sticky-header".into())
+            .child(card.title.clone()),
+    )
+}
 
 /// The list, and over its foot the jump button while a block is cut off.
 pub(crate) fn block_list(
@@ -41,7 +72,8 @@ pub(crate) fn block_list(
         .flex_col()
         .flex_1()
         .min_h(px(0.0))
-        .child(card_list(view, scroll, pad))
+        .child(card_list(view.clone(), scroll, pad))
+        .children(sticky_header(&view, scroll, pad))
         .children(button)
         .into_any_element()
 }

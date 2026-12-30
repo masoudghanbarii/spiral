@@ -13,13 +13,15 @@ use super::find_bar::{find_bar, View as FindView};
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
 use crate::kit::{block_card, mono_chip, BlockCard, BlockLine};
 use crate::look::px;
+use crate::prefs::{self, Switch};
 use crate::shell::tipped;
 use crate::shell::{
     framed_screen, inert, Field, OnAction, PaneScroll, PaneView, SearchText, ShellAction,
     WorkingTree,
 };
 use crate::theme::{
-    BORDER, FONT_UI, GOLD400, GOLD600, INFO, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT, WARNING,
+    BORDER, FONT_UI, GOLD400, GOLD600, INFO, LABEL_SIZE, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT,
+    WARNING,
 };
 
 /// What the screen shows.
@@ -40,9 +42,46 @@ pub struct View {
 pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let body = match &view.blocks {
         Some(blocks) => block_list(blocks.clone(), scroll, 32.0, on),
+        None if prefs::on(Switch::HelpBlock) => help_block(),
         None => div().flex_1().into_any_element(),
     };
     layout(view, body, on)
+}
+
+/// The message line above the input: empty while it is off, and it keeps its
+/// height.
+fn hints(view: &View) -> [gpui::SharedString; 4] {
+    if !prefs::on(Switch::MessageLine) {
+        return Default::default();
+    }
+    let slash = match prefs::on(Switch::SlashCommands) {
+        true => "/ for commands".into(),
+        false => Default::default(),
+    };
+    [
+        "? for help".into(),
+        slash,
+        "⌃R command search".into(),
+        view.hints.palette.clone(),
+    ]
+}
+
+/// What a Terminal with nothing run yet says of itself.
+fn help_block() -> gpui::AnyElement {
+    let lines = [
+        "Type a command and press Return: it runs in your shell, one block each.",
+        "⌃R searches the commands run here, and ↑ walks back through them.",
+        "Press ? on an empty line for every command of the app.",
+    ];
+    div()
+        .flex_1()
+        .py(px(24.0))
+        .px(px(32.0))
+        .text_size(px(LABEL_SIZE))
+        .text_color(rgb(TEXT_MUTED))
+        .debug_selector(|| "terminal-help".into())
+        .children(lines)
+        .into_any_element()
 }
 
 fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElement {
@@ -79,12 +118,7 @@ fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElemen
         .children(view.find.as_ref().map(|find| find_bar(find, on)))
         .child(body)
         .child(prompt_bar(
-            [
-                "? for help".into(),
-                "/ for commands".into(),
-                "⌃R command search".into(),
-                view.hints.palette.clone(),
-            ],
+            hints(view),
             "Run a command or ask the agent…",
             &view.prompt,
             Field::Command,
@@ -170,5 +204,21 @@ impl Render for Preview {
             ..View::default()
         };
         framed_screen(None, layout(&view, body, &inert()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_line_is_said_only_while_on() {
+        let home = std::env::temp_dir().join(format!("spiral-hints-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let view = View::default();
+        assert!(!hints(&view)[0].is_empty());
+        assert_eq!(prefs::set(&home, Switch::MessageLine, false), Ok(()));
+        assert!(hints(&view).iter().all(|hint| hint.is_empty()));
+        let _ = std::fs::remove_dir_all(home);
     }
 }
