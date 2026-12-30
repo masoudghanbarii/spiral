@@ -429,6 +429,7 @@ steps:
     when: draft.tests == passed
     yes: ready
     no: ready
+    limits: {rounds: 3, minutes: 60}
   - id: ready
     block: gate.ci
     requires: [draft]
