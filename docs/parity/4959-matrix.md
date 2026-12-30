@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
 | B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
 | C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 5 fake, 19 missing, 1 removed, 70 unverified |
-| **Total** | **555** | 10 blocked, 158 fake, 77 missing, 65 removed, 245 unverified |
+| D. Main window controls | 97 | 2 blocked, 1 fake, 14 missing, 1 removed, 79 unverified |
+| **Total** | **555** | 10 blocked, 154 fake, 72 missing, 65 removed, 254 unverified |
 
 ## Slices and acceptance scripts
 
@@ -534,7 +534,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 
 | ID | Item | Expected behaviour | State and persistence | Test | TKEE | Status | Plan |
 |---|---|---|---|---|---|---|---|
-| W1 | Title bar > search box | Searches sessions, agents, files | work items only | spiral-gpui | ---- | missing | S2 |
+| W1 | Title bar > search box | Searches sessions, agents, files | git file list, sessions, agents | shell_tests.rs | TKEE | unverified | S2: opens a search of sessions, agents, files and work items; ⌘F still filters the work items |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
 | W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
@@ -544,14 +544,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
 | W11 | Sidebar > search projects | Filters projects | memory | spiral-gpui | ---- | unverified | S2 |
 | W12 | Sidebar > project row, fold | Opens the project | folder read | spiral-gpui | ---- | unverified | S2 |
-| W13 | Sidebar > session row | Reopens that session | memory only; lost on restart | PR 4960 | ---- | missing | S2: persist |
-| W14 | Sidebar > New session | Starts a blank session, keeps the old | memory only; lost on restart | PR 4960 | ---- | missing | PR 4960, then persist |
-| W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | Fleet screen | none | ---- | fake | S2 |
-| W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | none | none | ---- | fake | S3 |
+| W13 | Sidebar > session row | Reopens that session | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
+| W14 | Sidebar > New session | Starts a blank session, keeps the old | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
+| W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S2: lists the agents here, and those on work items |
+| W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no editor and no import is drawn |
 | W17 | Sidebar > Factory | Opens the factory, empty for a new project | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W18 | Sidebar > Shared agents | Page: agents by project, add and remove | none | none | ---- | fake | S3 |
-| W19 | Sidebar > Shared skills | Page: skills by project, add and remove | none | none | ---- | fake | S3 |
-| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | spiral-gpui | ---- | missing | S1: reproduce |
+| W18 | Sidebar > Shared agents | Page: agents by project, add and remove | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S3: list only; no add or remove is drawn |
+| W19 | Sidebar > Shared skills | Page: skills by project, add and remove | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no add or remove is drawn |
+| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | shell_tests.rs | TKEE | unverified | S1: lands on the canvas in the test; not saved until Save |
 | W21 | Conversation > prompt line, send | Sends to the agent, reply streams | memory only | spiral-gpui | ---- | unverified | S2: persist |
 | W22 | Conversation > stop reply | Stops the agent | process | spiral-gpui | ---- | unverified | S2 |
 | W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
@@ -564,7 +564,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui | ---- | unverified | S2 |
-| W33 | Terminal > history after restart | Kept | none | none | ---- | missing | S2, issue 3955 |
+| W33 | Terminal > history after restart | Kept | sessions.json | shell_tests.rs | -KEE | unverified | S2, issue 3955: blocks and ↑ lines kept, keys struck out |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui | ---- | unverified | S2 |
 | W35 | Command palette (cmd-p), every entry | Each entry acts | memory | spiral-gpui | ---- | unverified | S0 |
 | W36 | Fleet > counters and agent rows | Show real counts; row opens the item; page explains itself | issue agent store | spiral-gpui | ---- | unverified | S4 |

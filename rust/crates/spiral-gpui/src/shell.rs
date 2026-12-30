@@ -109,6 +109,14 @@ pub enum ShellAction {
     UseTemplate(bool, String),
     /// Keep the project's line as a template.
     KeepTemplate,
+    /// Search sessions, agents, files and work items.
+    Search,
+    /// Narrow the work items to these words, and show them.
+    FilterItems(String),
+    /// Show one of the sidebar's lists.
+    OpenLibrary(crate::library::Kind),
+    /// A list's row.
+    Library(crate::library::Act),
     /// A change on the factory's canvas.
     Factory(crate::screens::factory::Act),
     /// Something on the Connectors tab.
@@ -453,27 +461,31 @@ pub fn title_bar_with(
                 .min_w(px(0.0))
                 // A press here types; it never drags the window.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(acts(
-                    "search-items",
-                    on,
-                    ShellAction::Edit(Field::Items),
-                    Feel::Field,
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(SEARCH_WIDTH))
-                        .max_w_full()
-                        .h(px(28.0))
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
-                        .bg(rgb(SURFACE2))
-                        .text_size(px(LABEL_SIZE))
-                        .text_color(rgb(TEXT))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(search.element("Search sessions, agents, files…", true)),
+                .child(tipped(
+                    "search-tip",
+                    "Search sessions, agents, files and work items",
+                    acts(
+                        "search-items",
+                        on,
+                        ShellAction::Search,
+                        Feel::Field,
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(SEARCH_WIDTH))
+                            .max_w_full()
+                            .h(px(28.0))
+                            .rounded(px(RADIUS_MD))
+                            .border_1()
+                            .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                            .bg(rgb(SURFACE2))
+                            .text_size(px(LABEL_SIZE))
+                            .text_color(rgb(TEXT))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(search.element("Search sessions, agents, files…", true)),
+                    ),
                 )),
         )
         // The frames keep the slot when it is empty, and with it its gap.
@@ -2343,6 +2355,8 @@ pub enum PaletteAction {
     RemoveProject,
     /// A session screen's chip, by the keyboard.
     Session(crate::session::Act),
+    /// What a click would ask for.
+    Shell(ShellAction),
 }
 
 /// The palette's commands for the current shell state. The Inspector row is
@@ -2439,6 +2453,7 @@ pub fn command_palette(
     selected: usize,
     entries: &[(SharedString, SharedString, PaletteAction)],
     placeholder: &'static str,
+    none: &'static str,
     pick: &OnPick,
 ) -> impl IntoElement {
     let filtered = matching_commands(&query.text, entries);
@@ -2451,7 +2466,7 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT_MUTED))
-                .child("No commands"),
+                .child(none),
         );
     } else {
         for (index, (label, shortcut, action)) in filtered.iter().enumerate() {
@@ -2570,6 +2585,7 @@ impl Render for PalettePreview {
                 0,
                 &entries,
                 "Type a command…",
+                "No commands",
                 &inert_pick(),
             ))
     }

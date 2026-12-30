@@ -5,6 +5,12 @@
 //! into messages: which rows show, their order and what is selected are the
 //! core's to decide.
 
+mod shell_history;
+mod shell_library;
+mod shell_search;
+#[cfg(test)]
+mod shell_tests;
+
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
     ListState, MouseButton, NavigationDirection, SharedString, Task, Window, WindowHandle,
@@ -160,6 +166,8 @@ enum Screen {
     FactoryFile,
     /// The lines a project can start from.
     Templates,
+    /// A list of agents or skills.
+    Library,
 }
 
 impl Screen {
@@ -317,6 +325,8 @@ enum PaletteMode {
     History,
     /// Its line is the current tab's new name.
     Rename,
+    /// Sessions, agents, files and work items.
+    Search,
 }
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
@@ -345,6 +355,16 @@ struct Shell {
     overlay: Option<Panel>,
     /// The logo's menu is open.
     logo_menu: bool,
+    /// What of the sessions goes to disk.
+    keeper: shell_history::Keeper,
+    /// The list of agents or skills last opened.
+    library: shell_library::Shown,
+    /// What the open search looks through.
+    found: shell_search::Found,
+    /// The person's own home folder, for the skills they keep there.
+    user_home: Option<std::path::PathBuf>,
+    /// How many agents each project can ask.
+    agent_counts: BTreeMap<String, usize>,
     /// The sessions of the projects the window is not in.
     away: BTreeMap<String, Away>,
     /// The factory lines opened so far, by project; what is not saved stays.
@@ -589,6 +609,7 @@ impl Shell {
         });
         // Without a window to say so, nothing goes on working.
         cx.on_app_quit(|this, _| {
+            this.flush_history();
             this.replies.clear();
             this.command = None;
             async {}
@@ -613,11 +634,18 @@ impl Shell {
                 return;
             };
             let dir_read = dir.clone();
-            let (tree, folders) = cx
+            let (tree, folders, counts) = cx
                 .background_executor()
                 .spawn(async move {
                     let folders = folders::added(&home).map(|added| folders::read(&added, &known));
-                    (dir.and_then(|dir| working_tree(&dir)), folders)
+                    let mut counts = BTreeMap::new();
+                    for (key, folder) in folders.iter().flat_map(|folders| &folders.found) {
+                        let dir = std::path::Path::new(&folder.path);
+                        if let Ok(all) = spiral_gpui::library::agents(&home, key, dir) {
+                            counts.insert(key.clone(), all.len());
+                        }
+                    }
+                    (dir.and_then(|dir| working_tree(&dir)), folders, counts)
                 })
                 .await;
             let updated = this.update(cx, |this, cx| {
@@ -630,10 +658,17 @@ impl Shell {
                         return false;
                     }
                 };
-                let changed = this.tree != tree || this.state.desk.folders != folders.found;
+                let changed = this.tree != tree
+                    || this.state.desk.folders != folders.found
+                    || this.agent_counts != counts;
+                this.agent_counts = counts;
                 this.take(folders);
                 this.refresh_blocks(cx);
+                this.refresh_talk(cx);
                 this.tree = tree;
+                if this._folder_task.is_none() && this.blocks.folder().is_some() {
+                    this.read_terminal_folder(cx);
+                }
                 if changed {
                     this.show_items();
                     cx.notify();
@@ -687,6 +722,10 @@ impl Shell {
             }
         }
         if first {
+            self.read_history();
+        }
+        self.place_history();
+        if first && self.talk.is_empty() {
             self.restore_agent();
         }
     }
@@ -778,6 +817,7 @@ impl Shell {
         }
         self.show_items();
         self.follow_folders(cx);
+        self.keep_history(cx);
         cx.notify();
     }
 
@@ -1081,6 +1121,13 @@ impl Shell {
             left_panel: true,
             overlay: None,
             logo_menu: false,
+            keeper: Default::default(),
+            library: Default::default(),
+            found: Default::default(),
+            user_home: (!cfg!(test))
+                .then(|| std::env::var_os("HOME").map(Into::into))
+                .flatten(),
+            agent_counts: BTreeMap::new(),
             away: BTreeMap::new(),
             factories: BTreeMap::new(),
             _factory_task: None,
@@ -1261,6 +1308,14 @@ impl Shell {
                 }
             }
             ShellAction::OpenTemplates => self.open_templates(window, cx),
+            ShellAction::Search => self.open_search(window, cx),
+            ShellAction::FilterItems(words) => {
+                self.show(Screen::Fleet, window, cx);
+                self.close_pane(cx);
+                self.narrow(Msg::SetQuery(words), cx);
+            }
+            ShellAction::OpenLibrary(kind) => self.open_library(kind, window, cx),
+            ShellAction::Library(act) => self.library_act(act, window, cx),
             ShellAction::UseTemplate(own, name) => self.use_template(own, &name, window, cx),
             ShellAction::KeepTemplate => self.keep_template(window, cx),
             ShellAction::Factory(act) => self.act_on_factory(act, cx),
@@ -1447,6 +1502,9 @@ impl Shell {
         match (text, self.factory().filter(|_| shown)) {
             (Some(text), Some(line)) => {
                 line.draft.change(text);
+                // From its start, so that the line is seen to land.
+                line.draft.picked = None;
+                line.flow.set_offset(gpui::point(px(0.0), px(0.0)));
                 self.toast = Some((
                     "The template is on the canvas".into(),
                     "Nothing is saved yet. Undo brings the line back that was here.",
@@ -2407,6 +2465,7 @@ impl Shell {
     /// Whether to close now. With runs under way the person is asked first,
     /// and their answer closes or does not.
     fn may_close(&mut self, how: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.flush_history();
         let runs = self.live_runs();
         if runs == 0 {
             return true;
@@ -2866,6 +2925,7 @@ impl Shell {
                 let label = format!("Rename to {}", self.palette_query);
                 return vec![(label.into(), "⏎".into(), PaletteAction::Rename)];
             }
+            PaletteMode::Search => return self.search_rows(),
         }
         let mut rows: Vec<(SharedString, SharedString, PaletteAction)> =
             palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -2902,6 +2962,7 @@ impl Shell {
                     (label.into(), "".into(), PaletteAction::Menu(command))
                 }),
             );
+            rows.extend(self.page_entries());
         }
         rows.extend(
             self.session_entries()
@@ -2912,6 +2973,50 @@ impl Shell {
         matching_commands(&self.palette_query, &rows)
             .into_iter()
             .cloned()
+            .collect()
+    }
+
+    /// The sidebar's pages, by the keyboard.
+    fn page_entries(&self) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        use spiral_gpui::library::Kind;
+        let mut pages = vec![
+            (
+                "Search sessions, agents and files".to_string(),
+                ShellAction::Search,
+            ),
+            (
+                "Open shared agents".into(),
+                ShellAction::OpenLibrary(Kind::SharedAgents),
+            ),
+            (
+                "Open shared skills".into(),
+                ShellAction::OpenLibrary(Kind::SharedSkills),
+            ),
+            ("Open Factory templates".into(), ShellAction::OpenTemplates),
+        ];
+        if let Some(place) = &self.state.desk.place {
+            pages.push((
+                "Open project agents".into(),
+                ShellAction::OpenLibrary(Kind::Agents(place.clone())),
+            ));
+            pages.push((
+                "Open project skills".into(),
+                ShellAction::OpenLibrary(Kind::Skills(place.clone())),
+            ));
+        }
+        if self.screen == Screen::Templates {
+            for one in self.templates_view().all {
+                let use_it = ShellAction::UseTemplate(one.own, one.id);
+                pages.push((format!("Use template: {}", one.title), use_it));
+            }
+            pages.push((
+                "Save this line as a template".into(),
+                ShellAction::KeepTemplate,
+            ));
+        }
+        pages
+            .into_iter()
+            .map(|(label, act)| (label.into(), "".into(), PaletteAction::Shell(act)))
             .collect()
     }
 
@@ -3361,6 +3466,7 @@ impl Shell {
             self.talk_view = view.map(std::rc::Rc::new);
             cx.notify();
         }
+        self.keep_history(cx);
     }
 
     fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3539,6 +3645,7 @@ impl Shell {
                 }
                 if self.session == Screen::Terminal {
                     self.blocks.rename(&name);
+                    self.refresh_blocks(cx);
                 } else {
                     self.talk.rename(&name);
                     self.refresh_talk(cx);
@@ -3549,6 +3656,10 @@ impl Shell {
             PaletteAction::Session(act) => {
                 self.close_palette();
                 self.session_act(act, window, cx);
+            }
+            PaletteAction::Shell(action) => {
+                self.close_palette();
+                self.act(action, window, cx);
             }
             PaletteAction::Assign | PaletteAction::RunNext => {
                 self.close_palette();
@@ -3614,6 +3725,7 @@ impl Shell {
                     Field::Prompt => self.prompt = text,
                     _ => self.command_line = text,
                 }
+                self.keep_history(cx);
                 cx.notify();
                 return;
             }
@@ -3780,7 +3892,7 @@ impl Shell {
             Screen::Terminal => context::TERMINAL,
             Screen::Factory | Screen::FactoryFile => context::FACTORY,
             Screen::Fleet => context::WORK,
-            Screen::Overview | Screen::Templates => context::OTHER,
+            Screen::Overview | Screen::Templates | Screen::Library => context::OTHER,
         };
         let chord = keys_in_force::chord(&event.keystroke);
         let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
@@ -5082,6 +5194,12 @@ impl Render for Shell {
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
         self.state.desk.own = self.own_sessions();
+        let mut shown_projects = projects::projects(&self.state);
+        for project in &mut shown_projects {
+            if let Some(count) = self.agent_counts.get(&project.key) {
+                project.agents = *count;
+            }
+        }
         let thinking = self.thinking();
         let search = |field| self.search_text(field);
         let conversation = conversation::View {
@@ -5228,7 +5346,7 @@ impl Render for Shell {
                 )
                 .child(projects_sidebar(
                     &sidebar::View {
-                        projects: projects::projects(&self.state),
+                        projects: shown_projects,
                         search: search(Field::Projects),
                         items_show: self.screen == Screen::Fleet,
                     },
@@ -5381,9 +5499,11 @@ impl Render for Shell {
                             }
                         })
                     }
-                    Screen::Terminal | Screen::Overview | Screen::Factory | Screen::Templates => {
-                        None
-                    }
+                    Screen::Terminal
+                    | Screen::Overview
+                    | Screen::Factory
+                    | Screen::Templates
+                    | Screen::Library => None,
                     Screen::FactoryFile => self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
                         TitleBarStatus::Diff {
                             added: tree.added,
@@ -5431,6 +5551,12 @@ impl Render for Shell {
                         Screen::Templates => {
                             templates::templates(&self.templates_view(), &on).into_any_element()
                         }
+                        Screen::Library => spiral_gpui::screens::library::library(
+                            &self.library.view,
+                            &self.library.scroll,
+                            &on,
+                        )
+                        .into_any_element(),
                         Screen::FactoryFile => match &file {
                             Some((view, page)) => factory_yaml(view, page, &on).into_any_element(),
                             None => div().into_any_element(),
@@ -5547,7 +5673,10 @@ impl Render for Shell {
                 }
                 if this.palette_open {
                     match key {
-                        "escape" => this.close_palette(),
+                        "escape" => {
+                            this.close_palette();
+                            cx.notify();
+                        }
                         "up" => this.palette_selected = this.palette_at(cx).saturating_sub(1),
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1)
@@ -5664,6 +5793,9 @@ impl Render for Shell {
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
                     }
+                    (_, Screen::Library) => {
+                        this.field.is_none() && this.library_key(event, window, cx)
+                    }
                     ("enter", Screen::Fleet)
                         if this.field.is_none()
                             && !event.keystroke.modifiers.modified()
@@ -5756,6 +5888,11 @@ impl Render for Shell {
                     PaletteMode::Navigation => "Go to a session…",
                     PaletteMode::History => "Search the commands run…",
                     PaletteMode::Rename => "Name this tab…",
+                    PaletteMode::Search => "Search sessions, agents, files…",
+                };
+                let none = match self.palette_mode {
+                    PaletteMode::Search => "Nothing matches",
+                    _ => "No commands",
                 };
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
@@ -5775,6 +5912,7 @@ impl Render for Shell {
                     self.palette_selected,
                     &entries,
                     placeholder,
+                    none,
                     &pick,
                 ))
             })

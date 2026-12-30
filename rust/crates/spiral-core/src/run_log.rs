@@ -5,6 +5,7 @@
 //! lines in; [`cards`] is what the conversation screen and the Inspector's
 //! "Latest block" paint.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::redact::redact;
@@ -57,7 +58,7 @@ pub struct LogChunk {
     pub lines: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Kind {
     /// The agent's own words.
     Said,
@@ -72,7 +73,7 @@ enum Kind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Block {
     kind: Kind,
     title: String,
@@ -80,7 +81,8 @@ struct Block {
 }
 
 /// A run's log, folded.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunLog {
     pub file: String,
     pub next: u64,

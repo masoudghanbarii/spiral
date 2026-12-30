@@ -3,6 +3,9 @@
 //!
 //! Pure: the shell runs the command and hands its lines back.
 
+use serde::{Deserialize, Serialize};
+
+use crate::redact::redact;
 use crate::run_log::{Card, Tone};
 
 /// How much of one command's output is kept, and how many blocks.
@@ -11,7 +14,7 @@ const BLOCKS: usize = 200;
 /// Starts the line in which the shell says how a command ended and where.
 const ENDED: char = '\u{1e}';
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Block {
     command: String,
     branch: Option<String>,
@@ -23,13 +26,13 @@ struct Block {
     end: Option<End>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct End {
     milliseconds: u64,
     how: How,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum How {
     Exit(i32),
     Stopped,
@@ -37,7 +40,8 @@ enum How {
     Failed(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalBlocks {
     blocks: Vec<Block>,
     /// Blocks that left at the front.
@@ -60,6 +64,33 @@ pub const SCRIPT: &str = "exec 2>&1\n\
      eval \"$1\"";
 
 impl TerminalBlocks {
+    /// What goes to disk: keys and tokens are struck out.
+    pub fn for_disk(&self) -> Self {
+        let mut kept = self.clone();
+        kept.picked = None;
+        for block in &mut kept.blocks {
+            block.command = redact(&block.command);
+            for line in &mut block.lines {
+                *line = redact(line);
+            }
+        }
+        kept
+    }
+
+    /// Make blocks read from disk ready to go on: a command that was still
+    /// running ended with the app, and a folder that is gone (`there` says)
+    /// is not where the next one runs.
+    pub fn restored(&mut self, there: impl Fn(&str) -> bool) {
+        self.picked = None;
+        self.folder = self.folder.take().filter(|folder| there(folder));
+        if let Some(block) = self.blocks.last_mut().filter(|block| block.end.is_none()) {
+            block.end = Some(End {
+                milliseconds: 0,
+                how: How::Stopped,
+            });
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.blocks.last().is_some_and(|block| block.end.is_none())
     }
