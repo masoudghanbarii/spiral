@@ -301,6 +301,9 @@ impl RunEventPipeline {
         // The replay decision reads the locked ring, then the lock is
         // released before the transport ever sees anything.
         let (replay, missed) = Self::replay_from(&inner, from_seq.unwrap_or(0));
+        // Read with the replay: an event published after the unlock
+        // must still be ahead of the cursor.
+        let head = inner.next_seq - 1;
         drop(inner);
 
         // The writer's opening cursor: `None` is a fresh subscription -
@@ -309,15 +312,9 @@ impl RunEventPipeline {
         // writer sits past the replay batch (the acquisition answer
         // carries it - a drain must never send it twice); a sync answer
         // sits at the head.
-        let cursor = match (from_seq, &replay) {
-            (None, _) => self.head(),
-            (Some(_), replay) if !replay.is_empty() && missed.is_none() => {
-                replay.last().and_then(|event| event.seq).unwrap_or(0)
-            }
-            (Some(_), _) => {
-                let head = self.head();
-                head.max(from_seq.unwrap_or(0))
-            }
+        let cursor = match replay.last().and_then(|event| event.seq) {
+            Some(last) if from_seq.is_some() => last,
+            _ => head,
         };
         let writer = RunStreamWriter::new(self, session.to_string(), epoch, cursor);
         match missed {
@@ -336,12 +333,16 @@ impl RunEventPipeline {
         if from_seq == 0 {
             return (Vec::new(), None);
         }
+        // A floor past the head was never granted here: it comes from a
+        // pipeline lost to a server restart or a hub eviction. Keeping
+        // it as the cursor would skip every new event up to it.
+        let head = inner.next_seq - 1;
+        if from_seq > head {
+            return (Vec::new(), Some((from_seq, head)));
+        }
         let wanted = from_seq + 1;
         match inner.ring.front().and_then(|event| event.seq) {
-            Some(front) if front > wanted => (
-                Vec::new(),
-                Some((from_seq, inner.next_seq.saturating_sub(1))),
-            ),
+            Some(front) if front > wanted => (Vec::new(), Some((from_seq, head))),
             // The whole (or the requested tail of the) ring replays in order.
             Some(_) => (
                 inner
@@ -352,10 +353,7 @@ impl RunEventPipeline {
                     .collect(),
                 None,
             ),
-            None => (
-                Vec::new(),
-                Some((from_seq, inner.next_seq.saturating_sub(1))),
-            ),
+            None => (Vec::new(), Some((from_seq, head))),
         }
     }
 
@@ -723,6 +721,29 @@ mod tests {
 
     fn wire_seq(frame: &Value) -> u64 {
         frame["seq"].as_u64().unwrap_or(u64::MAX)
+    }
+
+    /// Issue #5324: a client reconnecting with a floor from before a
+    /// server restart gets a resync, then every new event - the stale
+    /// floor never becomes the cursor. Ring empty and ring restarted.
+    #[test]
+    fn a_floor_from_a_lost_pipeline_syncs_and_skips_nothing_new() {
+        for published in [0, 2] {
+            let pipeline = RunEventPipeline::create("o/r#12", 8);
+            for n in 0..published {
+                pipeline.publish(KIND_SPAN, serde_json::json!({ "n": n }), false);
+            }
+            let (mut writer, missed) = match pipeline.acquire("s", Some(40)) {
+                Acquired::Sync { writer, missed } => (writer, missed),
+                other => panic!("expected a sync, got {other:?}"),
+            };
+            assert_eq!(missed, (40, published));
+            pipeline.publish(KIND_STATE, serde_json::json!({ "state": "merged" }), true);
+            let mut harness = Harness::new();
+            writer.drain(&mut harness).expect("drain");
+            let seqs: Vec<u64> = harness.frames().iter().map(wire_seq).collect();
+            assert_eq!(seqs, vec![published + 1]);
+        }
     }
 
     /// (a) Throughput: 1000 events with no boundaries go out in one
