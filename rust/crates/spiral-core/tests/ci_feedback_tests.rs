@@ -93,7 +93,7 @@ fn failing_ci_reads_the_newest_red_fact_only() {
 /// Rounds count per pull request (issue #4975): a new push, a rebase or
 /// a force push does not refill the budget, and another PR has its own.
 #[test]
-fn rounds_count_per_pr_and_survive_a_rewritten_head() {
+fn rounds_count_per_pr_and_survive_a_rewritten_head() -> Result<(), &'static str> {
     let mut spans = vec![
         red("2026-12-14T09:00:00Z"),
         round_span("2026-12-14T09:01:00Z", "abc123", 1),
@@ -108,7 +108,7 @@ fn rounds_count_per_pr_and_survive_a_rewritten_head() {
     assert_eq!(retries_used(&spans, 71), 3);
     assert_eq!(retries_used(&spans, 72), 0);
     let (decision, plan) =
-        evaluate(&spans, &CiFeedbackConfig::default(), None).expect("a decision");
+        evaluate(&spans, &CiFeedbackConfig::default(), None).ok_or("no decision")?;
     assert_eq!(decision, Decision::Exhausted, "no fresh chain");
     assert_eq!(plan.sha, "rewritten");
 
@@ -118,9 +118,10 @@ fn rounds_count_per_pr_and_survive_a_rewritten_head() {
         json!({"pr": 72, "sha": "other", "conclusion": "failure"}),
     ));
     let (decision, plan) =
-        evaluate(&spans, &CiFeedbackConfig::default(), None).expect("a decision");
+        evaluate(&spans, &CiFeedbackConfig::default(), None).ok_or("no decision")?;
     assert_eq!(decision, Decision::Retried);
     assert_eq!((plan.pr, plan.round), (72, 1));
+    Ok(())
 }
 
 // ── the in-flight lock ──────────────────────────────────────────────────

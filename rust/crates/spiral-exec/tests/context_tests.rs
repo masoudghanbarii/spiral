@@ -544,12 +544,12 @@ fn the_run_log_names_the_envelope_file() {
 /// Issue #4984: an item pinned to a later chain entry runs on it, and the
 /// run's trail names it as the requested model.
 #[test]
-fn a_pinned_item_runs_on_its_own_model_first() {
+fn a_pinned_item_runs_on_its_own_model_first() -> std::io::Result<()> {
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new().with_build_exit("beta", 0);
     let store = store("pinned-model");
     let pin = spiral_core::model_pin::switch_span(&item(), &[], "beta", "test-factory", &ts0());
-    store.append(&pin).expect("the pin appends");
+    store.append(&pin)?;
     let cfg = config(&["alpha", "beta"]);
     let mut now = clock(&[EPOCH, EPOCH + 5.0, EPOCH, 1100.0, 1105.0]);
 
@@ -576,4 +576,5 @@ fn a_pinned_item_runs_on_its_own_model_first() {
         started.map(|span| attr(span, "model")),
         Some(&serde_json::json!("beta")),
     );
+    Ok(())
 }

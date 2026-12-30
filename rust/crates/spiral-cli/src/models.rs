@@ -430,8 +430,8 @@ mod tests {
     /// Issue #4984: a switch appends one span, a repeat appends none,
     /// and an unknown model or item appends nothing.
     #[test]
-    fn switch_pins_an_idle_item_once() {
-        let dir = tempfile::tempdir().unwrap();
+    fn switch_pins_an_idle_item_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         write_factory(
             dir.path(),
             "schema = 1\ntrusted_authors = [\"a\"]\n\
@@ -447,8 +447,8 @@ mod tests {
              release = \"tag\"\ncd = false\n",
         );
         let store = dir.path().join("store");
-        let item = ItemRef::parse("octo/solo#1").expect("an item");
-        let trail = TraceStore::open(&store).unwrap();
+        let item = ItemRef::parse("octo/solo#1")?;
+        let trail = TraceStore::open(&store)?;
         let run = |model: &str| switch_body(dir.path(), &store, &item, model);
 
         assert_eq!(run("m2").0, 2, "no such item");
@@ -463,7 +463,7 @@ mod tests {
             "v",
             Default::default(),
         );
-        trail.append(&queued).unwrap();
+        trail.append(&queued)?;
         assert_eq!(run("m9").0, 2, "not in the chain");
         let (code, report) = run("m2");
         assert_eq!((code, &report["changed"]), (0, &json!(true)), "{report}");
@@ -476,5 +476,6 @@ mod tests {
             .filter(|span| span.kind == spiral_core::model_pin::KIND_MODEL_SWITCHED)
             .count();
         assert_eq!(switches, 2);
+        Ok(())
     }
 }
