@@ -19,10 +19,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
-| B. Menu items | 107 | 47 missing, 15 removed, 45 unverified |
-| C. Settings items | 291 | 8 blocked, 155 fake, 13 missing, 39 removed, 76 unverified |
+| B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
+| C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
 | D. Main window controls | 97 | 2 blocked, 12 fake, 21 missing, 1 removed, 61 unverified |
-| **Total** | **555** | 10 blocked, 167 fake, 91 missing, 63 removed, 224 unverified |
+| **Total** | **555** | 10 blocked, 165 fake, 79 missing, 65 removed, 236 unverified |
 
 ## Slices and acceptance scripts
 
@@ -127,16 +127,16 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | ID | Item | Expected behaviour | State and persistence | Test | TKEE | Status | Plan |
 |---|---|---|---|---|---|---|---|
 | MI1 | AI > New Agent Pane (⌃Space) | Does "New Agent Pane" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Does "Attach Selection as Agent Context" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Puts the selected Terminal blocks (last 40 lines each) on the prompt | menus::Command; prompt | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI3 | AI > Open AI Command Suggestions (⌃`) | Does "Open AI Command Suggestions" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI4 | AI > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI5 | AI > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI6 | Blocks > Clear Blocks (⌘K) | Does "Clear Blocks" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI7 | Blocks > Select Previous Block (⌘↑) | Does "Select Previous Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI8 | Blocks > Select Next Block (⌘↓) | Does "Select Next Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI9 | Blocks > Select All Blocks | Does "Select All Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Does "Scroll to Top of Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Does "Scroll to Bottom of Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI7 | Blocks > Select Previous Block (⌘↑) | Selects the block before the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI8 | Blocks > Select Next Block (⌘↓) | Selects the block after the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI9 | Blocks > Select All Blocks | Selects every Terminal block; Copy and Attach act on them | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Puts the selected block's first line at the top | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
 | MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -189,7 +189,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | removed | B3: no server, left out |
 | MI63 | Spiral > Quit Spiral (⌘Q) | Does "Quit Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI64 | Tab > Rename the Current Tab | Does "Rename the Current Tab" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI64 | Tab > Rename the Current Tab | Names the current conversation or Terminal from the palette line | session title, lost on restart like the session | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -201,18 +201,18 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI74 | Tab > Activate Previous Pane (⌘[) | Does "Activate Previous Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI75 | Tab > Toggle Maximize Active Pane (⇧⌘↵) | Does "Toggle Maximize Active Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI76 | Tab > Close the Current Tab | Does "Close the Current Tab" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI77 | Tab > Close Other Tabs | Does "Close Other Tabs" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI78 | Tab > Close Tabs Below | Does "Close Tabs Below" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI76 | Tab > Close the Current Tab | Discards the current tab, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI77 | Tab > Close Other Tabs | Discards the project's other tabs, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI78 | Tab > Close Tabs Below | Discards the tabs listed below the current one, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI79 | View > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI80 | View > Command Palette (⌘P) | Does "Command Palette" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI81 | View > Navigation Palette (⇧⌘P) | Does "Navigation Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI81 | View > Navigation Palette (⇧⌘P) | Lists every project's sessions and goes to the one picked | none | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI82 | View > Launch Configuration Palette (⌃⌘L) | Does "Launch Configuration Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI83 | View > Toggle Files Palette (⌘O) | Does "Toggle Files Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI84 | View > Left Panel: Project Explorer (⌃1) | Does "Left Panel: Project Explorer" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI85 | View > Left Panel: Agent Conversations (⌃2) | Does "Left Panel: Agent Conversations" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI86 | View > Left Panel: Global Search (⌃3) | Does "Left Panel: Global Search" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI87 | View > Show History (▲) | Does "Show History" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI87 | View > Show History (▲) | Lists the commands run and puts the picked one on the line | command history (this run) | the_history_puts_a_command_back_on_the_line | ---- | unverified | S0 |
 | MI88 | View > Command Search (⌃R) | Does "Command Search" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI89 | View > Workflows (⌃⇧R) | Does "Workflows" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -287,7 +287,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI57 | appearance > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI58 | appearance > Toggle: agent conversations | Switches "agent conversations" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI59 | appearance > Toggle: global search | Switches "global search" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI60 | appearance > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI60 | appearance > Toggle: spiral drive | Switches "spiral drive" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | B3: no server, so not in the app |
 | SI61 | billing-and-usage > Select: Credits | Picks a value for "Credits"; the app uses it after restart | none | none | ---- | removed | B3: no server, so not in the app |
 | SI62 | billing-and-usage > Button: ◉ 555 | Runs "◉ 555" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
 | SI63 | billing-and-usage > Button: ◉ 1,111 | Runs "◉ 1,111" and shows the result or the error | none | none | ---- | removed | B3: no server, so not in the app |
@@ -360,7 +360,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI130 | features-terminal-input > Toggle: use audible bell | Switches "use audible bell" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI131 | knowledge > Toggle: rules | Switches "rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI132 | knowledge > Toggle: suggested rules | Switches "suggested rules" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI133 | knowledge > Toggle: spiral drive as agent context | Switches "spiral drive as agent context" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI133 | knowledge > Toggle: spiral drive as agent context | Switches "spiral drive as agent context" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | B3: no server, so not in the app |
 | SI134 | mcp-servers > Input: ⌕ Search MCP Servers | Takes text for "⌕ Search MCP Servers", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI135 | mcp-servers > Toggle: auto spawn servers from third party agents | Switches "auto spawn servers from third party agents" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI136 | privacy > Toggle: secret redaction | Switches "secret redaction" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |

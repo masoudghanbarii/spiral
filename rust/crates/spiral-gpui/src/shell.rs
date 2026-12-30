@@ -907,6 +907,8 @@ pub struct PaneView {
     pub blank: Blank,
     /// The card a new list opens at (issue #5306): the followed file.
     pub follow: Option<usize>,
+    /// The selected cards: the Terminal's blocks.
+    pub picked: Option<std::ops::RangeInclusive<usize>>,
 }
 
 /// A core card as the kit paints it.
@@ -1018,6 +1020,29 @@ impl PaneScroll {
         self.dropped = view.dropped;
     }
 
+    /// Bring a card into view.
+    pub fn reveal(&self, index: usize) {
+        self.list.scroll_to_reveal_item(index);
+    }
+
+    /// Put the card's first line at the top of the list, or with `bottom`
+    /// its last line at the foot.
+    pub fn scroll_to_edge(&self, index: usize, bottom: bool) {
+        self.list.scroll_to(ListOffset {
+            item_ix: index + usize::from(bottom),
+            offset_in_item: px(0.0),
+        });
+        if bottom {
+            self.list
+                .scroll_by(-self.list.viewport_bounds().size.height);
+        }
+    }
+
+    /// How far into the top card the list is scrolled.
+    pub fn into_top(&self) -> f32 {
+        self.list.logical_scroll_top().offset_in_item.into()
+    }
+
     /// The card at the top of the list.
     pub fn top(&self) -> usize {
         self.list.logical_scroll_top().item_ix
@@ -1038,7 +1063,13 @@ pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> im
                 .px(px(pad))
                 .pt(px(if index == 0 { 40.0 } else { 0.0 }))
                 .pb(px(30.0))
-                .child(block_card(block_of(card)))
+                .child(block_card({
+                    let mut block = block_of(card);
+                    if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
+                        block.border = GOLD400;
+                    }
+                    block
+                }))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -2160,6 +2191,7 @@ impl Render for ConversationPreview {
             dropped: 0,
             blank: Blank::default(),
             follow: None,
+            picked: None,
         };
         let mut scroll = PaneScroll::default();
         scroll.sync(&view);
@@ -2187,6 +2219,20 @@ impl Render for ConversationPreview {
 /// What a palette row does in the shell.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PaletteAction {
+    /// A menu line that has no key of its own.
+    Menu(crate::menus::Command),
+    /// Go to one of the window's own tabs.
+    Tab {
+        project: String,
+        id: u64,
+        terminal: bool,
+    },
+    /// Go to a work item's session.
+    Session(ItemRef),
+    /// Put a command run before back on the line.
+    Recall(String),
+    /// Give the current tab the name typed.
+    Rename,
     /// A work item the query names, with the status it reads as.
     OpenItem {
         item: ItemRef,
@@ -2315,6 +2361,7 @@ pub fn command_palette(
     query: &SearchText,
     selected: usize,
     entries: &[(SharedString, SharedString, PaletteAction)],
+    placeholder: &'static str,
     pick: &OnPick,
 ) -> impl IntoElement {
     let filtered = matching_commands(&query.text, entries);
@@ -2409,7 +2456,7 @@ pub fn command_palette(
                         .text_size(px(BODY_SIZE))
                         .text_color(rgb(TEXT))
                         .cursor_text()
-                        .child(query.element("Type a command…", true)),
+                        .child(query.element(placeholder, true)),
                 )
                 .child(list),
         )
@@ -2445,6 +2492,7 @@ impl Render for PalettePreview {
                 &SearchText::default(),
                 0,
                 &entries,
+                "Type a command…",
                 &inert_pick(),
             ))
     }

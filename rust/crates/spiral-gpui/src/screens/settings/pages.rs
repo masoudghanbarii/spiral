@@ -299,13 +299,6 @@ pub const APPEARANCE: Page = Page { name: "appearance", nodes: &[
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/global-search", on: true } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral Drive")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the Spiral Drive tab in the tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/spiral-drive", on: true } },
-    ] } },
 ] };
 
 /// Settings - Features - General (49b5c02b-b8cc-4d60-a16e-05472b462451)
@@ -629,13 +622,6 @@ pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
     Node { top: 16.0, bottom: 0.0, part: Group { layout: Split, card: true, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Manage rules")]] } },
         Node { top: 0.0, bottom: 0.0, part: Words { face: Body, line: None, room: None, lines: &[&[Run(Body, Text, "›")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral Drive as agent context")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "The Spiral Agent can leverage your Spiral Drive contents to tailor responses to your personal and team developer workflows and environments.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "knowledge/spiral-drive-as-agent-context", on: true } },
     ] } },
 ] };
 

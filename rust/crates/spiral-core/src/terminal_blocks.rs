@@ -46,6 +46,10 @@ pub struct TerminalBlocks {
     folder: Option<String>,
     /// Counts the commands, so a stopped one's late lines are told apart.
     turn: u64,
+    /// The selected blocks, first and last, counted from the first ever run.
+    picked: Option<(u64, u64)>,
+    /// The name the person gave this Terminal.
+    name: Option<String>,
 }
 
 /// The shell script around one command. The command is `$1`, so none of its
@@ -91,7 +95,67 @@ impl TerminalBlocks {
             end: None,
         });
         self.turn += 1;
+        // What is asked about next is the new command.
+        self.picked = None;
         Some(self.turn)
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn rename(&mut self, name: &str) {
+        let name = name.trim();
+        self.name = (!name.is_empty()).then(|| name.to_string());
+    }
+
+    /// The selected blocks, as places in [`Self::cards`].
+    pub fn picked(&self) -> Option<std::ops::RangeInclusive<usize>> {
+        let (first, last) = self.picked?;
+        let end = self.dropped + self.blocks.len() as u64;
+        if last < self.dropped || first >= end {
+            return None;
+        }
+        let at = |one: u64| (one.max(self.dropped) - self.dropped) as usize;
+        Some(at(first)..=at(last.min(end - 1)))
+    }
+
+    /// Select the block before or after the selection; with none selected,
+    /// the newest. Stops at both ends. `false` when there is no block.
+    pub fn pick_step(&mut self, back: bool) -> bool {
+        let Some(newest) = self.blocks.len().checked_sub(1) else {
+            return false;
+        };
+        let at = match self.picked() {
+            None => newest,
+            Some(picked) if back => picked.start().saturating_sub(1),
+            Some(picked) => (picked.end() + 1).min(newest),
+        };
+        let at = self.dropped + at as u64;
+        self.picked = Some((at, at));
+        true
+    }
+
+    /// Select every block. `false` when there is none.
+    pub fn pick_all(&mut self) -> bool {
+        let end = self.dropped + self.blocks.len() as u64;
+        self.picked = (!self.blocks.is_empty()).then(|| (self.dropped, end - 1));
+        self.picked.is_some()
+    }
+
+    /// `false` when nothing was selected.
+    pub fn unpick(&mut self) -> bool {
+        self.picked.take().is_some()
+    }
+
+    /// The command and the output of each selected block, oldest first.
+    pub fn picked_text(&self) -> Vec<(&str, String)> {
+        self.picked().map_or_else(Vec::new, |picked| {
+            self.blocks[picked]
+                .iter()
+                .map(|block| (block.command.as_str(), block.lines.join("\n")))
+                .collect()
+        })
     }
 
     fn open(&mut self, turn: u64) -> Option<&mut Block> {
@@ -159,6 +223,7 @@ impl TerminalBlocks {
     pub fn clear(&mut self) {
         let before = self.blocks.len();
         self.blocks.retain(|block| block.end.is_none());
+        self.picked = None;
         self.dropped += (before - self.blocks.len()) as u64;
     }
 
@@ -314,6 +379,42 @@ mod tests {
         assert_eq!(plain("\u{1b}[1;32mok\u{1b}[0m\tdone\r"), "ok    done");
         assert_eq!(plain("10%\r100%"), "100%");
         assert_eq!(plain("\u{1b}]0;title\u{7}text"), "text");
+    }
+
+    #[test]
+    fn blocks_are_selected_one_by_one_or_all() {
+        let mut blocks = TerminalBlocks::default();
+        assert!(!blocks.pick_step(true) && !blocks.pick_all());
+        for (turn, line) in (1..).zip(["a", "b", "c"]) {
+            blocks.start(line, None, 0);
+            blocks.end(turn, Ok(()), 0);
+        }
+        assert_eq!(blocks.picked(), None);
+        assert!(blocks.pick_step(true));
+        assert_eq!(blocks.picked(), Some(2..=2), "the newest first");
+        blocks.pick_step(true);
+        blocks.pick_step(true);
+        blocks.pick_step(true);
+        assert_eq!(blocks.picked(), Some(0..=0), "it stops at the oldest");
+        blocks.pick_step(false);
+        assert_eq!(blocks.picked_text(), [("b", String::new())]);
+        assert!(blocks.pick_all());
+        assert_eq!(blocks.picked(), Some(0..=2));
+        assert!(blocks.unpick() && !blocks.unpick());
+        blocks.pick_all();
+        blocks.start("d", None, 0);
+        assert_eq!(
+            blocks.picked(),
+            None,
+            "a new command is what is asked about"
+        );
+        blocks.pick_all();
+        blocks.clear();
+        assert_eq!(blocks.picked(), None);
+        blocks.rename("  build ");
+        assert_eq!(blocks.name(), Some("build"));
+        blocks.rename("");
+        assert_eq!(blocks.name(), None);
     }
 
     #[test]
