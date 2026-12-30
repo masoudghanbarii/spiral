@@ -380,7 +380,7 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
 }
 
 /// Whether `span` is an agent's question that still waits.
-fn is_pending_question(span: &Span, spans: &[Span]) -> bool {
+pub(crate) fn is_pending_question(span: &Span, spans: &[Span]) -> bool {
     span.kind == "checkpoint"
         && span
             .attrs

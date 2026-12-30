@@ -185,7 +185,20 @@ fn git_diff_of(root: &Path, base: &str) -> Option<Diff> {
         root,
         &["diff", "-M", "-z", "--name-status", "--no-color", base],
     )?;
-    let unified = git_output(root, &["diff", "-M", "--no-color", base])?;
+    // The content is read as committed (issue #5159): no `-diff` or binary
+    // attribute, external driver or textconv may hide or rewrite a line.
+    let unified = git_output(
+        root,
+        &[
+            "diff",
+            "-M",
+            "--no-color",
+            "--text",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+        ],
+    )?;
     let mut diff =
         merge_gate::diff_from_files(&merge_gate::parse_name_status(&name_status), &unified);
     diff.head = git_output(root, &["rev-parse", "HEAD"]).unwrap_or_default();
@@ -318,6 +331,7 @@ fn evaluate(input: &[String]) -> i32 {
             "head": verdict.head,
             "fired": verdict.fired,
             "warnings": verdict.warnings,
+            "advisories": verdict.advisories,
             "labels": labels,
             "spans_recorded": spans_recorded,
         })
@@ -374,20 +388,27 @@ fn apply(input: &[String]) -> i32 {
     if flags.record {
         record_spans(&flags, &version_stamped(&flags.root), &verdict, mode);
     }
-    println!(
-        "{}",
-        serde_json::json!({
-            "mode": merge_gate::mode_word(mode),
-            "head": verdict.head,
-            "fired": verdict.fired,
-            "comment_updated": outcome.comment_written,
-            "labels_added": outcome.labels_added,
-            "labels_removed": outcome.labels_removed,
-            "labels": outcome.labels,
-            "labels_error": outcome.labels_error,
-        })
-    );
+    println!("{}", apply_report(&verdict, mode, &outcome));
     0
+}
+
+/// The one JSON line `apply` prints.
+fn apply_report(
+    verdict: &merge_gate::Verdict,
+    mode: MergeGateMode,
+    outcome: &Outcome,
+) -> serde_json::Value {
+    serde_json::json!({
+        "mode": merge_gate::mode_word(mode),
+        "head": verdict.head,
+        "fired": verdict.fired,
+        "advisories": verdict.advisories,
+        "comment_updated": outcome.comment_written,
+        "labels_added": outcome.labels_added,
+        "labels_removed": outcome.labels_removed,
+        "labels": outcome.labels,
+        "labels_error": outcome.labels_error,
+    })
 }
 
 /// The GitHub-side outcome of one apply (issue #235): whether the
@@ -502,7 +523,59 @@ mod tests {
             fired: ids.iter().map(|id| fired(id)).collect(),
             warnings: Vec::new(),
             head: "abc123".to_string(),
+            advisories: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_apply_report_carries_the_advisories() {
+        let mut verdict = verdict(&[]);
+        verdict.advisories = vec!["a personal file".to_string()];
+        let outcome = github_outcome(
+            &FakeGitHub::default(),
+            "o/r",
+            1,
+            &verdict,
+            MergeGateMode::Enforce,
+            "gate-",
+        );
+        let report = apply_report(&verdict, MergeGateMode::Enforce, &outcome);
+        assert_eq!(report["advisories"][0], "a personal file");
+    }
+
+    /// Neither a `-diff` attribute nor a NUL byte hides a line from the
+    /// scan (issue #5159).
+    #[test]
+    fn attributes_and_binary_bytes_do_not_hide_added_lines() -> std::io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("spiral-gate-text-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            git_output(&root, &[&identity[..], args].concat())
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitattributes"), "*.json -diff\n")?;
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(root.join("a.json"), "hidden-by-attribute\n")?;
+        std::fs::write(root.join("b.md"), "\0\nhidden-by-nul\n")?;
+        git(&["add", "-A"]);
+        let lines: Vec<String> = git_diff_of(&root, "HEAD")
+            .into_iter()
+            .flat_map(|diff| diff.files)
+            .flat_map(|file| file.lines)
+            .map(|(_, text)| text)
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        for needle in ["hidden-by-attribute", "hidden-by-nul"] {
+            assert!(
+                lines.iter().any(|line| line == needle),
+                "{needle}: {lines:?}"
+            );
+        }
+        Ok(())
     }
 
     /// Whether exactly one comment of the PR carries `needle`.

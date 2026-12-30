@@ -725,6 +725,22 @@ pub struct Outbox {
     pub endpoint: String,
 }
 
+/// The `[alerting]` table (issue #5169): repeat alerts for a question
+/// nobody answers. Off unless `enabled = true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerting {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Minutes between repeat alerts, 1 to 1440.
+    pub repeat_minutes: u64,
+    /// Repeat alerts sent before the escalation target hears, 1 to 100.
+    pub escalate_after: u64,
+    /// The owner whose paired `spiral outbox` channel is the escalation
+    /// target.
+    pub escalate_to: String,
+}
+
 /// The `[release]` table of `factory.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1389,6 +1405,13 @@ pub struct MergeGateRule {
     /// on when an added or modified diff line carries one. Optional.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub content_patterns: Vec<String>,
+    /// The configuration files scanned for credentials (issue #5159):
+    /// the rule fires when an added line of a matching file carries a
+    /// secret-shaped token ([`crate::redact::secret_tokens`]). The hit
+    /// names the shape and a fingerprint, never the value. Comment lines
+    /// are scanned too. Optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_paths: Vec<String>,
     /// The largest number of added lines the diff may carry; a bigger
     /// diff fires (the limit itself stays quiet, so `0` holds any
     /// addition). Optional.
@@ -1452,6 +1475,11 @@ pub struct MergeGate {
     /// warns nothing - it holds nothing, honestly).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<MergeGateRule>,
+    /// Personal agent files that should not be committed at all (issue
+    /// #5159). Changing one is an advisory on the verdict, never a hold;
+    /// a credential in one is a `secret_paths` rule's business.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub personal_paths: Vec<String>,
     /// The prefix of the outcome labels the gate applies (`gate-hold`,
     /// …) and cleans up on a re-run - the stale-label rule (issue #235
     /// pitfall 4). Only labels the gate itself manages carry the prefix;
@@ -1468,6 +1496,7 @@ impl Default for MergeGate {
         Self {
             mode: MergeGateMode::Off,
             rules: Vec::new(),
+            personal_paths: Vec::new(),
             label_prefix: None,
         }
     }
@@ -1609,6 +1638,9 @@ pub struct Factory {
     /// configured - every delivery is unresolved, nothing is queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbox: Option<Outbox>,
+    /// The `[alerting]` table (issue #5169). Absent is no repeat alerts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerting: Option<Alerting>,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.
@@ -2824,6 +2856,18 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
         }
     }
 
+    // The [alerting] table (issue #5169): each limit on its own.
+    if let Some(alerting) = &factory.alerting {
+        if !(1..=1440).contains(&alerting.repeat_minutes) {
+            errors.push("factory.toml: alerting.repeat_minutes must be 1 to 1440".to_string());
+        }
+        if !(1..=100).contains(&alerting.escalate_after) {
+            errors.push("factory.toml: alerting.escalate_after must be 1 to 100".to_string());
+        }
+        if alerting.escalate_to.trim().is_empty() {
+            errors.push("factory.toml: alerting.escalate_to must name an owner".to_string());
+        }
+    }
     // The [merge_gate] table (issue #235): rule hygiene - unique ids,
     // non-empty reasons, at least one matcher per rule, no empty glob or
     // pattern, a label prefix of the `name-` shape, and a mode spelled
@@ -2855,17 +2899,19 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             }
             let matchers = !rule.path_globs.is_empty()
                 || !rule.content_patterns.is_empty()
+                || !rule.secret_paths.is_empty()
                 || rule.max_added.is_some()
                 || rule.max_removed.is_some();
             if !matchers {
                 errors.push(format!(
                     "factory.toml: merge_gate.rules[{}] {:?} names no matcher - \
-                     give it path_globs, content_patterns or a size threshold",
+                     give it path_globs, content_patterns, secret_paths or a size threshold",
                     i, rule.id
                 ));
             }
             for (name, list) in [
                 ("path_globs", &rule.path_globs),
+                ("secret_paths", &rule.secret_paths),
                 ("exclude_paths", &rule.exclude_paths),
             ] {
                 let mut rule_seen: Vec<&String> = Vec::new();

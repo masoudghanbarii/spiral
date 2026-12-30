@@ -11,6 +11,7 @@ pub mod agent_archive;
 pub mod agent_conversation;
 pub mod agent_usage;
 pub mod agent_words;
+pub mod alerting;
 pub mod api_error;
 pub mod app;
 pub mod archive;

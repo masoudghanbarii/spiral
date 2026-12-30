@@ -459,6 +459,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
+        alerting: None,
         stuck: None,
         holds: Default::default(),
         merge_gate: Default::default(),
