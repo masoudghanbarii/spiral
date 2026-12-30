@@ -9,10 +9,12 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use spiral_core::failure_cause::select;
 use spiral_core::harness::{Agent, May, Program, Roster, Said};
 use spiral_core::redact::redact;
 
 use crate::connect::vault::Vault;
+use crate::mcp::Delivery;
 
 /// How long a stopped agent gets to end its own commands.
 const GRACE: Duration = Duration::from_secs(5);
@@ -32,6 +34,8 @@ pub struct Job<'a> {
     pub session: Option<&'a str>,
     /// A key the person brought.
     pub key: Option<&'a str>,
+    /// The MCP servers it is given.
+    pub mcp: Option<&'a Delivery>,
     pub limit: Duration,
     /// Each line it says, with secrets struck out.
     pub log: &'a mut dyn Write,
@@ -142,7 +146,19 @@ pub fn command(
 pub fn run(job: Job) -> Result<Said, String> {
     let title = job.agent.program.title();
     let mut command = command(job.agent, job.may, job.session, job.key)?;
+    let none = Delivery::default();
+    let mcp = job.mcp.unwrap_or(&none);
+    if !mcp.names.is_empty() {
+        // Without the repository's settings its CLAUDE.md is not read
+        // either; a named folder's is.
+        command
+            .arg("--add-dir")
+            .arg(job.dir)
+            .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+    }
     command
+        .args(&mcp.args)
+        .envs(mcp.env.iter().map(|(name, key)| (name, key)))
         .current_dir(job.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -180,18 +196,24 @@ pub fn run(job: Job) -> Result<Said, String> {
             }
         });
     }
-    // The person's own key may look like nothing `redact` knows.
-    let struck = |text: &str| match job.key {
-        Some(key) if !key.is_empty() => redact(&text.replace(key, "[key]")),
-        _ => redact(text),
+    // The person's own keys may look like nothing `redact` knows.
+    let keys = mcp.env.iter().map(|(_, key)| key.as_str());
+    let keys: Vec<&str> = keys.chain(job.key).filter(|key| !key.is_empty()).collect();
+    let unkeyed = |text: &str| {
+        keys.iter()
+            .fold(text.to_string(), |text, key| text.replace(key, "[key]"))
     };
+    let struck = |text: &str| redact(&unkeyed(text));
     let end = Instant::now() + job.limit;
-    let mut said = Said::default();
+    let mut said = Said {
+        mcp: mcp.names.clone(),
+        ..Said::default()
+    };
+    if !said.mcp.is_empty() {
+        let _ = writeln!(job.log, "MCP servers given: {}", said.mcp.join(", "));
+    }
     let mut hear = |line: String| {
-        let line = match job.key {
-            Some(key) if !key.is_empty() => line.replace(key, "[key]"),
-            _ => line,
-        };
+        let line = unkeyed(&line);
         said.hear(job.agent.program, &line);
         let _ = writeln!(job.log, "{}", redact(&line));
     };
@@ -229,7 +251,14 @@ pub fn run(job: Job) -> Result<Said, String> {
     }
     if !status.success() {
         let errors = complaints.recv_timeout(LAST).unwrap_or_default();
-        let last = errors.lines().rev().find(|line| !line.trim().is_empty());
+        // A command of one's own often says what broke on stdout.
+        let stdout = match job.agent.program {
+            Program::Custom => said.text.as_str(),
+            _ => "",
+        };
+        let last = select(&errors)
+            .or_else(|| select(stdout))
+            .or_else(|| errors.lines().rev().find(|line| !line.trim().is_empty()));
         let last = last.map_or("It said nothing.".to_string(), struck);
         return Err(format!("{title} ended with an error. {last}"));
     }
@@ -297,6 +326,7 @@ mod tests {
             prompt,
             session: None,
             key: Some("sesame"),
+            mcp: None,
             limit: Duration::from_millis(limit),
             log,
             stop: &|| false,
@@ -360,6 +390,7 @@ mod tests {
             prompt: "",
             session: None,
             key: None,
+            mcp: None,
             limit: Duration::from_secs(5),
             log: &mut log,
             stop: &|| false,

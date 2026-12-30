@@ -125,12 +125,7 @@ fn clean(words: &str) -> Option<String> {
             fenced ^= fence;
             !fence && !fenced
         })
-        .map(|line| {
-            line.split_whitespace()
-                .map(mask_path)
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(masked)
         .filter(|line| !line.is_empty())
         .collect();
     // The end of a reply is where the agent says how it went.
@@ -140,6 +135,14 @@ fn clean(words: &str) -> Option<String> {
     let tail: String = text.chars().skip(chars.saturating_sub(MAX_CHARS)).collect();
     let cut = skipped > 0 || chars > MAX_CHARS;
     (!tail.is_empty()).then(|| if cut { format!("…{tail}") } else { tail })
+}
+
+/// One already redacted line: paths masked, whitespace collapsed.
+pub(crate) fn masked(line: &str) -> String {
+    line.split_whitespace()
+        .map(mask_path)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A word holding a filesystem path becomes `[path]`.

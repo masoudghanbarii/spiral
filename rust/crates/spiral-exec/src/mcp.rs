@@ -13,6 +13,9 @@
 //! [servers.tracker]
 //! url = "https://mcp.example.com/mcp"
 //! ```
+//!
+//! A factory step calls one tool itself. A writing Claude Code is given the
+//! servers its entry in `agents.toml` names, as `mcp = ["docs"]`.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +29,7 @@ use serde_json::{json, Value};
 use spiral_core::harness::{Agent, Program};
 
 use crate::connect::http::Request;
+use crate::connect::vault::Vault;
 use crate::connect::Connector;
 use crate::harness::{find, Group};
 
@@ -81,6 +85,93 @@ pub fn servers(home: &Path) -> Result<Servers, String> {
         }
     }
     Ok(file.servers)
+}
+
+/// What a writing Claude Code is started with to have some of the servers
+/// (issue #4992). Its arguments hold no key: each stands in the environment,
+/// and the configuration names the variable.
+#[derive(Default)]
+pub struct Delivery {
+    pub names: Vec<String>,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl Delivery {
+    /// Exactly the servers in `names`; all of them, or an error.
+    pub fn new(names: &[String], all: &Servers, vault: &dyn Vault) -> Result<Delivery, String> {
+        let mut out = Delivery::default();
+        let mut config = serde_json::Map::new();
+        for (nth, name) in names.iter().enumerate() {
+            let server = all
+                .get(name)
+                .ok_or_else(|| format!("There is no MCP server `{name}` in mcp.toml."))?;
+            // Claude Code would fill in `${...}` itself, with any variable.
+            if server
+                .command
+                .iter()
+                .chain(&server.url)
+                .any(|word| word.contains("${"))
+            {
+                return Err(format!(
+                    "mcp.toml: `{name}` may not hold `${{` for an agent."
+                ));
+            }
+            let key = vault.get(&key_name(name))?.map(|key| key.key);
+            let variable = format!("SPIRAL_MCP_KEY_{nth}");
+            let held = format!("${{{variable}}}");
+            let (one, used) = match &server.url {
+                Some(url) => {
+                    let mut one = json!({ "type": "http", "url": url });
+                    if key.is_some() {
+                        one["headers"] = json!({ "Authorization": format!("Bearer {held}") });
+                    }
+                    (one, true)
+                }
+                None => {
+                    let (program, args) = server
+                        .command
+                        .split_first()
+                        .ok_or_else(|| format!("The server `{name}` has no command."))?;
+                    // A relative path would name a file of the repository.
+                    let relative = || {
+                        format!("mcp.toml: `{name}` needs an absolute path or a program on `PATH`, not `{program}`.")
+                    };
+                    if program.contains('/') && !Path::new(program).is_absolute() {
+                        return Err(relative());
+                    }
+                    let found =
+                        find(program).ok_or_else(|| format!("`{program}` is not installed."))?;
+                    if !found.is_absolute() {
+                        return Err(relative());
+                    }
+                    let mut one = json!({ "type": "stdio", "command": found, "args": args });
+                    if let (Some(wanted), Some(_)) = (&server.key_env, &key) {
+                        one["env"] = json!({ wanted: held });
+                    }
+                    (one, server.key_env.is_some())
+                }
+            };
+            if let Some(key) = key.filter(|_| used) {
+                out.env.push((variable, key));
+            }
+            config.insert(name.clone(), one);
+            out.names.push(name.clone());
+        }
+        if !out.names.is_empty() {
+            let config = json!({ "mcpServers": config }).to_string();
+            // The settings of the repository under work may run commands
+            // (hooks, `apiKeyHelper`), which would read the keys.
+            out.args = ["--setting-sources", "user", "--mcp-config", &config]
+                .map(String::from)
+                .into();
+            for name in &out.names {
+                out.args
+                    .extend(["--allowedTools".into(), format!("mcp__{name}")]);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The keychain's name for a server's key.
@@ -341,5 +432,101 @@ impl Wire for Far<'_> {
             .chain(events)
             .find_map(|message| answered(&message, id));
         found.unwrap_or_else(|| Err("The MCP server gave no answer.".into()))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod delivery_tests {
+    use super::*;
+    use crate::connect::vault::{Key, Memory};
+    use crate::harness::{run, Job};
+    use spiral_core::harness::May;
+
+    fn servers_of(text: &str) -> Result<Servers, String> {
+        let home = tempfile::tempdir().map_err(|error| error.to_string())?;
+        std::fs::write(home.path().join("mcp.toml"), text).map_err(|error| error.to_string())?;
+        servers(home.path())
+    }
+
+    #[test]
+    fn a_key_goes_by_the_environment_and_the_words_stay_whole() -> Result<(), String> {
+        let all = servers_of(concat!(
+            "[servers.docs]\ncommand = ['/bin/sh', 'a \"b\" c\\d']\nkey-env = 'DOCS_KEY'\n",
+            "[servers.far]\nurl = 'https://mcp.example.com/mcp'\n",
+            "[servers.other]\ncommand = ['/bin/sh']\n",
+        ))?;
+        let vault = Memory::default();
+        for name in ["docs", "far", "other"] {
+            let key = format!("sesame-{name}");
+            vault.set(&key_name(name), &Key { key, refresh: None })?;
+        }
+        let given = Delivery::new(&["docs".into(), "far".into()], &all, &vault)?;
+        assert!(given.args.iter().all(|word| !word.contains("sesame")));
+        // Nothing of the repository's settings loads beside the keys.
+        assert_eq!(
+            given.args[..3],
+            ["--setting-sources", "user", "--mcp-config"]
+        );
+        let config = given.args.get(3).map(String::as_str).unwrap_or_default();
+        let config: Value = serde_json::from_str(config).map_err(|error| error.to_string())?;
+        let docs = &config["mcpServers"]["docs"];
+        assert_eq!(docs["args"][0], "a \"b\" c\\d");
+        assert_eq!(docs["env"]["DOCS_KEY"], "${SPIRAL_MCP_KEY_0}");
+        let far = &config["mcpServers"]["far"];
+        assert_eq!(
+            far["headers"]["Authorization"],
+            "Bearer ${SPIRAL_MCP_KEY_1}"
+        );
+        // Only what was asked for: not the third server, nor its key.
+        assert!(config["mcpServers"]["other"].is_null());
+        assert_eq!(given.env.len(), 2);
+        assert_eq!(given.args.last().map(String::as_str), Some("mcp__far"));
+
+        // The agent gets the keys, and its log and words do not.
+        let agent = Agent {
+            command: [
+                "/bin/sh",
+                "-c",
+                "echo $SPIRAL_MCP_KEY_0 $CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+            ]
+            .map(String::from)
+            .into(),
+            ..Agent::of(Program::Custom)
+        };
+        let mut log = Vec::new();
+        let said = run(Job {
+            agent: &agent,
+            may: May::Write,
+            dir: &std::env::temp_dir(),
+            prompt: "",
+            session: None,
+            key: None,
+            mcp: Some(&given),
+            limit: Duration::from_secs(20),
+            log: &mut log,
+            stop: &|| false,
+        })?;
+        assert_eq!(said.text, "[key] 1\n");
+        assert_eq!(said.mcp, ["docs", "far"]);
+        let log = String::from_utf8_lossy(&log);
+        assert!(log.contains("MCP servers given: docs, far") && !log.contains("sesame"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_relative_command_is_refused() -> Result<(), String> {
+        let all = servers_of("[servers.docs]\ncommand = ['./bin/server']\n")?;
+        let said = Delivery::new(&["docs".into()], &all, &Memory::default()).err();
+        assert!(said.is_some_and(|why| why.contains("absolute path")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_given_refuses_the_lot() -> Result<(), String> {
+        let all = servers_of("[servers.docs]\ncommand = ['/bin/sh', '${HOME}']\n")?;
+        for name in ["gone", "docs"] {
+            assert!(Delivery::new(&[name.into()], &all, &Memory::default()).is_err());
+        }
+        Ok(())
     }
 }

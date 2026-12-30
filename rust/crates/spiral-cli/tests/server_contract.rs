@@ -6587,6 +6587,11 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
     for (ts, kind, attrs) in [
         ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
         (
+            "2026-12-16T09:05:00Z",
+            "action_failed",
+            serde_json::json!({"status": "failed", "reason": "error: hook words"}),
+        ),
+        (
             "2026-12-16T09:10:00Z",
             "run_finished",
             serde_json::json!({"status": "failed", "last_reply": "agent words"}),
@@ -6609,7 +6614,10 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
         let mut text = String::new();
         stream.read_to_string(&mut text)?;
         assert!(text.contains("\"reason_class\""), "{text}");
-        Ok(text.contains("agent words"))
+        // The cause of the failure (issue #4988) goes with them.
+        let words = text.contains("agent words");
+        assert_eq!(text.contains("error: hook words"), words, "{text}");
+        Ok(words)
     };
     assert!(reply("")?);
     assert!(!reply("X-Spiral-Scopes: read:scorecards\r\n")?);

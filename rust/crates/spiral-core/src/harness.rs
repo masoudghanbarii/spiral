@@ -25,7 +25,7 @@
 //! ```
 
 use crate::capabilities::EffortLevel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,6 +109,13 @@ pub struct Agent {
     /// hold a strange command to it, so without this it reviews nothing.
     #[serde(default)]
     pub read_only: bool,
+    /// The servers of `mcp.toml` it is given while it writes (issue #4992).
+    /// Claude Code only. The agent can read the keys of those it is given,
+    /// and so can each server Claude Code starts: it inherits them all, not
+    /// only its own. While it has servers, the repository's own settings and
+    /// hooks do not load.
+    #[serde(default)]
+    pub mcp: Vec<String>,
     /// How hard it thinks, as the person set it for a talk; `None` leaves
     /// the program its own.
     #[serde(skip)]
@@ -123,8 +130,35 @@ impl Agent {
             command: Vec::new(),
             key_env: None,
             read_only: false,
+            mcp: Vec::new(),
             effort: None,
         }
+    }
+
+    /// What is wrong with the servers it names, if anything.
+    fn bad_servers(&self) -> Option<String> {
+        if !self.mcp.is_empty() && self.program != Program::Claude {
+            return Some("names `mcp` servers, which only Claude Code is given.".into());
+        }
+        let mut seen = BTreeSet::new();
+        for server in &self.mcp {
+            let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+            if server.is_empty() || !server.bytes().all(plain) {
+                return Some(format!(
+                    "names the server `{server}`: use letters, digits, `-` and `_`."
+                ));
+            }
+            // Claude Code's own; it skips a server so named.
+            if ["workspace", "claude-in-chrome", "computer-use"].contains(&server.as_str()) {
+                return Some(format!(
+                    "names `{server}`, a name Claude Code keeps for itself."
+                ));
+            }
+            if !seen.insert(server) {
+                return Some(format!("names the server `{server}` twice."));
+            }
+        }
+        None
     }
 
     /// Whether the agent can be held to what it may do.
@@ -234,6 +268,9 @@ impl Roster {
                     true => format!("`{name}` is custom, so it needs a `command`."),
                     false => format!("Only a custom agent has a `command`; `{name}` is not one."),
                 });
+            }
+            if let Some(why) = agent.bad_servers() {
+                return Err(format!("`{name}` {why}"));
             }
             if agent.command.iter().any(|word| looks_secret(word)) {
                 return Err(format!(
@@ -403,6 +440,8 @@ pub struct Said {
     pub text: String,
     pub session: Option<String>,
     pub tokens: u64,
+    /// The MCP servers it was given, by name.
+    pub mcp: Vec<String>,
     /// What went wrong, in the program's own words.
     pub error: Option<String>,
 }
@@ -585,6 +624,7 @@ mod tests {
             text: "ready".into(),
             session: Some("s".into()),
             tokens: 36,
+            mcp: Vec::new(),
             error: None,
         };
         assert_eq!([&claude, &codex, &opencode], [&ready; 3]);

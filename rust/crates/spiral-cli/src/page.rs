@@ -771,6 +771,7 @@ function renderFailLog(item,d){
  document.getElementById('failLogMeta').textContent='state '+(d.state||'-')
   +(d.failure_reason?' · reason '+String(d.failure_reason).replace(/_/g,' '):'')
   +(d.failed_step?' · step '+String(d.failed_step).replace(/_/g,' '):'')
+  +(d.failure_cause?' · cause: '+d.failure_cause:'')
   +(d.reason_class?' · class '+String(d.reason_class).replace(/_/g,' '):'')
   +(d.last_reply?' · last reply: '+d.last_reply:'')
   +(d.truncated?' · older content exists, page back for it':'');
