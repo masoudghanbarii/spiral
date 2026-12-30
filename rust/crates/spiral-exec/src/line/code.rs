@@ -192,7 +192,10 @@ impl<'a> Code<'a> {
         let to = format!("HEAD:refs/heads/{}", tree.branch);
         // Only this run writes the branch, and it never rewrites it.
         let args = ["push", "-q", "--no-verify", &url, &to];
-        git_far(&tree.dir, &args, &config, self.desk.work.stop).map_err(Trouble::failed)?;
+        let stop = self.desk.work.stop;
+        let pushed = git_far(&tree.dir, &args, &config, stop).map(drop);
+        tree.landed(pushed, &url, &config, stop)
+            .map_err(Trouble::failed)?;
         tree.sent().map_err(Trouble::failed)?;
         (self.desk.work.note)(connector, scope, &format!("push {}", tree.branch));
         Ok(())
