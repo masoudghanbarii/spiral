@@ -1,6 +1,6 @@
 ---
 issue: 5306
-pr: 5816
+pr: 5830
 area: ui
 status: shipped
 date: 2026-12-30
