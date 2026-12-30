@@ -279,7 +279,16 @@ struct Parked {
     talk: AgentConversation,
 }
 
+/// What would end the app and, with it, the runs the window holds.
+#[derive(Clone, Copy)]
+enum Closing {
+    Quit,
+    Window,
+}
+
 struct Shell {
+    /// The question before closing is up.
+    asking_to_close: bool,
     screen: Screen,
     /// The conversation or the Terminal, whichever showed last.
     session: Screen,
@@ -971,6 +980,7 @@ impl Shell {
     /// The shell before its first ingest, reading nothing.
     fn idle(cx: &mut Context<Self>) -> Self {
         Self {
+            asking_to_close: false,
             screen: Screen::NewConversation,
             session: Screen::NewConversation,
             toast: None,
@@ -1852,6 +1862,71 @@ impl Shell {
         }
     }
 
+    /// The runs that end with the app: agents replying here and the
+    /// Terminal's command. The factory's runs are the engine's and go on.
+    fn live_runs(&self) -> usize {
+        let talks = std::iter::once(&self.talk)
+            .chain(self.parked.iter().map(|one| &one.talk))
+            .chain(self.away.values().map(|one| &one.talk))
+            .filter(|talk| talk.replying())
+            .count();
+        talks + usize::from(self.command.is_some())
+    }
+
+    /// Whether to close now. With runs under way the person is asked first,
+    /// and their answer closes or does not.
+    fn may_close(&mut self, how: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let runs = self.live_runs();
+        if runs == 0 {
+            return true;
+        }
+        if self.asking_to_close {
+            return false;
+        }
+        self.asking_to_close = true;
+        let detail = match runs {
+            1 => "1 run is under way in this window. Quitting stops it.".to_string(),
+            runs => format!("{runs} runs are under way in this window. Quitting stops them."),
+        };
+        // The question may come from the Settings window's keys.
+        window.activate_window();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Quit Spiral?",
+            Some(&detail),
+            // Escape stays, and Return does not quit.
+            &[
+                gpui::PromptButton::cancel("Stay"),
+                gpui::PromptButton::new("Quit"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            // A question that goes away unanswered means stay.
+            let quit = matches!(answer.await, Ok(1));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking_to_close = false;
+                match how {
+                    Closing::Quit if quit => cx.quit(),
+                    Closing::Window if quit => window.remove_window(),
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
+    /// Ask the same before the window's own close button closes it.
+    fn guard_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.may_close(Closing::Window, window, cx))
+                .unwrap_or(true)
+        });
+    }
+
     fn run_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.logo_menu = false;
         match command {
@@ -1865,8 +1940,16 @@ impl Shell {
             Command::Hide => cx.hide(),
             Command::HideOthers => cx.hide_other_apps(),
             Command::ShowAll => cx.unhide_other_apps(),
-            Command::Quit => cx.quit(),
-            Command::CloseWindow => window.remove_window(),
+            Command::Quit => {
+                if self.may_close(Closing::Quit, window, cx) {
+                    cx.quit();
+                }
+            }
+            Command::CloseWindow => {
+                if self.may_close(Closing::Window, window, cx) {
+                    window.remove_window();
+                }
+            }
             Command::Undo
             | Command::Redo
             | Command::Cut
@@ -4301,7 +4384,11 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         ..window_options("Spiral", bounds)
     };
-    let opening = cx.open_window(options, |_, cx| cx.new(|cx| Shell::new(cx, payload)));
+    let opening = cx.open_window(options, |window, cx| {
+        let shell = cx.new(|cx| Shell::new(cx, payload));
+        shell.update(cx, |shell, cx| shell.guard_close(window, cx));
+        shell
+    });
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
@@ -4707,6 +4794,7 @@ mod tests {
             let own = shell.own_sessions();
             assert_eq!(own.len(), 1);
             assert!(own[0].busy, "the one left behind still works");
+            assert_eq!(shell.live_runs(), 1, "quitting would stop it");
         });
         for _ in 0..200 {
             if shell.read_with(cx, |shell, _| shell.replies.is_empty()) {
@@ -4724,6 +4812,40 @@ mod tests {
             assert_eq!(shell.own_sessions().len(), 1);
         });
         assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn closing_asks_only_while_a_run_is_under_way(cx: &mut TestAppContext) {
+        // The factory's own runs go on without the window: no question.
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.guard_close(window, cx));
+        assert!(cx.simulate_close());
+        assert!(!cx.has_pending_prompt());
+
+        let command = spiral_gpui::agent::run("sleep 30", &std::env::temp_dir());
+        assert!(command.is_ok());
+        shell.update(cx, |shell, _| shell.command = command.ok());
+        assert!(!cx.simulate_close());
+        assert!(!cx.simulate_close(), "asked already");
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "one question, not two");
+        shell.read_with(cx, |shell, _| assert!(shell.command.is_some()));
+
+        shell.update_in(cx, |shell, window, cx| {
+            shell.run_menu(super::Command::Quit, window, cx)
+        });
+        assert!(cx.has_pending_prompt(), "Cmd-Q asks too");
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+
+        shell.update_in(cx, |shell, window, cx| {
+            shell.run_menu(super::Command::CloseWindow, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Quit");
+        cx.run_until_parked();
+        assert!(cx.cx.windows().is_empty());
     }
 
     #[gpui::test]

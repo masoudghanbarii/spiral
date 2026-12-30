@@ -352,17 +352,16 @@ fn criterion(text: &str) -> Criterion {
     }
 }
 
-/// A `verdict` span (issue #29) with one failed criterion result and
-/// `criteria` riding along.
+/// A `verdict` span (issue #29) with its one criterion answered (none for
+/// `Skipped` and `Error`) and `criteria` riding along.
 fn verdict_span_of(issue: u64, sha: &str, overall: Overall, ts: &str) -> Span {
-    let results = if overall == Overall::Fail {
-        vec![CriterionResult {
+    let results = match overall {
+        Overall::Pass | Overall::Fail => vec![CriterionResult {
             index: 1,
-            pass: false,
+            pass: overall == Overall::Pass,
             evidence: "the diff does not show it".into(),
-        }]
-    } else {
-        vec![]
+        }],
+        Overall::Skipped | Overall::Error => vec![],
     };
     let verdict = Verdict {
         item: item(issue),
@@ -751,6 +750,30 @@ fn an_error_verdict_repeats_the_verifier_until_the_budget() {
         })
         .expect("the park action");
     assert_eq!(park, "verifier unavailable");
+}
+
+/// Issue #4949: a stored partial pass reads as an error, but its verifier
+/// key is settled, so it parks rather than waiting on a retry that is
+/// filtered out.
+#[test]
+fn a_stored_partial_pass_parks_when_its_verifier_key_is_settled() {
+    let mut span = verdict_span_of(29, SHA, Overall::Pass, "2026-12-11T00:00:01Z");
+    span.attrs.insert("results".into(), json!([]));
+    let key = format!("verify:{REPO}:{SHA}");
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[key.as_str()]),
+        &[span],
+        &empty_factory(),
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::Park { note, .. } if note == "verifier unavailable"
+        )),
+        "{actions:?}"
+    );
+    assert!(actions.iter().all(|action| action.key() != key));
 }
 
 #[test]

@@ -725,7 +725,15 @@ pub fn decide(
                                 span.attrs.get("overall").and_then(Value::as_str) == Some("error")
                             })
                             .count();
-                        if (attempts as u64) < budget && !verify_abandoned(spans, &repo, sha) {
+                        // A stored pass that only reads as an error (issue
+                        // #4949) has settled its verifier key and counts no
+                        // attempt: a retry would never run, so it parks.
+                        let stored_error =
+                            latest.attrs.get("overall").and_then(Value::as_str) == Some("error");
+                        if stored_error
+                            && (attempts as u64) < budget
+                            && !verify_abandoned(spans, &repo, sha)
+                        {
                             if let Some(pr) = view.pr {
                                 push(Action::RunVerifier {
                                     item: item.clone(),

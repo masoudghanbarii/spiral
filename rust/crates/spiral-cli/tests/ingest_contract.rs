@@ -82,12 +82,11 @@ fn ingest_prints_one_json_report_line_and_is_idempotent() {
     assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(0));
     assert_eq!(report.get("parse_errors").and_then(Value::as_i64), Some(0));
 
-    // Second pass: the same files append zero spans; the ledger rows
-    // re-read and come back as duplicates.
+    // Second pass: nothing changed, so nothing is read again.
     let (code, report) = report_of(&run_ingest(&home, daemon.to_str().unwrap()));
     assert_eq!(code, 0);
     assert_eq!(report.get("appended").and_then(Value::as_i64), Some(0));
-    assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(1));
+    assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(0));
 
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&daemon).ok();

@@ -1422,6 +1422,7 @@ fn work_row(row: &DeskRow, selected: bool, on: &OnAction) -> impl IntoElement {
         .into(),
         label.into(),
         row.elapsed.clone().map(Into::into),
+        row.wait.clone().map(Into::into),
         selected,
         row.expandable(),
         row.expanded,
@@ -1983,6 +1984,7 @@ impl Render for ThreeZonePreview {
             expanded: false,
             indeterminate: false,
             usage_limit: false,
+            wait: None,
         };
         use ItemState::*;
         let mut rows = vec![
@@ -2658,6 +2660,7 @@ mod tests {
             expanded: false,
             indeterminate: view.indeterminate,
             usage_limit: false,
+            wait: None,
         };
         assert_eq!(row.children.len(), 3, "{:?}", row.children);
         // Every child names the span that carries it - the traceable

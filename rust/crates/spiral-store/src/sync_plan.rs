@@ -52,6 +52,7 @@ use spiral_core::sync_plan::{eligibility, ItemEligibility, SyncAttemptId, SyncPl
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -84,6 +85,10 @@ pub const LOG_PASS_CAP: u64 = 32 * 1024 * 1024;
 const LOG_ROTATED: &str = "logs/daemon.jsonl.1";
 const LOG_LIVE: &str = "logs/daemon.jsonl";
 const LEDGER: &str = "state/ledger.json";
+
+/// Cursor key suffixes: a log's inode and the ledger's fingerprint.
+const INODE: &str = ":ino";
+const FINGERPRINT: &str = ":fingerprint";
 
 // --------------------------------------------------- the attempt stamp
 
@@ -253,7 +258,8 @@ pub fn plan_daemon_sync(
         spans: Vec::new(),
         offsets: Map::new(),
     };
-    for (rel, prior) in [
+    let has_inodes = cursors.contains_key(&format!("{LOG_LIVE}{INODE}"));
+    for (rel, mut prior) in [
         (
             LOG_ROTATED,
             if bump {
@@ -271,6 +277,7 @@ pub fn plan_daemon_sync(
             },
         ),
     ] {
+        let ino_key = format!("{rel}{INODE}");
         let path = daemon_dir.join(rel);
         let mut file = match std::fs::File::open(&path) {
             Ok(file) => file,
@@ -285,19 +292,39 @@ pub fn plan_daemon_sync(
             // previous one stopped.
             Err(_) => {
                 plan.parse_errors += 1;
-                offsets.insert(rel.to_string(), json!(prior));
+                keep(&mut offsets, &cursors, rel);
                 continue;
             }
         };
-        // Rotation: a file shorter than its cursor (re)starts reading at 0.
-        let len = match std::fs::metadata(&path) {
-            Ok(len) => len.len(),
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
             Err(_) => {
                 plan.parse_errors += 1;
-                offsets.insert(rel.to_string(), json!(prior));
+                keep(&mut offsets, &cursors, rel);
                 continue;
             }
         };
+        let len = meta.len();
+        // Rotation renames the live log over the rotated one, so the
+        // position follows the file, not the name. A file not seen before
+        // starts at 0; cursors from before inodes were kept go by name.
+        if !bump {
+            let seen = |name: &str| {
+                cursors
+                    .get(&format!("{name}{INODE}"))
+                    .and_then(Value::as_u64)
+                    == Some(meta.ino())
+            };
+            if rel == LOG_ROTATED && seen(LOG_LIVE) {
+                prior = cursor_of(&cursors, LOG_LIVE);
+            } else if cursors.contains_key(&ino_key) && !seen(rel)
+                || rel == LOG_ROTATED && !cursors.contains_key(&ino_key) && has_inodes
+            {
+                prior = 0;
+            }
+        }
+        offsets.insert(ino_key, json!(meta.ino()));
+        // A file shorter than its cursor was truncated: start at 0.
         let start = if len < prior { 0 } else { prior };
         // Bound the pass's read (issue #220): at most `log_pass_cap`
         // bytes past the cursor, complete lines only.
@@ -308,7 +335,7 @@ pub fn plan_daemon_sync(
             // (the store's dedup makes the overlap safe).
             Err(_) => {
                 plan.parse_errors += 1;
-                offsets.insert(rel.to_string(), json!(prior));
+                keep(&mut offsets, &cursors, rel);
                 continue;
             }
         };
@@ -349,38 +376,66 @@ pub fn plan_daemon_sync(
         offsets.insert(rel.to_string(), json!(start + complete as u64));
     }
 
-    // -- the ledger: a rewritten document, re-read whole every pass -------
+    // -- the ledger: a rewritten document, read whole when it changed ------
     let ledger_path = daemon_dir.join(LEDGER);
-    let doc: Value = match std::fs::read_to_string(&ledger_path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            offsets.insert(LEDGER.to_string(), json!(0));
-            Value::Null
+    let seen_key = format!("{LEDGER}{FINGERPRINT}");
+    let seen = cursors.get(&seen_key).and_then(Value::as_str);
+    match read_changed(&ledger_path, seen.filter(|_| !bump)) {
+        // Unchanged since the pass that converted it: nothing to do.
+        Ok((fingerprint, None)) => {
+            offsets.insert(seen_key, json!(fingerprint));
         }
-        Err(_) => {
-            plan.parse_errors += 1;
-            offsets.insert(LEDGER.to_string(), json!(0));
-            Value::Null
-        }
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(doc) => doc,
-            Err(_) => {
-                plan.parse_errors += 1;
-                offsets.insert(LEDGER.to_string(), json!(0));
-                Value::Null
+        Ok((fingerprint, Some(text))) => match serde_json::from_str::<Value>(&text) {
+            Ok(doc) => {
+                for row in ledger_rows(&doc) {
+                    plan.read += 1;
+                    if let Some(span) = ledger_run_to_span(row, factory_version, environment) {
+                        plan.spans.push(span);
+                    }
+                }
+                offsets.insert(seen_key, json!(fingerprint));
             }
+            // No fingerprint kept: a broken ledger is tried again.
+            Err(_) => plan.parse_errors += 1,
         },
-    };
-    for row in ledger_rows(&doc) {
-        plan.read += 1;
-        if let Some(span) = ledger_run_to_span(row, factory_version, environment) {
-            plan.spans.push(span);
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => plan.parse_errors += 1,
     }
     offsets.insert(LEDGER.to_string(), json!(0));
     offsets.insert("schema".to_string(), json!(CURSOR_SCHEMA));
 
     plan.offsets = offsets;
     Ok(plan)
+}
+
+/// Carry one log's position and inode over a pass that could not read it.
+fn keep(offsets: &mut Map<String, Value>, cursors: &Map<String, Value>, rel: &str) {
+    for key in [rel.to_string(), format!("{rel}{INODE}")] {
+        if let Some(held) = cursors.get(&key) {
+            offsets.insert(key, held.clone());
+        }
+    }
+}
+
+/// The file's fingerprint (size, modification time, inode) and, unless it
+/// is still `seen`, its text. Both come from one handle, and the stat comes
+/// first, so a write that lands meanwhile shows on the next pass.
+fn read_changed(path: &Path, seen: Option<&str>) -> io::Result<(String, Option<String>)> {
+    let mut file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let fingerprint = format!(
+        "{}:{}.{}:{}",
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ino()
+    );
+    if seen == Some(fingerprint.as_str()) {
+        return Ok((fingerprint, None));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok((fingerprint, Some(text)))
 }
 
 /// Extract work_item_id from a JSONL line (issue #334). Returns None if
