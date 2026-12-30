@@ -97,6 +97,16 @@ pub struct TraceStore {
 }
 
 impl TraceStore {
+    /// The per-store append mutex, shared with the maintenance pass's
+    /// chunk rewrites (issue #4680): an ingest append waits at most one
+    /// chunk's flush, never the pass's analysis. Crate-private - the
+    /// chunk's flush, never the pass's analysis. Crate-private - the
+    /// store's own maintenance module takes it, nothing outside the
+    /// crate ever may.
+    pub(crate) fn append_lock_handle(&self) -> &Arc<Mutex<()>> {
+        &self.append_lock
+    }
+
     /// Open (or create) a store under `home`: creates `home`, `traces/`
     /// and `cursors/` with mode `0700` as needed (ADR-0001 D4). The home
     /// itself is included, so a fresh `$SPIRAL_HOME` is private from the

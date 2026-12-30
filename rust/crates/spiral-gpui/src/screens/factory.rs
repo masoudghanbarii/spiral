@@ -4,16 +4,21 @@
 //! what the cards say and where they stand comes from
 //! `spiral_core::factory_line`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window};
+use gpui::{
+    div, px, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
+};
 use spiral_core::factory_line::canvas::{
     palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
 };
 
 use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
+use crate::layout::{Panel, FRAME_WIDTH};
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
@@ -33,18 +38,27 @@ const ARROW: f32 = 28.0;
 const CARD_RADIUS: f32 = 10.0;
 const CARD_HEIGHT: f32 = 86.0;
 const FLOW_SIDE: f32 = 24.0;
+const FLOW_TOP: f32 = 20.0;
+/// How far apart the rows stand once a card has been moved.
+const ROW_PITCH: f32 = 170.0;
+/// How far apart cards with no place of their own stand, below the rest, and
+/// how many to a row: no window's size moves them.
+const BELOW: f32 = 200.0;
+const BELOW_COLUMNS: usize = 4;
+/// Where a wire meets a card, below the card's top.
+const PORT: f32 = CARD_HEIGHT / 2.0;
 /// Between two rows, and what every further way in it adds.
 const SPACE: f32 = 28.0;
 const TRACK: f32 = 20.0;
-const PALETTE: f32 = 224.0;
 /// The most of the file the panel shows at once.
 const PANEL_LINES: f32 = 211.0;
 
 /// What a person can do on this screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
-    /// Drop a block of the palette, or a step, on a card or beside them all.
-    Drop(Dragged, Option<Place>),
+    /// Drop a block of the palette, or a card, on a card or beside them all,
+    /// at this point of the canvas.
+    Drop(Dragged, Option<Place>, (i64, i64)),
     Pick(Place),
     /// Put a palette block at the end, without dragging it.
     Append(New),
@@ -69,12 +83,22 @@ pub enum Act {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dragged {
     New(New, SharedString),
-    Step(String, SharedString),
+    /// A card, and where on it the mouse took hold.
+    Card(Place, SharedString, Grab),
 }
+
+/// Set when the drag starts, read when it ends.
+pub type Grab = Rc<Cell<(i64, i64)>>;
+
+/// Where each card was drawn last, by its name in the file's `layout`.
+pub type Spots = Rc<RefCell<BTreeMap<String, (i64, i64)>>>;
+
+/// Where the middle button was last, while it pans.
+pub type Pan = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let (Dragged::New(_, title) | Dragged::Step(_, title)) = &*self;
+        let (Dragged::New(_, title) | Dragged::Card(_, title, _)) = &*self;
         div()
             .px(px(10.0))
             .py(px(4.0))
@@ -93,9 +117,14 @@ impl Render for Dragged {
 #[derive(Debug, Clone, Default)]
 pub struct View {
     pub project: SharedString,
+    /// Filled as the cards are drawn.
+    pub drawn: Spots,
+    pub pan: Pan,
     pub canvas: Canvas,
     /// How many cards stand side by side.
     pub columns: usize,
+    /// The blocks' width, while they stand beside the canvas.
+    pub palette: Option<f32>,
     /// The project follows its shared template.
     pub shared: bool,
     pub origin: SharedString,
@@ -116,11 +145,10 @@ pub struct View {
     pub proven: BTreeSet<String>,
 }
 
-/// How many cards fit beside the sidebar and the palette.
-pub fn columns(window: f32, sidebar: bool) -> usize {
-    let beside = if sidebar { 260.0 } else { 0.0 } + PALETTE + 2.0 * FLOW_SIDE;
+/// How many cards fit on a canvas `width` wide.
+pub fn columns(width: f32) -> usize {
     // The last card needs no arrow after it.
-    (((window - beside + ARROW) / (CARD + ARROW)) as usize).max(1)
+    (((width - 2.0 * FLOW_SIDE + ARROW) / (CARD + ARROW)) as usize).max(1)
 }
 
 pub fn factory(
@@ -129,30 +157,50 @@ pub fn factory(
     file: &ScrollHandle,
     on: &OnAction,
 ) -> impl IntoElement {
+    let free = view.canvas.cards.iter().any(|card| card.at.is_some());
     let rows = view.canvas.rows(view.columns);
     let to_end = on.clone();
+    let under = flow.clone();
+    let (panned, from) = (flow.clone(), view.pan.clone());
     let area = div()
         .id("factory-flow")
         .flex_1()
         .min_h(px(0.0))
         .track_scroll(flow)
-        .overflow_y_scroll()
+        .map(|area| match free {
+            true => area.overflow_scroll(),
+            false => area.overflow_y_scroll(),
+        })
+        // The middle button takes hold of the canvas and moves it.
+        .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, _| {
+            let held = event.pressed_button == Some(gpui::MouseButton::Middle);
+            if let Some(from) = from.replace(held.then_some(event.position)) {
+                if held {
+                    let to = panned.offset() + (event.position - from);
+                    panned.set_offset(gpui::point(to.x.min(px(0.0)), to.y.min(px(0.0))));
+                    window.refresh();
+                }
+            }
+        })
         .on_drop(move |dragged: &Dragged, window, cx| {
-            let act = Act::Drop(dragged.clone(), None);
+            let at = point_of(&under, window, dragged);
+            let act = Act::Drop(dragged.clone(), None, at);
             to_end(ShellAction::Factory(act), window, cx)
         })
-        .child(
-            div()
+        .child(match free {
+            true => moved(view, flow, on).into_any_element(),
+            false => div()
                 .flex()
                 .flex_col()
-                .py(px(20.0))
+                .py(px(FLOW_TOP))
                 .px(px(FLOW_SIDE))
                 .children(rows.into_iter().enumerate().map(|(at, row)| {
                     div()
                         .child(space(at, &row.above, view.columns))
-                        .child(cards(view, row.cards, on))
-                })),
-        )
+                        .child(cards(view, row.cards, flow, on))
+                }))
+                .into_any_element(),
+        })
         // The panel lies over the end of the line; this lets it scroll out.
         .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
     div()
@@ -162,7 +210,7 @@ pub fn factory(
         .min_w(px(0.0))
         .h_full()
         .font_family(FONT_UI)
-        .child(blocks(on))
+        .children(view.palette.map(|width| blocks(width, on)))
         .child(
             div()
                 .relative()
@@ -172,6 +220,7 @@ pub fn factory(
                 .min_w(px(0.0))
                 .h_full()
                 .bg(rgb(GROUND))
+                .debug_selector(|| "primary".into())
                 .child(header(view, on))
                 .child(modes(view))
                 .child(area)
@@ -327,11 +376,11 @@ fn pill(words: SharedString, size: f32, height: f32) -> Div {
 }
 
 /// The palette. A block is dragged to its place, or clicked to stand last.
-fn blocks(on: &OnAction) -> impl IntoElement {
+pub fn blocks(width: f32, on: &OnAction) -> impl IntoElement {
     div()
         .id("factory-blocks")
         .flex_shrink_0()
-        .w(px(PALETTE))
+        .w(px(width))
         .h_full()
         .overflow_y_scroll()
         .py(px(12.0))
@@ -358,10 +407,16 @@ fn blocks(on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_MUTED))
                 .child("Drag blocks onto the canvas. Any order, review points anywhere."),
         )
-        .children(palette().into_iter().map(|shelf| shelf_of(shelf, on)))
+        .children(
+            palette()
+                .into_iter()
+                .map(|shelf| shelf_of(shelf, width, on)),
+        )
 }
 
-fn shelf_of(shelf: Shelf, on: &OnAction) -> impl IntoElement {
+fn shelf_of(shelf: Shelf, width: f32, on: &OnAction) -> impl IntoElement {
+    // Two flow blocks to a line, inside the palette's padding and border.
+    let half = ((width - 2.0 * 14.0 - 1.0 - 3.0) / 2.0).floor();
     let flow = shelf.title == "FLOW";
     let title = shelf.title;
     let items = shelf
@@ -371,10 +426,13 @@ fn shelf_of(shelf: Shelf, on: &OnAction) -> impl IntoElement {
         .map(|(at, (new, name))| {
             let look = match (new, flow) {
                 (New::Done, _) => done_block(),
-                (_, true) => block_chip(name, 96.0, SMALL_SIZE, SMALL_LINE, (6.0, 5.0))
+                (_, true) => block_chip(name, SMALL_SIZE, SMALL_LINE, (6.0, 5.0))
+                    .w(px(half))
                     .min_h(px(22.0))
                     .h_full(),
-                (_, false) => block_chip(name, 195.0, NOTE_SIZE, NOTE_LINE, (9.0, 7.0)).mb(px(2.0)),
+                (_, false) => block_chip(name, NOTE_SIZE, NOTE_LINE, (9.0, 7.0))
+                    .w_full()
+                    .mb(px(2.0)),
             };
             let part = div().id((title, at)).flex_shrink_0().child(look).on_drag(
                 Dragged::New(new, name.into()),
@@ -416,19 +474,12 @@ fn pressed(part: Stateful<Div>, radius: f32, action: ShellAction, on: &OnAction)
     })
 }
 
-fn block_chip(
-    name: &'static str,
-    width: f32,
-    size: f32,
-    line: f32,
-    (side, gap): (f32, f32),
-) -> Div {
+fn block_chip(name: &'static str, size: f32, line: f32, (side, gap): (f32, f32)) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(gap))
-        .w(px(width))
         .py(px(3.0))
         .px(px(side))
         .border_1()
@@ -479,7 +530,149 @@ fn done_block() -> Div {
         )
 }
 
-fn cards(view: &View, row: std::ops::Range<usize>, on: &OnAction) -> impl IntoElement {
+/// Where on the canvas what is dragged would be put.
+fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i64) {
+    let origin = flow.bounds().origin + flow.offset();
+    let at = window.mouse_position() - origin;
+    // A new card has no hold yet: it lands with the mouse in its title.
+    let (x, y) = match dragged {
+        Dragged::Card(_, _, grab) => grab.get(),
+        Dragged::New(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
+    };
+    (
+        (f32::from(at.x) - FLOW_SIDE).round() as i64 - x,
+        (f32::from(at.y) - FLOW_TOP).round() as i64 - y,
+    )
+}
+
+/// Where each card stands once one has been moved: where it was put, and a
+/// card with no place of its own below them all.
+pub fn spots(canvas: &Canvas) -> Vec<(f32, f32)> {
+    let low = canvas
+        .cards
+        .iter()
+        .filter_map(|card| card.at)
+        .map(|at| at.1);
+    let below = low.max().map_or(0.0, |low| low as f32 + BELOW);
+    let mut loose = 0;
+    let spot = |card: &Card| match card.at {
+        Some((x, y)) => (x as f32, y as f32),
+        None => {
+            let (column, row) = (loose % BELOW_COLUMNS, loose / BELOW_COLUMNS);
+            loose += 1;
+            (
+                column as f32 * (CARD + ARROW),
+                below + row as f32 * ROW_PITCH,
+            )
+        }
+    };
+    canvas.cards.iter().map(spot).collect()
+}
+
+/// A wire's turns, whether it is the failing way, and its name.
+type Drawn = (Vec<(f32, f32)>, bool, String);
+
+/// The turns a wire takes from the right of one card to the left of another.
+fn wire(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    let start = (from.0 + CARD, from.1 + PORT);
+    let end = (to.0, to.1 + PORT);
+    let out = ARROW / 2.0;
+    if end.0 >= start.0 + out {
+        let middle = (start.0 + end.0) / 2.0;
+        vec![start, (middle, start.1), (middle, end.1), end]
+    } else {
+        // Back again: out, under both cards, and in from the left.
+        let under = from.1.max(to.1) + CARD_HEIGHT + SPACE;
+        let (right, left) = (start.0 + out, end.0 - out);
+        vec![
+            start,
+            (right, start.1),
+            (right, under),
+            (left, under),
+            (left, end.1),
+            end,
+        ]
+    }
+}
+
+/// The canvas once cards have been moved: each where it was put, and the
+/// wires following them.
+fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
+    let spots = spots(&view.canvas);
+    let far = |of: fn(&(f32, f32)) -> f32| spots.iter().map(of).fold(0.0, f32::max);
+    let (wide, high) = (far(|spot| spot.0) + CARD, far(|spot| spot.1));
+    let wires: Vec<Drawn> = view
+        .canvas
+        .links
+        .iter()
+        .filter_map(|link| {
+            let turns = wire(*spots.get(link.from)?, *spots.get(link.to)?);
+            Some((turns, link.fails, link.name.clone()))
+        })
+        .collect();
+    let color = |fails: bool| rgb(if fails { WARNING } else { TEXT_MUTED });
+    let labels: Vec<_> = wires
+        .iter()
+        .filter(|(_, _, name)| !name.is_empty())
+        .map(|(turns, fails, name)| {
+            let (x, y) = turns[turns.len() / 2];
+            div()
+                .absolute()
+                .left(px(FLOW_SIDE + x + 3.0))
+                .top(px(FLOW_TOP + y - 14.0))
+                .text_size(px(BADGE_SIZE))
+                .text_color(rgb(if *fails { WARNING } else { TEXT_SOFT }))
+                .child(name.clone())
+        })
+        .collect();
+    let lines = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let origin = bounds.origin;
+            let at = |(x, y): (f32, f32)| origin + gpui::point(px(FLOW_SIDE + x), px(FLOW_TOP + y));
+            for (turns, fails, _) in &wires {
+                let mut path = gpui::PathBuilder::stroke(px(1.0));
+                for (step, turn) in turns.iter().enumerate() {
+                    match step {
+                        0 => path.move_to(at(*turn)),
+                        _ => path.line_to(at(*turn)),
+                    }
+                }
+                // The head, into the card's left side.
+                if let Some(&(x, y)) = turns.last() {
+                    path.move_to(at((x - 6.0, y - 4.0)));
+                    path.line_to(at((x, y)));
+                    path.line_to(at((x - 6.0, y + 4.0)));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color(*fails));
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    div()
+        .relative()
+        .w(px(wide + 2.0 * FLOW_SIDE))
+        .h(px(high + ROW_PITCH + 2.0 * FLOW_TOP))
+        .child(lines)
+        .children(labels)
+        .children(spots.iter().enumerate().map(|(at, (x, y))| {
+            div()
+                .absolute()
+                .left(px(FLOW_SIDE + x))
+                .top(px(FLOW_TOP + y))
+                .child(card(view, at, flow, on))
+        }))
+}
+
+fn cards(
+    view: &View,
+    row: std::ops::Range<usize>,
+    flow: &ScrollHandle,
+    on: &OnAction,
+) -> impl IntoElement {
     let last = row.end;
     div()
         .flex()
@@ -491,7 +684,7 @@ fn cards(view: &View, row: std::ops::Range<usize>, on: &OnAction) -> impl IntoEl
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
-                .child(card(view, at, on))
+                .child(card(view, at, flow, on))
                 .when(at + 1 < last, |pair| {
                     pair.child(arrow(&view.canvas.next(at)))
                 })
@@ -532,7 +725,7 @@ fn arrow(ways: &[&Link]) -> impl IntoElement {
         })
 }
 
-fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
+fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
     let card: &Card = &view.canvas.cards[at];
     let live = card.place.step().and_then(|id| view.live.get(id));
     let live = live.filter(|_| matches!(card.place, Place::Step(_)));
@@ -602,6 +795,7 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
         });
     let place = card.place.clone();
     let dropped = on.clone();
+    let under = flow.clone();
     let mut part = div()
         .id(("factory-card", at))
         .relative()
@@ -612,16 +806,34 @@ fn card(view: &View, at: usize, on: &OnAction) -> impl IntoElement {
         .on_drop({
             let place = place.clone();
             move |dragged: &Dragged, window, cx| {
-                let what = Act::Drop(dragged.clone(), Some(place.clone()));
+                let at = point_of(&under, window, dragged);
+                let what = Act::Drop(dragged.clone(), Some(place.clone()), at);
                 dropped(act(what), window, cx)
             }
         });
-    if let Place::Step(id) = &card.place {
-        let dragged = Dragged::Step(id.clone(), card.title.clone().into());
-        part = part.on_drag(dragged, |dragged, _, _, cx: &mut App| {
-            cx.new(|_| dragged.clone())
-        });
-    }
+    // Note where it is drawn, to hold it there when another card moves.
+    let (drawn, within, name) = (view.drawn.clone(), flow.clone(), place.key());
+    let noted = gpui::canvas(
+        move |bounds, _, _| {
+            let at = bounds.origin - (within.bounds().origin + within.offset());
+            let at = (
+                (f32::from(at.x) - FLOW_SIDE).round() as i64,
+                (f32::from(at.y) - FLOW_TOP).round() as i64,
+            );
+            drawn.borrow_mut().insert(name, at);
+        },
+        |_, _, _, _| {},
+    );
+    part = part.child(noted.absolute().top_0().left_0().size_full());
+    let grab = Grab::default();
+    let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
+    part = part.on_drag(dragged, |dragged, hold, _, cx: &mut App| {
+        if let Dragged::Card(_, _, grab) = dragged {
+            let (x, y) = (f32::from(hold.x), f32::from(hold.y));
+            grab.set((x.round() as i64, y.round() as i64));
+        }
+        cx.new(|_| dragged.clone())
+    });
     pressed(part, CARD_RADIUS, act(Act::Pick(place)), on)
 }
 
@@ -844,6 +1056,7 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .right(px(31.0))
         .bottom(px(16.0))
         .w(px(560.0))
+        .max_w(relative(0.9))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(CARD_RADIUS))
@@ -955,9 +1168,12 @@ impl Render for BusyPreview {
         let draft = spiral_core::factory_line::draft::Draft::open(Some(BUSY.into()));
         let problem = draft.problems().first();
         let view = View {
+            drawn: Default::default(),
+            pan: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 3,
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: draft.origin().into(),
             unsaved: true,
             picked: Some(Place::Step("tests".into())),
@@ -991,9 +1207,12 @@ done:
 ";
         let draft = spiral_core::factory_line::draft::Draft::open(Some(LINE.into()));
         let view = View {
+            drawn: Default::default(),
+            pan: Default::default(),
             project: "website".into(),
             canvas: spiral_core::factory_line::canvas::canvas(draft.line()),
             columns: 4,
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: draft.origin().into(),
             text: draft.text().to_string().into(),
             folded: true,
@@ -1019,9 +1238,14 @@ impl Render for Preview {
         let draft = spiral_core::factory_line::draft::Draft::open(None);
         let line = draft.line();
         let view = View {
+            drawn: Default::default(),
+            pan: Default::default(),
             project: "spiral".into(),
             canvas: spiral_core::factory_line::canvas::canvas(line),
-            columns: columns(1440.0, true),
+            columns: columns(
+                FRAME_WIDTH - Panel::Projects.width(FRAME_WIDTH) - Panel::Blocks.width(FRAME_WIDTH),
+            ),
+            palette: Some(Panel::Blocks.width(FRAME_WIDTH)),
             origin: "Started from shared template “Standard ship”. Own line now.".into(),
             text: FRAME_FILE.into(),
             live: BTreeMap::from([("build".into(), "building".into())]),

@@ -289,6 +289,37 @@ impl Draft {
         Ok(())
     }
 
+    /// Put cards where the person dragged them.
+    pub fn put_cards(&mut self, at: &[(Place, (i64, i64))]) -> Result<(), Problem> {
+        self.change(canvas::put(&self.text, at)?);
+        if let Some((place, _)) = at.last() {
+            self.picked = Some(place.clone());
+        }
+        Ok(())
+    }
+
+    /// Add a block at a point of the canvas, with every other card held where
+    /// `held` says it is drawn. One step back takes it all.
+    pub fn add_at(
+        &mut self,
+        new: New,
+        on: Option<&Place>,
+        held: &[(Place, (i64, i64))],
+        at: (i64, i64),
+    ) -> Result<(), Problem> {
+        let (text, id) = canvas::add(&self.text, new, on)?;
+        let mut cards = held.to_vec();
+        let new = id.clone().map(Place::Step);
+        cards.extend(new.clone().map(|card| (card, at)));
+        // A line that cannot take places keeps the block all the same.
+        let placed = canvas::put(&text, &cards).unwrap_or(text);
+        self.change(placed);
+        if new.is_some() {
+            self.picked = new;
+        }
+        Ok(())
+    }
+
     /// Take the picked card out. True when there was one to take.
     pub fn remove(&mut self) -> Result<bool, Problem> {
         let text = match &self.picked {
@@ -393,6 +424,42 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_card_is_in_the_file_and_stays() -> Result<(), Problem> {
+        let mut draft = Draft::open(Some(TEMPLATES[0].1.into()));
+        let first = draft.line().steps[0].id.clone();
+        let card = Place::Step(first.clone());
+        draft.put_cards(&[(card.clone(), (240, 40)), (Place::Trigger, (-5, 0))])?;
+        draft.put_cards(&[(card.clone(), (300, 120))])?;
+        let text = draft.text().to_string();
+        assert_eq!(text.matches("layout:").count(), 1, "{text}");
+        let again = read(&text).map_err(|problems| problems[0].clone())?;
+        let shown = canvas::canvas(&again);
+        let at = |place: &Place| {
+            let card = shown.cards.iter().find(|card| card.place == *place);
+            card.and_then(|card| card.at)
+        };
+        assert_eq!(at(&card), Some((300, 120)));
+        assert_eq!(
+            at(&Place::Trigger),
+            Some((0, 0)),
+            "nothing goes off the canvas"
+        );
+        assert_eq!(at(&Place::Done), None);
+        draft.picked = Some(card.clone());
+        assert!(draft.remove()?);
+        assert!(
+            !draft.text().contains(&format!("{first}: [")),
+            "{}",
+            draft.text()
+        );
+        assert!(draft.undo());
+        assert!(draft.undo() && draft.undo());
+        assert_eq!(draft.text(), TEMPLATES[0].1);
+        assert!(read(&format!("{}layout: nowhere\n", TEMPLATES[0].1)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn every_template_runs_and_a_kept_one_follows_none() -> Result<(), Problem> {

@@ -14,8 +14,8 @@ pub(super) const MAX_ROUNDS: i64 = 50;
 pub(super) const MAX_TOKENS: i64 = 1_000_000_000;
 pub(super) const MAX_MINUTES: i64 = 10_080;
 /// What a line may say outside its steps.
-pub const HEAD: [&str; 7] = [
-    "version", "name", "template", "trigger", "limits", "steps", "done",
+pub const HEAD: [&str; 8] = [
+    "version", "name", "template", "trigger", "limits", "steps", "done", "layout",
 ];
 
 /// Why the run goes from one step to the next.
@@ -121,6 +121,12 @@ fn head(line: &Line, problems: &mut Vec<Problem>) {
     for trigger in triggers {
         for message in trigger_problems(trigger) {
             say(message);
+        }
+    }
+    if let Some(layout) = line.entry(super::canvas::LAYOUT) {
+        let pair = |at: &Yaml| matches!(at, Yaml::Seq(at) if matches!(at.as_slice(), [Yaml::Int(_), Yaml::Int(_)]));
+        if !matches!(layout, Yaml::Map(cards) if cards.iter().all(|(_, at)| pair(at))) {
+            say("`layout` maps a card to where it stands: `build: [240, 40]`.".into());
         }
     }
     if let Some(done) = line.entry(DONE) {

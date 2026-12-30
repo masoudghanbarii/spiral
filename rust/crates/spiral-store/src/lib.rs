@@ -61,6 +61,7 @@ pub mod runtime_record;
 /// hit/miss counters for the JSON metrics surface.
 pub mod session_cache;
 pub mod setup_store;
+pub mod shortcuts;
 pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
@@ -73,6 +74,7 @@ pub mod template_store;
 pub mod trace;
 pub mod trace_batch;
 pub mod trace_index;
+pub mod trace_maintenance;
 pub mod trigger_state;
 pub mod user_state;
 pub mod watches;

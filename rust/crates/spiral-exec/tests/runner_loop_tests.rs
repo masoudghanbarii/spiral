@@ -168,6 +168,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,
+        hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
@@ -852,8 +853,55 @@ fn the_start_span_reports_the_checkouts_base_branch() {
         start.attrs.get("base_branch"),
         Some(&serde_json::json!("trunk"))
     );
+    // And the worktree the run works in (issue #4687).
+    let named = start.attrs.get("worktree").and_then(|name| name.as_str());
+    assert!(
+        named.is_some_and(|name| name.starts_with("issue-")),
+        "{named:?}"
+    );
 
     std::fs::remove_dir_all(checkout).unwrap();
+}
+
+#[test]
+fn a_reused_run_number_still_records_its_worktree() -> std::io::Result<()> {
+    // Run numbers start over with each daemon process (issue #4687): the
+    // second process's `run_started` reads as a duplicate of the first's.
+    let store = store("restart-worktree");
+    let mut cfg = config(&["alpha"]);
+    let checkout = temp_dir("restart-checkout");
+    std::fs::create_dir_all(&checkout)?;
+    cfg.home
+        .repos
+        .insert(REPO.to_string(), checkout.to_string_lossy().into_owned());
+    for start in [1000.0, 900_000.0] {
+        let gh = FakeGitHub::new();
+        let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+        let steps = [start, start + 5.0, start, start + 100.0, start + 105.0];
+        let mut now = clock(&steps);
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &job(start - 2.0),
+            1,
+            None,
+            &mut now,
+        );
+    }
+    let names: Vec<String> = store
+        .read_item(&item())
+        .spans
+        .iter()
+        .filter(|span| span.kind == "run_started" || span.kind == "run_worktree")
+        .filter_map(|span| Some(span.attrs.get("worktree")?.as_str()?.to_string()))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_ne!(names[0], names[1]);
+    std::fs::remove_dir_all(checkout)
 }
 
 #[test]
@@ -7583,4 +7631,973 @@ fn a_reference_that_resolves_never_denies_the_dispatch() {
         "a resolved reference denies nothing: {kinds:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------- held child results (#4686)
+
+use spiral_core::quota::{RetryCheckpoint, RetryStatus};
+use spiral_core::quota_hold::{HoldResume, HoldState, PauseState};
+use spiral_core::state::{fold, ItemView};
+use spiral_store::retry_store::RetryStore;
+
+/// A parent on `#41` and its children, driven run by run on one store.
+struct Family {
+    store: TraceStore,
+    cfg: RunnerConfig,
+    gh: FakeGitHub,
+    dir: PathBuf,
+    /// The clock: every read moves it a second.
+    now: f64,
+}
+
+impl Family {
+    fn new(label: &str) -> Self {
+        let dir = temp_dir(&format!("{label}-attempts"));
+        std::fs::create_dir_all(&dir).expect("the transcripts dir");
+        Family {
+            store: store(label),
+            cfg: config(&["alpha"]),
+            gh: FakeGitHub::new(),
+            dir,
+            now: 1_000.0,
+        }
+    }
+
+    fn run(&mut self, agent: &FakeAgentRunner, job: &IntakeJob, run: u64) -> RunOutcome {
+        let clock = &mut self.now;
+        let mut now = || {
+            *clock += 1.0;
+            *clock
+        };
+        run_one(
+            &self.gh,
+            agent,
+            &self.store,
+            &self.cfg,
+            None,
+            None,
+            job,
+            run,
+            None,
+            &mut now,
+        )
+    }
+
+    /// An agent the provider refuses with `words`.
+    fn limited(&self, words: &str) -> FakeAgentRunner {
+        FakeAgentRunner::new()
+            .with_build_exit("alpha", 1)
+            .with_attempt_transcript("alpha", words)
+            .with_runs_dir(&self.dir)
+    }
+
+    /// Run `run` of `number` pauses on its limit; answers the token.
+    fn pause_as(&mut self, number: u64, run: u64, words: &str) -> String {
+        let agent = self.limited(words);
+        match self.run(&agent, &job_for(number, 1.0), run) {
+            RunOutcome::QuotaPaused { token, .. } => token,
+            other => panic!("expected a quota pause, got {other:?}"),
+        }
+    }
+
+    fn pause(&mut self, run: u64) -> String {
+        self.pause_as(41, run, "insufficient_quota: try again in 30m")
+    }
+
+    /// The intake's stamp: `number` was created by `run`, just now.
+    fn create_child(&self, number: u64, run: u64) {
+        let mut span = queued_span(
+            &job_for(number, self.now),
+            &iso(Some(self.now)).expect("the stamp"),
+            "test-factory",
+        );
+        span.created_by_run = Some(run);
+        self.store.append(&span).expect("the child's span appends");
+    }
+
+    fn finish_child(&mut self, number: u64, run: u64) {
+        let outcome = self.run(&working(), &job_for(number, self.now), run);
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { status, .. } if status == "success"),
+            "{outcome:?}"
+        );
+    }
+
+    fn resume(&mut self, agent: &FakeAgentRunner, token: &str, run: u64) -> RunOutcome {
+        let mut resume = job(self.now);
+        resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+        self.run(agent, &resume, run)
+    }
+
+    fn sweep(&self, queue: &JobQueue) -> usize {
+        sweep_quota_retries(queue, &self.gh, &self.store, &self.cfg, self.now)
+    }
+
+    fn view(&self, number: u64) -> ItemView {
+        fold(&self.store.read_item(&job_for(number, 0.0).item).spans)
+    }
+
+    fn states(&self) -> Vec<HoldState> {
+        let view = self.view(41);
+        view.held_children.iter().map(|hold| hold.state).collect()
+    }
+
+    fn record(&self, token: &str) -> RetryCheckpoint {
+        RetryStore::open(self.store.home())
+            .expect("the retry store")
+            .load(token)
+            .expect("the record reads")
+            .expect("the record exists")
+    }
+
+    fn change(&self, token: &str, change: impl FnOnce(&mut RetryCheckpoint)) {
+        RetryStore::open(self.store.home())
+            .expect("the retry store")
+            .update_open(token, change)
+            .expect("the record writes")
+            .expect("the wait is open");
+    }
+
+    fn count(&self, kind: &str) -> usize {
+        let spans = self.store.read_item(&item()).spans;
+        spans.iter().filter(|span| span.kind == kind).count()
+    }
+
+    fn said(&self, words: &str) -> bool {
+        self.gh.comments().iter().any(|c| c.body.contains(words))
+    }
+
+    /// Every hold reached a person, for `reason`.
+    fn assert_released(&self, reason: &str, held: usize) {
+        let holds = self.view(41).held_children;
+        assert_eq!(holds.len(), held, "{holds:?}");
+        for hold in &holds {
+            assert_eq!(hold.state, HoldState::Released);
+            assert_eq!(hold.owner.as_deref(), Some("masoudghanbarii"));
+            assert_eq!(hold.released_reason.as_deref(), Some(reason));
+        }
+        assert!(self.said(&format!("(`{reason}`). Owner: masoudghanbarii")));
+    }
+}
+
+/// An agent whose run lands work.
+fn working() -> FakeAgentRunner {
+    FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+}
+
+/// The synthetic parent and three children (the issue's final check):
+/// pause, hold across a restart, resume. No child completion wakes the
+/// parent, one job resumes it, its one prompt carries all three results.
+#[test]
+fn three_held_children_reach_a_paused_parent_in_exactly_one_turn() {
+    let mut family = Family::new("hold-family");
+    let agent = family.limited("insufficient_quota: try again in 30m");
+    // The children appear while the parent's run is in flight.
+    let parent_queue = JobQueue::new();
+    family
+        .store
+        .append(&span_at(
+            "run_started",
+            "900",
+            iso(Some(990.0)).as_deref(),
+            json!({}),
+        ))
+        .expect("the in-flight parent's start");
+    for number in [51, 52, 53] {
+        family.create_child(number, 900);
+    }
+    let outcome = family.run(&agent, &job(1.0), 900);
+    let RunOutcome::QuotaPaused { token, .. } = outcome else {
+        panic!("expected a pause, got {outcome:?}");
+    };
+    let paused = family.view(41).quota_pause.expect("the paused state");
+    assert_eq!(paused.state, PauseState::UntilReset);
+    assert!(paused.reset_at.is_some());
+
+    family.gh = FakeGitHub::new().with_comments(
+        REPO,
+        52,
+        vec![format!(
+            "· run 902 · · summary\nThe parser now accepts tabs.\n{}\nLast line.",
+            "Detail. ".repeat(100)
+        )],
+    );
+    let runs_before = family.view(41).runs.clone();
+    for (number, run) in [(51, 901), (52, 902), (53, 903)] {
+        family.finish_child(number, run);
+        assert_eq!(family.sweep(&parent_queue), 0, "a completion wakes nothing");
+    }
+    assert!(parent_queue.try_pop().is_none());
+    assert_eq!(family.view(41).runs, runs_before, "the parent never ran");
+    assert_eq!(family.count("child_result_held"), 3);
+    assert_eq!(family.view(41).quota_pause.expect("paused").held, 3);
+
+    // The restart: a store reopened on the same home, an empty queue.
+    family.store = TraceStore::open(family.store.home()).expect("the store reopens");
+    assert_eq!(family.states(), [HoldState::Held; 3]);
+    family.now = family.record(&token).reset_at_epoch + 1.0;
+    let queue = JobQueue::new();
+    assert_eq!(family.sweep(&queue), 1);
+    assert_eq!(
+        family.sweep(&queue),
+        0,
+        "a queued resume is not queued twice"
+    );
+    let (resume, run) = queue.try_pop().expect("the one resume");
+    assert!(queue.try_pop().is_none());
+
+    let agent = working();
+    let outcome = family.run(&agent, &resume, run);
+    assert!(matches!(&outcome, RunOutcome::Finished { status, .. } if status == "success"));
+    assert_eq!(agent.build_calls(), 1, "one turn");
+    let prompt = &agent.builder_calls()[0].prompt;
+    assert!(
+        prompt.contains("Results held while you were paused (3)"),
+        "{prompt}"
+    );
+    for number in [51, 52, 53] {
+        assert!(prompt.contains(&format!("`{REPO}#{number}`")), "{prompt}");
+    }
+    assert!(prompt.contains("The parser now accepts tabs."), "{prompt}");
+    assert!(prompt.contains("Last line."), "the whole report: {prompt}");
+    assert_eq!(family.count("result_digest_delivered"), 1);
+    assert_eq!(family.states(), [HoldState::Delivered; 3]);
+    assert_eq!(family.view(41).quota_pause, None);
+    let failed = family
+        .store
+        .fleet_spans()
+        .into_iter()
+        .any(|span| span.kind == "run_finished" && span.attrs["status"] == json!("failed"));
+    assert!(!failed, "no failed parent run");
+    // Settled for good: nothing is left for a later sweep.
+    assert_eq!(family.sweep(&queue), 0);
+    let _ = std::fs::remove_dir_all(&family.dir);
+}
+
+/// A finished child whose parent is not paused is nobody's hold, and
+/// neither is a stranger that shares the paused run's number.
+#[test]
+fn only_a_paused_parents_own_child_is_held() {
+    let mut family = Family::new("hold-stranger");
+    let token = family.pause(910);
+    // Created long after run 910 paused: another process's run 910.
+    family.now += 3_600.0;
+    family.create_child(51, 910);
+    family.finish_child(51, 911);
+    // Created by nobody.
+    family.finish_child(52, 912);
+    assert_eq!(family.count("child_result_held"), 0);
+    assert_eq!(family.record(&token).status, RetryStatus::Open);
+}
+
+/// A new run of the parent invalidates the resume armed for the old one,
+/// loudly, and the results it would have delivered go to a person.
+#[test]
+fn a_replaced_parent_run_invalidates_its_armed_resume() {
+    let mut family = Family::new("hold-replaced");
+    let token = family.pause(920);
+    family.create_child(51, 920);
+    family.finish_child(51, 921);
+
+    let agent = working();
+    family.run(&agent, &job(family.now), 922);
+
+    assert_eq!(family.record(&token).status, RetryStatus::Superseded);
+    let spans = family.store.read_item(&item()).spans;
+    let ended = spans
+        .iter()
+        .find(|span| span.kind == "quota_superseded")
+        .expect("the recorded reason");
+    assert_eq!(attr(ended, "reason"), &json!("parent_run_replaced"));
+    assert_eq!(attr(ended, "replaced_by"), &json!(922));
+    assert!(family.said("Run 922 replaced run 920"));
+    family.assert_released("parent_run_replaced", 1);
+
+    // The armed resume fires anyway: refused by name, nothing runs.
+    let outcome = family.resume(&agent, &token, 923);
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "quota_superseded".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 1);
+}
+
+/// A cancelled resume tells every level: its own holds go to a person,
+/// and the paused grandparent holds the ending as this item's result.
+#[test]
+fn a_cancelled_resume_strands_no_nested_parent() {
+    let mut family = Family::new("hold-nested");
+    // #60 is the grandparent, #41 its child, #51 the grandchild.
+    let top = family.pause_as(60, 930, "insufficient_quota: try again in 2h");
+    family.create_child(41, 930);
+    let token = family.pause(931);
+    family.create_child(51, 931);
+    family.finish_child(51, 932);
+    // The operator's request; the sweep acts on it before the window.
+    family.change(&token, |open| {
+        open.cancel_requested_at = Some("asked".into())
+    });
+    let queue = JobQueue::new();
+    assert_eq!(family.sweep(&queue), 1);
+
+    assert_eq!(family.record(&token).status, RetryStatus::Cancelled);
+    family.assert_released("quota_cancelled", 1);
+    let above = family.view(60);
+    assert_eq!(above.held_children.len(), 1);
+    assert_eq!(above.held_children[0].child_item, ITEM);
+    assert_eq!(above.held_children[0].status, "quota_cancelled");
+    assert_eq!(family.record(&top).status, RetryStatus::Open);
+    assert!(queue.try_pop().is_none(), "the cancel wakes nobody");
+}
+
+/// A resumed run that fails, and one that is lost, both hand their
+/// results to a person.
+#[test]
+fn a_failed_or_lost_resume_releases_what_it_was_handed() {
+    let mut family = Family::new("hold-failed");
+    let token = family.pause(940);
+    family.create_child(51, 940);
+    family.finish_child(51, 941);
+    let broken = FakeAgentRunner::new().with_build_exit("alpha", 1);
+    let outcome = family.resume(&broken, &token, 942);
+    assert!(matches!(&outcome, RunOutcome::Finished { status, .. } if status == "failed"));
+    family.assert_released("resume_failed", 1);
+
+    // The lost one: the record says handed over, no run finished.
+    let mut family = Family::new("hold-lost");
+    let token = family.pause(943);
+    family.create_child(51, 943);
+    family.finish_child(51, 944);
+    let holds = spiral_exec::quota_hold::Holds {
+        github: &family.gh,
+        store: &family.store,
+        marker: "",
+        factory_version: "test-factory",
+    };
+    let (_, handed) = holds
+        .deliver(&item(), &token, 945, "2026-12-27T00:00:00Z")
+        .expect("the wait was open");
+    assert_eq!(handed.len(), 1);
+    assert!(
+        holds
+            .deliver(&item(), &token, 946, "2026-12-27T00:00:01Z")
+            .is_none(),
+        "a settled wait delivers once"
+    );
+    assert_eq!(family.sweep(&JobQueue::new()), 1);
+    family.assert_released("resume_interrupted", 1);
+    assert_eq!(family.sweep(&JobQueue::new()), 0);
+}
+
+/// A resumed run refused by the same limit never read its prompt: the
+/// next wait holds the results, and its resume delivers them.
+#[test]
+fn a_second_pause_keeps_the_results_for_the_next_resume() {
+    let mut family = Family::new("hold-again");
+    let first = family.pause(950);
+    family.create_child(51, 950);
+    family.create_child(52, 950);
+    family.finish_child(51, 951);
+    let limited = family.limited("insufficient_quota: try again in 30m");
+    let RunOutcome::QuotaPaused { token: second, .. } = family.resume(&limited, &first, 952) else {
+        panic!("expected the second pause");
+    };
+    assert_eq!(family.states(), [HoldState::Held]);
+    // A child of the lineage's first run still finds the second wait.
+    family.finish_child(52, 953);
+    assert_eq!(family.view(41).quota_pause.expect("paused").held, 2);
+    assert_eq!(family.sweep(&JobQueue::new()), 0, "nothing was lost");
+
+    let agent = working();
+    family.resume(&agent, &second, 954);
+    assert!(agent.builder_calls()[0]
+        .prompt
+        .contains("Results held while you were paused (2)"));
+    assert_eq!(family.states(), [HoldState::Delivered; 2]);
+}
+
+/// A limit with no reset time is its own state, and it ends: the operator
+/// can run it now, and the deadline releases what nobody claimed.
+#[test]
+fn a_hold_with_no_reset_time_is_visible_and_bounded() {
+    let mut family = Family::new("hold-no-reset");
+    let token = family.pause_as(41, 960, "insufficient_quota: billing hard limit");
+    family.create_child(51, 960);
+    family.finish_child(51, 961);
+    let paused = family.view(41).quota_pause.expect("the paused state");
+    assert_eq!(paused.state, PauseState::NoReset);
+    assert_eq!(paused.reset_at, None, "no reset is claimed");
+    assert!(!paused.next_attempt_at.is_empty());
+    assert!(family.said("named no reset time"));
+
+    // The escape: `spiral holds resume` makes the wait due.
+    let queue = JobQueue::new();
+    assert_eq!(family.sweep(&queue), 0);
+    let now = family.now;
+    let before = family.record(&token);
+    family.change(&token, |open| open.reset_at_epoch = now);
+    assert_eq!(family.sweep(&queue), 1);
+    assert!(queue.try_pop().is_some());
+
+    // The bound: unclaimed, it expires and names an owner.
+    family.now = before.deadline_epoch + 1.0;
+    assert_eq!(family.sweep(&queue), 1);
+    assert_eq!(family.record(&token).status, RetryStatus::Expired);
+    family.assert_released("quota_expired", 1);
+}
+
+/// The real loop, parked on an empty queue: a due wait whose only trace is
+/// its record (a restart) is queued by the sweep and run once, with its
+/// held result and the job's own owner and model.
+#[test]
+fn the_idle_serve_loop_runs_a_due_wait_it_found_in_the_store() {
+    let mut family = Family::new("hold-serve");
+    let agent = family.limited("insufficient_quota: try again in 30m");
+    let mut parent = job(1.0);
+    parent.owner = Some("ops@example.test".into());
+    parent.model = Some("alpha".into());
+    let RunOutcome::QuotaPaused { token, .. } = family.run(&agent, &parent, 990) else {
+        panic!("expected the pause");
+    };
+    family.create_child(51, 990);
+    family.finish_child(51, 991);
+    assert_eq!(family.record(&token).job.owner, parent.owner);
+    assert_eq!(family.record(&token).job.model, parent.model);
+
+    let queue = JobQueue::new();
+    let agent = working();
+    let clock = RefCell::new(family.record(&token).reset_at_epoch);
+    let mut now = || {
+        *clock.borrow_mut() += 1.0;
+        *clock.borrow()
+    };
+    let mut looks = 0;
+    let mut stop = || {
+        looks += 1;
+        looks > 200 || agent.build_calls() > 0
+    };
+    let served = serve(
+        &queue,
+        &family.gh,
+        &agent,
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        true,
+    );
+    assert_eq!(served, 1);
+    assert_eq!(agent.build_calls(), 1);
+    assert!(agent.builder_calls()[0]
+        .prompt
+        .contains("held while you were paused (1)"));
+    assert_eq!(family.states(), [HoldState::Delivered]);
+}
+
+/// A line that never goes idle still acts on an operator's cancel, and a
+/// cancel that lands after the resume was let through still wins.
+#[test]
+fn an_operators_cancel_is_never_overtaken() {
+    let mut family = Family::new("hold-busy-cancel");
+    let token = family.pause(992);
+    family.create_child(51, 992);
+    family.finish_child(51, 993);
+    family.change(&token, |open| {
+        open.cancel_requested_at = Some("asked".into())
+    });
+    let holds = spiral_exec::quota_hold::Holds {
+        github: &family.gh,
+        store: &family.store,
+        marker: "",
+        factory_version: "test-factory",
+    };
+    assert!(holds
+        .deliver(&item(), &token, 994, "2026-12-27T00:00:00Z")
+        .is_none());
+    assert_eq!(family.count("quota_resumed"), 0, "nothing was started");
+
+    // One other job waits, and the loop stops after it: never idle.
+    let queue = JobQueue::new();
+    queue.push(job_for(70, family.now));
+    let agent = working();
+    let mut stop = || agent.build_calls() > 0;
+    let clock = RefCell::new(family.now);
+    let mut now = || {
+        *clock.borrow_mut() += 1.0;
+        *clock.borrow()
+    };
+    serve(
+        &queue,
+        &family.gh,
+        &agent,
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+    assert_eq!(family.record(&token).status, RetryStatus::Cancelled);
+    family.assert_released("quota_cancelled", 1);
+}
+
+/// A confirmed resume the runner refuses (here: no checkout) is tried once
+/// per interval; the jobs behind it get their turn.
+#[test]
+fn a_refused_resume_does_not_starve_the_line() {
+    let mut family = Family::new("hold-starve");
+    let token = family.pause(995);
+    let now_s = family.now;
+    family.change(&token, |open| {
+        open.confirmed_at = Some("yes".into());
+        open.reset_at_epoch = now_s;
+    });
+    family.cfg.home.repos.clear();
+    let queue = JobQueue::new();
+    queue.push(job_for(70, now_s));
+    let mut looks = 0;
+    let mut stop = || {
+        looks += 1;
+        looks > 10 || !queue.contains_item(&job_for(70, 0.0).item)
+    };
+    let mut now = || now_s + 1.0;
+    serve(
+        &queue,
+        &family.gh,
+        &working(),
+        &family.store,
+        &family.cfg,
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+    assert!(looks <= 10, "the other job was served");
+}
+
+/// A child made before the parent paused on a question belongs to the
+/// same item's later pause on a limit.
+#[test]
+fn a_child_of_an_earlier_pause_on_a_question_is_held_too() {
+    let mut family = Family::new("hold-question");
+    let stamp = |at: f64| iso(Some(at)).unwrap_or_default();
+    let started = span_at("run_started", "996", Some(&stamp(family.now)), json!({}));
+    let asked = spiral_core::runner::checkpoint_span(
+        &item(),
+        996,
+        "cp-1",
+        &spiral_core::checkpoint::CheckpointRequest {
+            question: "Which one?".into(),
+            position: "step 2".into(),
+            timeout_s: None,
+        },
+        None,
+        None,
+        &stamp(family.now + 5.0),
+        "test-factory",
+    );
+    for span in [&started, &asked] {
+        assert!(family.store.append(span).is_ok());
+    }
+    family.create_child(51, 996);
+    family.now += 600.0;
+    family.pause(997);
+    family.finish_child(51, 998);
+    assert_eq!(family.states(), [HoldState::Held]);
+}
+
+/// `[holds] resume` moved between the arm and the settlement, both ways:
+/// the hold is decided again under the current value and never dropped.
+#[test]
+fn a_settings_change_between_arm_and_settlement_strands_nothing() {
+    // auto -> confirm: the resume waits for an operator, then delivers.
+    let mut family = Family::new("hold-to-confirm");
+    let token = family.pause(970);
+    family.create_child(51, 970);
+    family.finish_child(51, 971);
+    family.cfg.hold_resume = HoldResume::Confirm;
+    family.now = family.record(&token).reset_at_epoch + 1.0;
+    let agent = working();
+    let outcome = family.resume(&agent, &token, 972);
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "hold_awaiting_confirmation".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert_eq!(family.count("hold_reevaluated"), 1);
+    assert_eq!(family.states(), [HoldState::Held]);
+    let paused = family.view(41).quota_pause.expect("still paused");
+    assert_eq!(paused.state, PauseState::AwaitingConfirmation);
+    assert!(family.said(&format!("spiral holds confirm {token}")));
+    // Unanswered, it does not spin; answered, it delivers.
+    let queue = JobQueue::new();
+    family.now += 7_200.0;
+    assert_eq!(family.sweep(&queue), 0);
+    family.change(&token, |open| open.confirmed_at = Some("yes".into()));
+    assert_eq!(family.sweep(&queue), 1);
+    let (resume, run) = queue.try_pop().expect("the confirmed resume");
+    family.run(&agent, &resume, run);
+    assert_eq!(agent.build_calls(), 1);
+    assert_eq!(family.states(), [HoldState::Delivered]);
+
+    // confirm -> auto: armed to ask, settled without asking.
+    let mut family = Family::new("hold-to-auto");
+    family.cfg.hold_resume = HoldResume::Confirm;
+    let token = family.pause(973);
+    assert_eq!(family.record(&token).hold_resume, HoldResume::Confirm);
+    family.create_child(51, 973);
+    family.finish_child(51, 974);
+    family.cfg.hold_resume = HoldResume::Auto;
+    let agent = working();
+    family.resume(&agent, &token, 975);
+    assert_eq!(agent.build_calls(), 1);
+    assert_eq!(family.count("hold_reevaluated"), 1);
+    assert_eq!(family.states(), [HoldState::Delivered]);
+}
+
+/// An unanswered confirmation is bounded too.
+#[test]
+fn an_unconfirmed_hold_expires_to_its_owner() {
+    let mut family = Family::new("hold-unconfirmed");
+    family.cfg.hold_resume = HoldResume::Confirm;
+    let token = family.pause(980);
+    family.create_child(51, 980);
+    family.finish_child(51, 981);
+    family.resume(&working(), &token, 982);
+    family.now = family.record(&token).deadline_epoch + 1.0;
+    assert_eq!(family.sweep(&JobQueue::new()), 1);
+    family.assert_released("quota_expired", 1);
+}
+
+// --------------------------------------------------- recovery (#4683)
+
+use spiral_core::state::{fold as fold_item, ItemState};
+
+fn interrupt_onto(store: &TraceStore, number: u64, run: u64, from: f64) {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    for (offset, kind) in [(0.0, "run_started"), (1.0, "run_finished")] {
+        let at = from + offset;
+        let ts = iso(Some(at)).expect("the stamp");
+        let mut attrs = serde_json::Map::new();
+        if kind == "run_finished" {
+            attrs.insert("status".into(), serde_json::json!("interrupted"));
+        }
+        store
+            .append(&Span::new(
+                span_id("daemon", &format!("recovery-test:{number}:{run}:{offset}")),
+                ts,
+                Some(item.clone()),
+                Some(run),
+                spiral_core::span::Stage::Build,
+                kind,
+                "daemon",
+                "3fa9c1e2b7d0",
+                attrs,
+            ))
+            .expect("the span appends");
+    }
+}
+
+/// The fold's state of one work item, read from the store.
+fn folded_state(store: &TraceStore, number: u64) -> Option<ItemState> {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    fold_item(&store.read_item(&item).spans).state
+}
+
+/// The kinds one work item's trail carries.
+fn trail_kinds(store: &TraceStore, number: u64) -> Vec<String> {
+    let item: ItemRef = format!("{REPO}#{number}")
+        .parse()
+        .expect("owner/repo#issue");
+    store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect()
+}
+
+/// The stage's pending count, driven to exhaustion: one directive a
+/// call, the stamp clock reading one step past the last one it took.
+fn drive_recovery(store: &TraceStore, queue: &JobQueue, mut now: f64) -> usize {
+    loop {
+        now += 1.0;
+        let mut stamp = move || {
+            now += 1.0;
+            now
+        };
+        let pending =
+            spiral_exec::runner::recovery_stage(store, queue, &config(&["alpha"]), &mut stamp);
+        if pending == 0 {
+            return 0;
+        }
+    }
+}
+
+/// The recovery stage walks an interrupted batch back, and the queue
+/// runs on: three interrupted items re-queue (the batch, not just the
+/// first run touched), the job behind them keeps its place, and the
+/// fresh projection names no item in interruption (acceptances 5, 8
+/// and 10).
+#[test]
+fn the_recovery_stage_walks_the_interrupted_batch_back() {
+    let store = store("recovery-stage-batch");
+    for (number, run) in [(51, 61), (52, 62), (53, 63)] {
+        interrupt_onto(&store, number, run, 10.0);
+    }
+    // The job behind the interrupted runs - the queue holds it.
+    let queue = JobQueue::new();
+    queue.push(job_for(54, 5.0));
+
+    drive_recovery(&store, &queue, 20.0);
+
+    // The waiting job holds its place ahead of the recovered items; the
+    // recovered ones re-queue behind it, in trace order.
+    let (popped, _) = queue.try_pop().expect("the waiting job still waits");
+    assert_eq!(popped.item.to_string(), format!("{REPO}#54"));
+    for number in [51, 52, 53] {
+        let (popped, _) = queue.try_pop().expect("the recovered item re-queued");
+        assert_eq!(popped.item.to_string(), format!("{REPO}#{number}"));
+    }
+    assert!(queue.is_empty());
+    // The fleet view: every item re-queued - none stuck in interruption
+    // - and each trail carrying its pass and its settled cut.
+    for number in [51, 52, 53] {
+        assert_eq!(folded_state(&store, number), Some(ItemState::Queued));
+        let kinds = trail_kinds(&store, number);
+        assert!(
+            kinds.iter().any(|kind| kind == "recovery_pass"),
+            "{kinds:?}"
+        );
+        assert!(kinds.iter().any(|kind| kind == "recovery_cut"), "{kinds:?}");
+    }
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-batch"));
+}
+
+/// The undefined settled cut is an incomplete pass, never a success
+/// (acceptance 6): a stray `recovery_pass` whose cut never landed is
+/// re-passed by the stage - the trail carries the pass again, and the
+/// cut that was missing.
+#[test]
+fn the_undefined_settled_cut_is_an_incomplete_pass() {
+    let store = store("recovery-stage-undefined-cut");
+    interrupt_onto(&store, 71, 81, 1.0);
+    // The stray: a pass appended without its settled cut - exactly the
+    // record an interrupted writer would leave behind.
+    let item: ItemRef = format!("{REPO}#71").parse().expect("owner/repo#issue");
+    let [stray_pass, _the_cut_that_never_landed] =
+        spiral_core::recover::pass_spans(81, &item, 12.0, 1, "3fa9c1e2b7d0");
+    store.append(&stray_pass).expect("the stray pass appends");
+
+    {
+        let mut at = 20.0;
+        let mut stamp = move || {
+            at += 1.0;
+            at
+        };
+        spiral_exec::runner::recovery_stage(
+            &store,
+            &JobQueue::new(),
+            &config(&["alpha"]),
+            &mut stamp,
+        )
+    };
+
+    // The stage re-passed (the stray was incomplete): the trail now
+    // carries a second pass and the cut, and the item re-queued.
+    let kinds = trail_kinds(&store, 71);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "recovery_pass").count(),
+        2,
+        "the stray pass was never read as success: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "recovery_cut").count(),
+        1,
+        "the missing cut has landed: {kinds:?}"
+    );
+    assert_eq!(folded_state(&store, 71), Some(ItemState::Queued));
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-undefined-cut"));
+}
+
+/// The recovery's spent budget parks the run with its reason (issue
+/// #4683): the trail carries the parked span, the fold names Parked
+/// with the note, and the queue moves on - no run left looking busy.
+#[test]
+fn the_recovery_stage_parks_when_the_projection_never_settles() {
+    let store = store("recovery-stage-park");
+    interrupt_onto(&store, 72, 91, 1.0);
+    // Three passes on the record, no settled cut anywhere: the budget
+    // the projection itself carries.
+    let item: ItemRef = format!("{REPO}#72").parse().expect("owner/repo#issue");
+    for attempt in 1..=3 {
+        let [pass, _cut] = spiral_core::recover::pass_spans(
+            91,
+            &item,
+            10.0 + attempt as f64,
+            attempt,
+            "3fa9c1e2b7d0",
+        );
+        store.append(&pass).expect("the pass span appends");
+    }
+
+    {
+        let mut at = 20.0;
+        let mut stamp = move || {
+            at += 1.0;
+            at
+        };
+        spiral_exec::runner::recovery_stage(
+            &store,
+            &JobQueue::new(),
+            &config(&["alpha"]),
+            &mut stamp,
+        )
+    };
+
+    let kinds = trail_kinds(&store, 72);
+    assert!(
+        kinds.iter().any(|kind| kind == "recovery_parked"),
+        "the park landed: {kinds:?}"
+    );
+    assert_eq!(folded_state(&store, 72), Some(ItemState::Parked));
+    let item_trace = store.read_item(&item);
+    let says = item_trace
+        .spans
+        .iter()
+        .filter(|span| span.kind == "recovery_parked")
+        .any(|span| {
+            span.attrs.get("reason").and_then(|r| r.as_str())
+                == Some(spiral_core::recover::PARK_REASON)
+        });
+    assert!(says, "the park names its reason");
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-park"));
+}
+
+/// The projection mutated between stage calls: a fresh interruption
+/// lands after one run settled. The next call reads it fresh and passes
+/// the re-interrupted surface - never the earlier read trusted
+/// (acceptance 9, #4683's no-cache rule).
+#[test]
+fn the_recovery_stage_re_reads_a_mutated_projection() {
+    let store = store("recovery-stage-mutated");
+    interrupt_onto(&store, 73, 101, 1.0);
+    let queue = JobQueue::new();
+
+    drive_recovery(&store, &queue, 10.0);
+    assert_eq!(
+        folded_state(&store, 73),
+        Some(ItemState::Queued),
+        "run 101 settled with its pass"
+    );
+    assert_eq!(
+        trail_kinds(&store, 73)
+            .iter()
+            .filter(|kind| *kind == "recovery_cut")
+            .count(),
+        1
+    );
+
+    // The mutation lands after the recovery: the same item interrupted
+    // again under a new run.
+    interrupt_onto(&store, 73, 102, 20.0);
+    assert_eq!(
+        folded_state(&store, 73),
+        Some(ItemState::Interrupted),
+        "the mutation interrupted the item again"
+    );
+
+    drive_recovery(&store, &queue, 30.0);
+
+    // The fresh read found the new run and passed it too: a cut on the
+    // trail for the re-interrupted surface as well, the item back in
+    // the queue, nothing pending (the exact cut count is each round's
+    // own: the re-interrupted run re-passes within its budget).
+    assert!(
+        trail_kinds(&store, 73)
+            .iter()
+            .filter(|kind| *kind == "recovery_cut")
+            .count()
+            >= 2,
+        "both surfaces settled on fresh reads"
+    );
+    assert_eq!(folded_state(&store, 73), Some(ItemState::Queued));
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-mutated"));
+}
+
+/// The stall, and the queue that resumes (acceptance 7): a queued job
+/// waits behind an interrupted run; the clock advances while the
+/// recovery holds the pop; when the stage settles the run the queue
+/// drains - the waiting job runs first, the recovered item behind it,
+/// and the fleet view names no interruption.
+#[test]
+fn the_queue_advances_after_the_recovery_settles() {
+    let store = store("recovery-stage-advance");
+    // Three interrupted runs (the multi-interruption case the trivial
+    // path hides, issue #4683).
+    for (number, run) in [(76, 121), (77, 122), (78, 123)] {
+        interrupt_onto(&store, number, run, 5.0);
+    }
+    // The run behind them.
+    let queue = JobQueue::new();
+    queue.push(job_for(79, 3.0));
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let served_count = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&served_count);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 400
+    };
+    // The clock advances through the recovery passes and the runs.
+    let steps: Vec<f64> = (1..=400).map(|step| step as f64).collect();
+    let mut now = clock(&steps);
+
+    let served = serve(
+        &queue,
+        &gh,
+        &agent,
+        &store,
+        &config(&["alpha"]),
+        None,
+        &mut stop,
+        &mut now,
+        false,
+    );
+
+    // The queue drained: the waiting job and every recovered item ran.
+    assert_eq!(served, 4);
+    assert_eq!(agent.build_calls(), 4);
+    // No run stuck in interruption in the fleet view, and the recovered
+    // items' trails carry their passes and cuts.
+    for (number, run) in [(76, 121), (77, 122), (78, 123)] {
+        let got = folded_state(&store, number);
+        assert_ne!(
+            got,
+            Some(ItemState::Interrupted),
+            "item {number} recovered (run {run})"
+        );
+        let kinds = trail_kinds(&store, number);
+        assert!(
+            kinds.iter().any(|kind| kind == "recovery_pass"),
+            "{kinds:?}"
+        );
+    }
+    // The waiting job ran in its own right (its trail started a run).
+    let kinds = trail_kinds(&store, 79);
+    assert!(kinds.iter().any(|kind| kind == "run_started"), "{kinds:?}");
+    let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-advance"));
 }

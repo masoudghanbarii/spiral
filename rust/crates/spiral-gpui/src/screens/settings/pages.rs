@@ -10,12 +10,6 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Account")]] } },
     Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Settings sync")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "account/settings-sync", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Earn rewards by sharing Spiral with friends & colleagues")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Link, "Refer a friend")]] } },
@@ -25,9 +19,7 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Version")]] } },
             Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "v0.2026.12.16.08.18.stable_00")]] } },
         ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Link, "Check for updates")], &[Run(Small, Muted, "Up to date")]] } },
     ] } },
-    Node { top: 20.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: true, label: "Log out" } },
 ] };
 
 /// Settings - API keys (c126bba3-4429-4cc8-8c17-24fc690fda1b)
@@ -814,68 +806,6 @@ pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input"
     ] } },
 ] };
 
-/// Settings - Keyboard shortcuts (ea12ee98-7944-4c45-b83c-46686ba44197)
-pub const KEYBOARD_SHORTCUTS: Page = Page { name: "keyboard-shortcuts", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Configure keyboard shortcuts")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add your own custom keybindings to existing actions below. Use ⌘/ to reference these keybindings in a side pane at anytime.")]] } },
-    Node { top: 20.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: ControlStrong, line: None, room: None, lines: &[&[Run(ControlStrong, Text, "Command")]] } },
-        Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fixed(340.0), text: "⌕ Search by name or by keys (ex. \"cmd\")" } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Accept Autosuggestion")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ →") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Accept Prompt Suggestion")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ ↵") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Activate Next Pane")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌘ ]") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Activate Next Tab")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⇧ ⌘ }") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Activate Previous Pane")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌘ [") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Activate Previous Tab")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⇧ ⌘ {") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Add Cursor Above")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ ⇧ ↑") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Add Cursor Below")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ ⇧ ↓") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Add Selection for Next Occurrence")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ G") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Attach File to Agent Conversation")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Attach Selected Block as Agent Context")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ ⇧ Space") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Attach Selected Text as Agent Context")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⌃ ⇧ Space") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Backward Tabulation Within an Executing Command")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("⇧ Tab") },
-    ] } },
-] };
-
 /// Settings - Knowledge (2c4bc19b-4ba4-418a-9ef2-5876a53c358b)
 pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Knowledge")]] } },
@@ -1446,4 +1376,4 @@ pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", 
     ] } },
 ] };
 
-pub const ALL: [Page; 26] = [ACCOUNT, API_KEYS, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, BILLING_AND_USAGE, CODEBASE_INDEXING, EDITOR_AND_CODE_REVIEW, ENVIRONMENTS, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KEYBOARD_SHORTCUTS, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHARED_BLOCKS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, SPIRAL_DRIVE, TEAMS, THIRD_PARTY_CLI_AGENTS];
+pub const ALL: [Page; 25] = [ACCOUNT, API_KEYS, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, BILLING_AND_USAGE, CODEBASE_INDEXING, EDITOR_AND_CODE_REVIEW, ENVIRONMENTS, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHARED_BLOCKS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, SPIRAL_DRIVE, TEAMS, THIRD_PARTY_CLI_AGENTS];

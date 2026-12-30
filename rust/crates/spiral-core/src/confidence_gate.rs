@@ -142,6 +142,10 @@ pub const REFUSAL_MISSING_CHECK: &str = "required_check_missing";
 pub const REFUSAL_VERIFIER: &str = "verifier_not_accepted";
 /// The refusal reason when the risk score is over the ceiling.
 pub const REFUSAL_RISK: &str = "risk_above_ceiling";
+/// The refusal reason when the item's newest run errored: the run never
+/// produced a score, so the gate has insufficient data (issue #4690) —
+/// never a pass, never a numeric comparison.
+pub const REFUSAL_NO_SCORE: &str = "no_verification_score";
 
 /// One required check's full refusal reason (`required_check_missing:<name>`).
 pub fn missing_check_reason(name: &str) -> String {
@@ -158,9 +162,17 @@ pub fn evaluate(policy: &ConfidenceGatePolicy, signals: &GateSignals) -> Verdict
         return Verdict::Allow;
     }
     let mut reasons = Vec::new();
-    if let Some(min) = policy.min_confidence {
-        if signals.confidence.score < min {
-            reasons.push(REFUSAL_CONFIDENCE.to_string());
+    // The null rule (issue #4690): a run whose result errored has no
+    // verification score — the gate reports insufficient data instead of
+    // running any numeric comparison pass or regression.
+    match signals.confidence.score {
+        None => reasons.push(REFUSAL_NO_SCORE.to_string()),
+        Some(score) => {
+            if let Some(min) = policy.min_confidence {
+                if score < min {
+                    reasons.push(REFUSAL_CONFIDENCE.to_string());
+                }
+            }
         }
     }
     if signals.ci_rollup != Some("success") {
@@ -193,9 +205,82 @@ mod tests {
     use super::*;
     use crate::confidence::{Assessment, Level};
 
+    fn errored() -> Assessment {
+        Assessment {
+            score: None,
+            error: Some("real_failure".into()),
+            level: Level::Low,
+            risk: 0,
+            ci: None,
+            verifier: None,
+            signals: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_errored_run_refuses_as_insufficient_data_never_pass() {
+        // The average-inflation trap (issue #4690): the gate never reads a
+        // number for an errored run's score - the refusal is the
+        // insufficient-data reason, whatever the thresholds would allow.
+        let policy = ConfidenceGatePolicy {
+            mode: Mode::On,
+            min_confidence: Some(40),
+            ..ConfidenceGatePolicy::default()
+        };
+        let verdict = evaluate(
+            &policy,
+            &GateSignals {
+                confidence: &errored(),
+                ci_rollup: Some("success"),
+                check_names: &[],
+                verifier_pass: Some(true),
+            },
+        );
+        assert_eq!(verdict, Verdict::Refuse(vec![REFUSAL_NO_SCORE.to_string()]));
+    }
+
+    #[test]
+    fn a_comparison_of_two_errored_runs_refuses_instead_of_no_regression() {
+        // The no-regression and false-regression traps: two nulls compared
+        // in either direction name the missing score alongside whatever
+        // else the gate reads - they never land on a pass and never on a
+        // numeric regression.
+        let errored = errored();
+        let policy = ConfidenceGatePolicy {
+            mode: Mode::On,
+            min_confidence: None,
+            ..ConfidenceGatePolicy::default()
+        };
+        let signals = GateSignals {
+            confidence: &errored,
+            // The green rollup isolates the null: the only refusal left is
+            // the missing score itself.
+            ci_rollup: Some("success"),
+            check_names: &[],
+            verifier_pass: Some(true),
+        };
+        assert_eq!(
+            evaluate(&policy, &signals),
+            Verdict::Refuse(vec![REFUSAL_NO_SCORE.to_string()])
+        );
+        // The reverse direction: the same nulls against a strict risk
+        // ceiling refuse as insufficient data too — a missing score can
+        // never be carried as a numeric regression or a pass.
+        let strict = ConfidenceGatePolicy {
+            mode: Mode::On,
+            risk_ceiling: Some(0),
+            ..ConfidenceGatePolicy::default()
+        };
+        assert_eq!(
+            evaluate(&strict, &signals),
+            Verdict::Refuse(vec![REFUSAL_NO_SCORE.to_string()])
+        );
+    }
+
     fn assessment(score: u8, risk: u8) -> Assessment {
         Assessment {
-            score,
+            score: Some(score),
+            error: None,
             level: if score >= 70 {
                 Level::High
             } else if score >= 40 {

@@ -19,6 +19,8 @@ pub struct ProjectFolder {
     /// `None` on a detached head.
     pub branch: Option<String>,
     pub skills: usize,
+    /// The folder is not there any more; nothing can run in it.
+    pub missing: bool,
 }
 
 /// One session, ready to paint.
@@ -43,6 +45,8 @@ pub enum OwnKind {
 pub struct OwnSession {
     /// The project it belongs to.
     pub project: String,
+    /// Which of the window's conversations it is.
+    pub id: u64,
     pub kind: OwnKind,
     pub name: String,
     pub busy: bool,
@@ -73,34 +77,59 @@ pub fn may_enter(desk: &Desk, project: &str) -> Result<(), NoStart> {
 
 /// Whether a session can start in `project`.
 pub fn may_start(desk: &Desk, project: &str) -> Result<(), NoStart> {
-    match desk.folders.contains_key(project) {
+    match desk
+        .folders
+        .get(project)
+        .is_some_and(|folder| !folder.missing)
+    {
         true => may_enter(desk, project),
         false if desk.folders_read => Err(NoStart::NoFolder),
         false => Err(NoStart::Looking),
     }
 }
 
-/// Take in the folders found. `home`, the project of the folder Spiral works
-/// in, is the place until another is entered. The same folder can get another
-/// key, when its remote changes or the work items spell it otherwise: its old
-/// and new key then come back, for what is kept under them.
+/// Move what is kept under each old key to its new one, all at once, so that
+/// two keys that changed places do not write over each other.
+pub fn rekey<T>(kept: &mut BTreeMap<String, T>, renamed: &[(String, String)]) {
+    let moved: Vec<_> = renamed
+        .iter()
+        .filter_map(|(old, new)| Some((new.clone(), kept.remove(old)?)))
+        .collect();
+    kept.extend(moved);
+}
+
+/// Take in the folders found. `home`, the project of the first folder added,
+/// is the place until another is entered. A folder can get another key, when
+/// its remote changes or the work items spell it otherwise: the old and new
+/// keys then come back, for what is kept under them.
 pub fn take_folders(
     desk: &mut Desk,
     found: BTreeMap<String, ProjectFolder>,
     home: Option<String>,
-) -> Option<(String, String)> {
+) -> Vec<(String, String)> {
+    // By folder: a key can pass from one folder to another.
+    let renamed: Vec<(String, String)> = desk
+        .folders
+        .iter()
+        .filter_map(|(old, folder)| {
+            let same = found.iter().find(|(_, new)| new.path == folder.path)?;
+            (same.0 != old).then(|| (old.clone(), same.0.clone()))
+        })
+        .collect();
     desk.folders = found;
     desk.folders_read = true;
-    // A read that finds no home leaves the last one known, so the next one
-    // can still say what became of it.
-    let old = match &home {
-        Some(home) => desk.home.replace(home.clone()),
-        None => desk.home.clone(),
-    };
-    if desk.place.is_none() || desk.place == old {
-        desk.place = home.clone().or(old.clone());
+    if let Some((_, new)) = renamed
+        .iter()
+        .find(|(old, _)| desk.place.as_ref() == Some(old))
+    {
+        desk.place = Some(new.clone());
     }
-    old.zip(home).filter(|(old, new)| old != new)
+    rekey(&mut desk.open_projects, &renamed);
+    desk.home = home.or_else(|| desk.home.take());
+    if desk.place.is_none() {
+        desk.place = desk.home.clone();
+    }
+    renamed
 }
 
 /// The folder new sessions work in: the one of the project the window is in.
@@ -109,7 +138,11 @@ pub fn take_folders(
 /// window is in no project.
 pub fn work_folder(desk: &Desk, work: Option<String>) -> Option<String> {
     match &desk.place {
-        Some(place) => desk.folders.get(place).map(|folder| folder.path.clone()),
+        Some(place) => desk
+            .folders
+            .get(place)
+            .filter(|folder| !folder.missing)
+            .map(|folder| folder.path.clone()),
         None => work,
     }
 }
@@ -230,6 +263,22 @@ pub fn known(state: &AppState) -> Vec<String> {
     let items = state.items.iter().filter_map(|view| view.item.as_ref());
     let keys: BTreeSet<_> = items.map(repo_of).collect();
     keys.into_iter().collect()
+}
+
+/// The work items of the projects a person added. A project nobody added does
+/// not show, whatever the store holds.
+pub fn only_added(
+    items: &[crate::state::ItemView],
+    folders: &BTreeMap<String, ProjectFolder>,
+) -> Vec<crate::state::ItemView> {
+    let added = |item: &ItemRef| {
+        let repo = repo_of(item);
+        folders.keys().any(|key| key.eq_ignore_ascii_case(&repo))
+    };
+    let kept = items
+        .iter()
+        .filter(|view| view.item.as_ref().is_some_and(added));
+    kept.cloned().collect()
 }
 
 fn name_of(key: &str) -> &str {
@@ -360,6 +409,7 @@ mod tests {
             path: "/work/website".into(),
             branch: Some("main".into()),
             skills: 12,
+            missing: false,
         };
         state.desk.folders = [("o/website".to_string(), folder)].into();
         state.desk.project_query = " WEB".into();
@@ -374,6 +424,7 @@ mod tests {
 
     fn terminal(project: &str, busy: bool) -> OwnSession {
         OwnSession {
+            id: 0,
             project: project.into(),
             kind: OwnKind::Terminal,
             name: "Terminal".into(),
@@ -405,22 +456,52 @@ mod tests {
             BTreeMap::from([(key.to_string(), folder)])
         };
         let home = |key: &str| Some(key.to_string());
-        assert_eq!(
-            take_folders(&mut desk, found("O/Eight"), home("O/Eight")),
-            None
-        );
-        let moved = take_folders(&mut desk, found("o/eight"), home("o/eight"));
-        assert_eq!(moved, Some(("O/Eight".into(), "o/eight".into())));
+        let moved = |from: &str, to: &str| vec![(from.to_string(), to.to_string())];
+        assert!(take_folders(&mut desk, found("O/Eight"), home("O/Eight")).is_empty());
+        let renamed = take_folders(&mut desk, found("o/eight"), home("o/eight"));
+        assert_eq!(renamed, moved("O/Eight", "o/eight"));
         assert_eq!(work_folder(&desk, None), Some("/w".into()));
-        assert!(take_folders(&mut desk, BTreeMap::new(), None).is_none());
-        assert_eq!(desk.place, home("o/eight"));
-        let moved = take_folders(&mut desk, found("o/nine"), home("o/nine"));
-        assert_eq!(moved, home("o/eight").zip(home("o/nine")));
-        assert_eq!(desk.place, home("o/nine"), "one empty read loses nothing");
         desk.place = home("o/other");
-        assert!(take_folders(&mut desk, found("w"), home("w")).is_some());
+        assert!(!take_folders(&mut desk, found("w"), home("w")).is_empty());
         assert_eq!(desk.place, home("o/other"), "entered, so it stays");
-        assert_eq!(take_folders(&mut desk, BTreeMap::new(), None), None);
+        desk.place = home("w");
+        let other = ProjectFolder {
+            path: "/x".into(),
+            missing: true,
+            ..Default::default()
+        };
+        let next = BTreeMap::from([("x".to_string(), other)]);
+        assert!(take_folders(&mut desk, next, home("x")).is_empty());
+        assert_eq!(desk.place, home("w"), "another folder is not a rename");
+        desk.place = home("x");
+        assert_eq!(
+            work_folder(&desk, None),
+            None,
+            "nothing runs in a lost folder"
+        );
+        assert_eq!(may_start(&desk, "x"), Err(NoStart::NoFolder));
+    }
+
+    #[test]
+    fn keys_that_change_places_take_their_folders_work_with_them() {
+        let mut desk = Desk::default();
+        let at = |path: &str| ProjectFolder {
+            path: path.into(),
+            ..Default::default()
+        };
+        let found = |one: &str, two: &str| {
+            BTreeMap::from([(one.to_string(), at("/a")), (two.to_string(), at("/b"))])
+        };
+        take_folders(&mut desk, found("a", "b"), None);
+        desk.place = Some("b".into());
+        let renamed = take_folders(&mut desk, found("b", "/b"), None);
+        assert_eq!(desk.place.as_deref(), Some("/b"), "still in its folder");
+        let mut kept = BTreeMap::from([("a".to_string(), 1), ("b".to_string(), 2)]);
+        rekey(&mut kept, &renamed);
+        assert_eq!(
+            kept,
+            BTreeMap::from([("b".to_string(), 1), ("/b".to_string(), 2)])
+        );
     }
 
     #[test]

@@ -100,14 +100,18 @@ impl StageFilter {
 fn stage_of(state: Option<ItemState>) -> StageFilter {
     match state {
         None | Some(ItemState::Seen) => StageFilter::NotStarted,
-        Some(ItemState::Queued) => StageFilter::Queued,
+        Some(ItemState::Queued | ItemState::Resuming | ItemState::Continued) => StageFilter::Queued,
         Some(ItemState::Planning | ItemState::Building) => StageFilter::Building,
         Some(ItemState::Verifying) => StageFilter::Verifying,
         Some(ItemState::ReviewPending | ItemState::Partial | ItemState::AwaitingInput) => {
             StageFilter::Review
         }
         Some(
-            ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Interrupted,
+            ItemState::Failed
+            | ItemState::Parked
+            | ItemState::RolledBack
+            | ItemState::Interrupted
+            | ItemState::Stopped,
         ) => StageFilter::Attention,
         Some(
             ItemState::Merged
@@ -189,7 +193,7 @@ pub struct Desk {
     pub folders: BTreeMap<String, crate::projects::ProjectFolder>,
     /// The project new sessions start in, as `folders` names it.
     pub place: Option<String>,
-    /// The project that is the folder Spiral works in.
+    /// The project of the first folder added.
     pub home: Option<String>,
     /// `folders` has been read. Until then nobody knows what is missing.
     pub folders_read: bool,

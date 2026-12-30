@@ -39,6 +39,12 @@ pub fn schema() -> Value {
             },
             "limits": { "$ref": "#/$defs/limits" },
             "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+            "layout": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer" }
+                }
+            },
             "done": {
                 "type": "object",
                 "additionalProperties": false,

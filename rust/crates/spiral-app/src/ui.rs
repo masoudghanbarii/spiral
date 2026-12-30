@@ -24,6 +24,7 @@ use spiral_core::app::{
 };
 use spiral_core::experiment::ExperimentStatus;
 use spiral_core::grouping::{fleet_tree_active, group_tree, GroupNode};
+use spiral_core::run_control::ControlAction;
 use spiral_core::run_summary::SnapshotStatus;
 use spiral_core::sidebar_scope::{resolve_sidebar_scope, ResolvedScope, ScopeKey};
 use spiral_core::span::{ItemRef, Stage};
@@ -972,7 +973,7 @@ fn run_tab(state: &AppState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         // button is absent, not disabled.
         if spiral_core::app::selected_run_live(state) && ui.button("Stop").clicked() {
             if let Some(item) = state.selected.clone() {
-                msgs.push(Msg::StopRun(item));
+                msgs.push(Msg::RunControl(item, ControlAction::Stop));
             }
         }
         // The Follow toggle: the checkbox mirrors the fold's state, so
@@ -1433,6 +1434,7 @@ fn fallback_line(fallback: &spiral_core::eligibility::FallbackDecision, ui: &mut
 /// second click folds it away.
 fn timeline(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     ui.heading("Timeline");
+    run_controls(state, detail, ui, msgs);
     if detail.groups.is_empty() {
         ui.label("No timeline yet.");
         return;
@@ -1449,6 +1451,45 @@ fn timeline(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<M
                     ui.monospace(&row.attrs_json);
                 }
             }
+        }
+    });
+}
+
+/// The stop, resume and continue buttons (issue #4678), always drawn: a
+/// refused one is disabled with the reason on hover, and all three while
+/// a request is in flight.
+fn run_controls(state: &AppState, detail: &ItemDetail, ui: &mut Ui, msgs: &mut Vec<Msg>) {
+    let Some(item) = detail.view.item.as_ref() else {
+        return;
+    };
+    let status = &detail.control;
+    let busy = state.control_in_flight.is_some();
+    ui.horizontal(|ui| {
+        for (label, action, refused) in [
+            ("Stop run", ControlAction::Stop, status.stop_reason),
+            ("Resume run", ControlAction::Resume, status.resume_reason),
+            (
+                "Continue run",
+                ControlAction::Continue,
+                status.continue_reason,
+            ),
+        ] {
+            let why = if busy {
+                Some("request_in_flight")
+            } else {
+                refused
+            };
+            let response = ui.add_enabled(why.is_none(), eframe::egui::Button::new(label));
+            let response = match why {
+                Some(why) => response.on_disabled_hover_text(why.replace('_', " ")),
+                None => response,
+            };
+            if response.clicked() {
+                msgs.push(Msg::RunControl(item.clone(), action));
+            }
+        }
+        if status.holding {
+            ui.label("Holding the queue.");
         }
     });
 }

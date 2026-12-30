@@ -99,6 +99,9 @@ fn call_tuned(
         context_file: Some(String::new()),
         attribution: None,
         command_deadline_seconds: 300,
+        stop: None,
+        resume_session: None,
+        process_record: None,
     });
     runner
         .run_build(

@@ -815,6 +815,23 @@ fn previous_cycle_sha(store: &TraceStore, item: &ItemRef, sha: &str) -> Option<S
         })
 }
 
+/// The verifier's error verdict for a run that produced nothing (issue
+/// #4690, pure): the overall is an error that fails closed, the
+/// criteria are unanswered (an absence-based criterion over an empty
+/// diff would pass vacuously), and the note names the missing output
+/// and the empty-diff guard.
+pub fn empty_output_verdict(item: &ItemRef, pr: u64, sha: &str) -> spiral_core::verify::Verdict {
+    spiral_core::verify::Verdict {
+        item: item.clone(),
+        pr: Some(pr),
+        sha: sha.into(),
+        model: "none - the head carried no diff (issue #4690)".into(),
+        overall: spiral_core::verify::Overall::Error,
+        results: Vec::new(),
+        note: "the head's diff is empty: the run produced no verifiable output".into(),
+    }
+}
+
 /// The independent verifier's pass over one commit head (issue #29):
 /// the issue's criteria, the diff, the CI evidence, the rendered prompt,
 /// and the model chain - the first model answers, and on a runner error
@@ -845,6 +862,29 @@ fn run_verifier(
     let diff = gh.pr_diff(repo, pr).map_err(EffectError::Gh)?;
     let checks = gh.checks(repo, pr).map_err(EffectError::Gh)?;
     let ci = ci_summary(&checks);
+
+    // The verifier's fail-closed mouth (issue #4690): a head carrying
+    // no diff has no verifiable output - an absence-based criterion
+    // ("the diff never touches X") would pass vacuously on nothing,
+    // and the run's own result carries an error. The verdict is an
+    // error with the guard named: no model call, no verification score.
+    if diff.trim().is_empty() {
+        let verdict = empty_output_verdict(item, pr, sha);
+        let attempt = store
+            .read_item(item)
+            .spans
+            .iter()
+            .filter(|span| {
+                spiral_core::verify::verdict_from_span(span).is_some()
+                    && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+            })
+            .count() as u64;
+        append(
+            store,
+            verdict_span(&verdict, &criteria, attempt, now, factory_version),
+        );
+        return Err(EffectError::Agent(AgentError::Output(verdict.note)));
+    }
 
     // The review-history snapshot (issue #204): before the verdict, the
     // pull request's review history is folded into one authoritative

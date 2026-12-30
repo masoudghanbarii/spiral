@@ -9,12 +9,13 @@ use spiral_core::projects::{agent_name, OwnKind, Project, Session};
 use spiral_core::span::ItemRef;
 use spiral_core::state::ItemState;
 
-use crate::kit::line_of;
+use crate::kit::press::press;
 use crate::kit::press::Feel;
 use crate::kit::sidebar::{
     link_row, new_session, project_card, project_header, project_line, session_row, spaced_label,
     SessionRow, Trail, CARD_RADIUS,
 };
+use crate::kit::{line_of, Tip};
 use crate::menus::Command;
 use crate::shell::{acts, state_parts, Field, OnAction, SearchText, ShellAction};
 use crate::theme::{
@@ -32,7 +33,7 @@ pub struct View {
     pub items_show: bool,
 }
 
-pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
+pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
     let rule = |top, bottom| {
         div()
             .flex_shrink_0()
@@ -84,7 +85,7 @@ pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .w(px(260.0))
+        .w(px(width))
         .h_full()
         .py(px(14.0))
         .px(px(12.0))
@@ -107,7 +108,7 @@ pub fn projects_sidebar(view: &View, on: &OnAction) -> impl IntoElement {
                 .children(projects)
                 .when(view.projects.is_empty(), |list| {
                     let words = if view.search.text.is_empty() {
-                        "No projects yet"
+                        "No projects yet. Press + to add a folder."
                     } else {
                         "No projects match"
                     };
@@ -169,23 +170,47 @@ fn header(on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT))
                 .child("Projects"),
         )
-        .child(acts(
-            "new-project",
-            on,
-            ShellAction::NotBuilt("New project".into()),
-            Feel::Fitted(RADIUS_CONTROL),
+        .child(press(
             div()
-                .py(px(1.0))
-                .px(px(8.0))
-                .rounded(px(RADIUS_CONTROL))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(SURFACE2))
-                .text_size(px(CONTROL_SIZE))
-                .line_height(px(line_of(CONTROL_SIZE, 16.0, "＋")))
-                .text_color(rgb(TEXT_SOFT))
-                .child("＋"),
+                .id("new-project")
+                .flex_shrink_0()
+                .tooltip(|_, cx| cx.new(|_| Tip("Add a project folder".into())).into())
+                .child(
+                    div()
+                        .py(px(1.0))
+                        .px(px(8.0))
+                        .rounded(px(RADIUS_CONTROL))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(SURFACE2))
+                        .text_size(px(CONTROL_SIZE))
+                        .line_height(px(line_of(CONTROL_SIZE, 16.0, "＋")))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child("＋"),
+                ),
+            Feel::Fitted(RADIUS_CONTROL),
+            {
+                let on = on.clone();
+                move |_, window, cx| on(ShellAction::AddProject, window, cx)
+            },
         ))
+}
+
+/// Takes the project off the list. Its folder stays as it is.
+fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
+    let on = on.clone();
+    press(
+        div()
+            .id(("project-remove", at))
+            .flex_shrink_0()
+            .tooltip(|_, cx| {
+                cx.new(|_| Tip("Takes it off this list. No files are deleted.".into()))
+                    .into()
+            })
+            .child(link_row("Remove", Trail::Bare, 8.0)),
+        Feel::Fitted(RADIUS_CONTROL),
+        move |_, window, cx| on(ShellAction::RemoveProject(key.clone()), window, cx),
+    )
 }
 
 fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
@@ -225,11 +250,12 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             busy: session.busy,
             active: session.active,
         };
+        let project = session.project.clone();
         let opens = match session.kind {
-            OwnKind::Conversation => Command::Conversation,
-            OwnKind::Terminal => Command::FocusTerminal,
+            OwnKind::Conversation => ShellAction::OpenSession(project, session.id),
+            OwnKind::Terminal => ShellAction::OpenOwn(project, Command::FocusTerminal),
         };
-        (ShellAction::OpenOwn(session.project.clone(), opens), row)
+        (opens, row)
     });
     let items = project.sessions.iter().map(|session| {
         let open = ShellAction::OpenItem(session.item.clone());
@@ -295,7 +321,8 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             ShellAction::OpenFactory(project.key.clone()),
             "Factory",
             Trail::Onward,
-        ));
+        ))
+        .child(remove_row(at, project.key.clone(), on));
     project_card(
         acts(
             ("project", at),

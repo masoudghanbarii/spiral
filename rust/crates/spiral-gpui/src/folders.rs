@@ -2,50 +2,123 @@
 //! and how many skills it holds.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use spiral_core::projects::ProjectFolder;
+use spiral_core::serde_json;
 
 /// Where a project keeps its skills, each in a folder of its own.
 const SKILLS: [&str; 2] = [".claude/skills", ".agents/skills"];
 
-/// The folders found, by project, and the project `work` itself is.
+/// The folders found, by project, and the first one added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folders {
     pub found: BTreeMap<String, ProjectFolder>,
     pub home: Option<String>,
 }
 
-/// Look for each project of `known` in the folder of its name under `work`,
-/// the folder Spiral works in. `work` is a project too, a repository or not.
-pub fn read(work: &Path, known: &[String]) -> Folders {
-    let mut folders = Folders::default();
-    let home = project_of(work).or_else(|| Some((name_of(work)?, folder_at(work, None))));
-    if let Some((key, folder)) = home {
-        // GitHub's names ignore case; the work items' spelling is the key.
-        let same = known.iter().find(|known| known.eq_ignore_ascii_case(&key));
-        let key = same.cloned().unwrap_or(key);
-        folders.home = Some(key.clone());
-        folders.found.insert(key, folder);
+/// The list of the folders a person added, in Spiral's home.
+const ADDED: &str = "projects.json";
+
+/// A folder a person added, and the project it was then: what it goes by
+/// while it cannot be read.
+pub type Added = (PathBuf, String);
+
+/// The folders added, oldest first. Nothing added is no error.
+pub fn added(spiral_home: &Path) -> Result<Vec<Added>, String> {
+    let file = spiral_home.join(ADDED);
+    let text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    serde_json::from_slice(&text).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// Add `folder` to the list, once. Two folders of one project cannot both
+/// stand in it, or work meant for one could run in the other. A list that
+/// does not read is left as it is.
+pub fn add(spiral_home: &Path, folder: &Path, known: &[String]) -> Result<(), String> {
+    let mut all = added(spiral_home)?;
+    if all.iter().any(|(path, _)| path == folder) {
+        return Ok(());
     }
-    for key in known {
-        let Some(name) = key.rsplit('/').next() else {
-            continue;
+    let key =
+        key_of(folder, known).ok_or_else(|| format!("{} is not a folder", folder.display()))?;
+    let taken = all.iter().find(|(path, kept)| {
+        key_of(path, known)
+            .as_deref()
+            .unwrap_or(kept)
+            .eq_ignore_ascii_case(&key)
+    });
+    if let Some((path, _)) = taken {
+        return Err(format!("{key} is already added, from {}", path.display()));
+    }
+    all.push((folder.to_path_buf(), key));
+    keep(spiral_home, &all)
+}
+
+/// Take `folder` off the list. The folder itself is not touched.
+pub fn remove(spiral_home: &Path, folder: &Path) -> Result<(), String> {
+    let mut all = added(spiral_home)?;
+    all.retain(|(path, _)| path != folder);
+    keep(spiral_home, &all)
+}
+
+fn keep(spiral_home: &Path, all: &[Added]) -> Result<(), String> {
+    let said = |error: std::io::Error| error.to_string();
+    let text = serde_json::to_vec_pretty(all).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(spiral_home).map_err(said)?;
+    // Whole or not at all.
+    let part = spiral_home.join(format!("{ADDED}.part"));
+    std::fs::write(&part, text).map_err(said)?;
+    std::fs::rename(&part, spiral_home.join(ADDED)).map_err(said)
+}
+
+/// The project a folder is: its repository, or its name without one. The work
+/// items' spelling of a repository is its key; GitHub's names ignore case.
+fn key_of(dir: &Path, known: &[String]) -> Option<String> {
+    let key = found_at(dir)?.0;
+    let same = known.iter().find(|known| known.eq_ignore_ascii_case(&key));
+    Some(same.cloned().unwrap_or(key))
+}
+
+fn found_at(dir: &Path) -> Option<(String, ProjectFolder)> {
+    if !dir.is_dir() {
+        return None;
+    }
+    project_of(dir).or_else(|| Some((name_of(dir)?, folder_at(dir, None))))
+}
+
+/// Read each added folder. One that is gone keeps its row, so that it can be
+/// removed; nothing runs in it.
+pub fn read(added: &[Added], known: &[String]) -> Folders {
+    let mut folders = Folders::default();
+    for (dir, kept) in added {
+        let (mut key, folder) = match found_at(dir) {
+            Some((found, folder)) => (key_of(dir, known).unwrap_or(found), folder),
+            None => (
+                kept.clone(),
+                ProjectFolder {
+                    path: dir.to_string_lossy().into_owned(),
+                    branch: Some("folder not found".into()),
+                    skills: 0,
+                    missing: true,
+                },
+            ),
         };
-        // Another repository can sit in a folder of that name.
-        match project_of(&work.join(name)) {
-            Some((found, folder)) if found.eq_ignore_ascii_case(key) => {
-                folders.found.insert(key.clone(), folder);
-            }
-            _ => {}
+        // Two folders came to be one project since they were added: the
+        // later one goes by its path rather than standing in for the other.
+        if folders.found.contains_key(&key) {
+            key = folder.path.clone();
         }
+        folders.home.get_or_insert_with(|| key.clone());
+        folders.found.insert(key, folder);
     }
     folders
 }
 
-/// The project whose top folder `dir` is: `owner/repo` as its remote says,
-/// or the folder's own name without one.
 fn project_of(dir: &Path) -> Option<(String, ProjectFolder)> {
     if !dir.join(".git").exists() {
         return None;
@@ -65,6 +138,7 @@ fn folder_at(dir: &Path, branch: Option<String>) -> ProjectFolder {
         path: dir.to_string_lossy().into_owned(),
         branch,
         skills: skills_in(dir),
+        missing: false,
     }
 }
 
@@ -108,7 +182,7 @@ fn skills_in(dir: &Path) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{git, read, repo_of};
+    use super::*;
 
     #[test]
     fn a_remote_names_its_repository() {
@@ -143,19 +217,46 @@ mod tests {
             std::fs::create_dir_all(&skill)?;
             std::fs::write(skill.join("SKILL.md"), "")?;
         }
-        let folders = read(&work, &["o/spiral".into(), "o/nyx".into(), "o/gone".into()]);
+        assert_eq!(
+            read(&[], &["o/spiral".into()]),
+            Folders::default(),
+            "nothing added, nothing found"
+        );
+        let list = work.join("home");
+        let known = ["o/spiral".to_string(), "o/nyx".to_string()];
+        let entry = |dir: &str| (work.join(dir), format!("o/{dir}"));
+        let folders = read(&[entry("spiral"), entry("nyx"), entry("gone")], &known);
+        assert_eq!(added(&list), Ok(Vec::new()));
+        let spiral = work.join("spiral");
+        assert_eq!(add(&list, &spiral, &known), Ok(()));
+        assert_eq!(add(&list, &spiral, &known), Ok(()));
+        let one = vec![(spiral.clone(), "o/spiral".to_string())];
+        assert_eq!(added(&list), Ok(one), "kept, once");
+        assert_eq!(add(&list, &work.join("nyx"), &known), Ok(()));
+        let clash = work.join("twin/nyx");
+        std::fs::create_dir_all(&clash)?;
+        git(&clash, &["init"]);
+        git(
+            &clash,
+            &["remote", "add", "origin", "git@github.com:O/Spiral.git"],
+        );
+        assert!(add(&list, &clash, &known).is_err(), "one folder a project");
+        assert_eq!(remove(&list, &spiral), Ok(()));
+        assert_eq!(remove(&list, &work.join("nyx")), Ok(()));
+        assert_eq!(added(&list), Ok(Vec::new()), "taken off");
+        assert!(spiral.is_dir(), "the folder stays");
+        std::fs::write(list.join(ADDED), "nonsense")?;
+        assert!(added(&list).is_err() && add(&list, &work, &known).is_err());
         git(&work, &["init", "-b", "main"]);
         git(
             &work,
             &["remote", "add", "origin", "git@github.com:O/Seven.git"],
         );
-        let seven = read(&work, &["o/seven".into()]);
+        let seven = read(&[(work.clone(), "w".into())], &["o/seven".into()]);
         std::fs::remove_dir_all(&work)?;
-        let name = work
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        assert_eq!(folders.home, name, "no repository, and yet a place");
-        assert_eq!(folders.found.len(), 2);
+        assert_eq!(folders.home.as_deref(), Some("o/spiral"), "the first added");
+        assert_eq!(folders.found.len(), 3);
+        assert!(folders.found["o/gone"].missing, "kept, to be removed");
         assert_eq!(seven.home.as_deref(), Some("o/seven"), "one project");
         assert_eq!(seven.found.len(), 1);
         let spiral = &folders.found["o/spiral"];

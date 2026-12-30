@@ -65,5 +65,9 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::AwaitingInput => "AwaitingInput",
         // The operator's archive (issue #189).
         ItemState::Archived => "Archived",
+        // The operator's run control (issue #4678).
+        ItemState::Stopped => "Stopped",
+        ItemState::Resuming => "Resuming",
+        ItemState::Continued => "Continued",
     }
 }

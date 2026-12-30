@@ -330,11 +330,13 @@ fn first_json_object(text: &str) -> Option<&str> {
 /// D6.3). `agent_output` may carry the JSON verdict object (the shape
 /// `{"results": [{"index": 1, "pass": true, "evidence": "…"}]}`) inside
 /// prose or a fenced code block; [`first_json_object`] digs it out. With
-/// an empty `criteria` list there is nothing to check: `Skipped`. A
+/// an empty `criteria` list there is nothing to check: `Skipped`. An
 /// unreadable output - no JSON object, invalid JSON, a missing or
 /// duplicated index, an index outside `criteria` - is `Error`, with the
-/// problem named in the note. Otherwise every passing result gives
-/// `Pass`, anything else `Fail`.
+/// problem named in the note. A criterion left without a result is named in
+/// the note too: any answered failure still gives `Fail`, otherwise it is
+/// `Error`. With every criterion answered, all passing gives `Pass`,
+/// anything else `Fail`.
 pub fn parse_verdict(
     agent_output: &str,
     criteria: &[Criterion],
@@ -416,12 +418,25 @@ pub fn parse_verdict(
                 .into(),
         });
     }
-    let overall = if results.iter().all(|result| result.pass) {
-        Overall::Pass
+    // `all` over nothing is true, so an unanswered criterion must not reach it.
+    let missing: Vec<String> = criteria
+        .iter()
+        .filter(|criterion| !seen.contains(&criterion.index))
+        .map(|criterion| criterion.index.to_string())
+        .collect();
+    let note = if missing.is_empty() {
+        String::new()
     } else {
-        Overall::Fail
+        format!("no result for index {}", missing.join(", "))
     };
-    common(overall, results, String::new())
+    // An answered failure stands: an `Error` would let a retry drop it.
+    if results.iter().any(|result| !result.pass) {
+        return common(Overall::Fail, results, note);
+    }
+    if !missing.is_empty() {
+        return common(Overall::Error, Vec::new(), note);
+    }
+    common(Overall::Pass, results, note)
 }
 
 /// The verdict as a D4 span: kind `verdict`, stage `verify`, source

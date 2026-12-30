@@ -32,9 +32,11 @@ use spiral_cli::factory;
 use spiral_cli::gate;
 use spiral_cli::governance;
 use spiral_cli::help;
+use spiral_cli::holds;
 use spiral_cli::hooks;
 use spiral_cli::ingest;
 use spiral_cli::intake;
+use spiral_cli::maintain;
 use spiral_cli::metrics;
 use spiral_cli::migrate;
 use spiral_cli::models;
@@ -69,11 +71,13 @@ fn main() {
         Some("connect") => std::process::exit(connect::run(&argv[1..])),
         Some("credproxy") => std::process::exit(credproxy::run(&argv[1..])),
         Some("ingest") => std::process::exit(ingest::run(&argv[1..])),
+        Some("maintain") => std::process::exit(maintain::run(&argv[1..])),
         Some("intake") => std::process::exit(intake::run(&argv[1..])),
         Some("report") => std::process::exit(report::run(&argv[1..])),
         Some("factory") => std::process::exit(factory::run(&argv[1..])),
         Some("gate") => std::process::exit(gate::run(&argv[1..])),
         Some("governance") => std::process::exit(governance::run(&argv[1..])),
+        Some("holds") => std::process::exit(holds::run(&argv[1..])),
         Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
         Some("retry") => {

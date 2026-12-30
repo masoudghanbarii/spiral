@@ -2,6 +2,7 @@
 //! (`9678611e-d5ff-46f1-932c-705bb5b939a8`): each command and what it
 //! printed is one card.
 
+use crate::shortcuts::Hints;
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -27,6 +28,7 @@ pub struct View {
     /// The commands so far; `None` before the first.
     pub blocks: Option<Rc<PaneView>>,
     pub running: bool,
+    pub hints: Hints,
 }
 
 pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
@@ -50,7 +52,12 @@ fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElemen
             ))
         })
         .when(view.running, |chips| {
-            chips.child(stop_button("stop-command", ShellAction::StopCommand, on))
+            chips.child(stop_button(
+                "stop-command",
+                view.hints.stop.clone(),
+                ShellAction::StopCommand,
+                on,
+            ))
         });
     div()
         .flex()
@@ -62,10 +69,10 @@ fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElemen
         .child(body)
         .child(prompt_bar(
             [
-                "? for help",
-                "/ for commands",
-                "⌃R command search",
-                "⌘P command palette",
+                "? for help".into(),
+                "/ for commands".into(),
+                "⌃R command search".into(),
+                view.hints.palette.clone(),
             ],
             "Run a command or ask the agent…",
             &view.prompt,

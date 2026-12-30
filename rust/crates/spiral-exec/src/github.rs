@@ -379,6 +379,18 @@ pub trait GitHub {
     /// before it writes the done note - the daemon's `gh api …
     /// /comments?per_page=50` read. A missing body survives as no read.
     fn issue_comments(&self, repo: &str, number: u64) -> Result<Vec<String>, GhError>;
+    /// The bodies of the comments people with a say in the repo (or an
+    /// installed app) wrote on issue `number` since `since`, oldest first
+    /// (issue #4686). For text that goes into a prompt: a passer-by's
+    /// comment is never in the answer.
+    fn trusted_comments_since(
+        &self,
+        repo: &str,
+        number: u64,
+        _since: &str,
+    ) -> Result<Vec<String>, GhError> {
+        self.issue_comments(repo, number)
+    }
     /// The id of issue `number`'s first comment carrying `needle`
     /// (issue #235): the merge-gate verdict's dedup needle - the HTML
     /// marker naming the evaluated head and the fired rule ids. `None`
@@ -2431,6 +2443,40 @@ impl GhCli {
     }
 }
 
+/// The bodies of the comments whose author has a say in the repository,
+/// by GitHub's own `author_association`, or is an installed app.
+fn trusted_bodies(comments: &[Value]) -> Vec<String> {
+    comments
+        .iter()
+        .filter(|entry| {
+            let association = entry.get("author_association").and_then(Value::as_str);
+            let kind = entry.pointer("/user/type").and_then(Value::as_str);
+            matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR")) || kind == Some("Bot")
+        })
+        .filter_map(|entry| entry.get("body").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod trusted_comment_tests {
+    use super::trusted_bodies;
+    use serde_json::json;
+
+    #[test]
+    fn only_people_with_a_say_and_apps_are_read() {
+        let comment = |association: &str, kind: &str, body: &str| json!({"author_association": association, "user": {"type": kind}, "body": body});
+        let comments = [
+            comment("OWNER", "User", "owner"),
+            comment("NONE", "User", "stranger"),
+            comment("CONTRIBUTOR", "User", "past contributor"),
+            comment("NONE", "Bot", "app"),
+            json!({"body": "no author"}),
+        ];
+        assert_eq!(trusted_bodies(&comments), ["owner", "app"]);
+    }
+}
+
 impl GitHub for GhCli {
     fn pr_for_branch(&self, repo: &str, branch: &str) -> Result<Option<PullRequest>, GhError> {
         let args = vec![
@@ -3076,6 +3122,25 @@ impl GitHub for GhCli {
             .filter_map(|entry| entry.get("body").and_then(Value::as_str))
             .map(str::to_string)
             .collect())
+    }
+
+    /// `gh api repos/<repo>/issues/<number>/comments?per_page=100&since=…`
+    /// (issue #4686): one page, bounded by the window the caller names.
+    fn trusted_comments_since(
+        &self,
+        repo: &str,
+        number: u64,
+        since: &str,
+    ) -> Result<Vec<String>, GhError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{number}/comments?per_page=100&since={since}"),
+        ];
+        let value = self.gh_json(&args)?;
+        let Some(list) = value.as_array() else {
+            return Err(GhError::Json("issue comments: not a list".into()));
+        };
+        Ok(trusted_bodies(list))
     }
 
     /// The issue's labels (issue #235): `gh api

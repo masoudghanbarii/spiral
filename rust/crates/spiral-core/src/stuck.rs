@@ -325,6 +325,9 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::AwaitingInput => "awaiting_input",
         ItemState::RolledBack => "rolled_back",
         ItemState::Archived => "archived",
+        ItemState::Stopped => "stopped",
+        ItemState::Resuming => "resuming",
+        ItemState::Continued => "continued",
     }
 }
 
