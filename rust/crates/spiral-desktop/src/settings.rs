@@ -3,45 +3,80 @@
 //! onboarding flow ever writes (the trace store stays strictly read-only,
 //! ADR-0001 D15) - `save` exists for [`spiral_core::app::Effect::SaveSettings`],
 //! `load` for the shell's startup read that folds the values back through
-//! `Msg::SettingsLoaded`. Every read failure - no home, no file, JSON the
-//! app cannot parse - is answered with the defaults, which is what makes
-//! a broken file behave like a first launch.
+//! `Msg::SettingsLoaded`. An invalid value costs its own field alone, and a
+//! file that cannot be parsed reads as the defaults and is never replaced.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use spiral_core::app::Settings;
-use spiral_core::serde_json;
+use spiral_core::serde_json::{self, Value};
+use spiral_store::settings_file;
 
-/// The settings file's name under the Spiral home.
-const FILE_NAME: &str = "settings.json";
-
-/// Read the settings, defaults on anything that goes wrong: first-launch
-/// behaviour is the honest answer to file the app cannot read.
-pub fn load(home: &Path) -> Settings {
-    match fs::read_to_string(home.join(FILE_NAME)) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => Settings::default(),
+/// Read the settings, with the words to show the operator when something
+/// in the file was not used (issue #5278).
+pub fn load(home: &Path) -> (Settings, Option<String>) {
+    match settings_file::read(home) {
+        Ok(fields) => {
+            let (settings, defaulted) = Settings::from_fields(fields.unwrap_or_default());
+            let notice = (!defaulted.is_empty()).then(|| {
+                format!(
+                    "settings.json: invalid {}, using the default",
+                    defaulted.join(", ")
+                )
+            });
+            (settings, notice)
+        }
+        Err(error) => (
+            Settings::default(),
+            Some(format!(
+                "settings.json is not read and will not be changed: {error}"
+            )),
+        ),
     }
 }
 
-/// Write the settings, creating the settings file's own directory when it
-/// does not exist yet. The error is the caller's toast; onboarding never
-/// turns a failed write into a broken app.
+/// Write the settings over the file's own fields: unknown keys stay, and so
+/// does an invalid value the operator has not since replaced. The dashboard
+/// port is `spiral serve`'s, so one already in the file wins over the app's
+/// startup copy of it.
 pub fn save(home: &Path, settings: &Settings) -> io::Result<()> {
-    fs::create_dir_all(home)?;
-    let text = serde_json::to_string_pretty(settings)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(home.join(FILE_NAME), text)
+    let Value::Object(mut fields) = serde_json::to_value(settings)? else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let defaults = serde_json::to_value(Settings::default())?;
+    settings_file::update(home, |file| {
+        let (_, invalid) = Settings::from_fields(file.clone());
+        for key in &invalid {
+            if fields.get(key) == defaults.get(key) {
+                fields.remove(key);
+            }
+        }
+        if file.contains_key("dashboard_port") {
+            fields.remove("dashboard_port");
+        }
+        // An empty queue is left out of the fields, so the old one goes.
+        if !invalid.iter().any(|key| key == "offline_queue") {
+            file.remove("offline_queue");
+        }
+        file.append(&mut fields);
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use super::*;
     use spiral_core::app::CursorStyle;
+
+    const FILE_NAME: &str = "settings.json";
+
+    /// The settings alone; the notice has its own tests.
+    fn load(home: &Path) -> Settings {
+        super::load(home).0
+    }
 
     /// A unique throwaway home for a settings test: `std` only (ADR-0001
     /// D13 leaves no tempfile crate on the list).
@@ -89,9 +124,9 @@ mod tests {
         save(&home, &settings).expect("the save must succeed");
         assert_eq!(load(&home), settings);
 
-        // The settings file is the one thing this module writes, and it
-        // created its own directory for it.
-        assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+        // The settings file and its lock are all this module writes, and it
+        // created their directory.
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -236,11 +271,81 @@ mod tests {
         } {
             panic!("the fixture must land on disk");
         }
-        // An unknown enum variant fails the whole parse - the defaults
-        // read as status grouping, which is exactly the fallback the
-        // criterion asks for.
         let loaded = load(&home);
         assert_eq!(loaded.group_by, spiral_core::app::GroupBy::Status);
+        assert!(loaded.onboarding_done, "the other fields are kept");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A home holding this settings file.
+    fn home_with(name: &str, text: &str) -> PathBuf {
+        let home = temp_home(name);
+        assert!(fs::create_dir_all(&home).is_ok());
+        assert!(fs::write(home.join(FILE_NAME), text).is_ok());
+        home
+    }
+
+    fn on_disk(home: &Path) -> Value {
+        let text = fs::read_to_string(home.join(FILE_NAME)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    #[test]
+    fn one_invalid_value_defaults_its_own_field_and_is_reported() {
+        let home = home_with(
+            "one-bad",
+            r#"{"onboarding_done": true, "shell": "/bin/zsh", "cursor": "Beam"}"#,
+        );
+        let (settings, notice) = super::load(&home);
+        assert!(settings.onboarding_done);
+        assert_eq!(settings.shell, "/bin/zsh");
+        assert_eq!(settings.cursor, CursorStyle::default());
+        assert_eq!(
+            notice.as_deref(),
+            Some("settings.json: invalid cursor, using the default")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_save_keeps_unknown_keys_the_port_and_an_untouched_invalid_value() {
+        let home = home_with(
+            "keep",
+            r#"{"later": 1, "cursor": "Beam", "dashboard_port": 9001,
+                "offline_queue": [{"key": "shell", "value": "1", "ts": 1}]}"#,
+        );
+        // The app's copy of the port is older than the file's.
+        let settings = Settings {
+            dashboard_port: Some(9000),
+            ..Settings::default()
+        };
+        assert!(save(&home, &settings).is_ok());
+        let file = on_disk(&home);
+        assert_eq!(file["later"], 1);
+        assert_eq!(file["cursor"], "Beam");
+        assert_eq!(file["dashboard_port"], 9001);
+        assert_eq!(file.get("offline_queue"), None, "a drained queue goes");
+
+        // A choice the operator makes replaces the invalid value.
+        let chosen = Settings {
+            cursor: CursorStyle::Bar,
+            ..settings
+        };
+        assert!(save(&home, &chosen).is_ok());
+        assert_eq!(on_disk(&home)["cursor"], "Bar");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_malformed_file_is_reported_and_no_save_replaces_it() {
+        let home = home_with("malformed", "{not json");
+        let (settings, notice) = super::load(&home);
+        assert!(notice.is_some_and(|words| words.contains("will not be changed")));
+        assert!(save(&home, &settings).is_err());
+        assert_eq!(
+            fs::read_to_string(home.join(FILE_NAME)).unwrap_or_default(),
+            "{not json"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 }
