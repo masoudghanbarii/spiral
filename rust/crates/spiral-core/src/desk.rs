@@ -403,6 +403,28 @@ pub fn usage_limited(state: Option<ItemState>, view: &ItemView) -> bool {
             .is_some_and(|pause| pause.state != PauseState::AwaitingConfirmation)
 }
 
+/// What a row says while its item sits out a usage limit (issue #4861):
+/// when it moves next, in UTC, and the limit's marker. `None` for every
+/// other item.
+pub fn wait_line(state: Option<ItemState>, view: &ItemView) -> Option<String> {
+    if state != Some(ItemState::AwaitingInput) {
+        return None;
+    }
+    let pause = view.quota_pause.as_ref()?;
+    let (lead, at) = match pause.state {
+        PauseState::UntilReset => ("resets", &pause.next_attempt_at),
+        PauseState::NoReset => ("next try", &pause.next_attempt_at),
+        PauseState::AwaitingConfirmation => ("confirm by", &pause.deadline),
+    };
+    let when = ts_key(at).map(|(_, month, day, hour, minute, ..)| {
+        format!("{lead} {month:02}-{day:02} {hour:02}:{minute:02} UTC")
+    });
+    let unnamed = (pause.state == PauseState::NoReset).then(|| "no reset time".to_string());
+    let reason = (!pause.reason.is_empty()).then(|| pause.reason.clone());
+    let parts: Vec<String> = [when, unnamed, reason].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The words an item's status reads as, on every surface.
 pub fn status_name(state: Option<ItemState>, usage_limit: bool) -> Option<String> {
     if usage_limit {
@@ -441,6 +463,8 @@ pub struct DeskRow {
     pub state: Option<ItemState>,
     /// Waiting out a usage limit ([`usage_limited`]).
     pub usage_limit: bool,
+    /// Why the item waits and until when ([`wait_line`]).
+    pub wait: Option<String>,
     /// Time in the run in flight; `None` while nothing runs.
     pub elapsed: Option<String>,
     /// The run's child entities (issue #1545): agent attempts, model
@@ -585,6 +609,7 @@ fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
                 title,
                 state: now,
                 usage_limit,
+                wait: wait_line(now, view),
                 elapsed,
                 children: view.children.clone(),
                 expanded: state.desk.expanded.contains(item),
@@ -681,6 +706,7 @@ pub fn inspector(state: &AppState) -> Option<InspectorView> {
             .as_deref()
             .map(|ts| relative_time(Some(ts), state.now)),
     );
+    also("Wait", wait_line(state_now(state, view), view));
     also("Pull request", view.pr.map(|pr| format!("#{pr}")));
     also(
         "Head",
@@ -1125,6 +1151,43 @@ mod tests {
         let found = search(&state, "usage limit");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].item, item(6));
+    }
+
+    /// Issue #4861: the row and the Inspector say when a paused item moves
+    /// and why, from the folded pause; other items say nothing.
+    #[test]
+    fn a_waiting_item_says_when_it_moves_and_why() {
+        let mut state = desk_state();
+        state.items = vec![
+            paused(6),
+            view(7, ItemState::AwaitingInput, "2026-12-24T11:00:00Z"),
+        ];
+        state.selected = Some(item(6));
+        let waits: Vec<_> = rows(&state)
+            .into_iter()
+            .filter_map(|row| Some((row.item.issue, row.wait?)))
+            .collect();
+        let said = "next try 12-24 13:00 UTC · no reset time · usage_limit_reached";
+        assert_eq!(waits, [(6, said.to_string())]);
+        assert!(inspector(&state)
+            .is_some_and(|view| view.details.contains(&("Wait", Some(said.to_string())))));
+
+        let mut held = paused(6);
+        let lines = [PauseState::UntilReset, PauseState::AwaitingConfirmation].map(|kind| {
+            if let Some(pause) = held.quota_pause.as_mut() {
+                pause.state = kind;
+            }
+            wait_line(held.state, &held).unwrap_or_default()
+        });
+        assert_eq!(
+            lines,
+            [
+                "resets 12-24 13:00 UTC · usage_limit_reached",
+                "confirm by 12-25 12:00 UTC · usage_limit_reached",
+            ]
+        );
+        // A run that moved again no longer waits, whatever the pause says.
+        assert_eq!(wait_line(Some(ItemState::Building), &held), None);
     }
 
     #[test]

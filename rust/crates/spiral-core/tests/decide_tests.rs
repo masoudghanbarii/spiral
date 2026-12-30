@@ -352,17 +352,16 @@ fn criterion(text: &str) -> Criterion {
     }
 }
 
-/// A `verdict` span (issue #29) with one failed criterion result and
-/// `criteria` riding along.
+/// A `verdict` span (issue #29) with its one criterion answered (none for
+/// `Skipped` and `Error`) and `criteria` riding along.
 fn verdict_span_of(issue: u64, sha: &str, overall: Overall, ts: &str) -> Span {
-    let results = if overall == Overall::Fail {
-        vec![CriterionResult {
+    let results = match overall {
+        Overall::Pass | Overall::Fail => vec![CriterionResult {
             index: 1,
-            pass: false,
+            pass: overall == Overall::Pass,
             evidence: "the diff does not show it".into(),
-        }]
-    } else {
-        vec![]
+        }],
+        Overall::Skipped | Overall::Error => vec![],
     };
     let verdict = Verdict {
         item: item(issue),
