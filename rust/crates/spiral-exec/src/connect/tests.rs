@@ -353,3 +353,55 @@ fn a_sign_in_just_cancelled_leaves_the_port_to_the_next() -> Result<(), String> 
         desk.connector.begin(&slack).map(|_| ())
     })
 }
+
+#[test]
+fn every_renewal_is_logged_with_a_safe_reason() -> Result<(), String> {
+    let desk = desk(&[
+        (503, "sesame"),
+        (200, "<html>sesame"),
+        (
+            200,
+            r#"{"error":"bad_refresh_token","error_description":"sesame"}"#,
+        ),
+        (200, r#"{"access_token":"new","expires_in":28800}"#),
+    ])?;
+    let last = || connections::last_refresh(desk.home.path(), "github");
+    let failed = || last().and_then(|one| one.failed);
+    for why in ["service unavailable", "malformed response"] {
+        about_to_end(&desk, 200)?;
+        assert_eq!(desk.connector.key("github")?.key, "old");
+        assert_eq!(failed().as_deref(), Some(why));
+    }
+    about_to_end(&desk, 0)?;
+    assert!(desk.connector.key("github").is_err());
+    assert_eq!(failed().as_deref(), Some("rejected credential"));
+    about_to_end(&desk, 0)?;
+    assert_eq!(desk.connector.key("github")?.key, "new");
+    assert!(last().is_some_and(|one| one.failed.is_none()));
+    // Nothing left to say: the service gives no answer at all.
+    about_to_end(&desk, 0)?;
+    let said = desk.connector.key("github").err().unwrap_or_default();
+    assert_eq!(said, "The key of `github` was not renewed: unknown.");
+
+    let log = std::fs::read_to_string(connections::refresh_log_path(desk.home.path()))
+        .map_err(|error| error.to_string())?;
+    assert_eq!(log.lines().count(), 5);
+    for secret in ["sesame", "old", "r1", "new", "http"] {
+        assert!(!log.contains(&format!("\"{secret}")), "{log}");
+    }
+    assert!(!log.contains("sesame") && !log.contains("://"), "{log}");
+    Ok(())
+}
+
+#[test]
+fn a_lost_network_and_a_refused_key_are_told_apart() {
+    let lost = |why: &str| renewed(Err(why.into())).err();
+    assert_eq!(lost(http::UNREACHABLE), Some(Failed::Network));
+    assert_eq!(lost(http::SLOW), Some(Failed::Timeout));
+    let refused = Response {
+        status: 400,
+        body: r#"{"error":"invalid_grant"}"#.into(),
+        ..Response::default()
+    };
+    assert_eq!(renewed(Ok(refused)).err(), Some(Failed::Rejected));
+}
