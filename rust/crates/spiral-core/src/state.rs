@@ -848,7 +848,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // last_ts: the newest span's ts. Ties (same key) pick the later
         // span, so the last span read wins; a ts without a usable sort
         // key only fills an empty slot.
+        // A mergeability read is the watcher looking, not the item moving
+        // (issue #5135).
         match span.ts_key() {
+            _ if span.kind == crate::reconcile::PR_OBSERVED => {}
             Some(key) => {
                 if last_ts_key.is_none_or(|prev| key >= prev) {
                     view.last_ts = Some(span.ts.clone());

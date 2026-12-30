@@ -224,7 +224,32 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// A longer template would crowd the agent's words out of the host's limit.
+const TEMPLATE_MOST: usize = 20_000;
+
 impl Tree {
+    /// The project's pull request template where the work began, so a run
+    /// cannot write its own. `hub` is GitHub; else GitLab.
+    pub fn template(&self, hub: bool) -> Option<String> {
+        let places: &[(&str, &str)] = match hub {
+            true => &[
+                (".github/", "pull_request_template.md"),
+                ("", "pull_request_template.md"),
+                ("docs/", "pull_request_template.md"),
+            ],
+            false => &[(".gitlab/merge_request_templates/", "default.md")],
+        };
+        let all = git(&self.dir, &["ls-tree", "-r", "--name-only", &self.base]).ok()?;
+        let path = places.iter().find_map(|(folder, name)| {
+            all.lines().find(|path| {
+                path.strip_prefix(folder)
+                    .is_some_and(|rest| rest.eq_ignore_ascii_case(name))
+            })
+        })?;
+        let text = git(&self.dir, &["show", &format!("{}:{path}", self.base)]).ok()?;
+        (!text.trim().is_empty() && text.len() <= TEMPLATE_MOST).then_some(text)
+    }
+
     /// The run's worktree, made when it is not there yet.
     pub fn of(
         making: &Making,

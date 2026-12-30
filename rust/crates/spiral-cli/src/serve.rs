@@ -3052,6 +3052,12 @@ pub fn workitems_payload(home: &str) -> Value {
                     .map(|outcome| serde_json::to_value(outcome).unwrap_or_default())
                     .unwrap_or(Value::Null),
             );
+            if let Some(number) = view.pr {
+                obj.insert(
+                    "pr_summary".into(),
+                    spiral_core::reconcile::pr_summary(spans, number, view.head_sha.as_deref()),
+                );
+            }
             // The retry button's state (issue #115): the pure fold of the
             // same spans - whether a retry is allowed right now, why not,
             // and the pending/attempt linkage of a submitted retry.

@@ -81,7 +81,7 @@ impl<'a> Code<'a> {
         Ok(Code { desk, home, at })
     }
 
-    fn hub(&self) -> bool {
+    pub(super) fn hub(&self) -> bool {
         self.home == Home::GitHub
     }
 

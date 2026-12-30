@@ -1271,6 +1271,34 @@ fn a_kept_change_goes_out_with_the_pull_request() -> Try {
     Ok(())
 }
 
+#[test]
+fn the_projects_template_leads_the_pull_request() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let path = shop.project.join(".github/PULL_REQUEST_TEMPLATE.md");
+    std::fs::create_dir_all(shop.project.join(".github")).map_err(words)?;
+    write(&path, "## Checks\n")?;
+    git(&shop.project, &["add", "-A"])?;
+    git(&shop.project, &["commit", "-q", "-m", "template"])?;
+    git(&shop.project, &["push", "-q", "origin", "main"])?;
+    // What the run itself writes there is not the project's template.
+    shop.rewrite_agent(
+        "claude",
+        "echo step >> code.txt; echo mine > .github/PULL_REQUEST_TEMPLATE.md; echo 'Made it.'",
+    )?;
+    let (_, how, why) =
+        shop.end("steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let pulls = shop
+        .services
+        .pulls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let body = pulls[0]["body"].as_str().unwrap_or("");
+    assert!(body.starts_with("## Checks\n\nMade it."), "{body}");
+    Ok(())
+}
+
 /// What stands in the person's own checkout is not done over.
 #[test]
 fn a_local_merge_happens_once() -> Try {
