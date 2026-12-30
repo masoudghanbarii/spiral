@@ -2928,6 +2928,19 @@ pub fn workitems_payload(home: &str) -> Value {
         }
     };
     let trace_reads = batch.stats.store_ops;
+    // Items whose history exists and could not be read (issue #5002):
+    // named, never passed off as empty. The path and cause stay in the log.
+    let unreadable: Vec<String> = batch
+        .unreadable()
+        .into_iter()
+        .map(|(item, fault)| {
+            eprintln!(
+                "workitems attempt {}: unreadable trace for {item}: {fault}",
+                attempt.as_str()
+            );
+            item.to_string()
+        })
+        .collect();
     let (spans_by_item, parse_errors) = batch.into_spans();
     // The trigger rules table (issue #141): loaded once, the same read
     // the manual-run endpoint makes - every row's `manual_run` field
@@ -2989,14 +3002,11 @@ pub fn workitems_payload(home: &str) -> Value {
         // answers changed items, so an item-less view here is the
         // cache's own - take the encoded row, never re-fold.
         let Some(view) = views.get(item) else {
-            let (ts, label, row) = {
-                let mut cache = WORKITEMS_CACHE
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let entry = cache.get_mut(item).expect("the fold ran for a cached item");
-                (entry.ts, entry.label.clone(), entry.row.clone())
-            };
-            rows.push((ts, label, row));
+            // This request's own copy: another request (or home) may have
+            // evicted the shared cache entry since it was read above.
+            if let Some(row) = cached.remove(item) {
+                rows.push(row);
+            }
             continue;
         };
         // The pipeline-board card context (issue #103): run count,
@@ -3116,6 +3126,7 @@ pub fn workitems_payload(home: &str) -> Value {
     serde_json::json!({
         "items": items,
         "parse_errors": parse_errors,
+        "unreadable_items": unreadable,
         // The batch layer's operation counts (issue #179): the store
         // read operations this build issued - a fixed small number per
         // request (one bulk fetch), where the per-item pattern grew with

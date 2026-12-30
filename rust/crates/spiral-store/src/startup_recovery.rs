@@ -524,18 +524,26 @@ mod tests {
     use std::sync::Arc;
 
     /// A temporary store home, unique per construction, removed on
-    /// drop - even when the test body panics.
+    /// drop - even when the test body panics. It lies in a root of its
+    /// own, so the backups a recovery puts beside it go with it: in the
+    /// shared temp dir they piled up, and a later process with the same
+    /// pid took an earlier one's backup for its own (issue #4947).
     struct TempHome(PathBuf);
 
     impl TempHome {
         fn new() -> TempHome {
             static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!(
-                "spiral-startup-recovery-{}-{n}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&dir);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir()
+                .join(format!(
+                    "spiral-startup-recovery-{}-{n}-{nanos}",
+                    std::process::id()
+                ))
+                .join("home");
             fs::create_dir_all(&dir).expect("temp home");
             TempHome(dir)
         }
@@ -552,7 +560,7 @@ mod tests {
 
     impl Drop for TempHome {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(self.0.parent().unwrap_or(&self.0));
         }
     }
 
@@ -596,6 +604,19 @@ mod tests {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with(&format!("{name}{BACKUP_INFIX}")))
             })
+    }
+
+    #[test]
+    fn a_temp_home_takes_its_backups_with_it() -> io::Result<()> {
+        let home = TempHome::new();
+        let root = home.path().parent().map(Path::to_path_buf);
+        let root = root.ok_or_else(|| io::Error::other("no root"))?;
+        assert_ne!(root, std::env::temp_dir(), "a root of its own");
+        write(&backup_path(home.path()).join("left.json"), "{}");
+        assert!(sibling_backup(home.path()).is_some());
+        drop(home);
+        assert!(!root.exists(), "nothing is left for a later run");
+        Ok(())
     }
 
     // ---- pitfall 1: a stale schema is caught and the process starts ----

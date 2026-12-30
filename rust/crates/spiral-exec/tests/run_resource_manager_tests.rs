@@ -20,7 +20,7 @@ use spiral_store::trace::TraceStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static N: AtomicU64 = AtomicU64::new(0);
 
@@ -161,10 +161,19 @@ fn test_full_process_tree_cancellation() {
             .unwrap()
     });
 
-    // Give the children a moment to start, then cancel by pid.
-    std::thread::sleep(Duration::from_millis(200));
-    let pid = manager.child_pid("octo/repo#3");
+    // Wait until the step is tracked, then cancel by pid. A loaded
+    // machine may take far longer than a fixed nap (issue #4947).
+    let end = Instant::now() + Duration::from_secs(30);
+    let pid = loop {
+        let pid = manager.child_pid("octo/repo#3");
+        if pid.is_some() || Instant::now() >= end {
+            break pid;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert!(pid.is_some(), "the step should be tracked");
+    // Let the shell start its children, so there is a tree to kill.
+    std::thread::sleep(Duration::from_millis(200));
     assert!(manager.cancel_step("octo/repo#3"));
 
     let outcome = handle.join().unwrap();
