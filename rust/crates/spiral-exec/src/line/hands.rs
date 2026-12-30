@@ -705,7 +705,14 @@ impl Desk<'_> {
         let begun = Instant::now();
         let mut wait = 10;
         loop {
-            match self.settled(&code, &commit)? {
+            let stands = self.settled(&code, &commit)?;
+            // Read on every look, the first too: a branch that conflicts
+            // may get no check at all.
+            let conflict = self.conflict(&code, &commit)?;
+            if let (Some(why), false) = (&conflict, matches!(stands, Checks::Red(_))) {
+                return Err(Trouble::for_good(why.clone()));
+            }
+            match stands {
                 Checks::Green => {
                     let mut out = self.outcome(&self.work.about.code);
                     out.values.insert("checked".into(), commit);
@@ -713,7 +720,10 @@ impl Desk<'_> {
                     return Ok(out);
                 }
                 Checks::Red(names) => {
-                    let why = format!("These checks failed: {}.", names.join(", "));
+                    let mut why = format!("These checks failed: {}.", names.join(", "));
+                    if let Some(conflict) = conflict {
+                        why = format!("{why} {conflict}");
+                    }
                     return Err(Trouble::for_good(why));
                 }
                 Checks::None if begun.elapsed() > self.long(NO_CHECKS) => {
@@ -727,6 +737,30 @@ impl Desk<'_> {
             }
             self.pause(wait)?;
             wait = (wait * 3 / 2).min(60);
+        }
+    }
+
+    /// What to say when the run's pull request conflicts at `commit`. The
+    /// next agent to write code reads it.
+    fn conflict(&self, code: &Code, commit: &str) -> Result<Option<String>, Trouble> {
+        let branch = self.tree()?.branch;
+        let read = code.pull(For::Pull, &branch).and_then(|pull| {
+            let Some(pull) = pull.filter(|one| one.open && one.head == commit) else {
+                return Ok(None);
+            };
+            let base = code.conflict(&pull)?;
+            Ok(base.map(|base| {
+                format!(
+                    "The pull request {} conflicts with `{base}`. Merge `{base}` into the branch and resolve the conflicts.",
+                    pull.url
+                )
+            }))
+        });
+        // What cannot be read is no conflict: the checks still decide, and
+        // the host refuses a merge that conflicts.
+        match read {
+            Err(Trouble::Stopped) => Err(Trouble::Stopped),
+            other => Ok(other.unwrap_or(None)),
         }
     }
 
