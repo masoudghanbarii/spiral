@@ -133,6 +133,12 @@ pub enum ShellAction {
     FilterItems(String),
     /// Show one of the sidebar's lists.
     OpenLibrary(crate::library::Kind),
+    /// One of the project's tabs.
+    ProjectTab(crate::screens::dashboard::Tab),
+    /// A filter of the Dashboard.
+    Dashboard(spiral_core::dashboard::FilterAct),
+    /// Read the Dashboard's store again.
+    RefreshDashboard,
     /// A list's row.
     Library(crate::library::Act),
     /// A change on the factory's canvas.

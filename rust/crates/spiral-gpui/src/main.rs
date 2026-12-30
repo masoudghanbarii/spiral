@@ -49,6 +49,7 @@ use spiral_gpui::kit::loader;
 use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::rename::{self, Renaming, Target};
+use spiral_gpui::screens::dashboard::Tab;
 use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
@@ -93,6 +94,7 @@ const SCROLL_STEP: f32 = 80.0;
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
 
+mod dashboard_acts;
 mod factory_acts;
 
 /// How often the factory file is read again while its canvas shows.
@@ -176,6 +178,8 @@ enum Screen {
     Templates,
     /// A list of agents or skills.
     Library,
+    /// What the project's runs have recorded.
+    Dashboard,
 }
 
 impl Screen {
@@ -371,6 +375,8 @@ struct Shell {
     bells: usize,
     /// What of the sessions goes to disk.
     keeper: shell_history::Keeper,
+    /// The project's Dashboard, its filter and what it read.
+    dashboard: dashboard_acts::Shown,
     /// The list of agents or skills last opened.
     library: shell_library::Shown,
     /// What the open search looks through.
@@ -1224,6 +1230,7 @@ impl Shell {
             bells: 0,
             keeper: Default::default(),
             library: Default::default(),
+            dashboard: Default::default(),
             found: Default::default(),
             user_home: (!cfg!(test))
                 .then(|| std::env::var_os("HOME").map(Into::into))
@@ -1426,6 +1433,9 @@ impl Shell {
             }
             ShellAction::OpenLibrary(kind) => self.open_library(kind, window, cx),
             ShellAction::Library(act) => self.library_act(act, window, cx),
+            ShellAction::ProjectTab(tab) => self.open_tab(tab, window, cx),
+            ShellAction::Dashboard(act) => self.dashboard_act(act, cx),
+            ShellAction::RefreshDashboard => self.read_dashboard(false, cx),
             ShellAction::UseTemplate(own, name) => self.use_template(own, &name, window, cx),
             ShellAction::KeepTemplate => self.keep_template(window, cx),
             ShellAction::Factory(act) => self.act_on_factory(act, cx),
@@ -3143,6 +3153,10 @@ impl Shell {
         ];
         if let Some(place) = &self.state.desk.place {
             pages.push((
+                "Open project dashboard".into(),
+                ShellAction::ProjectTab(Tab::Dashboard),
+            ));
+            pages.push((
                 "Open project agents".into(),
                 ShellAction::OpenLibrary(Kind::Agents(place.clone())),
             ));
@@ -4080,7 +4094,9 @@ impl Shell {
             Screen::Terminal => context::TERMINAL,
             Screen::Factory | Screen::FactoryFile => context::FACTORY,
             Screen::Fleet => context::WORK,
-            Screen::Overview | Screen::Templates | Screen::Library => context::OTHER,
+            Screen::Overview | Screen::Templates | Screen::Library | Screen::Dashboard => {
+                context::OTHER
+            }
         };
         let chord = keys_in_force::chord(&event.keystroke);
         let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
@@ -5701,7 +5717,8 @@ impl Render for Shell {
                     | Screen::Overview
                     | Screen::Factory
                     | Screen::Templates
-                    | Screen::Library => None,
+                    | Screen::Library
+                    | Screen::Dashboard => None,
                     Screen::FactoryFile => self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
                         TitleBarStatus::Diff {
                             added: tree.added,
@@ -5718,131 +5735,145 @@ impl Render for Shell {
             .child(
                 beside(
                     sidebar,
-                    match self.screen {
-                        Screen::NewConversation => {
-                            new_agent_conversation(&conversation, &self.talk_scroll, &on)
-                                .into_any_element()
-                        }
-                        Screen::Terminal => terminal(
-                            &terminal::View {
-                                hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
-                                tree: self.terminal_tree().cloned(),
-                                prompt: search(Field::Command),
-                                healthy: self.stream(),
-                                blocks: self.blocks_view.clone(),
-                                running: self.blocks.running(),
-                                find: self.find_view(),
-                            },
-                            &self.blocks_scroll,
-                            &on,
-                        )
-                        .into_any_element(),
-                        Screen::Overview => {
-                            fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
-                        }
-                        Screen::Factory => match &line {
-                            Some((view, flow, file)) => {
-                                factory(view, flow, file, &on).into_any_element()
+                    self.under_tabs(
+                        &on,
+                        match self.screen {
+                            Screen::NewConversation => {
+                                new_agent_conversation(&conversation, &self.talk_scroll, &on)
+                                    .into_any_element()
                             }
-                            // The project went away under it.
-                            None => div().into_any_element(),
-                        },
-                        Screen::Templates => {
-                            templates::templates(&self.templates_view(), &on).into_any_element()
-                        }
-                        Screen::Library => spiral_gpui::screens::library::library(
-                            &self.library.view,
-                            &self.library.scroll,
-                            &on,
-                        )
-                        .into_any_element(),
-                        Screen::FactoryFile => match &file {
-                            Some((view, page)) => factory_yaml(view, page, &on).into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        Screen::Fleet => div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .h_full()
-                                            .debug_selector(|| "primary".into())
-                                            .track_focus(&self.work_focus)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.field = None;
-                                                    window.focus(&this.work_focus, cx)
-                                                }),
-                                            )
-                                            .child(match &self.pane_view {
-                                                Some(view) => pane_panel(
-                                                    view.clone(),
-                                                    &self.pane_scroll,
-                                                    close_pane,
-                                                    open_on_github,
-                                                    follow_latest,
-                                                )
-                                                .into_any_element(),
-                                                None => work_items_panel(
-                                                    WorkItems {
-                                                        hints: keys_in_force::Hints::of(
-                                                            &keys_in_force::keymap(cx),
-                                                        ),
-                                                        rows: self.rows.clone(),
-                                                        selected: self.state.selected.as_ref(),
-                                                        stage: self.state.desk.stage.label(),
-                                                        sort: self.state.desk.sort.label(),
-                                                        agent: self.state.desk.agent.as_deref(),
-                                                        blank,
-                                                        assigning,
-                                                        scroll: &self.list_scroll,
-                                                    },
-                                                    assign_label,
-                                                    on_assign,
-                                                    &on,
-                                                )
-                                                .into_any_element(),
-                                            })
-                                            .when(work_focused, |zone| zone.child(focus_ring())),
-                                    )
-                                    .children(docked_inspector),
-                            )
-                            // What a desk action came to, in its own row (issue
-                            // #3949): a strip under the list and the Inspector,
-                            // never a column between them, and gone once its time
-                            // has passed.
-                            .when_some(
-                                self.notice
-                                    .as_ref()
-                                    .map(|(ok, text, _)| (*ok, text.clone())),
-                                |body, (ok, text)| {
-                                    body.child(
-                                        div()
-                                            .border_t_1()
-                                            .border_color(rgb(BORDER))
-                                            .py(px(8.0))
-                                            .px(px(18.0))
-                                            .font_family(FONT_UI)
-                                            .text_size(px(BODY_SIZE))
-                                            .text_color(rgb(if ok { TEXT } else { GOLD400 }))
-                                            .child(text),
-                                    )
+                            Screen::Terminal => terminal(
+                                &terminal::View {
+                                    hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
+                                    tree: self.terminal_tree().cloned(),
+                                    prompt: search(Field::Command),
+                                    healthy: self.stream(),
+                                    blocks: self.blocks_view.clone(),
+                                    running: self.blocks.running(),
+                                    find: self.find_view(),
                                 },
+                                &self.blocks_scroll,
+                                &on,
                             )
                             .into_any_element(),
-                    },
+                            Screen::Overview => {
+                                fleet(&core_desk::overview(&self.state), blank, &on)
+                                    .into_any_element()
+                            }
+                            Screen::Factory => match &line {
+                                Some((view, flow, file)) => {
+                                    factory(view, flow, file, &on).into_any_element()
+                                }
+                                // The project went away under it.
+                                None => div().into_any_element(),
+                            },
+                            Screen::Templates => {
+                                templates::templates(&self.templates_view(), &on).into_any_element()
+                            }
+                            Screen::Library => spiral_gpui::screens::library::library(
+                                &self.library.view,
+                                &self.library.scroll,
+                                &on,
+                            )
+                            .into_any_element(),
+                            Screen::FactoryFile => match &file {
+                                Some((view, page)) => {
+                                    factory_yaml(view, page, &on).into_any_element()
+                                }
+                                None => div().into_any_element(),
+                            },
+                            Screen::Fleet => div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .h_full()
+                                                .debug_selector(|| "primary".into())
+                                                .track_focus(&self.work_focus)
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, window, cx| {
+                                                        this.field = None;
+                                                        window.focus(&this.work_focus, cx)
+                                                    }),
+                                                )
+                                                .child(match &self.pane_view {
+                                                    Some(view) => pane_panel(
+                                                        view.clone(),
+                                                        &self.pane_scroll,
+                                                        close_pane,
+                                                        open_on_github,
+                                                        follow_latest,
+                                                    )
+                                                    .into_any_element(),
+                                                    None => work_items_panel(
+                                                        WorkItems {
+                                                            hints: keys_in_force::Hints::of(
+                                                                &keys_in_force::keymap(cx),
+                                                            ),
+                                                            rows: self.rows.clone(),
+                                                            selected: self.state.selected.as_ref(),
+                                                            stage: self.state.desk.stage.label(),
+                                                            sort: self.state.desk.sort.label(),
+                                                            agent: self.state.desk.agent.as_deref(),
+                                                            blank,
+                                                            assigning,
+                                                            scroll: &self.list_scroll,
+                                                        },
+                                                        assign_label,
+                                                        on_assign,
+                                                        &on,
+                                                    )
+                                                    .into_any_element(),
+                                                })
+                                                .when(work_focused, |zone| {
+                                                    zone.child(focus_ring())
+                                                }),
+                                        )
+                                        .children(docked_inspector),
+                                )
+                                // What a desk action came to, in its own row (issue
+                                // #3949): a strip under the list and the Inspector,
+                                // never a column between them, and gone once its time
+                                // has passed.
+                                .when_some(
+                                    self.notice
+                                        .as_ref()
+                                        .map(|(ok, text, _)| (*ok, text.clone())),
+                                    |body, (ok, text)| {
+                                        body.child(
+                                            div()
+                                                .border_t_1()
+                                                .border_color(rgb(BORDER))
+                                                .py(px(8.0))
+                                                .px(px(18.0))
+                                                .font_family(FONT_UI)
+                                                .text_size(px(BODY_SIZE))
+                                                .text_color(rgb(if ok { TEXT } else { GOLD400 }))
+                                                .child(text),
+                                        )
+                                    },
+                                )
+                                .into_any_element(),
+                            Screen::Dashboard => spiral_gpui::screens::dashboard::dashboard(
+                                &self.dashboard.view,
+                                &self.dashboard.scroll,
+                                &on,
+                            )
+                            .into_any_element(),
+                        },
+                    ),
                 )
                 .children(docked_changes)
                 .relative()
@@ -5962,6 +5993,17 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                // ⌃1 to ⌃5 are the project's tabs.
+                let held = event.keystroke.modifiers;
+                if held.control && !held.platform && !held.alt && !held.shift {
+                    let digit = key.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                    let tab = digit.and_then(|at| Tab::ALL.get(at).copied());
+                    if let (Some(tab), Some(_)) = (tab, this.tabbed()) {
+                        this.open_tab(tab, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 // The person's bindings go first (issue #4692).
                 if this.shortcut(event, window, cx) {
                     cx.stop_propagation();
@@ -5991,6 +6033,9 @@ impl Render for Shell {
                     }
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
+                    }
+                    (_, Screen::Dashboard) => {
+                        this.field.is_none() && this.dashboard_key(event, window, cx)
                     }
                     (_, Screen::Library) => {
                         this.field.is_none() && this.library_key(event, window, cx)
@@ -9144,7 +9189,12 @@ mod tests {
         cx.simulate_keystrokes("cmd-z cmd-z");
         assert_eq!(text(&shell, cx), written);
         // The mouse: a click in "version: 1", then a drag over one line.
-        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        // The project's tabs stand over the file.
+        let tabs = cx
+            .debug_bounds("project-tabs")
+            .map(|bounds| bounds.size.height);
+        let tabs = tabs.unwrap_or_default();
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y) + tabs);
         let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
         cx.simulate_keystrokes("cmd-up");
         cx.simulate_mouse_down(at(343.0, 212.0), left, none);

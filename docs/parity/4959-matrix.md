@@ -16,13 +16,13 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 
 | Section | Rows | By status |
 |---|---|---|
-| A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
+| A. Kite: Main window (20 of 20) | 20 | 8 missing, 12 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
 | C. Settings items | 291 | 8 blocked, 8 fake, 11 missing, 151 removed, 113 unverified |
-| D. Main window controls | 97 | 2 blocked, 1 fake, 14 missing, 1 removed, 79 unverified |
-| **Total** | **555** | 10 blocked, 9 fake, 61 missing, 177 removed, 298 unverified |
+| D. Main window controls | 97 | 2 blocked, 1 fake, 3 missing, 1 removed, 90 unverified |
+| **Total** | **555** | 10 blocked, 9 fake, 48 missing, 177 removed, 311 unverified |
 
 ## Slices and acceptance scripts
 
@@ -67,8 +67,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
 | K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
 | K16 | Factory overview `f3132956` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
-| K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
-| K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
+| K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: real figures only; bars instead of the line and scatter charts, repository chips, no eval score, no click-through |
+| K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through |
 | K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
 | K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
 
@@ -588,7 +588,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W55 | YAML > resize panel | Drag its left side (or [ and ]), kept; double-click for the drawn width | ~/.spiral/gpui-factory-panel | spiral-gpui | ---- | unverified | S1: the canvas YAML panel; no click-through |
 | W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1 |
-| W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | none | ---- | missing | S4 |
+| W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | screens/dashboard.rs, dashboard_acts.rs | TK-- | unverified | S4: tabs; ⌃1 to ⌃5 |
 | W61 | Sidebar > remove project | Takes it off the list | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
 | W62 | Menu bar > File: New Agent Conversation, Open Terminal, Open Settings File, Close Window | Each acts | menus | none | ---- | unverified | S0 |
 | W63 | Menu bar > Help: Documentation, Keyboard Shortcuts, Changelog, Report an Issue | Each acts | menus | none | ---- | unverified | S0 |
@@ -606,16 +606,16 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W75 | Inspector (block) > add port, add conditional case, conditional outputs | A switch takes and drops cases, a parallel takes branches, a plain step takes a condition; new output appears | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
 | W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
 | W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
-| W78 | Dashboard > quality by Spiral version | Real series or empty state | runs | none | ---- | missing | S4 |
-| W79 | Dashboard > Spiral, version and date filters | Filter every panel | memory | none | ---- | missing | S4 |
-| W80 | Dashboard > date dropdown with version ship days | Ship days marked | releases | none | ---- | missing | S4 |
-| W81 | Dashboard > cost against quality by version | Real or empty | runs | none | ---- | missing | S4 |
-| W82 | Dashboard > human attention budget | Real or empty | runs | none | ---- | missing | S4 |
-| W83 | Dashboard > ranked bottlenecks | Ranked from runs or empty | runs | none | ---- | missing | S4 |
-| W84 | Dashboard > proposals blocked by boundary | List or empty | boundary policy | none | ---- | missing | S4 |
-| W85 | Dashboard > human interventions | Count with source or empty | runs | none | ---- | missing | S4 |
-| W86 | Dashboard > learning velocity | Real or empty | runs | none | ---- | missing | S4 |
-| W87 | Dashboard > per metric real data or empty state | No sample numbers | runs | none | ---- | missing | S4 |
+| W78 | Dashboard > quality by Spiral version | Real series or empty state | the trace store | spiral-core, spiral-gpui | TKEE | unverified | S4: verified and first-pass CI rates per factory version; no eval score exists |
+| W79 | Dashboard > Spiral, version and date filters | Filter every panel | memory | spiral-core, spiral-gpui | TKEE | unverified | S4: a Spiral is a repository's one factory |
+| W80 | Dashboard > date dropdown with version ship days | Ship days marked | the trace store | spiral-core, spiral-gpui | TKEE | unverified | S4: marks a version's first run and release_published days |
+| W81 | Dashboard > cost against quality by version | Real or empty | the trace store (usage_cost) | spiral-core, spiral-gpui | TKEE | unverified | S4: empty until a run records a cost |
+| W82 | Dashboard > human attention budget | Real or empty | none recorded | spiral-gpui | T-E- | unverified | S4: empty state only; nothing records human minutes |
+| W83 | Dashboard > ranked bottlenecks | Ranked from runs or empty | the trace store | spiral-core, spiral-gpui | T-E- | unverified | S4: waits ranked by total time; rows do not open the canvas |
+| W84 | Dashboard > proposals blocked by boundary | List or empty | proposal_blocked spans | spiral-core, spiral-gpui | T-E- | unverified | S4: spiral analyze records frozen-path blocks from now on |
+| W85 | Dashboard > human interventions | Count with source or empty | the trace store | spiral-core, spiral-gpui | T-E- | unverified | S4: force starts, stops, answers, review decisions |
+| W86 | Dashboard > learning velocity | Real or empty | experiment spans | spiral-core, spiral-gpui | T-E- | unverified | S4: median over kept experiments |
+| W87 | Dashboard > per metric real data or empty state | No sample numbers | the trace store | spiral-core, spiral-gpui | TKEE | unverified | S4 |
 | W88 | Hill climb > trace collector | Collects run traces | trace store | none | ---- | unverified | S4 |
 | W89 | Hill climb > analysis agent | Proposes changes from traces | spiral analyze | none | ---- | unverified | S4 |
 | W90 | Hill climb > eval gate | Blocks a worse change | trial verdicts in run.rs | none | ---- | unverified | S4 |

@@ -249,6 +249,13 @@ pub(crate) fn analyze_pass(
         };
         if let Err(e) = signatures::validate_proposal(&proposal, factory) {
             counts.rejected += 1;
+            if let (false, Some(path)) = (dry_run, signatures::frozen_path(&proposal, factory)) {
+                let blocked =
+                    signatures::proposal_blocked_span(&proposal, path, now, factory_version);
+                if let Err(e) = store.append(&blocked) {
+                    eprintln!("spiral analyze: could not append proposal_blocked span: {e}");
+                }
+            }
             eprintln!(
                 "spiral analyze: rejected proposal for {}: {e}",
                 candidate.hash
