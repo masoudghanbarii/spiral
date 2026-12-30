@@ -263,9 +263,18 @@ function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(functi
 // (pitfall 1). The pill is never removed and never hides at zero
 // (pitfall 3): '…' until the first fold, then '0 running'.
 let lastRunningRevision=-1;
-async function pollRunning(){try{const res=await fetch('/api/running_agents',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderRunning(await res.json());}catch(e){document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;}}
+// Overlapping reads settle in any order (issue #5161): a list takes an answer,
+// or a failure, only when no read started later has already answered it.
+const shown={};let asked=0;
+async function latest(list,read,show,failed){const mine=++asked;
+try{const d=await read();if(mine<(shown[list]||0))return;shown[list]=mine;show(d);}
+catch(e){if(mine>=(shown[list]||0))failed(e);}}
+async function getJson(url){const res=await fetch(url,{cache:'no-store'});
+if(!res.ok)throw new Error('HTTP '+res.status);return res.json();}
+function panelFailed(id,what){return function(e){document.getElementById(id).innerHTML=
+'<span class="dim">'+what+' fetch failed: '+esc(String(e))+'</span>';};}
+function pollRunning(){return latest('running',()=>getJson('/api/running_agents'),renderRunning,
+e=>{document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;});}
 function renderRunning(d){const n=d.count==null?0:d.count;
 const pillEl=document.getElementById('agents');
 pillEl.className='pill '+(n>0?'ok':'dim');
@@ -273,6 +282,11 @@ pillEl.textContent=n+' running';
 pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'-':d.revision));
 if(d.revision!=null)lastRunningRevision=d.revision;
 document.title='issue-agent · '+(n>0?n+' running':'idle');
+const held=new Map((d.owners||[]).map(o=>[o.item,o]));
+document.getElementById('inflight').innerHTML=(d.owners===null?'<div class="warnbar" role="alert">⚠ run ownership ledger unreadable - owners unknown</div>':'')+
+(!(d.agents||[]).length?'<span class="dim">none</span>':'<table><tr><th>item</th><th>phase</th><th>owner run</th><th>epoch</th><th>holder</th><th>claimed</th></tr>'+
+d.agents.map(a=>{const o=held.get(a.agent_id)||{};return '<tr><td>'+esc(a.agent_id)+'</td><td>'+esc(a.phase)+'</td><td>'+esc(o.run==null?'-':o.run)+'</td><td>'+
+esc(o.epoch==null?'-':o.epoch)+'</td><td class="dim">'+esc(o.holder||'-')+'</td><td>'+relTime(o.claimed_iso)+'</td></tr>';}).join('')+'</table>');
 }
 function supervisorCell(v){
 if(!v)return '<span class="dim">-</span>';
@@ -653,14 +667,16 @@ if(stageState.status)p.push('status='+encodeURIComponent(stageState.status));
 if(stageState.filter)p.push('filter='+encodeURIComponent(stageState.filter));
 if(stageState.cursor&&!reset)p.push('cursor='+encodeURIComponent(stageState.cursor));
 return p.join('&');}
-async function loadStage(reset){if(!stageState.stage)return;
-try{const res=await fetch('/api/stage_history?'+stageParams(reset),{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);const d=await res.json();
+let stageFetch=0;
+async function loadStage(reset){if(!stageState.stage)return;const mine=++stageFetch;
+try{const d=await getJson('/api/stage_history?'+stageParams(reset));
+if(mine!==stageFetch)return;
 if(reset)stageState.items=[];
 stageState.items=stageState.items.concat(d.runs||[]);
 stageState.cursor=d.next_cursor||null;renderStage(d);
 const err=document.getElementById('stageError');err.textContent='';
 document.getElementById('stageFilter').removeAttribute('aria-invalid');}catch(e){
+if(mine!==stageFetch)return;
 const err=document.getElementById('stageError');
 err.textContent='stage history fetch failed: '+esc(String(e));
 document.getElementById('stageFilter').setAttribute('aria-invalid','true');}}
@@ -832,10 +848,7 @@ if(!cols[stage].length)out+='<span class="dim">-</span>';
 out+='</td>';});
 out+='</tr></table><div class="dim" style="padding:4px 8px 0">a stage column header opens that stage\'s run history (issue #103); task cards carry run context</div>';
 document.getElementById('board').innerHTML=out;}
-async function pollItems(){try{const res=await fetch('/api/workitems',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderItems(await res.json());}catch(e){document.getElementById('workitems').innerHTML=
-'<span class="dim">work items fetch failed: '+esc(String(e))+'</span>';}}
+function pollItems(){return latest('workitems',()=>getJson('/api/workitems'),renderItems,panelFailed('workitems','work items'));}
 // The outcome pill (issue #217): the class comes from the card's own
 // `classification` when the API spells one - `failure` bad, `success`
 // ok, `non_failure_stop` and `in_progress` warn - falling back to the
@@ -863,10 +876,7 @@ rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+
 '<td>'+esc(c.runner||'-')+'</td><td>'+relTime(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>tokens in / out (incl. thinking)</th><th>tok/s (incl. thinking)</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>sandbox</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+compactCount(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
-async function pollScorecards(){try{const res=await fetch('/api/scorecards',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderScorecards(await res.json());}catch(e){document.getElementById('scorecards').innerHTML=
-'<span class="dim">scorecards fetch failed: '+esc(String(e))+'</span>';}}
+function pollScorecards(){return latest('scorecards',()=>getJson('/api/scorecards'),renderScorecards,panelFailed('scorecards','scorecards'));}
 function pct(v){return v==null?'-':(100*v).toFixed(1)+'%';}
 function metricsRow(f){const lead=(f.factory!=null)?('<code>'+esc(f.factory)+'</code>'):'<span class="dim">(fleet)</span>';
 return '<tr><td>'+lead+'</td><td>'+esc(f.runs==null?'-':f.runs)+'</td><td>'+esc(f.items==null?'-':f.items)+
@@ -884,10 +894,7 @@ el.innerHTML='<table><tr><th>version</th><th>runs</th><th>items</th><th>shipped<
 '<th>runs / shipped</th><th>median duration</th><th>pool hit</th><th>cold start</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">over the finished runs of the trace store · '+
 esc((d.by_factory||[]).length)+' factory version(s) · pool hit / cold start over the runs that recorded a sandbox allocation (issue #328)</div>';}
-async function pollMetrics(){try{const res=await fetch('/api/metrics',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderMetrics(await res.json());}catch(e){document.getElementById('metrics').innerHTML=
-'<span class="dim">metrics fetch failed: '+esc(String(e))+'</span>';}}
+function pollMetrics(){return latest('metrics',()=>getJson('/api/metrics'),renderMetrics,panelFailed('metrics','metrics'));}
 // The pipelines section (issue #206): the stored definitions read from
 // the list endpoint, each definition's live loop fold from its status
 // read - the `now` pin keeps the elapsed times honest across the two
@@ -905,14 +912,12 @@ const live=(loopGroups||[]).flat();
 if(!live.length){el.innerHTML+='<div class="dim" style="padding:6px 8px 0">no live loops in the trace store</div>';return;}
 let liveRows=live.map(function(l){return '<tr><td><code>'+esc(l.pipeline)+'</code></td><td>'+esc(l.loop_name)+'</td><td>'+esc(l.item||'-')+'</td><td>'+(l.run==null?'-':'#'+esc(l.run))+'</td><td>'+esc(l.iteration)+'</td><td>'+pill(l.done?'ok':(l.status==='failed'?'bad':'warn'),l.status)+'</td><td>'+fmtS(l.elapsed_s)+'</td></tr>';}).join('');
 el.innerHTML+='<div class="dim" style="padding:6px 8px 0">live loops ('+esc(live.length)+'), newest iteration deciding</div><table><tr><th>pipeline</th><th>loop</th><th>item</th><th>run</th><th>iter</th><th>status</th><th>elapsed</th></tr>'+liveRows+'</table>';}
-async function pollPipelines(){try{const res=await fetch('/api/pipelines',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-const list=await res.json();
+async function readPipelines(){const list=await getJson('/api/pipelines');
 const defs=list.pipelines||[];
 const now=Math.floor(Date.now()/1000);
 const loopGroups=await Promise.all(defs.map(function(p){return fetch('/api/pipelines/'+encodeURIComponent(p.name)+'/status?now='+now,{cache:'no-store'}).then(function(r){return r.ok?r.json():{loops:[]};});}));
-renderPipelines(list,loopGroups);}catch(e){document.getElementById('pipelines').innerHTML=
-'<span class="dim">pipelines fetch failed: '+esc(String(e))+'</span>';}}
+return [list,loopGroups];}
+async function pollPipelines(){return latest('pipelines',readPipelines,d=>renderPipelines(d[0],d[1]),panelFailed('pipelines','pipelines'));}
 // The automations section (issue #1650): the `automation/` store's
 // declared automations with their live state, read from the list
 // endpoint - the same strictly-opt-in read GET /api/automations
@@ -929,10 +934,7 @@ rows.map(function(a){
  const enabled=a.enabled?pill('ok','on'):pill('dim','off');
  return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'-')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'-')+'</td><td>'+esc(a.model_source||'-')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
-async function pollAutomations(){try{const res=await fetch('/api/automations',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderAutomations(await res.json());}catch(e){document.getElementById('automations').innerHTML=
-'<span class="dim">automations fetch failed: '+esc(String(e))+'</span>';}}
+function pollAutomations(){return latest('automations',()=>getJson('/api/automations'),renderAutomations,panelFailed('automations','automations'));}
 // The provider-status view (issue #352): every configured model
 // provider's live state - reachability, model count and last probe
 // time - read from the providers endpoint, which probes each provider
@@ -951,10 +953,7 @@ rows.map(function(p){
  const probe=p.probed_at==null?'-':relTime(new Date(p.probed_at*1000).toISOString());
  return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'-')+'</code></td><td>'+esc(p.kind||'-')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
-async function pollProviders(){try{const res=await fetch('/api/providers',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderProviders(await res.json());}catch(e){document.getElementById('providers').innerHTML=
-'<span class="dim">providers fetch failed: '+esc(String(e))+'</span>';}}
+function pollProviders(){return latest('providers',()=>getJson('/api/providers'),renderProviders,panelFailed('providers','providers'));}
 function renderOutbox(d){const el=document.getElementById('outbox');
 const c=d.counts||{};
 if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
@@ -968,10 +967,7 @@ el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+'
 pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
 (rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+
 '<div class="dim" style="padding:6px 8px 0">delivery history from the outbox store (issue #1594)</div>';}
-async function pollOutbox(){try{const res=await fetch('/api/outbox',{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);
-renderOutbox(await res.json());}catch(e){document.getElementById('outbox').innerHTML=
-'<span class="dim">outbox fetch failed: '+esc(String(e))+'</span>';}}
+function pollOutbox(){return latest('outbox',()=>getJson('/api/outbox'),renderOutbox,panelFailed('outbox','outbox'));}
 poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer

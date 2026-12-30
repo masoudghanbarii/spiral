@@ -20,13 +20,18 @@ use spiral_core::shortcuts::{Chord, Id, Keymap, Refusal};
 use spiral_exec::connect::{self, Connector, Wish};
 use spiral_store::connections;
 
+use crate::agent_prefs;
 use crate::caret::{Blink, Typing};
 use crate::fields::{Edit, Step};
 use crate::look::px;
 use crate::look::{self, Look};
 use crate::menus::{Command, MenuCommand};
+use crate::prefs::{self, Switch};
 use crate::screens::settings::connectors::{self, Act};
+use crate::screens::settings::listed;
 use crate::screens::settings::looks;
+use crate::screens::settings::prefs_controls;
+use crate::screens::settings::provider_keys;
 use crate::screens::settings::shortcuts;
 use crate::screens::settings::{settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
@@ -38,6 +43,14 @@ pub const SIZE: Size<Pixels> = Size {
     width: gpui::px(1000.0),
     height: gpui::px(788.0),
 };
+
+/// Whether closing the last window ends the app, as chosen.
+pub fn quit_mode() -> gpui::QuitMode {
+    match prefs::on(Switch::QuitOnClose) {
+        true => gpui::QuitMode::LastWindowClosed,
+        false => gpui::QuitMode::Explicit,
+    }
+}
 
 /// Runs a command that is not this window's own, such as "Open Terminal".
 pub type Forward = Rc<dyn Fn(Command, &mut App)>;
@@ -73,7 +86,27 @@ enum Search {
     Shortcuts,
     /// The friend's address, on the Referrals tab.
     Friend,
+    /// The MCP servers' search.
+    Servers,
+    /// A provider's key.
+    Key(provider_keys::Provider),
 }
+
+/// A `mailto:` draft to `address` that says where to get Spiral. Whatever
+/// the address holds, it adds no header of its own.
+fn invitation(address: &str) -> String {
+    let mut to = String::new();
+    for byte in address.bytes() {
+        if byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte) {
+            to.push(char::from(byte));
+        } else {
+            to.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("mailto:{to}?subject=Try%20Spiral&body={INVITATION}")
+}
+
+const INVITATION: &str = "I%20use%20Spiral%20to%20work%20with%20coding%20agents.%20Get%20it%20here%3A%20https%3A%2F%2Fgithub.com%2Fmasoudghanbarii%2Fspiral%2Freleases";
 
 /// A search's words, with their caret.
 #[derive(Default)]
@@ -90,6 +123,7 @@ impl Line {
             caret: self.edit.caret,
             anchor: self.edit.anchor,
             caret_dark,
+            marks: Vec::new(),
         }
     }
 }
@@ -100,6 +134,16 @@ pub struct SettingsWindow {
     query: Line,
     /// The address being written on the Referrals tab.
     friend: Line,
+    /// What the Knowledge, MCP servers and Profiles tabs list.
+    listed: listed::View,
+    /// The MCP servers' search.
+    servers: Line,
+    /// The keys being written; a key is wiped once it is kept.
+    keys: [Line; 2],
+    /// Whether each provider has a kept key, and why the keychain is silent.
+    saved: ([bool; 2], Option<String>),
+    /// The keychain is being asked; `true` while a key is being changed.
+    asking: Option<bool>,
     /// The search the keyboard types into.
     typing: Option<Search>,
     blink: Blink<Search>,
@@ -147,6 +191,11 @@ impl SettingsWindow {
             tab,
             query: Line::default(),
             friend: Line::default(),
+            listed: Default::default(),
+            servers: Line::default(),
+            keys: Default::default(),
+            saved: Default::default(),
+            asking: None,
             typing: None,
             blink: Blink::default(),
             connectors: Default::default(),
@@ -164,7 +213,136 @@ impl SettingsWindow {
         };
         window.read_connections();
         window.read_shortcuts(cx);
+        if let Some(why) = agent_prefs::load(window.outside.connector.home()) {
+            window.toast = Some(("The settings file does not read".into(), why.into()));
+        }
+        window.read_page(cx);
         window
+    }
+
+    /// Read what the open tab shows from this computer.
+    fn read_page(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            SettingsTab::SpiralAgent => {
+                // A change under way reads them when it is done.
+                if self.asking != Some(true) {
+                    self.ask_keychain(None, cx);
+                }
+            }
+            tab => {
+                let folder = (self.outside.folder)(cx);
+                let home = self.outside.connector.home();
+                self.listed = listed::read(tab, home, folder.as_deref());
+            }
+        }
+    }
+
+    fn act_on_listed(&mut self, act: listed::Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            listed::Act::Search => {
+                self.typing = Some(Search::Servers);
+                window.focus(&self.focus, cx);
+            }
+            listed::Act::Open(file) => {
+                let folder = (self.outside.folder)(cx);
+                let home = self.outside.connector.home();
+                match listed::prepare(file, home, folder.as_deref()) {
+                    Ok(path) => match listed::editor(&path).spawn() {
+                        Ok(mut child) => {
+                            std::thread::spawn(move || child.wait());
+                        }
+                        Err(why) => self.say("The file did not open", why.to_string(), cx),
+                    },
+                    Err(why) => self.say("The file did not open", why, cx),
+                }
+                self.read_page(cx);
+            }
+        }
+    }
+
+    fn act_on_keys(
+        &mut self,
+        act: provider_keys::Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match act {
+            provider_keys::Act::Type(provider) => {
+                self.typing = Some(Search::Key(provider));
+                window.focus(&self.focus, cx);
+            }
+            provider_keys::Act::Save(provider) => self.save_key(provider, cx),
+            provider_keys::Act::Remove(provider) => self.ask_keychain(Some((provider, None)), cx),
+        }
+    }
+
+    /// Put the written key in the keychain and wipe the field. One that is
+    /// not taken stays in it.
+    fn save_key(&mut self, provider: provider_keys::Provider, cx: &mut Context<Self>) {
+        let key = self.keys[provider.at()].text.clone();
+        self.ask_keychain(Some((provider, Some(key))), cx);
+    }
+
+    /// Change a key, or none, then read which are kept. The keychain may wait
+    /// on the person, so it is never asked on the UI thread.
+    fn ask_keychain(
+        &mut self,
+        change: Option<(provider_keys::Provider, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        // One change at a time.
+        if change.is_some() && self.asking == Some(true) {
+            return;
+        }
+        self.asking = Some(change.is_some());
+        let connector = self.outside.connector.clone();
+        cx.spawn(async move |this, cx| {
+            let (change, done, saved) = cx
+                .background_executor()
+                .spawn(async move {
+                    let vault = connector.vault();
+                    let done = change
+                        .as_ref()
+                        .map(|(provider, key)| provider.keep(vault, key.as_deref()));
+                    let mut saved = ([false; 2], None);
+                    for provider in provider_keys::Provider::ALL {
+                        match provider.saved(vault) {
+                            Ok(is) => saved.0[provider.at()] = is,
+                            Err(why) => saved.1 = Some(why),
+                        }
+                    }
+                    (change, done, saved)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that a change overtook says nothing.
+                if change.is_none() && this.asking == Some(true) {
+                    return;
+                }
+                this.asking = None;
+                this.saved = saved;
+                match (change, done) {
+                    (Some((provider, Some(key))), Some(Ok(()))) => {
+                        let at = provider.at();
+                        if this.keys[at].text == key {
+                            this.keys[at] = Line::default();
+                            this.typing = None;
+                        }
+                        this.say("Saved", "The key is in the keychain.", cx);
+                    }
+                    (Some((_, Some(_))), Some(Err(why))) => {
+                        this.say("The key was not saved", why, cx);
+                    }
+                    (Some((_, None)), Some(Err(why))) => {
+                        this.say("The key is still kept", why, cx);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Take the bindings as they are on disk.
@@ -378,12 +556,16 @@ impl SettingsWindow {
         // The page's own search is gone with it.
         self.wanted = Line::default();
         self.friend = Line::default();
+        self.servers = Line::default();
+        self.keys = Default::default();
         self.stop_search();
         self.close_sheet();
         self.leave_shortcuts();
+        self.looks = Default::default();
         self.toast = None;
         self.read_connections();
         self.read_shortcuts(cx);
+        self.read_page(cx);
         cx.notify();
     }
 
@@ -398,13 +580,17 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Nothing sends the invitation yet, and the page says so. The address
-    /// stays in the field.
+    /// Open a draft of the invitation in the person's mail app: they send
+    /// it. The address stays in the field.
     fn invite(&mut self, cx: &mut Context<Self>) {
         match friend_address(&self.friend.text) {
             Some(address) => {
-                let body = format!("Invitations are not set up, so {address} got nothing.");
-                self.say("Nothing was sent yet", body, cx);
+                cx.open_url(&invitation(address));
+                self.say(
+                    "A draft is open in your mail app",
+                    "Send it from there.",
+                    cx,
+                );
             }
             None => self.say("Enter one email address", "Like name@example.com.", cx),
         }
@@ -595,6 +781,8 @@ impl SettingsWindow {
             Search::Connectors => Some(&mut self.wanted),
             Search::Shortcuts => Some(&mut self.find),
             Search::Friend => Some(&mut self.friend),
+            Search::Servers => Some(&mut self.servers),
+            Search::Key(provider) => Some(&mut self.keys[provider.at()]),
         }
     }
 
@@ -630,6 +818,9 @@ impl SettingsWindow {
                 window.focus(&self.focus, cx);
             }
             ShellAction::InviteFriend => self.invite(cx),
+            ShellAction::Listed(act) => self.act_on_listed(act, window, cx),
+            ShellAction::Key(act) => self.act_on_keys(act, window, cx),
+            ShellAction::Prefs(control) => self.press_pref(control, cx),
             ShellAction::Connectors(act) => self.act_on_connectors(act, window, cx),
             ShellAction::Shortcuts(act) => self.act_on_shortcuts(act, window, cx),
             ShellAction::Copy(words) => {
@@ -649,9 +840,17 @@ impl SettingsWindow {
     /// Change how the app looks and keep it; a file that does not take it
     /// leaves everything as it is, and says so.
     fn choose(&mut self, change: impl FnOnce(&mut Look), cx: &mut Context<Self>) {
-        match look::change(self.outside.connector.home(), change) {
-            Ok(()) => self.toast = None,
-            Err(why) => self.toast = Some(("Not saved".into(), why.into())),
+        let saved = look::change(self.outside.connector.home(), change);
+        // The main window is drawn by it too.
+        self.saved(saved, cx);
+    }
+
+    /// Change how the app behaves and keep it; a file that does not take it
+    /// leaves everything as it is, and says so.
+    fn press_pref(&mut self, control: prefs_controls::Control, cx: &mut Context<Self>) {
+        let home = self.outside.connector.home();
+        if let Err(why) = agent_prefs::change(home, |prefs| control.press(prefs)) {
+            self.toast = Some(("Not saved".into(), why.into()));
         }
         // The main window is drawn by it too.
         cx.refresh_windows();
@@ -659,26 +858,68 @@ impl SettingsWindow {
     }
 
     fn act_on_looks(&mut self, act: looks::Act, cx: &mut Context<Self>) {
+        use looks::{Act, Control};
         match act {
-            looks::Act::Press(looks::Control::Zoom) => self.looks.sizes = !self.looks.sizes,
-            looks::Act::Press(control) => self.choose(|look| control.toggle(look), cx),
-            looks::Act::Zoom(size) => {
-                self.looks.sizes = false;
+            Act::Press(control @ (Control::Zoom | Control::Choice(_))) => {
+                let open = self.looks.open != Some(control);
+                self.looks.open = open.then_some(control);
+            }
+            Act::Press(Control::Switch(switch)) => {
+                let home = self.outside.connector.home();
+                let saved = prefs::set(home, switch, !prefs::on(switch));
+                self.saved(saved, cx);
+                cx.set_quit_mode(quit_mode());
+            }
+            Act::Press(control) => self.choose(|look| control.toggle(look), cx),
+            Act::Zoom(size) => {
+                self.looks.open = None;
                 self.choose(|look| look.zoom = size, cx);
+            }
+            Act::Pick(choice, at) => {
+                self.looks.open = None;
+                let saved = prefs::pick(self.outside.connector.home(), choice, at);
+                self.saved(saved, cx);
             }
         }
     }
 
-    /// The Appearance tab's own keys: Tab walks the wired controls, Enter or
-    /// Space presses one, and ↑ and ↓ step through the open sizes.
+    /// Step the open list by one answer.
+    fn step_list(&mut self, down: bool, cx: &mut Context<Self>) {
+        match self.looks.open {
+            Some(looks::Control::Zoom) => self.choose(
+                |look| look.zoom = if down { look.closer() } else { look.farther() },
+                cx,
+            ),
+            Some(looks::Control::Choice(choice)) => {
+                let answers = choice.answers();
+                let now = answers
+                    .iter()
+                    .position(|one| one.0 == prefs::picked(choice));
+                let now = now.unwrap_or(0);
+                let next = match down {
+                    true => (now + 1).min(answers.len().saturating_sub(1)),
+                    false => now.saturating_sub(1),
+                };
+                let saved = prefs::pick(self.outside.connector.home(), choice, next);
+                self.saved(saved, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys of the Appearance and Features tabs: Tab walks the wired
+    /// controls, Enter or Space presses one, and ↑ and ↓ step through an open
+    /// list.
     fn looks_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        let pages = crate::screens::settings::pages_of(self.tab);
+        let order = looks::order(pages);
         let at = self
             .looks
             .cursor
-            .and_then(|cursor| looks::ORDER.iter().position(|one| *one == cursor));
+            .and_then(|cursor| order.iter().position(|one| *one == cursor));
         match key {
             "tab" => {
-                let len = looks::ORDER.len();
+                let len = order.len().max(1);
                 let next = match at {
                     Some(at) if shift => (at + len - 1) % len,
                     Some(at) => (at + 1) % len,
@@ -687,10 +928,9 @@ impl SettingsWindow {
                 };
                 self.typing = None;
                 self.looks = looks::View {
-                    cursor: looks::ORDER.get(next).copied(),
-                    sizes: false,
+                    cursor: order.get(next).copied(),
+                    open: None,
                 };
-                let pages = crate::screens::settings::pages_of(self.tab);
                 let part = self
                     .looks
                     .cursor
@@ -703,15 +943,19 @@ impl SettingsWindow {
                 Some(control) => self.act_on_looks(looks::Act::Press(control), cx),
                 None => return false,
             },
-            "up" if self.looks.sizes => self.choose(|look| look.zoom = look.farther(), cx),
-            "down" if self.looks.sizes => self.choose(|look| look.zoom = look.closer(), cx),
-            "escape" if self.looks.cursor.is_some() || self.looks.sizes => match self.looks.sizes {
-                true => self.looks.sizes = false,
-                false => self.looks.cursor = None,
-            },
+            "up" | "down" if self.looks.open.is_some() => self.step_list(key == "down", cx),
+            "escape" if self.looks.open.is_some() => self.looks.open = None,
+            "escape" if self.looks.cursor.is_some() => self.looks.cursor = None,
             _ => return false,
         }
         true
+    }
+
+    /// Say when a choice was not saved, and draw both windows by what holds.
+    fn saved(&mut self, saved: Result<(), String>, cx: &mut Context<Self>) {
+        self.toast = saved.err().map(|why| ("Not saved".into(), why.into()));
+        cx.refresh_windows();
+        cx.notify();
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -731,6 +975,12 @@ impl SettingsWindow {
             | Command::Copy
             | Command::Paste
             | Command::SelectAll => {
+                // A key does not go back out to the clipboard.
+                if matches!(self.typing, Some(Search::Key(_)))
+                    && matches!(command, Command::Copy | Command::Cut)
+                {
+                    return;
+                }
                 if let Some(line) = self.line() {
                     if line.edit.run(command, &mut line.text, cx) {
                         cx.notify();
@@ -770,12 +1020,20 @@ impl SettingsWindow {
                 self.typing = None;
                 self.find = Line::default();
             }
+            "escape" if self.typing == Some(Search::Servers) => {
+                self.typing = None;
+                self.servers = Line::default();
+            }
+            "escape" if matches!(self.typing, Some(Search::Key(_))) => {
+                self.typing = None;
+                self.keys = Default::default();
+            }
             "escape" if self.typing.is_some() => self.stop_search(),
             key if self.tab == SettingsTab::Shortcuts
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.shortcuts_key(key, keys.modifiers.shift, window, cx) => {}
-            key if self.tab == SettingsTab::Appearance
+            key if matches!(self.tab, SettingsTab::Appearance | SettingsTab::Features)
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.looks_key(key, keys.modifiers.shift, cx) => {}
@@ -786,6 +1044,7 @@ impl SettingsWindow {
                 self.typing = Some(match self.tab {
                     SettingsTab::Connectors => Search::Connectors,
                     SettingsTab::Shortcuts => Search::Shortcuts,
+                    SettingsTab::McpServers => Search::Servers,
                     _ => Search::Tabs,
                 });
             }
@@ -794,11 +1053,17 @@ impl SettingsWindow {
                 if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
                     self.leave_shortcuts();
+                    self.read_page(cx);
                 }
             }
             "enter" if self.typing == Some(Search::Friend) => self.invite(cx),
             // An address has no tab in it.
             "tab" if self.typing == Some(Search::Friend) => {}
+            "enter" if matches!(self.typing, Some(Search::Key(_))) => {
+                if let Some(Search::Key(provider)) = self.typing {
+                    self.save_key(provider, cx);
+                }
+            }
             "enter" => self.typing = None,
             _ => {
                 let Some(Line { text, edit }) = self.line() else {
@@ -868,6 +1133,22 @@ impl Render for SettingsWindow {
                         .friend
                         .shown(self.typing == Some(Search::Friend), self.blink.dark()),
                     looks: self.looks,
+                    listed: listed::View {
+                        search: self
+                            .servers
+                            .shown(self.typing == Some(Search::Servers), self.blink.dark()),
+                        ..self.listed.clone()
+                    },
+                    keys: provider_keys::View {
+                        fields: provider_keys::Provider::ALL.map(|provider| {
+                            let active = self.typing == Some(Search::Key(provider));
+                            let line = &self.keys[provider.at()];
+                            provider_keys::masked(line.shown(active, self.blink.dark()))
+                        }),
+                        saved: self.saved.0,
+                        error: self.saved.1.clone(),
+                        asking: self.asking.is_some(),
+                    },
                     scroll: self.scroll.clone(),
                 },
                 &on,
@@ -1173,11 +1454,11 @@ mod tests {
         assert_eq!(look::load(&home), None);
         view.update(cx, |view, cx| view.show(SettingsTab::Appearance, cx));
         cx.run_until_parked();
-        // Tab walks the zoom and the four switches; Enter presses.
+        // Tab walks the zoom and the switches; Enter presses.
         cx.simulate_keystrokes("tab enter down enter");
         assert_eq!(look::current().zoom, 110);
-        view.read_with(cx, |view, _| assert!(!view.looks.sizes));
-        cx.simulate_keystrokes("tab enter tab space tab enter tab enter");
+        view.read_with(cx, |view, _| assert!(view.looks.open.is_none()));
+        cx.simulate_keystrokes("tab enter tab space tab enter tab enter tab enter");
         let chosen = Look {
             zoom: 110,
             compact: true,
@@ -1186,6 +1467,7 @@ mod tests {
             blink: false,
         };
         assert_eq!(look::current(), chosen);
+        assert!(!prefs::on(Switch::Ligatures));
         assert!(cx.debug_bounds("setting-blink-focused").is_some());
         // A click does the same, and a restart reads it all.
         view.update_in(cx, |view, window, cx| {
@@ -1216,6 +1498,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_features_controls_keep_what_is_chosen(cx: &mut TestAppContext) {
+        use crate::prefs::Choice;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert_eq!(look::load(&home), None);
+        view.update(cx, |view, cx| view.show(SettingsTab::Features, cx));
+        cx.run_until_parked();
+        let pages = crate::screens::settings::pages_of(SettingsTab::Features);
+        assert_eq!(
+            looks::order(pages).len(),
+            17,
+            "every switch and list is wired"
+        );
+        // The first is the default mode: open it, step down, close it.
+        cx.simulate_keystrokes("tab enter");
+        assert!(cx.debug_bounds("setting-mode-list").is_some());
+        cx.simulate_keystrokes("down escape");
+        assert_eq!(prefs::picked(Choice::Mode), "terminal");
+        // The next is the restore switch.
+        cx.simulate_keystrokes("tab space");
+        assert!(!prefs::on(Switch::Restore));
+        // A restart reads both.
+        assert_eq!(look::load(&home), None);
+        assert_eq!(prefs::picked(Choice::Mode), "terminal");
+        assert!(!prefs::on(Switch::Restore));
+        view.update(cx, |view, cx| {
+            let press = looks::Act::Press(looks::Control::Switch(Switch::QuitOnClose));
+            view.act_on_looks(press, cx);
+        });
+        assert_eq!(quit_mode(), gpui::QuitMode::Explicit);
+        // A file that does not read is left, and nothing changes.
+        assert!(std::fs::write(home.join("settings.json"), "{").is_ok());
+        view.update(cx, |view, cx| {
+            let press = looks::Act::Press(looks::Control::Switch(Switch::Bell));
+            view.act_on_looks(press, cx);
+            assert!(view.toast.is_some());
+        });
+        assert!(!prefs::on(Switch::Bell));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
     fn refer_a_friend_takes_an_address_and_sends_nothing(cx: &mut TestAppContext) {
         let (view, _, cx) = window(cx);
         view.update_in(cx, |view, window, cx| {
@@ -1233,8 +1557,159 @@ mod tests {
             view.act(ShellAction::InviteFriend, window, cx)
         });
         view.read_with(cx, |view, _| {
-            assert_eq!(said(view).as_deref(), Some("Nothing was sent yet"));
+            assert_eq!(
+                said(view).as_deref(),
+                Some("A draft is open in your mail app")
+            );
             assert_eq!(view.friend.text, "sam@example.com");
         });
+        let opened = cx.opened_url().unwrap_or_default();
+        assert!(
+            opened.starts_with("mailto:sam@example.com?subject="),
+            "{opened}"
+        );
+        // An address adds no header of its own.
+        assert!(invitation("a?bcc=x&y@b.co").starts_with("mailto:a%3Fbcc%3Dx%26y@b.co?subject="));
+    }
+
+    #[gpui::test]
+    fn a_key_goes_to_the_keychain_and_never_back_out(cx: &mut TestAppContext) {
+        use provider_keys::{Act, Provider};
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::SpiralAgent, cx);
+            view.act(ShellAction::Key(Act::Type(Provider::Anthropic)), window, cx);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("sk-test".into()));
+        cx.dispatch_action(MenuCommand(Command::Paste));
+        cx.write_to_clipboard(ClipboardItem::new_string("other".into()));
+        cx.simulate_keystrokes("cmd-a cmd-c cmd-x");
+        let held = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(held.as_deref(), Some("other"), "a key is not copied out");
+        cx.simulate_keystrokes("right enter");
+        cx.run_until_parked();
+        let kept = |view: &SettingsWindow| {
+            spiral_exec::harness::key_of(view.outside.connector.vault(), "claude")
+        };
+        view.update(cx, |view, cx| {
+            assert_eq!(kept(view), Ok(Some("sk-test".to_string())));
+            assert!(view.keys[0].text.is_empty(), "the field is wiped");
+            assert_eq!(view.saved.0, [true, false]);
+            // It is still known to be there after the tab is opened again.
+            view.show(SettingsTab::Account, cx);
+            view.show(SettingsTab::SpiralAgent, cx);
+            assert_eq!(view.asking, Some(false), "it is read again");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.saved.0, [true, false]));
+        // Nothing wrote it to a file.
+        let files = std::fs::read_dir(&home).into_iter().flatten().flatten();
+        for file in files {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            assert!(!text.contains("sk-test"), "{:?}", file.path());
+        }
+        view.update_in(cx, |view, window, cx| {
+            view.act(
+                ShellAction::Key(Act::Remove(Provider::Anthropic)),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(kept(view), Ok(None));
+            assert_eq!(view.saved.0, [false, false]);
+            assert_eq!(view.asking, None);
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A keychain that answers nothing.
+    struct Locked;
+
+    impl spiral_exec::connect::vault::Vault for Locked {
+        fn get(&self, _: &str) -> Result<Option<spiral_exec::connect::vault::Key>, String> {
+            Err("The keychain is locked.".into())
+        }
+
+        fn set(&self, _: &str, _: &spiral_exec::connect::vault::Key) -> Result<(), String> {
+            Err("The keychain is locked.".into())
+        }
+
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Err("The keychain is locked.".into())
+        }
+    }
+
+    #[gpui::test]
+    fn a_silent_keychain_is_said_on_the_page(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        view.update(cx, |view, cx| {
+            let home = view.outside.connector.home().to_path_buf();
+            view.outside.connector = Connector::new(home, Arc::new(Locked), Arc::new(Silent));
+            view.show(SettingsTab::SpiralAgent, cx);
+            view.keys[0].text = "sk-test".into();
+            view.save_key(provider_keys::Provider::Anthropic, cx);
+            assert_eq!(view.asking, Some(true), "the keychain is not waited on");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.saved.1.as_deref(), Some("The keychain is locked."));
+            assert_eq!(view.keys[0].text, "sk-test", "what was not taken stays");
+            assert_eq!(view.asking, None);
+        });
+    }
+
+    #[gpui::test]
+    fn the_agent_switches_are_kept_over_a_restart(cx: &mut TestAppContext) {
+        use prefs_controls::Control;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::SpiralAgent, cx);
+            for control in [
+                Control::Hints,
+                Control::Tips,
+                Control::Changelog,
+                Control::Submission,
+            ] {
+                view.act(ShellAction::Prefs(control), window, cx);
+            }
+        });
+        let chosen = agent_prefs::Prefs {
+            hints: false,
+            tips: false,
+            changelog: false,
+            interrupt: true,
+        };
+        assert_eq!(agent_prefs::current(), chosen);
+        assert_eq!(agent_prefs::load(&home), None);
+        assert_eq!(agent_prefs::current(), chosen);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn the_listed_pages_read_the_files_and_search_the_servers(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let toml = "[servers.docs]\ncommand = [\"d\"]\n";
+        assert!(std::fs::write(home.join("mcp.toml"), toml).is_ok());
+        view.update(cx, |view, cx| view.show(SettingsTab::McpServers, cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("doc");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.servers.text, "doc");
+            assert_eq!(view.listed.rows.len(), 1);
+        });
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |view, cx| {
+            assert!(view.servers.text.is_empty() && view.typing.is_none());
+            view.show(SettingsTab::Knowledge, cx);
+            assert!(view.listed.no_project);
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(home);
     }
 }

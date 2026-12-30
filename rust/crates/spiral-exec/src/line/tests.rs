@@ -1429,6 +1429,37 @@ fn only_so_many_worktrees_are_made_at_once() -> Try {
     Ok(())
 }
 
+#[test]
+fn a_push_reported_as_failed_that_arrived_is_not_a_failure() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = project(at.path())?;
+    let base = git(&dir, &["rev-parse", "HEAD"])?;
+    git(&dir, &["checkout", "-q", "-b", "work"])?;
+    write(&dir.join("new.txt"), "one\n")?;
+    git(&dir, &["add", "-A"])?;
+    git(&dir, &["commit", "-q", "-m", "one"])?;
+    let tree = super::tree::Tree {
+        dir: dir.clone(),
+        onto: "main".into(),
+        base,
+        branch: "work".into(),
+    };
+    let url = "https://github.com/o/r.git";
+    let late = || Err("git push: no end after 5 minutes".to_string());
+
+    // Nothing arrived: the failure stands, in git's own words.
+    assert_eq!(tree.landed(late(), url, &[], &|| false), late());
+
+    git(&dir, &["push", "-q", url, "HEAD:refs/heads/work"])?;
+    assert_eq!(tree.landed(late(), url, &[], &|| false), Ok(()));
+
+    // The server has an older commit than this work: still a failure.
+    write(&dir.join("new.txt"), "two\n")?;
+    git(&dir, &["commit", "-q", "-am", "two"])?;
+    assert_eq!(tree.landed(late(), url, &[], &|| false), late());
+    Ok(())
+}
+
 /// Fetches over SSH: each of the first ones says its word of `words` and ends,
 /// the ones after reach `origin`. The file it gives counts them.
 fn over_ssh(at: &Path, project: &Path, words_said: &[&str]) -> Result<PathBuf, String> {

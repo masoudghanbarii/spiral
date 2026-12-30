@@ -29,7 +29,9 @@ use crate::kit::{
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::look::px;
 use crate::menus;
+use crate::prefs::Switch;
 use crate::sidebar::{self, projects_sidebar};
+use crate::syntax::Mark;
 use crate::theme::{
     ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
     CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400,
@@ -73,6 +75,8 @@ pub enum ShellAction {
     /// Leave the New agent conversation screen (← ESC).
     LeaveConversation,
     OpenSettings,
+    /// A middle click on the command line.
+    MiddlePaste,
     /// Type into the Settings side list's search.
     SearchSettings,
     /// Settings: write a friend's address, on the Referrals tab.
@@ -83,6 +87,12 @@ pub enum ShellAction {
     Copy(SharedString),
     /// An Appearance control that changes how the app looks.
     Look(crate::screens::settings::looks::Act),
+    /// A Spiral Agent control that changes how the app behaves.
+    Prefs(crate::screens::settings::prefs_controls::Control),
+    /// A tab that lists what is on this computer.
+    Listed(crate::screens::settings::listed::Act),
+    /// A provider's key.
+    Key(crate::screens::settings::provider_keys::Act),
     /// Something on the Terminal's find line.
     Find(crate::screens::find_bar::Act),
     /// Show the end of a block that runs out of sight.
@@ -125,6 +135,12 @@ pub enum ShellAction {
     FilterItems(String),
     /// Show one of the sidebar's lists.
     OpenLibrary(crate::library::Kind),
+    /// One of the project's tabs.
+    ProjectTab(crate::screens::dashboard::Tab),
+    /// A filter of the Dashboard.
+    Dashboard(spiral_core::dashboard::FilterAct),
+    /// Read the Dashboard's store again.
+    RefreshDashboard,
     /// A list's row.
     Library(crate::library::Act),
     /// A change on the factory's canvas.
@@ -233,6 +249,8 @@ pub struct SearchText {
     /// The caret is in the dark half of its blink (issue #3991). It keeps
     /// its place in the line, so the text around it stands still.
     pub caret_dark: bool,
+    /// Stretches of the text to color or underline, by bytes, in order.
+    pub marks: Vec<(std::ops::Range<usize>, Mark)>,
 }
 
 /// The caret the keys stand for, standing in the line.
@@ -260,6 +278,11 @@ impl SearchText {
         placeholder: &'static str,
         caret_in_empty: bool,
     ) -> gpui::AnyElement {
+        if !self.active && !self.marks.is_empty() {
+            return gpui::StyledText::new(self.text.clone())
+                .with_highlights(self.painted(None))
+                .into_any_element();
+        }
         if !self.active {
             return div()
                 .text_color(rgb(if self.text.is_empty() {
@@ -294,9 +317,13 @@ impl SearchText {
             after = placeholder;
         }
         let caret = at..at + CARET.len();
-        let mut inks = Vec::new();
+        let mut inks = match waiting {
+            true => Vec::new(),
+            false => self.painted(Some(at)),
+        };
+        let first_after = inks.partition_point(|(range, _)| range.start < at);
         if self.caret_dark {
-            inks.push((caret.clone(), DARK));
+            inks.insert(first_after, (caret.clone(), DARK));
         }
         if waiting {
             let words = caret.end..caret.end + placeholder.len();
@@ -311,9 +338,48 @@ impl SearchText {
             .into_any_element()
     }
 
+    /// The marks as they are painted, moved aside for a caret standing at
+    /// the byte `caret`.
+    fn painted(&self, caret: Option<usize>) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+        let mut painted = Vec::new();
+        for (range, mark) in &self.marks {
+            let style = style_of(*mark);
+            match caret {
+                Some(at) if at <= range.start => {
+                    painted.push((range.start + CARET.len()..range.end + CARET.len(), style));
+                }
+                Some(at) if at < range.end => {
+                    painted.push((range.start..at, style));
+                    painted.push((at + CARET.len()..range.end + CARET.len(), style));
+                }
+                _ => painted.push((range.clone(), style)),
+            }
+        }
+        painted
+    }
+
     /// Whether a span of the line is selected.
     fn selected(&self) -> bool {
         self.caret != self.anchor
+    }
+}
+
+fn style_of(mark: Mark) -> gpui::HighlightStyle {
+    let color = match mark {
+        Mark::Command => Some(GOLD400),
+        Mark::Flag => Some(INFO),
+        Mark::Quoted => Some(SUCCESS),
+        Mark::Operator => Some(TEXT_MUTED),
+        Mark::Unknown => None,
+    };
+    gpui::HighlightStyle {
+        color: color.map(|color| rgb(color).into()),
+        underline: (mark == Mark::Unknown).then(|| gpui::UnderlineStyle {
+            color: Some(rgb(ERROR).into()),
+            thickness: crate::look::px(1.0),
+            wavy: true,
+        }),
+        ..Default::default()
     }
 }
 
@@ -1215,7 +1281,8 @@ fn card_gap() -> f32 {
 pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> impl IntoElement {
     let look = crate::look::current();
     let first = if look.compact { 12.0 } else { 40.0 };
-    list(scroll.list.clone(), move |index, _, _| {
+    let features = font_features(crate::prefs::on(Switch::Ligatures));
+    let mut cards = list(scroll.list.clone(), move |index, _, _| {
         // The list can ask for a row that has just left.
         match view.cards.get(index) {
             Some(card) => {
@@ -1249,7 +1316,14 @@ pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> im
         }
     })
     .flex_1()
-    .min_h(px(0.0))
+    .min_h(px(0.0));
+    cards.style().text.font_features = features;
+    cards
+}
+
+/// What the blocks' text asks of its font: nothing, or ligatures off.
+fn font_features(ligatures: bool) -> Option<gpui::FontFeatures> {
+    (!ligatures).then(gpui::FontFeatures::disable_ligatures)
 }
 
 /// The conversation or the diff in the Work items list's place: a header that leads
@@ -2719,6 +2793,15 @@ impl Render for PalettePreview {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ligatures_are_turned_off_only_when_chosen() {
+        assert_eq!(super::font_features(true), None);
+        assert_eq!(
+            super::font_features(false),
+            Some(gpui::FontFeatures::disable_ligatures())
+        );
+    }
+
     use super::parse_numstat;
     use super::{age_words, block_of};
 

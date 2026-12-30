@@ -7,6 +7,7 @@
 //! same way, in the person's own shell. Another agent the person chose
 //! (issue #3999) runs as [`spiral_exec::harness`] says.
 
+use crate::prefs::{self, Choice};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -165,16 +166,39 @@ pub fn start_chosen(
         .map_err(|e| format!("{name} could not start: {e}"))
 }
 
-/// Run one command line in the person's own shell, in `dir`. It ends its
-/// output with the line [`terminal_blocks`] reads.
-pub fn run(line: &str, dir: &Path) -> Result<Reply, String> {
+/// The shell chosen in Settings, else the person's own.
+pub fn shell() -> std::ffi::OsString {
+    let chosen = prefs::picked(Choice::Shell);
+    if chosen != "default" {
+        return format!("/bin/{chosen}").into();
+    }
     // The script is for the shells that share sh's words; fish does not.
-    let shell = std::env::var_os("SHELL")
+    std::env::var_os("SHELL")
         .filter(|shell| {
             let name = Path::new(shell).file_name().and_then(|name| name.to_str());
             matches!(name, Some("zsh" | "bash" | "sh" | "dash" | "ksh"))
         })
-        .unwrap_or_else(|| "/bin/sh".into());
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// The folders `shell` looks in for a command. The caller names it with
+/// [`shell`] on the UI thread, where the choice is known.
+pub fn path_of(shell: &std::ffi::OsStr) -> Option<Vec<PathBuf>> {
+    // A login shell's profile may talk first; the last line is the answer.
+    let said = Command::new(shell)
+        .args(["-l", "-c", "printf '\\n%s' \"$PATH\""])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let last = said.lines().last().filter(|line| !line.is_empty())?;
+    Some(std::env::split_paths(last).collect())
+}
+
+/// Run one command line in the person's own shell, in `dir`. It ends its
+/// output with the line [`terminal_blocks`] reads.
+pub fn run(line: &str, dir: &Path) -> Result<Reply, String> {
+    let shell = shell();
     let mut command = Command::new(&shell);
     command
         .args(["-l", "-c", terminal_blocks::SCRIPT, "spiral", line])

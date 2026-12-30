@@ -1,0 +1,259 @@
+//! Click-through of the project's tabs and Dashboard (matrix W59, W78 to
+//! W87).
+
+use std::path::PathBuf;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use spiral_core::dashboard::FilterAct;
+use spiral_core::serde_json::{json, Value};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_gpui::folders;
+use spiral_gpui::screens::dashboard::Tab;
+use spiral_gpui::shell::ShellAction;
+use spiral_store::trace::TraceStore;
+
+use super::{Screen, Shell};
+
+/// A window in one project whose home holds nothing yet.
+fn window<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+) -> (PathBuf, Entity<Shell>, &'a mut VisualTestContext) {
+    let root = std::env::temp_dir().join(format!("spiral-dash-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (home, dir) = (root.join("home"), root.join("alpha"));
+    assert!(std::fs::create_dir_all(&home).is_ok());
+    assert!(std::fs::create_dir_all(&dir).is_ok());
+    assert_eq!(folders::add(&home, &dir, &[]), Ok(()));
+    cx.update(gpui_component::init);
+    cx.executor().allow_parking();
+    let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+    cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+    let from = home.clone();
+    shell.update(cx, |shell, cx| {
+        shell.home = from.clone();
+        shell.take(folders::read(
+            &folders::added(&from).unwrap_or_default(),
+            &[],
+        ));
+        shell.refresh_talk(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (home, shell, cx)
+}
+
+fn record(home: &PathBuf, ts: &str, kind: &str, factory: &str, attrs: Value) {
+    let item = ItemRef {
+        owner: "o".into(),
+        repo: "r".into(),
+        issue: 1,
+    };
+    let span = Span::new(
+        span_id("t", &format!("{kind}:{ts}")),
+        ts.into(),
+        Some(item),
+        kind.starts_with("run_").then_some(1),
+        Stage::Build,
+        kind,
+        "daemon",
+        factory,
+        attrs.as_object().cloned().unwrap_or_default(),
+    );
+    let store = TraceStore::open(home);
+    assert!(store.is_ok_and(|store| store.append(&span).is_ok()));
+}
+
+fn act(shell: &Entity<Shell>, cx: &mut VisualTestContext, action: ShellAction) {
+    shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, part: &str) {
+    let part: &'static str = part.to_string().leak();
+    let at = cx.debug_bounds(part);
+    assert!(at.is_some(), "{part} is not drawn");
+    if let Some(at) = at {
+        cx.simulate_click(at.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
+fn hovers(cx: &mut VisualTestContext, part: &'static str, tip: &str) {
+    let at = cx.debug_bounds(part);
+    assert!(at.is_some(), "{part} is not drawn");
+    let at = at.map(|bounds| bounds.center()).unwrap_or_default();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let shown: &'static str = format!("tip: {tip}").leak();
+    assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+}
+
+fn screen(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Screen {
+    shell.read_with(cx, |shell, _| shell.screen)
+}
+
+fn runs(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<usize> {
+    shell.read_with(cx, |shell, _| {
+        shell
+            .dashboard
+            .view
+            .report
+            .as_ref()
+            .map(|report| report.runs)
+    })
+}
+
+#[gpui::test]
+fn the_tabs_switch_the_view_by_mouse_and_keys(cx: &mut TestAppContext) {
+    let (_, shell, cx) = window("tabs", cx);
+    hovers(
+        cx,
+        "tab-Dashboard",
+        "What this project's runs have recorded (⌃5)",
+    );
+    click(cx, "tab-Dashboard");
+    assert_eq!(screen(&shell, cx), Screen::Dashboard);
+    click(cx, "tab-Skills");
+    assert_eq!(screen(&shell, cx), Screen::Library);
+    click(cx, "tab-Agents");
+    assert_eq!(screen(&shell, cx), Screen::Library);
+    click(cx, "tab-Factory");
+    assert_eq!(screen(&shell, cx), Screen::Factory);
+    click(cx, "tab-Sessions");
+    assert_eq!(screen(&shell, cx), Screen::NewConversation);
+    cx.simulate_keystrokes("ctrl-5");
+    assert_eq!(screen(&shell, cx), Screen::Dashboard);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(screen(&shell, cx), Screen::NewConversation);
+    act(&shell, cx, ShellAction::OpenFleet);
+    assert!(
+        cx.debug_bounds("tab-Dashboard").is_none(),
+        "not a project's"
+    );
+}
+
+#[gpui::test]
+fn an_empty_store_draws_no_number_and_a_broken_one_says_so(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("empty", cx);
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    assert_eq!(runs(&shell, cx), Some(0));
+    shell.read_with(cx, |shell, _| {
+        let report = shell.dashboard.view.report.clone().unwrap_or_default();
+        let figures = spiral_gpui::screens::dashboard::headline(&report);
+        assert!(figures.iter().all(|(_, said)| said.is_err()));
+    });
+    assert!(cx.debug_bounds("dashboard-error").is_none());
+
+    assert!(std::fs::write(home.join("traces"), "not a folder").is_ok());
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-error").is_some());
+    assert!(std::fs::remove_file(home.join("traces")).is_ok());
+    click(cx, "retry");
+    assert!(cx.debug_bounds("dashboard-error").is_none());
+}
+
+#[gpui::test]
+fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("filters", cx);
+    record(
+        &home,
+        "2026-12-01T00:00:00Z",
+        "run_started",
+        "aaa",
+        json!({}),
+    );
+    record(
+        &home,
+        "2026-12-01T01:00:00Z",
+        "run_finished",
+        "aaa",
+        json!({}),
+    );
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    // The folder names no repository, so it opens on none but its own.
+    assert_eq!(runs(&shell, cx), Some(0));
+    act(&shell, cx, ShellAction::Dashboard(FilterAct::Repo(None)));
+    assert_eq!(runs(&shell, cx), Some(1));
+    for panel in [
+        "panel-quality",
+        "panel-per-day",
+        "panel-attention",
+        "panel-learning",
+        "panel-blocked",
+        "panel-interventions",
+        "panel-cost",
+        "panel-bottlenecks",
+        "panel-story",
+    ] {
+        assert!(cx.debug_bounds(panel).is_some(), "{panel}");
+    }
+    hovers(
+        cx,
+        "repo-o/r",
+        "Only the runs of o/r (R steps through them)",
+    );
+    click(cx, "repo-o/r");
+    click(cx, "version-aaa");
+    let filter = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.dashboard.view.filtering.filter.clone())
+    };
+    assert_eq!(filter(cx).repo.as_deref(), Some("o/r"));
+    assert_eq!(filter(cx).version.as_deref(), Some("aaa"));
+    cx.simulate_keystrokes("r v");
+    assert_eq!(filter(cx).repo, None);
+    assert_eq!(filter(cx).version, None);
+
+    click(cx, "date");
+    hovers(cx, "calendar-apply", "Count only the picked days (A)");
+    // The calendar opens on today: two ends, a week apart, then Apply.
+    cx.simulate_keystrokes("enter up enter a");
+    let range = filter(cx).range;
+    assert!(range.is_some_and(|(from, to)| to - from == 7));
+    assert_eq!(runs(&shell, cx), Some(0), "the run is older");
+    cx.simulate_keystrokes("d 0");
+    assert_eq!(filter(cx).range, None);
+    assert_eq!(runs(&shell, cx), Some(1));
+    click(cx, "date");
+    click(cx, "calendar-7");
+    assert!(filter(cx).range.is_some());
+    click(cx, "date");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        screen(&shell, cx),
+        Screen::Dashboard,
+        "only the calendar closes"
+    );
+}
+
+#[gpui::test]
+fn a_project_with_no_runs_shows_none_of_another(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("own", cx);
+    record(
+        &home,
+        "2026-12-01T00:00:00Z",
+        "run_started",
+        "aaa",
+        json!({}),
+    );
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    shell.read_with(cx, |shell, _| {
+        let report = shell.dashboard.view.report.clone().unwrap_or_default();
+        assert_eq!(report.runs, 0);
+        assert!(shell.dashboard.view.filtering.filter.repo.is_some());
+    });
+}
+
+#[test]
+fn a_remote_address_names_its_repository() {
+    for url in [
+        "git@github.com:o/r.git\n",
+        "https://github.com/o/r",
+        "ssh://git@host/o/r.git/",
+    ] {
+        assert_eq!(super::slug_of(url).as_deref(), Some("o/r"), "{url}");
+    }
+}
