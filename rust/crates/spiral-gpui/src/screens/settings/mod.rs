@@ -235,7 +235,9 @@ pub fn settings(chrome: Chrome, view: &View, on: &OnAction) -> impl IntoElement 
         .relative()
         .size_full()
         .child(layout(chrome, view, pages_of(view.tab), on))
-        .children(sheet.map(|sheet| connect_sheet::connect_sheet(sheet, on)))
+        .children(
+            sheet.map(|sheet| connect_sheet::connect_sheet(sheet, &view.connectors.fields, on)),
+        )
 }
 
 fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {

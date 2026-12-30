@@ -92,15 +92,22 @@ impl Shell {
             .collect();
         for (old, key) in found {
             if let Some(kept) = self.keeper.unplaced.remove(&old) {
-                self.place_project(key, kept);
+                self.place_project(&old, key, kept);
             }
         }
     }
 
-    fn place_project(&mut self, key: String, mut kept: Project) {
+    fn place_project(&mut self, old: &str, key: String, mut kept: Project) {
         match prefs::picked(Choice::Folder) {
             "previous" => {}
             _ => kept.terminal.forget_folder(),
+        }
+        // The drafts say what is unsent: they are kept whether or not sessions
+        // are restored, and a sent prompt leaves them.
+        if let Some(drafts) = &self.drafts {
+            // A renamed project's draft still stands under its old name.
+            let draft = drafts.get(&key).or_else(|| drafts.get(old));
+            kept.prompt = draft.cloned().unwrap_or_default();
         }
         let here = self.state.desk.place.as_ref() == Some(&key);
         let mut current = None;

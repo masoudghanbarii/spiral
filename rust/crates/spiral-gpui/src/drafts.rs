@@ -1,6 +1,7 @@
 //! The New agent conversation's unsent prompts (issue #5086), one per
 //! project, kept in Spiral's home so that a restart does not lose them.
 
+use spiral_core::redact::redact;
 use spiral_core::serde_json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,16 +17,32 @@ pub fn read(home: &Path) -> Result<Drafts, String> {
     let file = home.join(FILE);
     let said = |why: &dyn std::fmt::Display| format!("{}: {why}", file.display());
     match std::fs::read(&file) {
-        Ok(text) => serde_json::from_slice(&text).map_err(|why| said(&why)),
+        Ok(text) => {
+            let drafts: Drafts = serde_json::from_slice(&text).map_err(|why| said(&why))?;
+            // A file written before keys were struck out is put right.
+            let struck = struck(&drafts);
+            if struck != drafts {
+                write(home, &struck)?;
+            }
+            Ok(struck)
+        }
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Drafts::new()),
         Err(why) => Err(said(&why)),
     }
 }
 
-/// Keep `drafts` in place of what was there, whole or not at all.
+/// The drafts with the keys struck out, as `sessions.json` has them.
+fn struck(drafts: &Drafts) -> Drafts {
+    let all = drafts.iter();
+    all.map(|(project, words)| (project.clone(), redact(words)))
+        .collect()
+}
+
+/// Keep `drafts` in place of what was there, whole or not at all. Keys are
+/// struck out.
 pub fn write(home: &Path, drafts: &Drafts) -> Result<(), String> {
     let said = |why: std::io::Error| format!("{}: {why}", home.join(FILE).display());
-    let text = serde_json::to_vec(drafts).map_err(|why| why.to_string())?;
+    let text = serde_json::to_vec(&struck(drafts)).map_err(|why| why.to_string())?;
     std::fs::create_dir_all(home).map_err(said)?;
     let part = home.join(format!("{FILE}.{}.part", std::process::id()));
     write_private(&part, &text).map_err(said)?;
@@ -65,6 +82,17 @@ mod tests {
             let file = std::fs::metadata(home.join(FILE)).map_err(|why| why.to_string())?;
             assert_eq!(file.permissions().mode() & 0o777, 0o600);
         }
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let pushed = Drafts::from([("o/r".into(), format!("push with {token}"))]);
+        write(&home, &pushed)?;
+        let text = std::fs::read_to_string(home.join(FILE)).map_err(|why| why.to_string())?;
+        assert!(!text.contains(&token));
+        // One left by an earlier version is struck when it is read.
+        let raw = serde_json::to_vec(&pushed).map_err(|why| why.to_string())?;
+        std::fs::write(home.join(FILE), raw).map_err(|why| why.to_string())?;
+        assert_eq!(read(&home)?, struck(&pushed));
+        let text = std::fs::read_to_string(home.join(FILE)).map_err(|why| why.to_string())?;
+        assert!(!text.contains(&token));
         std::fs::write(home.join(FILE), "nope").map_err(|why| why.to_string())?;
         assert!(read(&home).is_err());
         let _ = std::fs::remove_dir_all(&home);

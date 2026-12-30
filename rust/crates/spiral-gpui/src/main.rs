@@ -148,6 +148,10 @@ struct Review {
     read: Option<u64>,
     /// What was last read; a failed read keeps it.
     change: Option<Change>,
+    /// When a read last answered, in unix seconds (issue #5264).
+    confirmed: Option<u64>,
+    /// The last read failed, so what is shown is older than it looks.
+    failed: bool,
     /// The live branch of the run's worktree as the last read found it
     /// (issue #4687); `None` when no worktree was asked about.
     branch: Option<Result<BranchStatus, String>>,
@@ -155,6 +159,14 @@ struct Review {
     revision: u64,
     /// The diff opens at the file written last (issue #5306).
     following: bool,
+}
+
+/// How long ago the shown change was confirmed (issue #5264).
+fn checked_words(age: u64) -> String {
+    match age {
+        0..=59 => "checked just now".into(),
+        _ => format!("checked {} ago", age_words(age)),
+    }
 }
 
 /// Follow goes on only while reads come from a live worktree that has a
@@ -249,6 +261,8 @@ struct Factory {
     /// touch.
     shown: Shown,
     scopes: bool,
+    /// The overview, while it stands over the canvas.
+    over: Option<factory_acts::Over>,
 }
 
 fn worded(all: &BTreeMap<String, String>) -> BTreeMap<String, SharedString> {
@@ -341,6 +355,10 @@ enum PaletteMode {
     Rename,
     /// Sessions, agents, files and work items.
     Search,
+    /// The project's files alone.
+    Files,
+    /// Its line is a line number of the factory file.
+    GoToLine,
 }
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
@@ -1208,6 +1226,66 @@ impl Shell {
         cx.notify();
     }
 
+    /// Stand the projects sidebar up and put the keys in its search.
+    fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Panel::Projects.docks(layout::mode(width_of(window))) {
+            self.left_panel = true;
+        } else {
+            self.overlay = Some(Panel::Projects);
+        }
+        self.reflow(window, cx);
+        self.palette_open = false;
+        self.field = Some(Field::Projects);
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Ask for a line number, over the factory file only.
+    fn ask_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen != Screen::FactoryFile || self.factory().is_none() {
+            self.toast = Some((
+                "No file to go through".into(),
+                "Open a factory's YAML file first.",
+            ));
+            return cx.notify();
+        }
+        self.open_palette(window, cx);
+        self.palette_mode = PaletteMode::GoToLine;
+    }
+
+    /// The one row of Go to Line: none while the number names no line.
+    fn line_rows(&self) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        let Some(factory) = self.shown_factory() else {
+            return Vec::new();
+        };
+        let lines = factory.draft.text().split('\n').count();
+        match self.palette_query.parse::<usize>() {
+            Ok(line) if (1..=lines).contains(&line) => vec![(
+                format!("Go to line {}", self.palette_query).into(),
+                format!("of {lines}").into(),
+                PaletteAction::Line(line),
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Put the caret at the start of a line of the file, and show it.
+    fn go_to_line(&mut self, number: usize, cx: &mut Context<Self>) {
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let at = line
+            .draft
+            .text()
+            .split_inclusive('\n')
+            .take(number.saturating_sub(1))
+            .map(str::len)
+            .sum();
+        line.draft.point(at, false);
+        reveal(line);
+        cx.notify();
+    }
+
     fn toggle_overlay(&mut self, panel: Panel) {
         self.overlay = (self.overlay != Some(panel)).then_some(panel);
     }
@@ -1649,6 +1727,7 @@ impl Shell {
             // The project's folder can have moved since.
             Some(kept) => {
                 kept.dir = dir;
+                kept.over = None;
                 kept.draft.found(disk);
             }
             None => {
@@ -1666,6 +1745,7 @@ impl Shell {
                     committed: None,
                     shown: Shown::default(),
                     scopes: false,
+                    over: None,
                 };
                 self.factories.insert(place, new);
             }
@@ -2012,7 +2092,14 @@ impl Shell {
                 self.save_factory(cx);
                 return;
             }
-            act @ (Act::Trigger(_) | Act::Output(_) | Act::PanelWidth(_) | Act::ResetPanel) => {
+            act @ (Act::Trigger(_)
+            | Act::Output(_)
+            | Act::PanelWidth(_)
+            | Act::ResetPanel
+            | Act::Overview
+            | Act::CloseOverview
+            | Act::RefreshOverview
+            | Act::Restore(_)) => {
                 self.act_on_factory_more(act, cx);
                 return;
             }
@@ -2342,6 +2429,10 @@ impl Shell {
         let command = keys.modifiers.platform;
         if self.field.is_some() {
             return false;
+        }
+        let over = self.shown_factory().is_some_and(|line| line.over.is_some());
+        if over && self.screen == Screen::Factory {
+            return self.overview_key(event, window, cx);
         }
         let writes = self.screen == Screen::FactoryFile;
         if writes && self.write_key(event, cx) {
@@ -2863,6 +2954,9 @@ impl Shell {
             | Command::ZoomReset
             | Command::MoveTabUp
             | Command::MoveTabDown => self.view_command(command, window, cx),
+            Command::FilesPalette => self.toggle_files(window, cx),
+            Command::ProjectExplorer => self.show_projects(window, cx),
+            Command::GoToLine => self.ask_line(window, cx),
             Command::Minimize => window.minimize_window(),
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
@@ -3190,6 +3284,8 @@ impl Shell {
                 return vec![(label.into(), "⏎".into(), PaletteAction::Rename)];
             }
             PaletteMode::Search => return self.search_rows(),
+            PaletteMode::Files => return self.file_rows(),
+            PaletteMode::GoToLine => return self.line_rows(),
         }
         let mut rows: Vec<(SharedString, SharedString, PaletteAction)> =
             palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -3232,6 +3328,9 @@ impl Shell {
                 ("Reset zoom", Command::ZoomReset),
                 ("Move tab up", Command::MoveTabUp),
                 ("Move tab down", Command::MoveTabDown),
+                ("Files of this project", Command::FilesPalette),
+                ("Show the project explorer", Command::ProjectExplorer),
+                ("Go to line in the factory file", Command::GoToLine),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
@@ -3282,6 +3381,12 @@ impl Shell {
             pages.push((
                 "Open project skills".into(),
                 ShellAction::OpenLibrary(Kind::Skills(place.clone())),
+            ));
+        }
+        if self.screen == Screen::Factory {
+            pages.push((
+                "Open factory overview".into(),
+                ShellAction::Factory(factory::Act::Overview),
             ));
         }
         if self.screen == Screen::Templates {
@@ -3942,6 +4047,10 @@ impl Shell {
                 self.close_palette();
                 self.act(ShellAction::OpenItem(item), window, cx);
             }
+            PaletteAction::Line(number) => {
+                self.close_palette();
+                self.go_to_line(number, cx);
+            }
             PaletteAction::Recall(line) => {
                 self.close_palette();
                 self.show(Screen::Terminal, window, cx);
@@ -4498,7 +4607,8 @@ impl Shell {
         let outcome = notify::handle_click(
             &payload,
             || {
-                cx.activate(true);
+                // The window too: the app alone leaves it minimized.
+                self.bring_to_front(cx);
                 true
             },
             || false,
@@ -4642,8 +4752,10 @@ impl Shell {
                     // A failed read keeps the old cards, never the old branch.
                     this.review.branch = reading.branch;
                     this.review.following &= keeps_following(live, &reading.change);
+                    this.review.failed = reading.change.is_err();
                     match reading.change {
                         Ok(change) => {
+                            this.review.confirmed = this.review.read;
                             if this.review.change != change {
                                 this.review.change = change;
                                 this.review.revision = this.review.revision.wrapping_add(1);
@@ -4663,6 +4775,14 @@ impl Shell {
         // `reading` and sets the change; a dropped task is cancelled at
         // once and "Reading the change…" never left.
         task.detach();
+    }
+
+    /// Read the change again now, not at the next due time (issue #5264).
+    fn retry_review(&mut self, cx: &mut Context<Self>) {
+        self.review.read = None;
+        self.read_review(cx);
+        self.refresh_pane();
+        cx.notify();
     }
 
     /// The card the diff follows: none unless asked to (issue #5306).
@@ -4756,14 +4876,27 @@ impl Shell {
                     .change
                     .as_ref()
                     .filter(|_| self.review.item.as_ref() == Some(item));
-                let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
+                let ours = self.review.item.as_ref() == Some(item);
+                let read = self.review.read.is_some() && ours;
+                let checked = self
+                    .review
+                    .confirmed
+                    .filter(|_| ours)
+                    .map(|at| checked_words(self.now_secs().saturating_sub(at)));
+                let failed = self.review.failed && ours;
                 let follow = change.and_then(|change| self.followed(change));
                 PaneView {
                     found: Vec::new(),
                     shown: None,
                     pane,
                     title: title.clone(),
-                    subtitle: change.map(Change::summary).unwrap_or_default(),
+                    subtitle: change
+                        .map(Change::summary)
+                        .into_iter()
+                        .chain(failed.then(|| "refresh failed".into()))
+                        .chain(checked)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
                     cards: change
                         .map(|change| change.cards.clone())
                         .unwrap_or_default(),
@@ -4774,6 +4907,7 @@ impl Shell {
                     blank: match (read, change) {
                         (false, _) => Blank::Reading("Reading the change…"),
                         (true, Some(_)) => Blank::Said("Nothing changed yet"),
+                        (true, None) if failed => Blank::Said("The change could not be read"),
                         (true, None) => Blank::Said("No worktree or pull request for this item"),
                     },
                 }
@@ -5703,6 +5837,14 @@ impl Render for Shell {
             let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_follow(cx));
             std::rc::Rc::new(listener) as DeskAction
         });
+        let retry = (self.review.failed
+            && !self.review.reading
+            && self.review.item == desk_target
+            && self.open_pane == Some(Pane::Diff))
+        .then(|| {
+            let listener = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.retry_review(cx));
+            std::rc::Rc::new(listener) as DeskAction
+        });
         let branch = self
             .review
             .branch
@@ -5946,12 +6088,13 @@ impl Render for Shell {
                                 fleet(&core_desk::overview(&self.state), blank, &on)
                                     .into_any_element()
                             }
-                            Screen::Factory => match &line {
-                                Some((view, flow, file)) => {
+                            Screen::Factory => match (self.overview_screen(&on), &line) {
+                                (Some(over), _) => over,
+                                (None, Some((view, flow, file))) => {
                                     factory(view, flow, file, &on).into_any_element()
                                 }
                                 // The project went away under it.
-                                None => div().into_any_element(),
+                                (None, None) => div().into_any_element(),
                             },
                             Screen::Templates => {
                                 templates::templates(&self.templates_view(), &on).into_any_element()
@@ -6001,6 +6144,7 @@ impl Render for Shell {
                                                         close_pane,
                                                         open_on_github,
                                                         follow_latest,
+                                                        retry,
                                                     )
                                                     .into_any_element(),
                                                     None => work_items_panel(
@@ -6320,9 +6464,14 @@ impl Render for Shell {
                     PaletteMode::History => "Search the commands run…",
                     PaletteMode::Rename => "Name this tab…",
                     PaletteMode::Search => "Search sessions, agents, files…",
+                    PaletteMode::Files => "Find a file…",
+                    PaletteMode::GoToLine => "Line number…",
                 };
                 let none = match self.palette_mode {
                     PaletteMode::Search => "Nothing matches",
+                    PaletteMode::Files if !self.found.read => "Reading the files…",
+                    PaletteMode::Files => "No file matches",
+                    PaletteMode::GoToLine => "Type the number of a line in the file",
                     _ => "No commands",
                 };
                 let length = self.palette_query.chars().count();
@@ -8232,6 +8381,71 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_overview_restores_an_earlier_version_without_writing_it(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::FILE_NAME;
+        use spiral_core::projects::ProjectFolder;
+        let (shell, cx) = window(cx);
+        let dir = desk_home("factory-overview");
+        let line = |name: &str| {
+            format!("version: 1\nname: ship\ntrigger: {{type: prompt}}\nsteps:\n  - {{id: {name}, block: agent.coding}}\n")
+        };
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status();
+            assert!(ran.is_ok_and(|status| status.success()), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        for name in ["first", "second"] {
+            assert!(std::fs::write(dir.join(FILE_NAME), line(name)).is_ok());
+            git(&["add", FILE_NAME]);
+            git(&["commit", "-qm", name]);
+        }
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            window.focus(&shell.root_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("o");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("factory-overview").is_some());
+        assert!(cx.debug_bounds("overview-restore-1").is_some());
+        // The second row is the first version.
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        let (text, unsaved) = shell.update(cx, |shell, _| {
+            let found = shell.factory();
+            found.map_or_else(Default::default, |found| {
+                (found.draft.text().to_string(), found.draft.unsaved())
+            })
+        });
+        assert_eq!((text, unsaved), (line("first"), true));
+        assert!(cx.debug_bounds("factory-overview").is_none());
+        let kept = std::fs::read_to_string(dir.join(FILE_NAME));
+        assert_eq!(
+            kept.ok(),
+            Some(line("second")),
+            "the file is not written over"
+        );
+        cx.simulate_keystrokes("o");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("factory-overview").is_none());
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn a_step_is_renamed_and_saved_in_the_blueprint(cx: &mut TestAppContext) {
         let (shell, cx) = window(cx);
         let dir = desk_home("rename-step");
@@ -8255,6 +8469,7 @@ mod tests {
                     committed: None,
                     shown: Default::default(),
                     scopes: false,
+                    over: None,
                 },
             );
             shell.screen = Screen::Factory;
@@ -8584,6 +8799,77 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #5264: a failed read says so, keeps when the change was last
+    /// confirmed, and is read again on request.
+    #[gpui::test]
+    fn a_failed_read_says_how_old_the_diff_is_and_can_be_retried(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Diff, cx);
+        });
+        cx.run_until_parked();
+        let said = |shell: &Shell| {
+            let pane = shell.pane_view.as_ref().expect("the pane");
+            (pane.subtitle.clone(), pane.blank)
+        };
+        shell.update(cx, |shell, _| {
+            shell.review.item = shell.desk_target();
+            shell.review.read = Some(shell.now_secs());
+            shell.review.confirmed = None;
+            shell.review.change = None;
+            shell.review.failed = true;
+            shell.refresh_pane();
+            assert_eq!(
+                said(shell),
+                (
+                    "refresh failed".into(),
+                    Blank::Said("The change could not be read")
+                ),
+                "a failure is not an empty result"
+            );
+            shell.review.change = Some(spiral_core::run_diff::Change::new(None, None, ""));
+            shell.review.confirmed = Some(shell.now_secs().saturating_sub(180));
+            shell.refresh_pane();
+            let (words, _) = said(shell);
+            assert!(
+                words.ends_with("refresh failed · checked 3m ago"),
+                "{words}"
+            );
+        });
+        shell.update(cx, |shell, cx| {
+            shell.retry_review(cx);
+            assert!(shell.review.reading, "read again before it is due");
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(!shell.review.reading));
+    }
+
+    /// Issue #5252: a clicked notification reveals the window itself, not
+    /// only the app.
+    #[gpui::test]
+    fn a_notification_brings_its_window_to_the_front(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.is_window_active()));
+        shell.update(cx, |shell, cx| {
+            let payload = super::NotificationPayload {
+                kind: "run_failed".into(),
+                item: item(3).to_string(),
+                run: None,
+                issue: Some(3),
+                factory: "f".into(),
+                span_id: "s".into(),
+            };
+            shell.apply_notification(payload, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        assert_eq!(target(&shell, cx), Some(3));
     }
 
     #[gpui::test]
@@ -9484,6 +9770,45 @@ mod tests {
         for (card, was) in &after {
             assert_eq!(grown.get(card), Some(was), "{card} stayed");
         }
+    }
+
+    /// Matrix MI47: ⌃G asks for a line of the file and puts the caret there.
+    #[gpui::test]
+    fn go_to_line_puts_the_caret_on_the_line(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.bind_keys(spiral_gpui::menus::keys());
+        });
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
+            shell.act_on_factory(super::factory::Act::ShowFile, cx);
+        });
+        cx.run_until_parked();
+        let caret = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory().map(|line| &line.draft);
+                let at = line.map(|draft| super::writing::place_of(draft.text(), draft.caret.at));
+                at.unwrap_or_default()
+            })
+        };
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_input("9999");
+        shell.update(cx, |shell, cx| assert!(shell.palette_rows(cx).is_empty()));
+        cx.simulate_keystrokes("escape ctrl-g");
+        cx.simulate_input("3");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(caret(&shell, cx), (2, 0));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
     }
 
     /// The file's editor: the keys, the mouse, the Edit menu and the canvas
@@ -10475,6 +10800,52 @@ mod tests {
             assert!(shell.history.len() > 1);
             assert_eq!(shell.command_line, "l");
             assert_eq!(shell.talk.title(), Some("fix the port"));
+        });
+    }
+
+    /// The drafts say what is unsent: a key comes back struck out, once, and
+    /// a prompt sent while sessions are not restored stays sent.
+    #[gpui::test]
+    fn an_unsent_prompt_comes_back_once_and_a_sent_one_stays_sent(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        let (shell, cx) = terminal_window(cx);
+        shell.update(cx, |shell, _| {
+            assert!(std::fs::create_dir_all(&shell.home).is_ok());
+            let folder = ProjectFolder {
+                path: shell.home.to_string_lossy().into_owned(),
+                branch: None,
+                skills: 0,
+                missing: false,
+            };
+            shell.state.desk.place = Some("o/a".into());
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            let restart = |shell: &mut Shell| {
+                shell.prompt.clear();
+                shell.talk = Default::default();
+                shell.parked.clear();
+                shell.drafts = None;
+                shell.keeper = Default::default();
+                shell.restore_drafts();
+                shell.read_history();
+                shell.place_history();
+                shell.restore_prompt();
+            };
+            restart(shell);
+            shell.prompt = format!("push with ghp_{}", "a1B2".repeat(9));
+            shell.keep_drafts();
+            shell.flush_history();
+            restart(shell);
+            assert_eq!(shell.prompt, "push with [REDACTED]");
+            // Restoring off: the prompt is sent, and its draft goes.
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, false), Ok(()));
+            restart(shell);
+            shell.talk.ask("push", false, 1);
+            shell.prompt.clear();
+            shell.keep_drafts();
+            shell.flush_history();
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, true), Ok(()));
+            restart(shell);
+            assert_eq!(shell.prompt, "");
         });
     }
 }

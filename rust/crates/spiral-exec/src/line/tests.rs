@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
@@ -67,6 +67,10 @@ struct Services {
     said: Mutex<Vec<Value>>,
     /// Requests that begin so are done, and answered with a 502 once.
     lost: Mutex<Vec<&'static str>>,
+    /// The pull request conflicts with its base.
+    conflicted: AtomicBool,
+    /// No check ever starts.
+    unchecked: AtomicBool,
 }
 
 impl Services {
@@ -124,7 +128,23 @@ impl Services {
                 pulls[0]["draft"] = json!(false);
                 (200, json!({ "data": {} }))
             }
+            ("GET", "/repos/o/r/pulls/1") => {
+                let mergeable = !self.conflicted.load(Ordering::Relaxed);
+                if !mergeable {
+                    // Somebody else's work lands after the run began.
+                    let _ = newer(self.origin.parent().unwrap_or(&self.origin));
+                }
+                (
+                    200,
+                    json!({ "mergeable": mergeable, "base": { "ref": "main" } }),
+                )
+            }
             ("GET", path) if path.contains("/reviews") => (200, json!([])),
+            ("GET", path)
+                if path.contains("/check-runs") && self.unchecked.load(Ordering::Relaxed) =>
+            {
+                (200, json!({ "check_runs": [] }))
+            }
             ("GET", path) if path.contains("/check-runs") => {
                 let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
                 let status = if done { "completed" } else { "in_progress" };
@@ -1671,5 +1691,77 @@ fn a_dropped_fetch_stands_in_the_runs_trace() -> Try {
         span.kind == "line.action" && action.is_some_and(|action| action.contains(word))
     });
     assert!(told);
+    Ok(())
+}
+
+/// Issue #5263: a conflict is said on the first look, checks or none.
+#[test]
+fn a_conflict_ends_the_wait_for_checks() -> Try {
+    for unchecked in [false, true] {
+        let shop = shop()?;
+        shop.connect_all()?;
+        shop.services.conflicted.store(true, Ordering::Relaxed);
+        shop.services.unchecked.store(unchecked, Ordering::Relaxed);
+        let (_, how, why) = shop.end("steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n  - {id: ci, block: gate.ci}\n")?;
+        assert_eq!(how, How::Failed, "{why}");
+        let newest = git(&shop.origin(), &["rev-parse", "main"])?;
+        let told = format!("pull/1 conflicts with `main`. Merge {newest} (the newest main)");
+        assert!(why.contains(&told), "{why}");
+        assert_eq!(shop.services.asked("/check-runs"), 1, "no second look");
+    }
+    Ok(())
+}
+
+/// Without the grant to read pull requests, the step says nobody looked.
+#[test]
+fn a_look_that_was_not_allowed_is_said() -> Try {
+    let shop = shop()?;
+    shop.connect("github", &["github-code", "github-checks"])?;
+    let (id, how, why) =
+        shop.end("steps:\n  - {id: build, block: agent.coding}\n  - {id: ci, block: gate.ci}\n")?;
+    assert_eq!(how, How::Done, "{why}");
+    let said = shop
+        .values(&id, "ci")?
+        .remove("conflicts")
+        .unwrap_or_default();
+    assert!(
+        said.starts_with("Merge conflicts were not looked for"),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// What a merge of the newest base brought in is not the run's change.
+#[test]
+fn a_merged_base_is_not_the_runs_change() -> Try {
+    let temp = tempfile::tempdir().map_err(words)?;
+    let project = project(temp.path())?;
+    let folder = temp.path().join("run");
+    std::fs::create_dir_all(&folder).map_err(words)?;
+    let making = tree::Making::default();
+    let made = tree::Tree::of(
+        &making,
+        &folder,
+        &project,
+        ("line", "one"),
+        &|| false,
+        &|_| {},
+    );
+    let tree = made.map_err(|trouble| format!("{trouble:?}"))?;
+    write(&tree.dir.join("mine.txt"), "mine\n")?;
+    tree.keep("mine")?;
+    write(&project.join("theirs.txt"), "theirs\n")?;
+    git(&project, &["add", "-A"])?;
+    git(&project, &["commit", "-q", "-m", "theirs"])?;
+    let newest = git(&project, &["rev-parse", "HEAD"])?;
+    git(
+        &tree.dir,
+        &["merge", "-q", "--no-ff", "-m", "merge", &newest],
+    )?;
+    assert_eq!(tree.files()?, ["mine.txt", "theirs.txt"]);
+    tree.found_newest(&newest)?;
+    assert_eq!(tree.files()?, ["mine.txt"]);
+    assert!(!tree.diff()?.contains("theirs"));
+    assert!(!tree.subjects()?.contains(&"theirs".to_string()));
     Ok(())
 }

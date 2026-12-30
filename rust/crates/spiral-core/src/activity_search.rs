@@ -15,6 +15,10 @@ use crate::span::{ts_key, Span};
 /// The most matches one search answers with, newest first.
 pub const MAX_MATCHES: usize = 200;
 
+/// The most characters of a note a row shows, cut after redaction so a
+/// secret is never left half and unrecognised.
+pub const NOTE_MAX_CHARS: usize = 2000;
+
 /// One row of the activity list, as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {
@@ -59,7 +63,7 @@ pub fn entry(span: &Span) -> Option<Entry> {
         ts: span.ts.clone(),
         kind: span.kind.clone(),
         run: span.run,
-        note: redact(&note),
+        note: redact(&note).chars().take(NOTE_MAX_CHARS).collect(),
     })
 }
 
@@ -133,6 +137,17 @@ mod tests {
         }
         assert_eq!(hits(&spans, "FAILED"), ["run_finished"]);
         assert_eq!(hits(&spans, "run 4"), ["run_finished"]);
+    }
+
+    #[test]
+    fn a_long_note_is_cut() {
+        let long = [span(
+            "2026-12-01T00:00:00Z",
+            "parked",
+            json!({"reason": "x ".repeat(NOTE_MAX_CHARS)}),
+        )];
+        let kept = long.first().and_then(entry).map(|row| row.note.len());
+        assert_eq!(kept, Some(NOTE_MAX_CHARS));
     }
 
     #[test]
