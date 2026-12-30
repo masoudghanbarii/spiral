@@ -3,6 +3,7 @@
 pub mod factory;
 pub mod factory_yaml;
 pub mod fleet;
+pub mod library;
 pub mod new_agent_conversation;
 mod prompt_bar;
 pub mod session_controls;
