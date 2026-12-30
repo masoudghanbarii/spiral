@@ -116,6 +116,26 @@ pub fn redact(input: &str) -> String {
     current.unwrap_or_else(|| input.to_string())
 }
 
+/// Every secret-shaped token of `text` as `(pattern name, token)`, for a
+/// scanner that must name what it found without repeating it.
+#[must_use]
+pub fn secret_tokens(text: &str) -> Vec<(&'static str, &str)> {
+    let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
+    for pattern in patterns() {
+        for (start, end) in matches_of(text, pattern) {
+            // The registry is ordered: the first shape to claim a token names it.
+            if !found.iter().any(|(s, e, _)| start < *e && *s < end) {
+                found.push((start, end, pattern.name));
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+        .into_iter()
+        .map(|(start, end, name)| (name, &text[start..end]))
+        .collect()
+}
+
 /// Apply one registered shape to one string; `None` when the input
 /// carries no such token (the identity, no allocation).
 fn redact_one(text: &str, pattern: &Pattern) -> Option<String> {

@@ -40,6 +40,7 @@
 
 use crate::ci::glob_match;
 use crate::factory::{MergeGate, MergeGateMode, MergeGateRule};
+use crate::redact::secret_tokens;
 use crate::span::{span_id, ItemRef, Span, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
@@ -344,6 +345,9 @@ pub struct Verdict {
     pub warnings: Vec<String>,
     /// The head the diff evaluates (the diff input's `head`).
     pub head: String,
+    /// The changed personal agent files (issue #5159): told, never held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advisories: Vec<String>,
 }
 
 impl Verdict {
@@ -391,7 +395,28 @@ pub fn evaluate(gate: &MergeGate, diff: &Diff) -> Verdict {
         warnings: glob_gap_warnings(gate),
         fired,
         head: diff.head.clone(),
+        advisories: advisories(gate, diff),
     }
+}
+
+/// The added or changed files `personal_paths` names (issue #5159). A
+/// deletion is the fix, so it says nothing.
+fn advisories(gate: &MergeGate, diff: &Diff) -> Vec<String> {
+    diff.files
+        .iter()
+        .filter(|file| !(file.status.starts_with('D') || file.added == 0 && file.removed > 0))
+        .filter(|file| {
+            gate.personal_paths
+                .iter()
+                .any(|glob| glob_match(glob, &file.path))
+        })
+        .map(|file| {
+            format!(
+                "{} is a personal agent file and should not be committed",
+                file.path
+            )
+        })
+        .collect()
 }
 
 /// One rule's evaluation: `Some` when it fired.
@@ -411,6 +436,19 @@ fn evaluate_rule(rule: &MergeGateRule, diff: &Diff) -> Option<Fired> {
             .any(|glob| glob_match(glob, &file.path))
         {
             hit.paths.push(file.path.clone());
+        }
+        if !is_excluded(rule, &file.path)
+            && rule
+                .secret_paths
+                .iter()
+                .any(|glob| glob_match(glob, &file.path))
+        {
+            for (line_no, text) in &file.lines {
+                for (name, token) in secret_tokens(text) {
+                    hit.hits
+                        .push((file.path.clone(), *line_no, secret_tag(name, token)));
+                }
+            }
         }
         if rule.content_patterns.is_empty() || is_excluded(rule, &file.path) {
             continue;
@@ -455,6 +493,14 @@ fn evaluate_rule(rule: &MergeGateRule, diff: &Diff) -> Option<Fired> {
         return None;
     }
     Some(hit)
+}
+
+/// What a secret hit says in place of the value: the shape that matched
+/// and a short one-way fingerprint, so two hits can be told apart.
+fn secret_tag(name: &str, token: &str) -> String {
+    let mut fingerprint = span_id("secret", token);
+    fingerprint.truncate(12);
+    format!("secret:{name} fingerprint:{fingerprint}")
 }
 
 /// Whether `path` is inside the rule's `exclude_paths`. A path rule's
@@ -612,7 +658,7 @@ pub fn comment_body(verdict: &Verdict, mode: MergeGateMode) -> String {
          label prefix keeps them auditable, and a re-run cleans the stale \
          ones before it adds the fresh (issue #235) -->\n",
     );
-    for warning in &verdict.warnings {
+    for warning in verdict.warnings.iter().chain(&verdict.advisories) {
         body.push_str(&format!("\n> ⚠️ {warning}\n"));
     }
     body
@@ -668,6 +714,18 @@ pub fn evaluated_span(
             .collect::<Vec<_>>()),
     );
     attrs.insert("warnings".into(), json!(verdict.warnings));
+    attrs.insert("advisories".into(), json!(verdict.advisories));
+    // The scan's record (issue #5159): where, which shape, fingerprint.
+    attrs.insert(
+        "secrets".into(),
+        json!(verdict
+            .fired
+            .iter()
+            .flat_map(|fired| &fired.hits)
+            .filter(|(_, _, what)| what.starts_with("secret:"))
+            .map(|(path, line, what)| format!("{path}:{line} {what}"))
+            .collect::<Vec<_>>()),
+    );
     span_of(
         item,
         run,
@@ -792,6 +850,7 @@ mod tests {
             reason: format!("the {id} reason"),
             path_globs: Vec::new(),
             content_patterns: Vec::new(),
+            secret_paths: Vec::new(),
             max_added: None,
             max_removed: None,
             exclude_paths: Vec::new(),
@@ -806,6 +865,7 @@ mod tests {
         MergeGate {
             mode: MergeGateMode::Observe,
             rules,
+            personal_paths: Vec::new(),
             label_prefix: Some("gate-".to_string()),
         }
     }
@@ -824,6 +884,79 @@ mod tests {
                 .map(|(i, text)| ((i + 1) as u64, text.to_string()))
                 .collect(),
         }
+    }
+
+    // ------------------------------------------------------- secrets (#5159)
+
+    /// Fake, shaped like a provider key.
+    const PLANTED: &str = "sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6";
+
+    fn config_gate() -> MergeGate {
+        let mut g = gate(vec![rule("config-secrets", |r| {
+            r.secret_paths = vec![
+                "**/AGENTS.md".to_string(),
+                ".mcp.json".to_string(),
+                "**/.claude/settings.local.json".to_string(),
+            ];
+        })]);
+        g.mode = MergeGateMode::Enforce;
+        g.personal_paths = vec!["**/.claude/settings.local.json".to_string()];
+        g
+    }
+
+    #[test]
+    fn a_key_in_a_config_file_fires_and_no_output_repeats_it() {
+        let line = format!("# token: {PLANTED}");
+        for path in [
+            "AGENTS.md",
+            "tools/AGENTS.md",
+            ".mcp.json",
+            ".claude/settings.local.json",
+        ] {
+            let diff = Diff {
+                files: vec![file(path, "M", 1, 0, vec![&line])],
+                head: "abc".to_string(),
+            };
+            let verdict = evaluate(&config_gate(), &diff);
+            assert_eq!(verdict.fired.len(), 1, "{path}");
+            assert!(
+                verdict.fired[0].hits[0].2.starts_with("secret:openai "),
+                "{path}"
+            );
+            let span = evaluated_span(None, None, "t", "v", &verdict, MergeGateMode::Enforce);
+            let held = held_span(None, None, "t", "v", &verdict);
+            for out in [
+                format!("{verdict:?}"),
+                comment_body(&verdict, MergeGateMode::Enforce),
+                format!("{:?}{:?}", span.attrs, held.attrs),
+            ] {
+                assert!(!out.contains(PLANTED), "{path}: the value leaked");
+            }
+            assert!(format!("{:?}", span.attrs).contains("fingerprint:"));
+        }
+    }
+
+    #[test]
+    fn a_personal_file_without_a_key_is_an_advisory_not_a_finding() {
+        let diff = Diff {
+            files: vec![file(
+                ".claude/settings.local.json",
+                "A",
+                1,
+                0,
+                vec!["{\"theme\": \"dark\"}"],
+            )],
+            head: "abc".to_string(),
+        };
+        let verdict = evaluate(&config_gate(), &diff);
+        assert!(!verdict.held(), "an advisory never holds");
+        assert_eq!(verdict.advisories.len(), 1);
+
+        let deleted = Diff {
+            files: vec![file(".claude/settings.local.json", "D", 0, 1, vec![])],
+            head: "abc".to_string(),
+        };
+        assert!(evaluate(&config_gate(), &deleted).advisories.is_empty());
     }
 
     // ------------------------------------------------------- diff input
@@ -1133,6 +1266,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
                 })
                 .collect(),
             warnings: Vec::new(),
+            advisories: Vec::new(),
             head: "h".to_string(),
         }
     }
@@ -1145,6 +1279,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
     fn the_gap_warnings_track_the_rule_coverage() {
         assert!(glob_gap_warnings(&gate(Vec::new())).is_empty());
         let mut gap = MergeGate {
+            personal_paths: Vec::new(),
             mode: MergeGateMode::Observe,
             rules: vec![rule("narrow", |r| {
                 r.path_globs = vec!["docs/**".to_string()];
@@ -1189,6 +1324,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
         let verdict = Verdict {
             fired: vec![fired],
             warnings: vec!["a gap".to_string()],
+            advisories: Vec::new(),
             head: "abc".to_string(),
         };
         let body = comment_body(&verdict, MergeGateMode::Observe);
@@ -1240,6 +1376,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
         let verdict = Verdict {
             fired: vec![fired_of("frozen-paths")],
             warnings: vec!["gap".to_string()],
+            advisories: Vec::new(),
             head: "cafe12".to_string(),
         };
         let evaluated = evaluated_span(None, Some(3), "ts", "v1", &verdict, MergeGateMode::Observe);
@@ -1276,6 +1413,7 @@ diff --git a/lib/mod.rs b/lib/mod.rs
             &Verdict {
                 fired: vec![fired_of("frozen-paths")],
                 warnings: Vec::new(),
+                advisories: Vec::new(),
                 head: sha.to_string(),
             },
         )

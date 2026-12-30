@@ -318,6 +318,7 @@ fn evaluate(input: &[String]) -> i32 {
             "head": verdict.head,
             "fired": verdict.fired,
             "warnings": verdict.warnings,
+            "advisories": verdict.advisories,
             "labels": labels,
             "spans_recorded": spans_recorded,
         })
@@ -502,6 +503,7 @@ mod tests {
             fired: ids.iter().map(|id| fired(id)).collect(),
             warnings: Vec::new(),
             head: "abc123".to_string(),
+            advisories: Vec::new(),
         }
     }
 
