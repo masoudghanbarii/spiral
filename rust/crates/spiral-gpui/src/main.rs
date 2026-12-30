@@ -14,6 +14,7 @@ use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
+use spiral_core::factory_line::outputs;
 use spiral_core::factory_line::{
     canvas::{self, Place},
     draft::{Draft, TEMPLATES},
@@ -77,6 +78,8 @@ const SCROLL_STEP: f32 = 80.0;
 
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
+
+mod factory_acts;
 
 /// How often the factory file is read again while its canvas shows.
 const FACTORY_EVERY: Duration = Duration::from_secs(2);
@@ -349,6 +352,10 @@ struct Shell {
     /// Where Spiral keeps its own, and the person's templates there.
     home: std::path::PathBuf,
     templates: Vec<(String, String)>,
+    /// Why the person's own templates are not listed.
+    templates_error: Option<String>,
+    /// The canvas's YAML panel, as wide as the person made it.
+    panel_width: f32,
     /// Reads the shown line's file again and again.
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
@@ -1079,6 +1086,8 @@ impl Shell {
             _factory_task: None,
             home: own_home(),
             templates: Vec::new(),
+            templates_error: None,
+            panel_width: spiral_gpui::factory_panel::DRAWN,
             known: Vec::new(),
             seen: Screen::NewConversation,
             behind: Vec::new(),
@@ -1362,6 +1371,7 @@ impl Shell {
                 self.factories.insert(place, new);
             }
         }
+        self.load_factory_extras();
         self.show(Screen::Factory, window, cx);
         // An agent or an editor may change the file; the canvas follows it.
         self._factory_task = Some(cx.spawn(async move |this, cx| loop {
@@ -1700,6 +1710,10 @@ impl Shell {
                 self.save_factory(cx);
                 return;
             }
+            act @ (Act::Trigger(_) | Act::Output(_) | Act::PanelWidth(_) | Act::ResetPanel) => {
+                self.act_on_factory_more(act, cx);
+                return;
+            }
         };
         if line.draft.picked != before {
             if let Some(place) = line.draft.picked.clone() {
@@ -1718,7 +1732,7 @@ impl Shell {
         };
         let line = self.factories.get(&open.project);
         line.zip(open.place.step())
-            .and_then(|(line, id)| line.draft.settings(id))
+            .and_then(|(line, id)| outputs::settings(&line.draft, id))
             .map_or_else(Vec::new, |(_, settings)| settings)
     }
 
@@ -1753,6 +1767,9 @@ impl Shell {
     /// Put the keys on a field of the open settings.
     fn focus_setting(&mut self, at: usize, cx: &mut Context<Self>) {
         let fields = self.setting_fields();
+        if at >= fields.len() && at - fields.len() < self.output_actions().len() {
+            return self.focus_output(at, cx);
+        }
         let (Some(open), Some(field)) = (&mut self.settings, fields.get(at)) else {
             cx.notify();
             return;
@@ -1815,10 +1832,19 @@ impl Shell {
         let (Some(line), Some(id)) = (line, id) else {
             return true;
         };
+        // A switch's new case is no field of the file.
+        let (cases, values): (Vec<_>, Vec<_>) = values
+            .into_iter()
+            .partition(|(name, _)| name == outputs::NEW_CASE);
         let done = match values.is_empty() {
             true => Ok(()),
             false => line.draft.set_fields(&id, &values),
         };
+        let done = done.and_then(|()| {
+            let named = cases.iter().filter(|(_, name)| !name.trim().is_empty());
+            let mut named = named.map(|(_, name)| name);
+            named.try_for_each(|name| outputs::add_case(&mut line.draft, &id, name))
+        });
         let applied = done.is_ok();
         if let Some(open) = &mut self.settings {
             match done {
@@ -1857,17 +1883,22 @@ impl Shell {
         let fields = self.setting_fields();
         let at = self.settings.as_ref().map_or(0, |open| open.at);
         let words = fields.get(at).and_then(|field| field.words);
+        if let Some(taken) = self.output_key(&keys.key, fields.len(), cx) {
+            return taken;
+        }
+        let buttons = self.output_actions().len();
         match keys.key.as_str() {
             "escape" => self.close_settings(),
             "enter" => {
                 self.apply_settings(cx);
             }
             "tab" if !fields.is_empty() => {
+                let all = fields.len() + buttons;
                 let step = match keys.modifiers.shift {
-                    true => fields.len() - 1,
+                    true => all - 1,
                     false => 1,
                 };
-                self.focus_setting((at + step) % fields.len(), cx);
+                self.focus_setting((at + step) % all, cx);
             }
             _ if keys.modifiers.platform && words.is_none() => {
                 return self.type_text(Field::Setting, event, cx)
@@ -1906,7 +1937,7 @@ impl Shell {
         }
         let line = self.factories.get(project)?;
         let found = open.place.step().and_then(|id| {
-            let (block, settings) = line.draft.settings(id)?;
+            let (block, settings) = outputs::settings(&line.draft, id)?;
             Some((id, block, settings))
         });
         let Some((id, block, settings)) = found else {
@@ -1925,6 +1956,8 @@ impl Shell {
                 fields: Vec::new(),
                 error: None,
                 changed: false,
+                outputs: Vec::new(),
+                actions: Vec::new(),
             });
         };
         let fields = settings.iter().enumerate().map(|(at, field)| {
@@ -1953,6 +1986,8 @@ impl Shell {
             fields: fields.collect(),
             error: open.error.clone().map(Into::into),
             changed: open.typed.values().any(|(was, now)| was != now),
+            outputs: factory_acts::listed(line.draft.line(), id),
+            actions: self.action_views(),
         })
     }
 
@@ -2008,6 +2043,10 @@ impl Shell {
         }
         let writes = self.screen == Screen::FactoryFile;
         if writes && self.write_key(event, cx) {
+            return true;
+        }
+        let plain = !writes && !command && !keys.modifiers.control && !keys.modifiers.alt;
+        if plain && self.factory_more_key(&keys.key, window, cx) {
             return true;
         }
         if !writes && keys.key == "escape" && self.settings.is_some() {
@@ -2284,6 +2323,8 @@ impl Shell {
             folded: line.folded,
             live: worded(&line.shown.live),
             held: worded(&line.shown.held),
+            start: draft.is_empty().then(|| self.start_view()),
+            panel_width: Some(self.panel_width),
             heard: line
                 .shown
                 .triggers
@@ -6710,6 +6751,16 @@ mod tests {
         assert_ne!(target(&shell, cx), before);
     }
 
+    /// Choose the standard template, as a person does on the empty canvas.
+    fn choose_standard(shell: &mut Shell) {
+        use spiral_core::factory_line::draft::TEMPLATES;
+        let line = shell.factory().filter(|line| line.draft.is_empty());
+        if let Some(line) = line {
+            line.draft.change(TEMPLATES[0].1.into());
+            line.draft.point(0, false);
+        }
+    }
+
     #[gpui::test]
     fn the_factory_keeps_its_canvas_as_the_window_narrows(cx: &mut TestAppContext) {
         use spiral_core::projects::ProjectFolder;
@@ -8032,6 +8083,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
             let pick = super::factory::Act::Pick(Place::Step("build".into()));
             shell.act_on_factory(pick, cx);
         });
@@ -8327,6 +8379,7 @@ mod tests {
                 shell.state.desk.folders.insert("o/a".into(), folder);
                 shell.state.desk.folders_read = true;
                 shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+                choose_standard(shell);
             });
             cx.run_until_parked();
         };
@@ -8442,6 +8495,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
         });
         cx.run_until_parked();
         let origin = shell.update(cx, |shell, _| {
@@ -8498,6 +8552,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
         });
         cx.run_until_parked();
         let seen = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
@@ -8595,6 +8650,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
             shell.act_on_factory(super::factory::Act::ShowFile, cx);
         });
         cx.run_until_parked();

@@ -825,7 +825,8 @@ fn a_block_between_a_condition_and_its_way_out_joins_that_way() -> Result<(), Pr
 #[test]
 fn a_draft_never_writes_over_what_it_has_not_seen() -> Result<(), Problem> {
     let mut draft = draft::Draft::open(None);
-    assert!(draft.shared() && !draft.unsaved());
+    draft.change(SAMPLE.into());
+    assert!(draft.shared() && draft.unsaved());
     draft.add(canvas::New::Block("gate.ci"), None)?;
     assert!(draft.unsaved() && !draft.shared());
     assert_eq!(draft.picked, Some(canvas::Place::Step("ci".into())));
@@ -844,7 +845,7 @@ fn a_draft_never_writes_over_what_it_has_not_seen() -> Result<(), Problem> {
 
 #[test]
 fn a_draft_goes_back_step_by_step() -> Result<(), Problem> {
-    let mut draft = draft::Draft::open(None);
+    let mut draft = draft::Draft::open(Some(SAMPLE.into()));
     draft.add(canvas::New::Block("flow.wait"), None)?;
     let own = draft.text().to_string();
     assert!(draft.remove()?, "the new step is the picked one");
@@ -1008,7 +1009,7 @@ fn a_file_from_windows_keeps_its_line_endings() {
 
 #[test]
 fn the_caret_and_the_canvas_point_at_the_same_step() {
-    let mut draft = draft::Draft::open(None);
+    let mut draft = draft::Draft::open(Some(SAMPLE.into()));
     let step = |id: &str| Some(canvas::Place::Step(id.into()));
     let at = |draft: &draft::Draft, words: &str| draft.text().find(words).unwrap_or_default();
     draft.point(at(&draft, "agent: review-agent"), false);
