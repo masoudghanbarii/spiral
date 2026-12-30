@@ -66,6 +66,18 @@ fn git_within(
     limit: Duration,
     stop: &dyn Fn() -> bool,
 ) -> Result<String, String> {
+    git_heard(dir, args, config, limit, stop).map_err(|(short, _)| short)
+}
+
+/// As `git_within`. A failure also brings all that git and its helpers said:
+/// the last line alone often does not tell why.
+fn git_heard(
+    dir: &Path,
+    args: &[&str],
+    config: &[(String, String)],
+    limit: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<String, (String, String)> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -78,6 +90,8 @@ fn git_within(
         .args(["-c", "diff.ignoreSubmodules=dirty"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // What a failure says is read, so it is not translated.
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_COUNT", config.len().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -100,22 +114,24 @@ fn git_within(
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("git did not start: {error}"))?;
+        .map_err(|error| (format!("git did not start: {error}"), String::new()))?;
     let (output, errors) = (read(child.stdout.take()), read(child.stderr.take()));
     let name = args.first().unwrap_or(&"");
     let end = Instant::now() + limit;
     let mut nap = Duration::from_millis(1);
     let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+        let ended = child.try_wait();
+        if let Some(status) = ended.map_err(|error| (error.to_string(), String::new()))? {
             break status;
         }
         let late = Instant::now() >= end;
         if late || stop() {
             drop(Group(child));
-            return Err(match late {
+            let why = match late {
                 true => format!("git {name}: no end after {} minutes", limit.as_secs() / 60),
                 false => format!("git {name}: it was stopped"),
-            });
+            };
+            return Err((why, String::new()));
         }
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(50));
@@ -130,10 +146,8 @@ fn git_within(
         return Ok(output.trim_end().to_string());
     }
     let last = errors.lines().rev().find(|line| !line.trim().is_empty());
-    Err(format!(
-        "git {name}: {}",
-        redact(last.unwrap_or("it failed"))
-    ))
+    let short = format!("git {name}: {}", redact(last.unwrap_or("it failed")));
+    Err((short, redact(errors.trim())))
 }
 
 /// What a pipe has brought so far, read beside the waiting: a full one would
@@ -257,11 +271,12 @@ impl Tree {
         project: &Path,
         (line, id): (&str, &str),
         stop: &dyn Fn() -> bool,
+        lost: &dyn Fn(&str),
     ) -> Result<Tree, Trouble> {
         let short: String = id.chars().take(8).collect();
         let branch = format!("spiral/{line}-{short}");
         Tree::named(making, folder, project, "tree", branch, &|| {
-            start(project, stop)
+            start(project, stop, lost)
         })
     }
 
@@ -487,9 +502,84 @@ pub fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// What a fetch over HTTPS or SSH says when a connection that stood was lost.
+const DROPPED: [&str; 14] = [
+    "connection reset by",
+    "connection closed by",
+    "closed by remote host",
+    "broken pipe",
+    "empty reply from server",
+    "the remote end hung up unexpectedly",
+    "early eof",
+    "unexpected disconnect",
+    "transfer closed with",
+    "unexpected eof while reading",
+    "tls connection was non-properly terminated",
+    "ssl_error_syscall",
+    "recv failure",
+    "was not closed cleanly",
+];
+
+/// What no second try mends, whatever else is said beside it.
+const REFUSED: [&str; 4] = [
+    "connection refused",
+    "permission denied",
+    "host key verification failed",
+    "authentication failed",
+];
+
+/// Whether all that a fetch said tells of a dropped connection. What is not
+/// known is not tried again. A connection that hangs and never closes says
+/// nothing of the kind: it ends at `FAR`, and this does not cover it.
+fn dropped(said: &str) -> bool {
+    // The server's own words and quoted addresses may hold any of these.
+    let own = said.lines().filter(|line| !line.starts_with("remote:"));
+    let own: Vec<String> = own
+        .map(|line| {
+            let unquoted: Vec<&str> = line.split('\'').step_by(2).collect();
+            unquoted.join(" ").to_lowercase()
+        })
+        .collect();
+    let says = |all: &[&str]| {
+        own.iter()
+            .any(|line| all.iter().any(|one| line.contains(one)))
+    };
+    says(&DROPPED) && !says(&REFUSED)
+}
+
+/// Fetch, and once more when the connection was dropped. `lost` hears what
+/// each failure that does not end the run's start said. `Err` after two
+/// drops; after any other failure the last known state must do.
+fn fetch(project: &Path, stop: &dyn Fn() -> bool, lost: &dyn Fn(&str)) -> Result<(), String> {
+    let once = || git_heard(project, &["fetch", "-q", "origin"], &[], FAR, stop);
+    let Err((_, said)) = once() else {
+        return Ok(());
+    };
+    if stop() {
+        return Ok(());
+    }
+    let told = |said: &str| said.chars().take(500).collect::<String>();
+    if !dropped(&said) {
+        lost(&format!(
+            "the base fetch failed, so the last known state is used: {}",
+            told(&said)
+        ));
+        return Ok(());
+    }
+    lost(&format!(
+        "the base fetch was dropped and is tried once more: {}",
+        told(&said)
+    ));
+    once().map(drop).map_err(|(short, _)| short)
+}
+
 /// The branch new work goes to and its newest commit, as the person's own
 /// git finds them. Without a remote it is where the project stands.
-fn start(project: &Path, stop: &dyn Fn() -> bool) -> Result<(String, String), String> {
+fn start(
+    project: &Path,
+    stop: &dyn Fn() -> bool,
+    lost: &dyn Fn(&str),
+) -> Result<(String, String), String> {
     let here = |name: &str| git(project, &["rev-parse", "--verify", "-q", name]);
     if git(project, &["remote", "get-url", "origin"]).is_err() {
         let branch = git(project, &["symbolic-ref", "--short", "HEAD"])
@@ -497,11 +587,12 @@ fn start(project: &Path, stop: &dyn Fn() -> bool) -> Result<(String, String), St
         let commit = here("HEAD").map_err(|_| "The project has no commit yet.".to_string())?;
         return Ok((branch, commit));
     }
-    // Offline, the last known state must do.
-    let _ = git_far(project, &["fetch", "-q", "origin"], &[], stop);
+    // Offline, the last known state must do. After two drops it must not.
+    let fetched = fetch(project, stop, lost);
     if stop() {
         return Err("It was stopped.".into());
     }
+    fetched?;
     let named = git(
         project,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
