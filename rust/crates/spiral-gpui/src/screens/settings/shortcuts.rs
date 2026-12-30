@@ -4,12 +4,13 @@
 //! `spiral_core::shortcuts`.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, FontWeight};
+use gpui::{div, rgb, AnyElement, FontWeight};
 use spiral_core::shortcuts::{Group, Id, Keymap, Row, What};
 
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
 use crate::kit::{keycap, Tip};
+use crate::look::px;
 use crate::shell::{acts, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, LABEL_SIZE, RADIUS_MD,

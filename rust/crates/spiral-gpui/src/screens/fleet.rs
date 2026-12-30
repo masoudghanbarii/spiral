@@ -3,11 +3,12 @@
 //! sidebar; a click on an agent shows its work items.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 use spiral_core::desk::{Overview, OverviewRow};
 
 use crate::kit::press::Feel;
 use crate::kit::{colored, line_of, loader, mono_chip, stat_card};
+use crate::look::px;
 use crate::shell::{acts, framed_screen, inert, state_parts, Blank, OnAction, ShellAction};
 use crate::theme::{
     BORDER, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, INFO, LABEL_SIZE,

@@ -3,6 +3,9 @@
 //!
 //! Pure: the shell runs the command and hands its lines back.
 
+use serde::{Deserialize, Serialize};
+
+use crate::redact::redact;
 use crate::run_log::{Card, Tone};
 
 /// How much of one command's output is kept, and how many blocks.
@@ -11,7 +14,7 @@ const BLOCKS: usize = 200;
 /// Starts the line in which the shell says how a command ended and where.
 const ENDED: char = '\u{1e}';
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Block {
     command: String,
     branch: Option<String>,
@@ -21,15 +24,25 @@ struct Block {
     /// When it started, in milliseconds.
     started: u64,
     end: Option<End>,
+    /// The person marked it, to come back to.
+    bookmarked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Where a search found its words: a block, as a place in
+/// [`TerminalBlocks::cards`], and the line of its card. `None` is the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub block: usize,
+    pub line: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct End {
     milliseconds: u64,
     how: How,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum How {
     Exit(i32),
     Stopped,
@@ -37,7 +50,8 @@ enum How {
     Failed(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalBlocks {
     blocks: Vec<Block>,
     /// Blocks that left at the front.
@@ -60,6 +74,33 @@ pub const SCRIPT: &str = "exec 2>&1\n\
      eval \"$1\"";
 
 impl TerminalBlocks {
+    /// What goes to disk: keys and tokens are struck out.
+    pub fn for_disk(&self) -> Self {
+        let mut kept = self.clone();
+        kept.picked = None;
+        for block in &mut kept.blocks {
+            block.command = redact(&block.command);
+            for line in &mut block.lines {
+                *line = redact(line);
+            }
+        }
+        kept
+    }
+
+    /// Make blocks read from disk ready to go on: a command that was still
+    /// running ended with the app, and a folder that is gone (`there` says)
+    /// is not where the next one runs.
+    pub fn restored(&mut self, there: impl Fn(&str) -> bool) {
+        self.picked = None;
+        self.folder = self.folder.take().filter(|folder| there(folder));
+        if let Some(block) = self.blocks.last_mut().filter(|block| block.end.is_none()) {
+            block.end = Some(End {
+                milliseconds: 0,
+                how: How::Stopped,
+            });
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.blocks.last().is_some_and(|block| block.end.is_none())
     }
@@ -93,6 +134,7 @@ impl TerminalBlocks {
             cut: 0,
             started: now,
             end: None,
+            bookmarked: false,
         });
         self.turn += 1;
         // What is asked about next is the new command.
@@ -156,6 +198,72 @@ impl TerminalBlocks {
                 .map(|block| (block.command.as_str(), block.lines.join("\n")))
                 .collect()
         })
+    }
+
+    /// Mark the selected blocks, or take the mark off when all have it.
+    /// `None` with nothing selected; else whether they are marked now.
+    pub fn toggle_bookmark(&mut self) -> Option<bool> {
+        let picked = self.picked()?;
+        let blocks = self.blocks.get_mut(picked)?;
+        let mark = !blocks.iter().all(|block| block.bookmarked);
+        for block in blocks {
+            block.bookmarked = mark;
+        }
+        Some(mark)
+    }
+
+    /// Select the marked block before or after the selection, around the
+    /// ends. `false` when none is marked.
+    pub fn pick_bookmark(&mut self, back: bool) -> bool {
+        let marked: Vec<usize> = (0..self.blocks.len())
+            .filter(|at| self.blocks[*at].bookmarked)
+            .collect();
+        let picked = self.picked();
+        let next = match back {
+            true => marked
+                .iter()
+                .rev()
+                .find(|at| picked.as_ref().is_none_or(|picked| *at < picked.start()))
+                .or(marked.last()),
+            false => marked
+                .iter()
+                .find(|at| picked.as_ref().is_none_or(|picked| *at > picked.end()))
+                .or(marked.first()),
+        };
+        let Some(&at) = next else {
+            return false;
+        };
+        let at = self.dropped + at as u64;
+        self.picked = Some((at, at));
+        true
+    }
+
+    /// The commands and lines that hold `words`, whatever their case, oldest
+    /// first: in every block, or `within` the places given.
+    pub fn find(&self, words: &str, within: Option<std::ops::RangeInclusive<usize>>) -> Vec<Hit> {
+        let words = words.to_lowercase();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let holds = |line: &str| line.to_lowercase().contains(&words);
+        let mut hits = Vec::new();
+        for (block, one) in self.blocks.iter().enumerate() {
+            if within.as_ref().is_some_and(|all| !all.contains(&block)) {
+                continue;
+            }
+            if holds(&one.command) {
+                hits.push(Hit { block, line: None });
+            }
+            // The card counts the lines that left as its first.
+            let first = usize::from(one.cut > 0);
+            for (at, line) in one.lines.iter().enumerate() {
+                if holds(line) {
+                    let line = Some(first + at);
+                    hits.push(Hit { block, line });
+                }
+            }
+        }
+        hits
     }
 
     fn open(&mut self, turn: u64) -> Option<&mut Block> {
@@ -265,6 +373,9 @@ impl Block {
         };
         if let Some(branch) = self.branch.as_ref().filter(|_| self.end.is_some()) {
             meta.push_str(&format!(" · ⎇ {branch}"));
+        }
+        if self.bookmarked {
+            meta.insert_str(0, "★ bookmarked · ");
         }
         Card {
             title: self.command.clone(),
@@ -415,6 +526,55 @@ mod tests {
         assert_eq!(blocks.name(), Some("build"));
         blocks.rename("");
         assert_eq!(blocks.name(), None);
+    }
+
+    #[test]
+    fn a_marked_block_is_shown_and_gone_back_to() {
+        let mut blocks = TerminalBlocks::default();
+        for (turn, line) in (1..).zip(["a", "b", "c"]) {
+            blocks.start(line, None, 0);
+            blocks.end(turn, Ok(()), 0);
+        }
+        assert_eq!(blocks.toggle_bookmark(), None, "nothing is selected");
+        assert!(!blocks.pick_bookmark(true), "nothing is marked");
+        blocks.pick_step(true);
+        assert_eq!(blocks.toggle_bookmark(), Some(true));
+        assert!(blocks.cards(0)[2].meta.starts_with("★ bookmarked · "));
+        blocks.pick_step(true);
+        blocks.pick_step(true);
+        assert_eq!(blocks.toggle_bookmark(), Some(true));
+        assert!(blocks.pick_bookmark(false));
+        assert_eq!(blocks.picked(), Some(2..=2));
+        assert!(blocks.pick_bookmark(false), "around the end");
+        assert_eq!(blocks.picked(), Some(0..=0));
+        assert!(blocks.pick_bookmark(true));
+        assert_eq!(blocks.picked(), Some(2..=2));
+        assert_eq!(blocks.toggle_bookmark(), Some(false));
+        assert!(!blocks.cards(0)[2].meta.contains('★'));
+    }
+
+    #[test]
+    fn a_search_finds_commands_and_lines_in_all_blocks_or_some() {
+        let mut blocks = TerminalBlocks::default();
+        blocks.start("echo Needle", None, 0);
+        blocks.hear(1, &lines(&["a needle", "hay"]), 0);
+        blocks.end(1, Ok(()), 0);
+        blocks.start("yes", None, 0);
+        blocks.hear(2, &vec!["needle".to_string(); LINES + 1], 0);
+        let hit = |block, line| Hit { block, line };
+        assert_eq!(
+            blocks.find("NEEDLE", Some(0..=0)),
+            [hit(0, None), hit(0, Some(0))]
+        );
+        let all = blocks.find("needle", None);
+        assert_eq!(all.len(), LINES + 2);
+        assert_eq!(
+            all[2],
+            hit(1, Some(1)),
+            "after the line that says what left"
+        );
+        assert!(blocks.find("", None).is_empty());
+        assert!(blocks.find("absent", None).is_empty());
     }
 
     #[test]

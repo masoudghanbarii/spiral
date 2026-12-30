@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, fill, font, point, px, rgb, size, Bounds, CursorStyle, DispatchPhase, FontWeight,
+    canvas, div, fill, font, point, rgb, size, Bounds, CursorStyle, DispatchPhase, FontWeight,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba,
     ScrollHandle, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
@@ -24,6 +24,7 @@ use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
 use crate::kit::{colored, mixed};
 use crate::layout::{Panel, FRAME_WIDTH};
+use crate::look::px;
 use crate::screens::factory::Act;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction, TitleBarStatus};
 use crate::theme::{
@@ -208,6 +209,7 @@ fn file_head(view: &View) -> impl IntoElement {
             .child(words)
     };
     let state = match view.problems.len() {
+        0 if view.text.trim().is_empty() => part(TEXT_MUTED, "no line yet".into()),
         0 => part(SUCCESS, "✓ schema valid · v1".into()),
         1 => part(WARNING, "⚠ 1 problem".into()),
         count => part(WARNING, format!("⚠ {count} problems").into()),
@@ -484,7 +486,13 @@ pub fn facts(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
             .line_height(px(18.0))
             .text_color(rgb(TEXT_SOFT))
     };
+    let empty = view.text.trim().is_empty();
     let validation = match view.problems.first() {
+        None if empty => colored(
+            FONT_UI,
+            400,
+            vec![("Nothing to check: there is no line yet.".into(), TEXT_SOFT)],
+        ),
         None => colored(
             FONT_UI,
             400,
@@ -518,6 +526,10 @@ pub fn facts(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
     let ui = |words: &str, color| (SharedString::from(words.to_string()), FONT_UI, color);
     let mono = |words: &str, color| (SharedString::from(words.to_string()), FONT_MONO, color);
     let template = match view.line.template() {
+        _ if empty => mixed(vec![ui(
+            "Write a line here, or choose a template on the canvas.",
+            TEXT_SOFT,
+        )]),
         Some(name) if view.shared => mixed(vec![
             ui("Follows ", TEXT_SOFT),
             mono(name, TEXT),

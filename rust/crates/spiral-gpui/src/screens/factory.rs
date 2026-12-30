@@ -10,17 +10,22 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
+    div, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
 };
 use spiral_core::factory_line::canvas::{
     palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
 };
 use spiral_core::factory_line::wiring::Out;
 
+use crate::factory_panel;
 use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
 use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
+use crate::screens::factory_controls::{self, Action, PanelDrag};
+use crate::screens::factory_start::{self, Start};
+
+use crate::look::px;
 use crate::shell::{
     acts, framed_screen, inert, rename_control, OnAction, Rename, SearchText, ShellAction,
 };
@@ -101,6 +106,13 @@ pub enum Act {
     ZoomReset,
     /// Put the caret at a place in the file; `true` stretches the selection.
     Point(usize, bool),
+    /// A trigger chip: add what works that way, or open it in the file.
+    Trigger(Mode),
+    /// One of the open settings' buttons for the step's ways out.
+    Output(usize),
+    /// Make the YAML panel this wide, or as wide as drawn.
+    PanelWidth(u32),
+    ResetPanel,
     /// Select the word there; `true` takes the whole line.
     Take(usize, bool),
 }
@@ -163,6 +175,9 @@ pub struct Settings {
     pub error: Option<SharedString>,
     /// Something typed is not in the line yet.
     pub changed: bool,
+    /// The step's ways out and where each leads.
+    pub outputs: Vec<(SharedString, SharedString)>,
+    pub actions: Vec<Action>,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +249,10 @@ pub struct View {
     pub heard: Vec<(bool, SharedString)>,
     /// The criteria a run has proven.
     pub proven: BTreeSet<String>,
+    /// The templates to choose from, while the project has no line.
+    pub start: Option<Start>,
+    /// The YAML panel's width; the frame's without one.
+    pub panel_width: Option<f32>,
 }
 
 /// How many cards fit on a canvas `width` wide.
@@ -317,11 +336,15 @@ pub fn factory(
             .cursor_grab()
             .on_mouse_move(pan(gpui::MouseButton::Left))
     });
+    let empty = view.start.is_some();
     let area = div()
         .relative()
         .flex_1()
         .min_h(px(0.0))
-        .child(area)
+        .child(match &view.start {
+            Some(start) => factory_start::start(start, on).into_any_element(),
+            None => area.into_any_element(),
+        })
         .children(hand)
         // The corner the file's panel leaves free.
         .child(
@@ -329,7 +352,7 @@ pub fn factory(
                 .absolute()
                 .left(px(12.0))
                 .bottom(px(16.0))
-                .child(zoom_control(view.zoom, on)),
+                .children((!empty).then(|| zoom_control(view.zoom, on))),
         );
     div()
         .flex()
@@ -349,11 +372,25 @@ pub fn factory(
                 .h_full()
                 .bg(rgb(GROUND))
                 .debug_selector(|| "primary".into())
+                .on_drag_move({
+                    let on = on.clone();
+                    move |drag: &gpui::DragMoveEvent<PanelDrag>, window, cx| {
+                        let right = drag.bounds.right() - px(factory_panel::RIGHT);
+                        // The pointer is in painted pixels; the width is
+                        // the design's, which the zoom paints.
+                        let scale = crate::look::scale();
+                        let width = f32::from(right - drag.event.position.x) / scale;
+                        let canvas = f32::from(drag.bounds.size.width) / scale;
+                        let width = factory_panel::fit(width, canvas);
+                        let what = Act::PanelWidth(width as u32);
+                        on(ShellAction::Factory(what), window, cx)
+                    }
+                })
                 .child(header(view, on))
-                .child(modes(view))
+                .child(modes(view, on))
                 .children(wiring_bar(view, on))
                 .child(area)
-                .child(panel(view, file, on))
+                .children((!empty).then(|| panel(view, file, on)))
                 .children(view.settings.as_ref().map(|open| inspector(open, on))),
         )
 }
@@ -417,7 +454,7 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                         .child(subtitle),
                 ),
         )
-        .child(
+        .children((view.start.is_none()).then(|| {
             div()
                 .flex()
                 .flex_row()
@@ -440,33 +477,30 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                     "Own line",
                     !view.shared,
                     act(Act::OwnLine),
-                )),
-        )
-        .child(acts(
-            "factory-save",
-            on,
-            act(Act::Save),
-            Feel::Gold(RADIUS_MD),
-            div()
-                .px(px(14.0))
-                .py(px(7.0))
-                .rounded(px(RADIUS_MD))
-                .bg(rgb(GOLD400))
-                .font_weight(FontWeight(HEADING_WEIGHT as f32))
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(15.0))
-                .text_color(rgb(ON_GOLD))
-                .child("Save blueprint"),
-        ))
+                ))
+        }))
+        .children((view.start.is_none()).then(|| {
+            acts(
+                "factory-save",
+                on,
+                act(Act::Save),
+                Feel::Gold(RADIUS_MD),
+                div()
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(rgb(GOLD400))
+                    .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(15.0))
+                    .text_color(rgb(ON_GOLD))
+                    .child("Save blueprint"),
+            )
+        }))
 }
 
 /// Where the line comes from, and the three ways a trigger can work.
-fn modes(view: &View) -> impl IntoElement {
-    let pill = |words: &'static str, height: f32| {
-        pill(words.into(), SMALL_SIZE, height)
-            .px(px(8.0))
-            .ml(px(8.0))
-    };
+fn modes(view: &View, on: &OnAction) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
@@ -485,9 +519,11 @@ fn modes(view: &View) -> impl IntoElement {
                 .truncate()
                 .child(view.origin.clone()),
         )
-        .child(pill("⚡ Event · webhook", 23.0))
-        .child(pill("◷ Polling · 30s fallback", 19.0))
-        .child(pill("◷ Schedule · cron", 19.0))
+        .children(
+            view.start
+                .is_none()
+                .then(|| factory_controls::chips(view, on)),
+        )
 }
 
 /// Smaller, the size now (click for 100%), larger.
@@ -667,6 +703,7 @@ fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
                 .map(|why| div().mt(px(10.0)).text_color(rgb(TEXT_SOFT)).child(why)),
         )
         .children(open.fields.iter().enumerate().map(field))
+        .child(factory_controls::outputs(open, on))
         .children(open.error.clone().map(|error| {
             div()
                 .mt(px(10.0))
@@ -894,8 +931,8 @@ fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged, zoom: Zoom)
         Dragged::New(..) | Dragged::Wire(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
     };
     (
-        (f32::from(at.x) / zoom.scale() - FLOW_SIDE).round() as i64 - x,
-        (f32::from(at.y) / zoom.scale() - FLOW_TOP).round() as i64 - y,
+        (f32::from(at.x) / crate::look::scale() / zoom.scale() - FLOW_SIDE).round() as i64 - x,
+        (f32::from(at.y) / crate::look::scale() / zoom.scale() - FLOW_TOP).round() as i64 - y,
     )
 }
 
@@ -1182,8 +1219,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         move |bounds, _, _| {
             let at = bounds.origin - (within.bounds().origin + within.offset());
             let at = (
-                (f32::from(at.x) / z - FLOW_SIDE).round() as i64,
-                (f32::from(at.y) / z - FLOW_TOP).round() as i64,
+                (f32::from(at.x) / crate::look::scale() / z - FLOW_SIDE).round() as i64,
+                (f32::from(at.y) / crate::look::scale() / z - FLOW_TOP).round() as i64,
             );
             drawn.borrow_mut().insert(name, at);
         },
@@ -1194,6 +1231,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
     let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
     part = part.on_drag(dragged, move |dragged, hold, _, cx: &mut App| {
         if let Dragged::Card(_, _, grab) = dragged {
+            let z = z * crate::look::scale();
             let (x, y) = (f32::from(hold.x) / z, f32::from(hold.y) / z);
             grab.set((x.round() as i64, y.round() as i64));
         }
@@ -1598,10 +1636,11 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         ),
     };
     div()
+        .debug_selector(|| "factory-yaml-panel".into())
         .absolute()
-        .right(px(31.0))
+        .right(px(factory_panel::RIGHT))
         .bottom(px(16.0))
-        .w(px(560.0))
+        .w(px(view.panel_width.unwrap_or(factory_panel::DRAWN)))
         .max_w(relative(0.9))
         .border_1()
         .border_color(rgb(BORDER))
@@ -1646,6 +1685,7 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
                         .child(foot.0),
                 )
         })
+        .child(factory_controls::handle(on))
 }
 
 /// One line of the file in the panel.
@@ -1781,7 +1821,9 @@ pub struct Preview;
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let draft = spiral_core::factory_line::draft::Draft::open(None);
+        let draft = spiral_core::factory_line::draft::Draft::open(Some(
+            spiral_core::factory_line::draft::TEMPLATES[0].1.into(),
+        ));
         let line = draft.line();
         let view = View {
             drawn: Default::default(),

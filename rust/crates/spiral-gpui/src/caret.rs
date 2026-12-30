@@ -53,7 +53,7 @@ impl<F: PartialEq + 'static> Blink<F> {
     }
 
     /// Keep the caret blinking where the keyboard types. It stands still in a
-    /// window behind others and with Reduce motion on. `of` finds this blink
+    /// window behind others, with Reduce motion on and with blinking turned off. `of` finds this blink
     /// in its view.
     pub fn follow<V: 'static>(
         &mut self,
@@ -62,7 +62,8 @@ impl<F: PartialEq + 'static> Blink<F> {
         window: &Window,
         cx: &mut Context<V>,
     ) {
-        let typing = typing.filter(|_| window.is_window_active() && !cx.reduce_motion());
+        let blinks = crate::look::current().blink;
+        let typing = typing.filter(|_| blinks && window.is_window_active() && !cx.reduce_motion());
         if self.clock.as_ref().map(|(typing, _)| typing) == typing.as_ref() {
             return;
         }

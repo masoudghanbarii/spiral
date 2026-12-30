@@ -19,10 +19,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
-| B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
-| C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 7 fake, 21 missing, 1 removed, 66 unverified |
-| **Total** | **555** | 10 blocked, 160 fake, 79 missing, 65 removed, 241 unverified |
+| B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
+| C. Settings items | 291 | 8 blocked, 148 fake, 13 missing, 41 removed, 81 unverified |
+| D. Main window controls | 97 | 2 blocked, 1 fake, 14 missing, 1 removed, 79 unverified |
+| **Total** | **555** | 10 blocked, 149 fake, 63 missing, 65 removed, 268 unverified |
 
 ## Slices and acceptance scripts
 
@@ -139,8 +139,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
-| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | the menu, ⌘B and the palette mark the selected blocks; ⌘⌥↑ and ⌘⌥↓ go between marks; the Terminal session (blocks do not outlive the app) | core terminal_blocks, viewing.rs | ---- | unverified | S0: click through |
+| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | the menu and ⌘F with a block selected open the find line over it; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
 | MI16 | Blocks > Copy Command and Output (⌘C) | Does "Copy Command and Output" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI17 | Blocks > Copy Command (⇧⌘C) | Does "Copy Command" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI18 | Blocks > Copy Command Output (⌥⇧⌘C) | Does "Copy Command Output" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -171,7 +171,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI43 | Edit > Add Selection for Next Occurrence (⌃G) | Does "Add Selection for Next Occurrence" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI44 | Edit > Add Cursor Above (⌃⇧↑) | Does "Add Cursor Above" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI45 | Edit > Add Cursor Below (⌃⇧↓) | Does "Add Cursor Below" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | the menu and ⌘F open the find line over every block; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
 | MI47 | Edit > Go to Line (⌃G) | Does "Go to Line" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI48 | Edit > Focus Terminal Input (⌘L) | Does "Focus Terminal Input" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI49 | Edit > Synchronize Inputs (›) | Does "Synchronize Inputs" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -194,8 +194,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI68 | Tab > Split Pane Up | Does "Split Pane Up" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI69 | Tab > Move Tab Up (⌃⇧←) | Does "Move Tab Up" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI70 | Tab > Move Tab Down (⌃⇧→) | Does "Move Tab Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI69 | Tab > Move Tab Up (⌃⇧←) | Does "Move Tab Up" | the menu and ⌃⇧← move the current session up in the sidebar; the window (sessions do not outlive the app) | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI70 | Tab > Move Tab Down (⌃⇧→) | Does "Move Tab Down" | the menu and ⌃⇧→ move the current session down in the sidebar; the window | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI71 | Tab > Switch to Next Tab (⌃→) | Does "Switch to Next Tab" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI72 | Tab > Switch to Previous Tab (⌃←) | Does "Switch to Previous Tab" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -218,10 +218,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI91 | View > ✓ Toggle Scroll Reporting | Does "Toggle Scroll Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI92 | View > ✓ Toggle Focus Reporting | Does "Toggle Focus Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI93 | View > Compact Mode | Does "Compact Mode" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI93 | View > Compact Mode | Does "Compact Mode" | the menu turns compact blocks on and off; settings.json compact_mode | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | the menu and ⌘= enlarge the app, or the canvas on the factory screen; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | the menu and ⌘- shrink the app, or the canvas; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | the menu and ⌘0 go back to 100%; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI97 | Window > Minimize (⌘M) | Does "Minimize" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI98 | Window > Zoom | Does "Zoom" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI99 | Window > Fill (⌃F) | Does "Fill" | in the native menu | none | ---- | unverified | S0: provided by macOS |
@@ -253,9 +253,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI23 | appearance-input > Select: Pin to the bottom (Spiral mode) | Picks a value for "Pin to the bottom (Spiral mode)"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI24 | appearance-input > Toggle: dim inactive panes | Switches "dim inactive panes" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI25 | appearance-input > Toggle: focus follows mouse | Switches "focus follows mouse" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI26 | appearance-input > Toggle: compact mode | Switches "compact mode" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI27 | appearance-input > Toggle: show jump to bottom of block button | Switches "show jump to bottom of block button" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI28 | appearance-input > Toggle: show block dividers | Switches "show block dividers" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI26 | appearance-input > Toggle: compact mode | Switches "compact mode" and the app obeys it after restart | settings.json compact_mode | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
+| SI27 | appearance-input > Toggle: show jump to bottom of block button | Switches "show jump to bottom of block button" and the app obeys it after restart | settings.json show_jump_to_bottom_button | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
+| SI28 | appearance-input > Toggle: show block dividers | Switches "show block dividers" and the app obeys it after restart | settings.json show_block_dividers | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
 | SI29 | appearance-input > Input: Hack (default) ⌄ | Takes text for "Hack (default) ⌄", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI30 | appearance-input > Input: Normal ⌄ | Takes text for "Normal ⌄", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI31 | appearance-input > Input: 13 | Takes text for "13", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -264,7 +264,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI34 | appearance-input > Select: On high-DPI displays | Picks a value for "On high-DPI displays"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI35 | appearance-input > Select: Only for named colors | Picks a value for "Only for named colors"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI36 | appearance-input > Toggle: show ligatures in terminal | Switches "show ligatures in terminal" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI37 | appearance-tabs > Toggle: blinking cursor | Switches "blinking cursor" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI37 | appearance-tabs > Toggle: blinking cursor | Switches "blinking cursor" and the app obeys it after restart | settings.json blinking_cursor | look.rs, settings_window.rs | ---- | unverified | S3: click through |
 | SI38 | appearance-tabs > Toggle: show tab indicators | Switches "show tab indicators" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI39 | appearance-tabs > Select: When windowed | Picks a value for "When windowed"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI40 | appearance-tabs > Select: Right | Picks a value for "Right"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -282,7 +282,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI52 | appearance > Toggle: open new windows with custom size | Switches "open new windows with custom size" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI53 | appearance > Slider: Window Opacity: 100 | Sets "Window Opacity: 100" and applies it at once | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI54 | appearance > Slider: Window Blur Radius: 1 ⓘ | Sets "Window Blur Radius: 1 ⓘ" and applies it at once | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI55 | appearance > Select: 100% | Picks a value for "100%"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI55 | appearance > Select: 100% | Picks a value for "100%"; the app uses it after restart | settings.json zoom_percent | settings_window.rs | ---- | unverified | S3: click through |
 | SI56 | appearance > Toggle: tools panel visibility is consistent across tabs | Switches "tools panel visibility is consistent across tabs" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI57 | appearance > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI58 | appearance > Toggle: agent conversations | Switches "agent conversations" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -534,7 +534,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 
 | ID | Item | Expected behaviour | State and persistence | Test | TKEE | Status | Plan |
 |---|---|---|---|---|---|---|---|
-| W1 | Title bar > search box | Searches sessions, agents, files | work items only | spiral-gpui | ---- | missing | S2 |
+| W1 | Title bar > search box | Searches sessions, agents, files | git file list, sessions, agents | shell_tests.rs | TKEE | unverified | S2: opens a search of sessions, agents, files and work items; ⌘F still filters the work items |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
 | W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
@@ -544,14 +544,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
 | W11 | Sidebar > search projects | Filters projects | memory | spiral-gpui | ---- | unverified | S2 |
 | W12 | Sidebar > project row, fold | Opens the project | folder read | spiral-gpui | ---- | unverified | S2 |
-| W13 | Sidebar > session row | Reopens that session | memory only; lost on restart | PR 4960 | ---- | missing | S2: persist |
-| W14 | Sidebar > New session | Starts a blank session, keeps the old | memory only; lost on restart | PR 4960 | ---- | missing | PR 4960, then persist |
-| W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | Fleet screen | none | ---- | fake | S2 |
-| W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | none | none | ---- | fake | S3 |
+| W13 | Sidebar > session row | Reopens that session | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
+| W14 | Sidebar > New session | Starts a blank session, keeps the old | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
+| W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S2: lists the agents here, and those on work items |
+| W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no editor and no import is drawn |
 | W17 | Sidebar > Factory | Opens the factory, empty for a new project | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W18 | Sidebar > Shared agents | Page: agents by project, add and remove | none | none | ---- | fake | S3 |
-| W19 | Sidebar > Shared skills | Page: skills by project, add and remove | none | none | ---- | fake | S3 |
-| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | spiral-gpui | ---- | missing | S1: reproduce |
+| W18 | Sidebar > Shared agents | Page: agents by project, add and remove | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S3: list only; no add or remove is drawn |
+| W19 | Sidebar > Shared skills | Page: skills by project, add and remove | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no add or remove is drawn |
+| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | shell_tests.rs | TKEE | unverified | S1: lands on the canvas in the test; not saved until Save |
 | W21 | Conversation > prompt line, send | Sends to the agent, reply streams | memory only | spiral-gpui | ---- | unverified | S2: persist |
 | W22 | Conversation > stop reply | Stops the agent | process | spiral-gpui | ---- | unverified | S2 |
 | W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
@@ -564,7 +564,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui | ---- | unverified | S2 |
-| W33 | Terminal > history after restart | Kept | none | none | ---- | missing | S2, issue 3955 |
+| W33 | Terminal > history after restart | Kept | sessions.json | shell_tests.rs | -KEE | unverified | S2, issue 3955: blocks and ↑ lines kept, keys struck out |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui | ---- | unverified | S2 |
 | W35 | Command palette (cmd-p), every entry | Each entry acts | memory | spiral-gpui | ---- | unverified | S0 |
 | W36 | Fleet > counters and agent rows | Show real counts; row opens the item; page explains itself | issue agent store | spiral-gpui | ---- | unverified | S4 |
@@ -582,10 +582,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1 |
 | W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
 | W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W51 | Factory > Event, Polling, Schedule chips | Set the trigger | none | none | ---- | fake | S1 |
+| W51 | Factory > Event, Polling, Schedule chips | A lit chip says what the file says and opens it; an unlit one adds that trigger (E, P, S) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; a lit chip does not remove its trigger |
 | W52 | Factory > Save blueprint | Writes the file and says so clearly | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W54 | YAML > edit, caret, live sync with canvas | Both views stay one | draft | spiral-gpui | ---- | unverified | S1 |
-| W55 | YAML > resize panel | Drag to any width, kept | none | none | ---- | missing | S1 |
+| W55 | YAML > resize panel | Drag its left side (or [ and ]), kept; double-click for the drawn width | ~/.spiral/gpui-factory-panel | spiral-gpui | ---- | unverified | S1: the canvas YAML panel; no click-through |
 | W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
 | W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1 |
 | W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | none | ---- | missing | S4 |
@@ -596,14 +596,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W65 | Fleet > stage filter, sort, agent filter chip, row run drill-down | Each acts | memory | none | ---- | unverified | S4 |
 | W66 | Factory > fold panel, open YAML or canvas | Switches the view | memory | none | ---- | unverified | S1 |
 | W67 | Factory > Scopes, Save proof | Show real scopes; save the proof | factory files | none | ---- | unverified | S1 |
-| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen | spiral.factory.yaml | none | ---- | fake | S1 |
+| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen (click or number key) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
 | W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1 |
 | W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1 |
 | W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
 | W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W75 | Inspector (block) > add port, add conditional case, conditional outputs | New output appears | spiral.factory.yaml | none | ---- | missing | S1 |
+| W75 | Inspector (block) > add port, add conditional case, conditional outputs | A switch takes and drops cases, a parallel takes branches, a plain step takes a condition; new output appears | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
 | W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
 | W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
 | W78 | Dashboard > quality by Spiral version | Real series or empty state | runs | none | ---- | missing | S4 |

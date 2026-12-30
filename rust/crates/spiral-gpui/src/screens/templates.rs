@@ -4,13 +4,16 @@
 //! the four shared templates.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, Div, FontWeight, SharedString, Window};
+use gpui::{div, rgb, Div, FontWeight, SharedString, Window};
 use spiral_core::factory_line::canvas::{canvas, Place};
 use spiral_core::factory_line::draft::{title_of, Draft, TEMPLATES};
 use spiral_core::factory_line::Line;
 
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
+use crate::kit::Tip;
+
+use crate::look::px;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, GROUND,
@@ -270,24 +273,43 @@ fn card(view: &View, at: usize, one: &Template, on: &OnAction) -> impl IntoEleme
                             None => words.child(one.about.clone()),
                         }),
                 )
-                .child(acts(
-                    ("use-template", at),
-                    on,
-                    ShellAction::UseTemplate(one.own, one.id.clone()),
-                    Feel::Fitted(RADIUS_MD),
-                    div()
-                        .flex_shrink_0()
-                        .py(px(6.0))
-                        .px(px(12.0))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .rounded(px(RADIUS_MD))
-                        .text_size(px(LABEL_SIZE))
-                        .line_height(px(LABEL_LINE))
-                        .text_color(rgb(TEXT))
-                        .child(into),
+                .child(said(
+                    ("use-template-tip", at),
+                    "Put this line on the project's canvas; nothing is saved",
+                    acts(
+                        ("use-template", at),
+                        on,
+                        ShellAction::UseTemplate(one.own, one.id.clone()),
+                        Feel::Fitted(RADIUS_MD),
+                        div()
+                            .flex_shrink_0()
+                            .py(px(6.0))
+                            .px(px(12.0))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded(px(RADIUS_MD))
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(LABEL_LINE))
+                            .text_color(rgb(TEXT))
+                            .debug_selector(move || format!("use-template-{at}"))
+                            .child(into),
+                    ),
                 )),
         )
+}
+
+/// `content` with what it does said under the pointer.
+fn said(
+    id: impl Into<gpui::ElementId>,
+    tip: &'static str,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(move || format!("said: {tip}"))
+        .flex_shrink_0()
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .child(content)
 }
 
 /// The last card: keep the project's line for the other projects.
@@ -309,21 +331,25 @@ fn keep(view: &View, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_SOFT))
                 .child(whose),
         )
-        .child(acts(
-            "keep-template",
-            on,
-            ShellAction::KeepTemplate,
-            Feel::Gold(RADIUS_MD),
-            div()
-                .py(px(8.0))
-                .px(px(16.0))
-                .rounded(px(RADIUS_MD))
-                .bg(rgb(GOLD400))
-                .font_weight(FontWeight(HEADING_WEIGHT as f32))
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(LABEL_LINE))
-                .text_color(rgb(ON_GOLD))
-                .child("Save as template"),
+        .child(said(
+            "keep-template-tip",
+            "Keep this project's line as your own template",
+            acts(
+                "keep-template",
+                on,
+                ShellAction::KeepTemplate,
+                Feel::Gold(RADIUS_MD),
+                div()
+                    .py(px(8.0))
+                    .px(px(16.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(rgb(GOLD400))
+                    .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(LABEL_LINE))
+                    .text_color(rgb(ON_GOLD))
+                    .child("Save as template"),
+            ),
         ))
 }
 

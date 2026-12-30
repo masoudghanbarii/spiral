@@ -4,12 +4,13 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui::prelude::*;
-use gpui::{div, img, px, rgb, FontWeight, Image, ImageFormat, ObjectFit, SharedString};
+use gpui::{div, img, rgb, FontWeight, Image, ImageFormat, ObjectFit, SharedString};
 
 use super::FRAME_VERSION;
 use crate::kit::letters::Letters;
 use crate::kit::logo;
 use crate::kit::press::Feel;
+use crate::look::px;
 use crate::shell::{acts, OnAction, ShellAction};
 use crate::theme::{
     BODY_SIZE, FONT_DISPLAY, FONT_MONO, FONT_UI, LABEL_SIZE, RADIUS_CONTROL, TEXT, TEXT_MUTED,

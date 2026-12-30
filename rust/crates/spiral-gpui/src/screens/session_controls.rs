@@ -5,10 +5,11 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, loader, ButtonKind};
+use crate::look::px;
 use crate::session::{Act, Menu};
 use crate::shell::{acts, card_list, tipped, OnAction, PaneScroll, PaneView, ShellAction};
 use crate::theme::{
