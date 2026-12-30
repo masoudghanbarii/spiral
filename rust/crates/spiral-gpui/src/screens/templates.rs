@@ -4,13 +4,14 @@
 //! the four shared templates.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, Div, FontWeight, SharedString, Window};
+use gpui::{div, rgb, Div, FontWeight, SharedString, Window};
 use spiral_core::factory_line::canvas::{canvas, Place};
 use spiral_core::factory_line::draft::{title_of, Draft, TEMPLATES};
 use spiral_core::factory_line::Line;
 
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
+use crate::look::px;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, GROUND,

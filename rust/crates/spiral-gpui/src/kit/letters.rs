@@ -2,8 +2,9 @@
 //! so each letter is painted where the line would put it, and that much
 //! further.
 
+use crate::look::px;
 use gpui::prelude::*;
-use gpui::{canvas, font, point, px, rgb, FontWeight, TextAlign, TextRun};
+use gpui::{canvas, font, point, rgb, FontWeight, TextAlign, TextRun};
 
 /// How a line is set.
 #[derive(Debug, Clone, Copy)]

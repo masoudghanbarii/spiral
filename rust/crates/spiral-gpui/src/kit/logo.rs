@@ -3,10 +3,11 @@
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, fill, outline, point, px, rgb, size, BorderStyle, Bounds, LineCap, LineJoin,
+    canvas, div, fill, outline, point, rgb, size, BorderStyle, Bounds, LineCap, LineJoin,
     PathBuilder, PathStyle, Pixels, StrokeOptions, Window,
 };
 
+use crate::look::px;
 use crate::theme::{LOGO_GROUND, LOGO_MARK, LOGO_SQUARE};
 
 /// The logo at one of the sizes the frames draw. The frames do not scale one

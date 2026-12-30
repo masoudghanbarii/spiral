@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
+    div, relative, rgb, App, Div, FontWeight, ScrollHandle, SharedString, Stateful, Window,
 };
 use spiral_core::factory_line::canvas::{
     palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
@@ -21,6 +21,7 @@ use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
 use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
+use crate::look::px;
 use crate::shell::{
     acts, framed_screen, inert, rename_control, OnAction, Rename, SearchText, ShellAction,
 };
@@ -894,8 +895,8 @@ fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged, zoom: Zoom)
         Dragged::New(..) | Dragged::Wire(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
     };
     (
-        (f32::from(at.x) / zoom.scale() - FLOW_SIDE).round() as i64 - x,
-        (f32::from(at.y) / zoom.scale() - FLOW_TOP).round() as i64 - y,
+        (f32::from(at.x) / crate::look::scale() / zoom.scale() - FLOW_SIDE).round() as i64 - x,
+        (f32::from(at.y) / crate::look::scale() / zoom.scale() - FLOW_TOP).round() as i64 - y,
     )
 }
 
@@ -1182,8 +1183,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         move |bounds, _, _| {
             let at = bounds.origin - (within.bounds().origin + within.offset());
             let at = (
-                (f32::from(at.x) / z - FLOW_SIDE).round() as i64,
-                (f32::from(at.y) / z - FLOW_TOP).round() as i64,
+                (f32::from(at.x) / crate::look::scale() / z - FLOW_SIDE).round() as i64,
+                (f32::from(at.y) / crate::look::scale() / z - FLOW_TOP).round() as i64,
             );
             drawn.borrow_mut().insert(name, at);
         },
@@ -1194,6 +1195,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
     let dragged = Dragged::Card(place.clone(), card.title.clone().into(), grab);
     part = part.on_drag(dragged, move |dragged, hold, _, cx: &mut App| {
         if let Dragged::Card(_, _, grab) = dragged {
+            let z = z * crate::look::scale();
             let (x, y) = (f32::from(hold.x) / z, f32::from(hold.y) / z);
             grab.set((x.round() as i64, y.round() as i64));
         }

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, fill, font, point, px, rgb, size, Bounds, CursorStyle, DispatchPhase, FontWeight,
+    canvas, div, fill, font, point, rgb, size, Bounds, CursorStyle, DispatchPhase, FontWeight,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba,
     ScrollHandle, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
@@ -24,6 +24,7 @@ use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
 use crate::kit::{colored, mixed};
 use crate::layout::{Panel, FRAME_WIDTH};
+use crate::look::px;
 use crate::screens::factory::Act;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction, TitleBarStatus};
 use crate::theme::{

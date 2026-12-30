@@ -14,11 +14,12 @@ pub mod press;
 pub mod sidebar;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, SharedString, StyledText, TextRun, Window};
+use gpui::{div, rgb, App, SharedString, StyledText, TextRun, Window};
 
 use press::{press, Feel};
 use spiral_core::run_log;
 
+use crate::look::px;
 use crate::theme::{
     BADGE_FAMILY, BADGE_SIZE, BADGE_WEIGHT, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
     CODE_SIZE, CONTROL_HEIGHT_MD, CONTROL_LINE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_MONO,
@@ -454,16 +455,24 @@ pub enum BlockLine {
     Prose(Vec<(SharedString, run_log::Emphasis)>),
     /// One line of a fenced block, read whole.
     Code(SharedString),
+    /// A line a search found; `true` for the match it shows now.
+    Found(Vec<(SharedString, u32)>, bool),
 }
 
 pub fn block_card(card: BlockCard) -> impl IntoElement {
     let body = !card.lines.is_empty();
+    let compact = crate::look::current().compact;
+    let (pad_y, pad_x, gap) = if compact {
+        (6.0, 10.0, 4.0)
+    } else {
+        (14.0, 16.0, 10.0)
+    };
     div()
         .flex()
         .flex_col()
         .w_full()
-        .py(px(14.0))
-        .px(px(16.0))
+        .py(px(pad_y))
+        .px(px(pad_x))
         .rounded(px(RADIUS_LG))
         .border_1()
         .border_color(rgb(card.border))
@@ -503,7 +512,7 @@ pub fn block_card(card: BlockCard) -> impl IntoElement {
         .when(body, |block| {
             block.child(
                 div()
-                    .mt(px(10.0))
+                    .mt(px(gap))
                     .font_family(FONT_MONO)
                     .line_height(px(19.0))
                     .children(card.lines.into_iter().map(block_line)),
@@ -531,6 +540,17 @@ fn block_line(line: BlockLine) -> gpui::AnyElement {
             .bg(rgb(SURFACE2))
             .text_color(rgb(TEXT_SOFT))
             .child(colored(FONT_MONO, 400, vec![(words, TEXT_SOFT)]))
+            .into_any_element(),
+        BlockLine::Found(runs, shown) => div()
+            .min_h(px(19.0))
+            .w_full()
+            .bg(rgb(if shown { SURFACE3 } else { SURFACE2 }))
+            .when(shown, |line| {
+                line.border_l_2()
+                    .border_color(rgb(crate::theme::GOLD400))
+                    .debug_selector(|| "found-shown".into())
+            })
+            .child(colored(FONT_MONO, 400, runs))
             .into_any_element(),
     }
 }

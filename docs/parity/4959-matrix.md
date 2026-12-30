@@ -19,10 +19,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Main window (20 of 20) | 20 | 10 missing, 10 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 8 removed, 22 unverified |
-| B. Menu items | 107 | 35 missing, 15 removed, 57 unverified |
-| C. Settings items | 291 | 8 blocked, 153 fake, 13 missing, 41 removed, 76 unverified |
+| B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
+| C. Settings items | 291 | 8 blocked, 148 fake, 13 missing, 41 removed, 81 unverified |
 | D. Main window controls | 97 | 2 blocked, 7 fake, 21 missing, 1 removed, 66 unverified |
-| **Total** | **555** | 10 blocked, 160 fake, 79 missing, 65 removed, 241 unverified |
+| **Total** | **555** | 10 blocked, 155 fake, 70 missing, 65 removed, 255 unverified |
 
 ## Slices and acceptance scripts
 
@@ -139,8 +139,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
-| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | the menu, ⌘B and the palette mark the selected blocks; ⌘⌥↑ and ⌘⌥↓ go between marks; the Terminal session (blocks do not outlive the app) | core terminal_blocks, viewing.rs | ---- | unverified | S0: click through |
+| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | the menu and ⌘F with a block selected open the find line over it; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
 | MI16 | Blocks > Copy Command and Output (⌘C) | Does "Copy Command and Output" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI17 | Blocks > Copy Command (⇧⌘C) | Does "Copy Command" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI18 | Blocks > Copy Command Output (⌥⇧⌘C) | Does "Copy Command Output" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -171,7 +171,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI43 | Edit > Add Selection for Next Occurrence (⌃G) | Does "Add Selection for Next Occurrence" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI44 | Edit > Add Cursor Above (⌃⇧↑) | Does "Add Cursor Above" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI45 | Edit > Add Cursor Below (⌃⇧↓) | Does "Add Cursor Below" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | the menu and ⌘F open the find line over every block; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
 | MI47 | Edit > Go to Line (⌃G) | Does "Go to Line" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI48 | Edit > Focus Terminal Input (⌘L) | Does "Focus Terminal Input" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI49 | Edit > Synchronize Inputs (›) | Does "Synchronize Inputs" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -194,8 +194,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI68 | Tab > Split Pane Up | Does "Split Pane Up" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI69 | Tab > Move Tab Up (⌃⇧←) | Does "Move Tab Up" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI70 | Tab > Move Tab Down (⌃⇧→) | Does "Move Tab Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI69 | Tab > Move Tab Up (⌃⇧←) | Does "Move Tab Up" | the menu and ⌃⇧← move the current session up in the sidebar; the window (sessions do not outlive the app) | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI70 | Tab > Move Tab Down (⌃⇧→) | Does "Move Tab Down" | the menu and ⌃⇧→ move the current session down in the sidebar; the window | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI71 | Tab > Switch to Next Tab (⌃→) | Does "Switch to Next Tab" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI72 | Tab > Switch to Previous Tab (⌃←) | Does "Switch to Previous Tab" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
@@ -218,10 +218,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI91 | View > ✓ Toggle Scroll Reporting | Does "Toggle Scroll Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
 | MI92 | View > ✓ Toggle Focus Reporting | Does "Toggle Focus Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI93 | View > Compact Mode | Does "Compact Mode" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI93 | View > Compact Mode | Does "Compact Mode" | the menu turns compact blocks on and off; settings.json compact_mode | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | the menu and ⌘= enlarge the app, or the canvas on the factory screen; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | the menu and ⌘- shrink the app, or the canvas; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | the menu and ⌘0 go back to 100%; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI97 | Window > Minimize (⌘M) | Does "Minimize" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI98 | Window > Zoom | Does "Zoom" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI99 | Window > Fill (⌃F) | Does "Fill" | in the native menu | none | ---- | unverified | S0: provided by macOS |
@@ -253,9 +253,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI23 | appearance-input > Select: Pin to the bottom (Spiral mode) | Picks a value for "Pin to the bottom (Spiral mode)"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI24 | appearance-input > Toggle: dim inactive panes | Switches "dim inactive panes" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI25 | appearance-input > Toggle: focus follows mouse | Switches "focus follows mouse" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI26 | appearance-input > Toggle: compact mode | Switches "compact mode" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI27 | appearance-input > Toggle: show jump to bottom of block button | Switches "show jump to bottom of block button" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI28 | appearance-input > Toggle: show block dividers | Switches "show block dividers" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI26 | appearance-input > Toggle: compact mode | Switches "compact mode" and the app obeys it after restart | settings.json compact_mode | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
+| SI27 | appearance-input > Toggle: show jump to bottom of block button | Switches "show jump to bottom of block button" and the app obeys it after restart | settings.json show_jump_to_bottom_button | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
+| SI28 | appearance-input > Toggle: show block dividers | Switches "show block dividers" and the app obeys it after restart | settings.json show_block_dividers | settings_window.rs, viewing.rs | ---- | unverified | S3: click through |
 | SI29 | appearance-input > Input: Hack (default) ⌄ | Takes text for "Hack (default) ⌄", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI30 | appearance-input > Input: Normal ⌄ | Takes text for "Normal ⌄", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI31 | appearance-input > Input: 13 | Takes text for "13", validates and keeps it | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -264,7 +264,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI34 | appearance-input > Select: On high-DPI displays | Picks a value for "On high-DPI displays"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI35 | appearance-input > Select: Only for named colors | Picks a value for "Only for named colors"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI36 | appearance-input > Toggle: show ligatures in terminal | Switches "show ligatures in terminal" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI37 | appearance-tabs > Toggle: blinking cursor | Switches "blinking cursor" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI37 | appearance-tabs > Toggle: blinking cursor | Switches "blinking cursor" and the app obeys it after restart | settings.json blinking_cursor | look.rs, settings_window.rs | ---- | unverified | S3: click through |
 | SI38 | appearance-tabs > Toggle: show tab indicators | Switches "show tab indicators" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI39 | appearance-tabs > Select: When windowed | Picks a value for "When windowed"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI40 | appearance-tabs > Select: Right | Picks a value for "Right"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
@@ -282,7 +282,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI52 | appearance > Toggle: open new windows with custom size | Switches "open new windows with custom size" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI53 | appearance > Slider: Window Opacity: 100 | Sets "Window Opacity: 100" and applies it at once | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI54 | appearance > Slider: Window Blur Radius: 1 ⓘ | Sets "Window Blur Radius: 1 ⓘ" and applies it at once | none | none | ---- | fake | S3: wire to settings.json, else remove |
-| SI55 | appearance > Select: 100% | Picks a value for "100%"; the app uses it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
+| SI55 | appearance > Select: 100% | Picks a value for "100%"; the app uses it after restart | settings.json zoom_percent | settings_window.rs | ---- | unverified | S3: click through |
 | SI56 | appearance > Toggle: tools panel visibility is consistent across tabs | Switches "tools panel visibility is consistent across tabs" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI57 | appearance > Toggle: project explorer | Switches "project explorer" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |
 | SI58 | appearance > Toggle: agent conversations | Switches "agent conversations" and the app obeys it after restart | none | none | ---- | fake | S3: wire to settings.json, else remove |

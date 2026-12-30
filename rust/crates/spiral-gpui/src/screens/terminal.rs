@@ -6,14 +6,17 @@ use crate::shortcuts::Hints;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb};
+use gpui::{div, rgb};
 
+use super::blocks::block_list;
+use super::find_bar::{find_bar, View as FindView};
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
 use crate::kit::{block_card, mono_chip, BlockCard, BlockLine};
+use crate::look::px;
 use crate::shell::tipped;
 use crate::shell::{
-    card_list, framed_screen, inert, Field, OnAction, PaneScroll, PaneView, SearchText,
-    ShellAction, WorkingTree,
+    framed_screen, inert, Field, OnAction, PaneScroll, PaneView, SearchText, ShellAction,
+    WorkingTree,
 };
 use crate::theme::{
     BORDER, FONT_UI, GOLD400, GOLD600, INFO, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT, WARNING,
@@ -30,11 +33,13 @@ pub struct View {
     pub blocks: Option<Rc<PaneView>>,
     pub running: bool,
     pub hints: Hints,
+    /// The find line, while it is open.
+    pub find: Option<FindView>,
 }
 
 pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoElement {
     let body = match &view.blocks {
-        Some(blocks) => card_list(blocks.clone(), scroll, 32.0).into_any_element(),
+        Some(blocks) => block_list(blocks.clone(), scroll, 32.0, on),
         None => div().flex_1().into_any_element(),
     };
     layout(view, body, on)
@@ -71,6 +76,7 @@ fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElemen
         .min_w(px(0.0))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
+        .children(view.find.as_ref().map(|find| find_bar(find, on)))
         .child(body)
         .child(prompt_bar(
             [

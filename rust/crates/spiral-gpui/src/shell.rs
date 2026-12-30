@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, list, px, rgb, App, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Window,
+    div, list, rgb, App, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Window,
 };
 
 use crate::change;
@@ -19,6 +19,7 @@ use spiral_core::run_diff::Change;
 use spiral_core::run_log::{self, Card, Tone};
 use spiral_core::span::ItemRef;
 use spiral_core::state::{ItemState, RunChild};
+use spiral_core::terminal_blocks::Hit;
 
 use crate::kit::press::{press, Feel};
 use crate::kit::{
@@ -26,14 +27,15 @@ use crate::kit::{
     BlockCard, BlockLine, ButtonKind, Tip,
 };
 use crate::layout::{Panel, FRAME_WIDTH};
+use crate::look::px;
 use crate::menus;
 use crate::sidebar::{self, projects_sidebar};
 use crate::theme::{
     ALPHA_GOLD_SELECTION, ALPHA_GOLD_WASH, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_SIZE,
     CHROME_CLOSE, CHROME_MINIMIZE, CHROME_ZOOM, CODE_SIZE, ERROR, FONT_MONO, FONT_UI, GOLD400,
-    GOLD600, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD,
-    SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
-    TEXT_SOFT, TITLE_WEIGHT, WARNING,
+    GOLD600, GROUND, HEADING_WEIGHT, INFO, LABEL_SIZE, ON_GOLD, RADIUS_CONTROL, RADIUS_LG,
+    RADIUS_MD, SIDEBAR_TITLE_SIZE, SPACE_S2, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT, WARNING,
 };
 
 /// The menus' names, as the macOS menu bar stacks them. File and Help have no
@@ -77,6 +79,12 @@ pub enum ShellAction {
     InviteFriend,
     /// Put words on the clipboard.
     Copy(SharedString),
+    /// An Appearance control that changes how the app looks.
+    Look(crate::screens::settings::looks::Act),
+    /// Something on the Terminal's find line.
+    Find(crate::screens::find_bar::Act),
+    /// Show the end of a block that runs out of sight.
+    JumpToBottom(usize),
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
     /// Pick a folder to add as a project.
@@ -139,6 +147,8 @@ pub enum Field {
     Rename,
     /// A field of a factory card's open settings.
     Setting,
+    /// The words to find in the Terminal's blocks.
+    Find,
 }
 
 /// Where the painters send their [`ShellAction`]s.
@@ -363,7 +373,8 @@ pub(crate) fn window_bar(chrome: Chrome) -> gpui::Div {
             })
         })
         .child(match chrome {
-            Chrome::Native => div().w(px(WINDOW_BUTTONS_WIDTH)).flex_shrink_0(),
+            // The system draws these, at its own size.
+            Chrome::Native => div().w(gpui::px(WINDOW_BUTTONS_WIDTH)).flex_shrink_0(),
             Chrome::Drawn => div()
                 .flex()
                 .flex_row()
@@ -385,7 +396,7 @@ pub fn window_options(
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(15.0), px(15.0))),
+            traffic_light_position: Some(gpui::point(gpui::px(15.0), gpui::px(15.0))),
         }),
         app_owns_titlebar_drag: true,
         ..Default::default()
@@ -984,6 +995,9 @@ pub struct PaneView {
     pub follow: Option<usize>,
     /// The selected cards: the Terminal's blocks.
     pub picked: Option<std::ops::RangeInclusive<usize>>,
+    /// What a search found in the cards, and the match it shows.
+    pub found: Vec<Hit>,
+    pub shown: Option<Hit>,
 }
 
 /// A core card as the kit paints it.
@@ -1035,6 +1049,24 @@ fn block_of(card: &Card) -> BlockCard {
         meta_color,
         border,
         lines,
+    }
+}
+
+/// Show what the search found in this card.
+fn mark(block: &mut BlockCard, view: &PaneView, card: usize) {
+    for hit in view.found.iter().filter(|hit| hit.block == card) {
+        let shown = view.shown == Some(*hit);
+        let Some(line) = hit.line else {
+            block.title_color = INFO;
+            if shown {
+                block.border = INFO;
+            }
+            continue;
+        };
+        if let Some(BlockLine::Plain(runs)) = block.lines.get_mut(line) {
+            let runs = std::mem::take(runs);
+            block.lines[line] = BlockLine::Found(runs, shown);
+        }
     }
 }
 
@@ -1126,26 +1158,79 @@ impl PaneScroll {
     pub fn scroll_by(&self, distance: f32) {
         self.list.scroll_by(px(distance));
     }
+
+    /// Measure every card again: the look they are painted with changed.
+    pub fn remeasure(&self) {
+        self.list.remeasure();
+    }
+
+    /// The card whose end is below the list, while its start is in it.
+    pub fn cut_card(&self) -> Option<usize> {
+        let view = self.list.viewport_bounds();
+        // The space under a card may hang below without the card being cut.
+        let edge = view.bottom() + px(card_gap() + 1.0);
+        let top = self.list.logical_scroll_top().item_ix;
+        (top..self.list.item_count())
+            .map_while(|at| Some((at, self.list.bounds_for_item(at)?)))
+            .take_while(|(_, card)| card.top() < view.bottom())
+            .find(|(_, card)| card.bottom() > edge)
+            .map(|(at, _)| at)
+    }
+
+    /// Bring one line of a card well into view.
+    pub fn scroll_to_line(&self, index: usize, line: Option<usize>) {
+        // Above the lines: the card's padding and its title.
+        let down = line.map_or(0.0, |line| 40.0 + 19.0 * line as f32);
+        self.list.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px((down - 120.0).max(0.0)),
+        });
+    }
+}
+
+/// The space under a card.
+fn card_gap() -> f32 {
+    if crate::look::current().compact {
+        8.0
+    } else {
+        30.0
+    }
 }
 
 /// A pane's cards, `pad` from both sides. It fills what is left of a column.
 pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> impl IntoElement {
+    let look = crate::look::current();
+    let first = if look.compact { 12.0 } else { 40.0 };
     list(scroll.list.clone(), move |index, _, _| {
         // The list can ask for a row that has just left.
         match view.cards.get(index) {
-            Some(card) => div()
-                .w_full()
-                .px(px(pad))
-                .pt(px(if index == 0 { 40.0 } else { 0.0 }))
-                .pb(px(30.0))
-                .child(block_card({
-                    let mut block = block_of(card);
-                    if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
-                        block.border = GOLD400;
-                    }
-                    block
-                }))
-                .into_any_element(),
+            Some(card) => {
+                let divided = look.dividers && index + 1 < view.cards.len();
+                div()
+                    .w_full()
+                    .px(px(pad))
+                    .pt(px(if index == 0 { first } else { 0.0 }))
+                    .pb(px(card_gap()))
+                    .child(block_card({
+                        let mut block = block_of(card);
+                        if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
+                            block.border = GOLD400;
+                        }
+                        mark(&mut block, &view, index);
+                        block
+                    }))
+                    .when(divided, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(move || format!("block-divider-{index}"))
+                                .mt(px(card_gap()))
+                                .h(px(1.0))
+                                .w_full()
+                                .bg(rgb(BORDER_STRONG)),
+                        )
+                    })
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         }
     })
@@ -2232,6 +2317,8 @@ impl Render for ConversationPreview {
             markdown: false,
         };
         let view = PaneView {
+            found: Vec::new(),
+            shown: None,
             pane: Pane::Conversation,
             title: "Fix CI gate failure".into(),
             subtitle: "building · 03:12".into(),
