@@ -605,6 +605,7 @@ impl Shell {
             }) else {
                 return;
             };
+            let dir_read = dir.clone();
             let (tree, folders) = cx
                 .background_executor()
                 .spawn(async move {
@@ -618,7 +619,8 @@ impl Shell {
                     Err(why) => {
                         this.toast =
                             Some((why, "Put the list of projects right; it is left as it is."));
-                        return cx.notify();
+                        cx.notify();
+                        return false;
                     }
                 };
                 let changed = this.tree != tree || this.state.desk.folders != folders.found;
@@ -630,11 +632,15 @@ impl Shell {
                     cx.notify();
                 }
                 this.read_changes(cx);
+                // The first read of the folders says which tree to read.
+                this.work_dir() != dir_read
             });
-            if updated.is_err() {
+            let Ok(moved) = updated else {
                 return;
+            };
+            if !moved {
+                cx.background_executor().timer(TREE_EVERY).await;
             }
-            cx.background_executor().timer(TREE_EVERY).await;
         }));
     }
 
