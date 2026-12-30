@@ -47,6 +47,10 @@ pub const NEEDS_INPUT: &str = "needs_input";
 /// agent's own question, never tool output or a subagent's report.
 pub const AGENT_QUESTION: &str = "agent_question";
 
+/// The most characters of a question an alert carries: the agent writes it,
+/// and a popup and the log are no place for a transcript.
+pub const QUESTION_LIMIT: usize = 500;
+
 /// The user-state key the opt-in lives at (issue #298): the app's
 /// toggle writes it through issue #297's synced store, the watcher
 /// reads it each tick - default off, and an unreadable store is off.
@@ -408,7 +412,13 @@ fn span_detail(span: &Span, kind: &str) -> String {
         .find_map(|name| span.attrs.get(*name).and_then(serde_json::Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map_or_else(|| kind_words(kind).to_string(), str::to_string)
+        .map_or_else(
+            || kind_words(kind).to_string(),
+            |text| match kind {
+                NEEDS_INPUT => text.chars().take(QUESTION_LIMIT).collect(),
+                _ => text.to_string(),
+            },
+        )
 }
 
 /// The kind's plain words, the detail no span note offers.
@@ -766,6 +776,14 @@ mod tests {
         assert_eq!(events[0].run, Some(11));
         assert_eq!(events[0].body(), format!("{ITEM}: Postgres or SQLite?"));
         assert!(detect(&spans, &mut watch).is_empty(), "a refold is quiet");
+    }
+
+    #[test]
+    fn a_long_question_is_cut() {
+        let spans = paused(11, &"é".repeat(QUESTION_LIMIT + 20));
+        let events = detect(&spans, &mut Watch::new());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].detail, "é".repeat(QUESTION_LIMIT));
     }
 
     #[test]

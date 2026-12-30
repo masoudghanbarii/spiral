@@ -435,20 +435,36 @@ impl Tree {
         self.keep(message)
     }
 
+    fn newest_note(&self) -> PathBuf {
+        self.dir.with_extension("newest")
+    }
+
+    /// Remember a newer commit of the branch the work goes to, which an agent
+    /// is asked to merge.
+    pub fn found_newest(&self, commit: &str) -> Result<(), String> {
+        std::fs::write(self.newest_note(), commit).map_err(|error| error.to_string())
+    }
+
+    /// Where the run's own work begins: what came in by merging the newest
+    /// base is not the run's change.
+    fn own_start(&self) -> String {
+        let newest = std::fs::read_to_string(self.newest_note()).unwrap_or_default();
+        git(&self.dir, &["merge-base", "HEAD", newest.trim()]).unwrap_or_else(|_| self.base.clone())
+    }
+
     pub fn diff(&self) -> Result<String, String> {
-        git(&self.dir, &["diff", &format!("{}...HEAD", self.base)])
+        let range = format!("{}...HEAD", self.own_start());
+        git(&self.dir, &["diff", &range])
     }
 
     pub fn files(&self) -> Result<Vec<String>, String> {
-        let names = git(
-            &self.dir,
-            &["diff", "--name-only", &format!("{}...HEAD", self.base)],
-        )?;
+        let range = format!("{}...HEAD", self.own_start());
+        let names = git(&self.dir, &["diff", "--name-only", &range])?;
         Ok(names.lines().map(str::to_string).collect())
     }
 
     pub fn subjects(&self) -> Result<Vec<String>, String> {
-        let range = format!("{}..HEAD", self.base);
+        let range = format!("{}..HEAD", self.own_start());
         let log = git(&self.dir, &["log", "--reverse", "--format=%s", &range])?;
         Ok(log.lines().map(str::to_string).collect())
     }
