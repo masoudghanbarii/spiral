@@ -100,6 +100,8 @@ fn the_projection_reports_a_finished_child_as_held_until_it_is_delivered() {
         let payload = workitems_payload(&path);
         let parent = row(&payload, 1);
         assert_eq!(parent["quota_pause"]["state"], json!("until_reset"));
+        // A usage limit waits on the clock, not a person (issue #4877).
+        assert_eq!(parent["activity_tier"], json!("idle"));
         assert_eq!(parent["quota_pause"]["held"], json!(1));
         assert_eq!(
             parent["quota_pause"]["reset_at"],
