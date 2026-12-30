@@ -4,7 +4,7 @@
 //! What it shows is [`spiral_core::projects`]; this paints it.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 use spiral_core::projects::{agent_name, OwnKind, Project, Session};
 use spiral_core::span::ItemRef;
 use spiral_core::state::ItemState;
@@ -16,6 +16,9 @@ use crate::kit::sidebar::{
     SessionRow, Trail, CARD_RADIUS,
 };
 use crate::kit::{line_of, Tip};
+use crate::library::Kind;
+
+use crate::look::px;
 use crate::menus::Command;
 use crate::shell::{acts, state_parts, Field, OnAction, SearchText, ShellAction};
 use crate::theme::{
@@ -44,16 +47,27 @@ pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElem
             .border_color(rgb(BORDER))
     };
     let shared = |id: &'static str, label: &'static str| {
-        let act = match id {
-            "factory-templates" => ShellAction::OpenTemplates,
-            _ => ShellAction::NotBuilt(label.into()),
+        let (act, tip) = match id {
+            "shared-agents" => (
+                ShellAction::OpenLibrary(Kind::SharedAgents),
+                "The agents of every project",
+            ),
+            "shared-skills" => (
+                ShellAction::OpenLibrary(Kind::SharedSkills),
+                "Your own skills, and each project's",
+            ),
+            _ => (ShellAction::OpenTemplates, "Lines a project can start from"),
         };
-        acts(
+        said(
             id,
-            on,
-            act,
-            Feel::Fitted(RADIUS_CONTROL),
-            link_row(label, Trail::Onward, 10.0),
+            tip,
+            acts(
+                id,
+                on,
+                act,
+                Feel::Fitted(RADIUS_CONTROL),
+                link_row(label, Trail::Onward, 10.0),
+            ),
         )
     };
     let mut after_open = false;
@@ -196,6 +210,22 @@ fn header(on: &OnAction) -> impl IntoElement {
         ))
 }
 
+/// `content` with what it does said under the pointer.
+fn said(
+    id: impl Into<gpui::ElementId>,
+    tip: impl Into<SharedString>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let tip = tip.into();
+    let part = tip.clone();
+    div()
+        .id(id)
+        .debug_selector(move || format!("said: {part}"))
+        .flex_shrink_0()
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(content)
+}
+
 /// Takes the project off the list. Its folder stays as it is.
 fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
     let on = on.clone();
@@ -265,21 +295,29 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
         .chain(items)
         .enumerate()
         .map(|(row, (action, session))| {
+            said(
+                SharedString::from(format!("session-tip-{at}-{row}")),
+                format!("Open the session: {}", session.name),
+                acts(
+                    SharedString::from(format!("session-{at}-{row}")),
+                    on,
+                    action,
+                    Feel::Fitted(RADIUS_CONTROL),
+                    session_row(&session),
+                ),
+            )
+        });
+    let link = |id: &'static str, action, label, trail, tip: &'static str| {
+        said(
+            (label, at),
+            tip,
             acts(
-                SharedString::from(format!("session-{at}-{row}")),
+                (id, at),
                 on,
                 action,
                 Feel::Fitted(RADIUS_CONTROL),
-                session_row(&session),
-            )
-        });
-    let link = |id: &'static str, action, label, trail| {
-        acts(
-            (id, at),
-            on,
-            action,
-            Feel::Fitted(RADIUS_CONTROL),
-            link_row(label, trail, 8.0),
+                link_row(label, trail, 8.0),
+            ),
         )
     };
     let rows = div()
@@ -290,12 +328,30 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
                 .child(spaced_label("SESSIONS")),
         )
         .children(sessions)
-        .child(acts(
-            ("new-session", at),
-            on,
-            ShellAction::NewSession(project.key.clone()),
-            Feel::Fitted(RADIUS_CONTROL),
-            new_session(),
+        .when(
+            project.sessions.is_empty() && project.own.is_empty(),
+            |rows| {
+                rows.child(
+                    div()
+                        .px(px(26.0))
+                        .py(px(4.0))
+                        .text_size(px(LABEL_SIZE))
+                        .text_color(rgb(TEXT_MUTED))
+                        .debug_selector(|| "no-sessions".into())
+                        .child("No sessions yet"),
+                )
+            },
+        )
+        .child(said(
+            ("new-session-tip", at),
+            "Start a blank session; the others stay",
+            acts(
+                ("new-session", at),
+                on,
+                ShellAction::NewSession(project.key.clone()),
+                Feel::Fitted(RADIUS_CONTROL),
+                new_session(),
+            ),
         ))
         .child(
             div()
@@ -306,21 +362,24 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
         )
         .child(link(
             "project-agents",
-            ShellAction::OpenFleet,
+            ShellAction::OpenLibrary(Kind::Agents(project.key.clone())),
             "Agents",
             Trail::Count(project.agents),
+            "The agents of this project",
         ))
         .child(link(
             "project-skills",
-            ShellAction::NotBuilt("Skills".into()),
+            ShellAction::OpenLibrary(Kind::Skills(project.key.clone())),
             "Skills",
             project.skills.map_or(Trail::Bare, Trail::Count),
+            "The skills in this project's folder",
         ))
         .child(link(
             "project-factory",
             ShellAction::OpenFactory(project.key.clone()),
             "Factory",
             Trail::Onward,
+            "This project's factory line",
         ))
         .child(remove_row(at, project.key.clone(), on));
     project_card(

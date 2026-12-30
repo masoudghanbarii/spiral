@@ -3,11 +3,12 @@
 //! menu bar ([`native`]); only the previews draw them.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb};
+use gpui::{div, rgb};
 use spiral_core::settings_tabs::SettingsTab;
 
 use crate::kit::press::Feel;
 use crate::kit::{menu_item, menu_panel};
+use crate::look::px;
 use crate::shell::{acts, inert, OnAction, ShellAction};
 use crate::theme::{
     CONTROL_LINE, CONTROL_SIZE, FONT_UI, GROUND, RADIUS_CONTROL, RADIUS_LG, TEXT, TITLE_WEIGHT,
@@ -81,6 +82,22 @@ pub enum Command {
     CloseTabsBelow,
     Navigation,
     History,
+    /// What the Terminal's blocks are searched and marked with.
+    FindInTerminal,
+    FindInBlock,
+    BookmarkBlock,
+    /// How the app looks.
+    CompactMode,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    /// The window's own tabs, as the sidebar orders them.
+    MoveTabUp,
+    MoveTabDown,
+    /// Only the palette and the Terminal's keys ask for these.
+    PreviousBookmark,
+    NextBookmark,
+    JumpToBottom,
 }
 
 /// Every menu that has a frame.
@@ -145,6 +162,15 @@ pub fn command(label: &str) -> Option<Command> {
         "Close Tabs Below" => Command::CloseTabsBelow,
         "Navigation Palette" => Command::Navigation,
         "Show History" => Command::History,
+        "Find in Terminal" => Command::FindInTerminal,
+        "Find Within Selected Block" => Command::FindInBlock,
+        "Bookmark Selected Block" => Command::BookmarkBlock,
+        "Compact Mode" => Command::CompactMode,
+        "Zoom In" => Command::ZoomIn,
+        "Zoom Out" => Command::ZoomOut,
+        "Reset Zoom" => Command::ZoomReset,
+        "Move Tab Up" => Command::MoveTabUp,
+        "Move Tab Down" => Command::MoveTabDown,
         _ => return None,
     })
 }
@@ -209,6 +235,15 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
         terminal("shift-cmd-up", Command::BlockTop),
         terminal("shift-cmd-down", Command::BlockBottom),
         terminal("ctrl-shift-space", Command::AttachBlocks),
+        bound("cmd-=", Command::ZoomIn, false),
+        bound("cmd--", Command::ZoomOut, false),
+        bound("cmd-0", Command::ZoomReset, false),
+        bound("ctrl-shift-left", Command::MoveTabUp, false),
+        bound("ctrl-shift-right", Command::MoveTabDown, false),
+        terminal("cmd-b", Command::BookmarkBlock),
+        terminal("cmd-f", Command::FindInTerminal),
+        // The later binding wins: with a block selected, ⌘F looks in it.
+        on("cmd-f", Command::FindInBlock, Some("BlockPicked")),
     ]
 }
 
@@ -295,7 +330,7 @@ mod tests {
         let wired = labels.iter().filter(|label| command(label).is_some());
         // "Open Left Panel", "Open AI Rules" and "Open MCP Servers" are each
         // on more than one menu.
-        assert_eq!(wired.count(), 51);
+        assert_eq!(wired.count(), 60);
     }
 
     /// A keystroke as the drawn hints say it: ⌘ is the platform key,
@@ -319,6 +354,8 @@ mod tests {
                     '⌃' => modifiers.3 = true,
                     '↑' => key = "up".into(),
                     '↓' => key = "down".into(),
+                    '←' => key = "left".into(),
+                    '→' => key = "right".into(),
                     _ => key.push(glyph),
                 }
             }
@@ -338,6 +375,13 @@ mod tests {
                         | "up"
                         | "down"
                         | "space"
+                        | "b"
+                        | "f"
+                        | "="
+                        | "-"
+                        | "0"
+                        | "left"
+                        | "right"
                 ),
                 "a printed key this table does not check: {lowered}"
             );
@@ -398,11 +442,11 @@ mod tests {
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 51 do something and 56 wait, drawn disabled.
+    /// lines, of which 60 do something and 47 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 51));
+        assert_eq!((all.len(), wired.count()), (107, 60));
     }
 }

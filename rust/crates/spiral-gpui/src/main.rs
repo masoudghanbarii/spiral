@@ -5,8 +5,14 @@
 //! into messages: which rows show, their order and what is selected are the
 //! core's to decide.
 
+mod shell_history;
+mod shell_library;
+mod shell_search;
+#[cfg(test)]
+mod shell_tests;
+
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
+    div, prelude::*, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
     ListState, MouseButton, NavigationDirection, SharedString, Task, Window, WindowHandle,
 };
 use gpui_platform::application;
@@ -14,6 +20,7 @@ use spiral_core::agent_conversation::{AgentConversation, Ask};
 use spiral_core::app::{update, AppState, Msg};
 use spiral_core::branch_status::BranchStatus;
 use spiral_core::desk::{self as core_desk, DeskRow, InspectorView};
+use spiral_core::factory_line::outputs;
 use spiral_core::factory_line::{
     canvas::{self, Place},
     draft::{Draft, TEMPLATES},
@@ -67,16 +74,23 @@ use spiral_gpui::notify::{self, NotificationPayload, Route};
 use spiral_store::line_templates;
 use spiral_store::trace::spiral_home;
 
+use spiral_gpui::look::px;
+use spiral_gpui::look::{self, Look};
+use spiral_gpui::tabs::TabOrder;
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD,
     SPACE_S7, TEXT,
 };
+
+mod viewing;
 
 /// How far one arrow key moves an open pane.
 const SCROLL_STEP: f32 = 80.0;
 
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
+
+mod factory_acts;
 
 /// How often the factory file is read again while its canvas shows.
 const FACTORY_EVERY: Duration = Duration::from_secs(2);
@@ -157,6 +171,8 @@ enum Screen {
     FactoryFile,
     /// The lines a project can start from.
     Templates,
+    /// A list of agents or skills.
+    Library,
 }
 
 impl Screen {
@@ -314,6 +330,8 @@ enum PaletteMode {
     History,
     /// Its line is the current tab's new name.
     Rename,
+    /// Sessions, agents, files and work items.
+    Search,
 }
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
@@ -342,6 +360,16 @@ struct Shell {
     overlay: Option<Panel>,
     /// The logo's menu is open.
     logo_menu: bool,
+    /// What of the sessions goes to disk.
+    keeper: shell_history::Keeper,
+    /// The list of agents or skills last opened.
+    library: shell_library::Shown,
+    /// What the open search looks through.
+    found: shell_search::Found,
+    /// The person's own home folder, for the skills they keep there.
+    user_home: Option<std::path::PathBuf>,
+    /// How many agents each project can ask.
+    agent_counts: BTreeMap<String, usize>,
     /// The sessions of the projects the window is not in.
     away: BTreeMap<String, Away>,
     /// The factory lines opened so far, by project; what is not saved stays.
@@ -349,6 +377,10 @@ struct Shell {
     /// Where Spiral keeps its own, and the person's templates there.
     home: std::path::PathBuf,
     templates: Vec<(String, String)>,
+    /// Why the person's own templates are not listed.
+    templates_error: Option<String>,
+    /// The canvas's YAML panel, as wide as the person made it.
+    panel_width: f32,
     /// Reads the shown line's file again and again.
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
@@ -478,6 +510,12 @@ struct Shell {
     palette_query: String,
     palette_selected: usize,
     blink: Blink<Types>,
+    /// Where the person moved sessions in the sidebar.
+    tab_order: TabOrder,
+    /// The Terminal's search, while its line is open.
+    find: Option<viewing::Finding>,
+    /// The look the lists were last measured with.
+    drawn_look: Look,
 }
 
 impl Shell {
@@ -582,6 +620,7 @@ impl Shell {
         });
         // Without a window to say so, nothing goes on working.
         cx.on_app_quit(|this, _| {
+            this.flush_history();
             this.replies.clear();
             this.command = None;
             async {}
@@ -593,6 +632,9 @@ impl Shell {
             ..Self::idle(cx)
         };
         shell.follow_folders(cx);
+        if let Some(why) = look::load(&shell.home) {
+            shell.toast = Some((why, "It is left as it is."));
+        }
         shell
     }
 
@@ -606,11 +648,18 @@ impl Shell {
                 return;
             };
             let dir_read = dir.clone();
-            let (tree, folders) = cx
+            let (tree, folders, counts) = cx
                 .background_executor()
                 .spawn(async move {
                     let folders = folders::added(&home).map(|added| folders::read(&added, &known));
-                    (dir.and_then(|dir| working_tree(&dir)), folders)
+                    let mut counts = BTreeMap::new();
+                    for (key, folder) in folders.iter().flat_map(|folders| &folders.found) {
+                        let dir = std::path::Path::new(&folder.path);
+                        if let Ok(all) = spiral_gpui::library::agents(&home, key, dir) {
+                            counts.insert(key.clone(), all.len());
+                        }
+                    }
+                    (dir.and_then(|dir| working_tree(&dir)), folders, counts)
                 })
                 .await;
             let updated = this.update(cx, |this, cx| {
@@ -623,10 +672,17 @@ impl Shell {
                         return false;
                     }
                 };
-                let changed = this.tree != tree || this.state.desk.folders != folders.found;
+                let changed = this.tree != tree
+                    || this.state.desk.folders != folders.found
+                    || this.agent_counts != counts;
+                this.agent_counts = counts;
                 this.take(folders);
                 this.refresh_blocks(cx);
+                this.refresh_talk(cx);
                 this.tree = tree;
+                if this._folder_task.is_none() && this.blocks.folder().is_some() {
+                    this.read_terminal_folder(cx);
+                }
                 if changed {
                     this.show_items();
                     cx.notify();
@@ -663,6 +719,7 @@ impl Shell {
         let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
         projects::rekey(&mut self.factories, &renamed);
         projects::rekey(&mut self.away, &renamed);
+        self.tab_order.rekey(&renamed);
         for parked in &mut self.parked {
             if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == parked.project) {
                 parked.project = new.clone();
@@ -680,6 +737,10 @@ impl Shell {
             }
         }
         if first {
+            self.read_history();
+        }
+        self.place_history();
+        if first && self.talk.is_empty() {
             self.restore_agent();
         }
     }
@@ -771,6 +832,7 @@ impl Shell {
         }
         self.show_items();
         self.follow_folders(cx);
+        self.keep_history(cx);
         cx.notify();
     }
 
@@ -927,6 +989,7 @@ impl Shell {
         }
         // Oldest first, whichever is current; the Terminal comes last.
         own.sort_by_key(|session| session.id);
+        self.tab_order.apply(&mut own);
         own
     }
 
@@ -1074,11 +1137,20 @@ impl Shell {
             left_panel: true,
             overlay: None,
             logo_menu: false,
+            keeper: Default::default(),
+            library: Default::default(),
+            found: Default::default(),
+            user_home: (!cfg!(test))
+                .then(|| std::env::var_os("HOME").map(Into::into))
+                .flatten(),
+            agent_counts: BTreeMap::new(),
             away: BTreeMap::new(),
             factories: BTreeMap::new(),
             _factory_task: None,
             home: own_home(),
             templates: Vec::new(),
+            templates_error: None,
+            panel_width: spiral_gpui::factory_panel::DRAWN,
             known: Vec::new(),
             seen: Screen::NewConversation,
             behind: Vec::new(),
@@ -1152,6 +1224,9 @@ impl Shell {
             close_armed: None,
             palette_selected: 0,
             blink: Blink::default(),
+            tab_order: Default::default(),
+            find: None,
+            drawn_look: look::current(),
         }
     }
 }
@@ -1206,6 +1281,10 @@ impl Shell {
         match action {
             ShellAction::Session(act) => self.session_act(act, window, cx),
             ShellAction::PickRow(at) => self.pick_row(at, window, cx),
+            ShellAction::Find(act) => self.act_on_find(act, cx),
+            ShellAction::JumpToBottom(card) => self.jump_to_bottom(card, cx),
+            // The Settings window's own.
+            ShellAction::Look(_) => {}
             ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
             ShellAction::StartRename => self.start_rename(window, cx),
             ShellAction::CommitRename => self.commit_rename(cx),
@@ -1252,6 +1331,14 @@ impl Shell {
                 }
             }
             ShellAction::OpenTemplates => self.open_templates(window, cx),
+            ShellAction::Search => self.open_search(window, cx),
+            ShellAction::FilterItems(words) => {
+                self.show(Screen::Fleet, window, cx);
+                self.close_pane(cx);
+                self.narrow(Msg::SetQuery(words), cx);
+            }
+            ShellAction::OpenLibrary(kind) => self.open_library(kind, window, cx),
+            ShellAction::Library(act) => self.library_act(act, window, cx),
             ShellAction::UseTemplate(own, name) => self.use_template(own, &name, window, cx),
             ShellAction::KeepTemplate => self.keep_template(window, cx),
             ShellAction::Factory(act) => self.act_on_factory(act, cx),
@@ -1362,6 +1449,7 @@ impl Shell {
                 self.factories.insert(place, new);
             }
         }
+        self.load_factory_extras();
         self.show(Screen::Factory, window, cx);
         // An agent or an editor may change the file; the canvas follows it.
         self._factory_task = Some(cx.spawn(async move |this, cx| loop {
@@ -1437,6 +1525,9 @@ impl Shell {
         match (text, self.factory().filter(|_| shown)) {
             (Some(text), Some(line)) => {
                 line.draft.change(text);
+                // From its start, so that the line is seen to land.
+                line.draft.picked = None;
+                line.flow.set_offset(gpui::point(px(0.0), px(0.0)));
                 self.toast = Some((
                     "The template is on the canvas".into(),
                     "Nothing is saved yet. Undo brings the line back that was here.",
@@ -1700,6 +1791,10 @@ impl Shell {
                 self.save_factory(cx);
                 return;
             }
+            act @ (Act::Trigger(_) | Act::Output(_) | Act::PanelWidth(_) | Act::ResetPanel) => {
+                self.act_on_factory_more(act, cx);
+                return;
+            }
         };
         if line.draft.picked != before {
             if let Some(place) = line.draft.picked.clone() {
@@ -1718,7 +1813,7 @@ impl Shell {
         };
         let line = self.factories.get(&open.project);
         line.zip(open.place.step())
-            .and_then(|(line, id)| line.draft.settings(id))
+            .and_then(|(line, id)| outputs::settings(&line.draft, id))
             .map_or_else(Vec::new, |(_, settings)| settings)
     }
 
@@ -1753,6 +1848,9 @@ impl Shell {
     /// Put the keys on a field of the open settings.
     fn focus_setting(&mut self, at: usize, cx: &mut Context<Self>) {
         let fields = self.setting_fields();
+        if at >= fields.len() && at - fields.len() < self.output_actions().len() {
+            return self.focus_output(at, cx);
+        }
         let (Some(open), Some(field)) = (&mut self.settings, fields.get(at)) else {
             cx.notify();
             return;
@@ -1815,10 +1913,19 @@ impl Shell {
         let (Some(line), Some(id)) = (line, id) else {
             return true;
         };
+        // A switch's new case is no field of the file.
+        let (cases, values): (Vec<_>, Vec<_>) = values
+            .into_iter()
+            .partition(|(name, _)| name == outputs::NEW_CASE);
         let done = match values.is_empty() {
             true => Ok(()),
             false => line.draft.set_fields(&id, &values),
         };
+        let done = done.and_then(|()| {
+            let named = cases.iter().filter(|(_, name)| !name.trim().is_empty());
+            let mut named = named.map(|(_, name)| name);
+            named.try_for_each(|name| outputs::add_case(&mut line.draft, &id, name))
+        });
         let applied = done.is_ok();
         if let Some(open) = &mut self.settings {
             match done {
@@ -1857,17 +1964,22 @@ impl Shell {
         let fields = self.setting_fields();
         let at = self.settings.as_ref().map_or(0, |open| open.at);
         let words = fields.get(at).and_then(|field| field.words);
+        if let Some(taken) = self.output_key(&keys.key, fields.len(), cx) {
+            return taken;
+        }
+        let buttons = self.output_actions().len();
         match keys.key.as_str() {
             "escape" => self.close_settings(),
             "enter" => {
                 self.apply_settings(cx);
             }
             "tab" if !fields.is_empty() => {
+                let all = fields.len() + buttons;
                 let step = match keys.modifiers.shift {
-                    true => fields.len() - 1,
+                    true => all - 1,
                     false => 1,
                 };
-                self.focus_setting((at + step) % fields.len(), cx);
+                self.focus_setting((at + step) % all, cx);
             }
             _ if keys.modifiers.platform && words.is_none() => {
                 return self.type_text(Field::Setting, event, cx)
@@ -1906,7 +2018,7 @@ impl Shell {
         }
         let line = self.factories.get(project)?;
         let found = open.place.step().and_then(|id| {
-            let (block, settings) = line.draft.settings(id)?;
+            let (block, settings) = outputs::settings(&line.draft, id)?;
             Some((id, block, settings))
         });
         let Some((id, block, settings)) = found else {
@@ -1925,6 +2037,8 @@ impl Shell {
                 fields: Vec::new(),
                 error: None,
                 changed: false,
+                outputs: Vec::new(),
+                actions: Vec::new(),
             });
         };
         let fields = settings.iter().enumerate().map(|(at, field)| {
@@ -1953,6 +2067,8 @@ impl Shell {
             fields: fields.collect(),
             error: open.error.clone().map(Into::into),
             changed: open.typed.values().any(|(was, now)| was != now),
+            outputs: factory_acts::listed(line.draft.line(), id),
+            actions: self.action_views(),
         })
     }
 
@@ -2008,6 +2124,10 @@ impl Shell {
         }
         let writes = self.screen == Screen::FactoryFile;
         if writes && self.write_key(event, cx) {
+            return true;
+        }
+        let plain = !writes && !command && !keys.modifiers.control && !keys.modifiers.alt;
+        if plain && self.factory_more_key(&keys.key, window, cx) {
             return true;
         }
         if !writes && keys.key == "escape" && self.settings.is_some() {
@@ -2171,6 +2291,9 @@ impl Shell {
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
         self.drop_wires();
+        if screen != Screen::Terminal {
+            self.close_find(cx);
+        }
         self.read_changes(cx);
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
@@ -2284,6 +2407,8 @@ impl Shell {
             folded: line.folded,
             live: worded(&line.shown.live),
             held: worded(&line.shown.held),
+            start: draft.is_empty().then(|| self.start_view()),
+            panel_width: Some(self.panel_width),
             heard: line
                 .shown
                 .triggers
@@ -2366,6 +2491,7 @@ impl Shell {
     /// Whether to close now. With runs under way the person is asked first,
     /// and their answer closes or does not.
     fn may_close(&mut self, how: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.flush_history();
         let runs = self.live_runs();
         if runs == 0 {
             return true;
@@ -2504,6 +2630,18 @@ impl Shell {
                     }
                 }
             }
+            Command::FindInTerminal
+            | Command::FindInBlock
+            | Command::BookmarkBlock
+            | Command::PreviousBookmark
+            | Command::NextBookmark
+            | Command::JumpToBottom
+            | Command::CompactMode
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ZoomReset
+            | Command::MoveTabUp
+            | Command::MoveTabDown => self.view_command(command, window, cx),
             Command::Minimize => window.minimize_window(),
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
@@ -2673,9 +2811,12 @@ impl Shell {
             (Command::CloseOtherTabs, _) => {
                 tabs.into_iter().filter(|id| Some(*id) != current).collect()
             }
-            (Command::CloseTabsBelow, Some(current)) => {
-                tabs.into_iter().filter(|id| *id > current).collect()
-            }
+            // Below as the sidebar lists them.
+            (Command::CloseTabsBelow, Some(current)) => tabs
+                .into_iter()
+                .skip_while(|id| *id != current)
+                .skip(1)
+                .collect(),
             _ => Vec::new(),
         };
         if closing.is_empty() {
@@ -2723,7 +2864,9 @@ impl Shell {
     }
 
     fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.keep_history(cx);
         if id == TERMINAL_TAB {
+            self.find = None;
             // Dropping the command stops it.
             self.command = None;
             self._command_task = None;
@@ -2825,6 +2968,7 @@ impl Shell {
                 let label = format!("Rename to {}", self.palette_query);
                 return vec![(label.into(), "⏎".into(), PaletteAction::Rename)];
             }
+            PaletteMode::Search => return self.search_rows(),
         }
         let mut rows: Vec<(SharedString, SharedString, PaletteAction)> =
             palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -2855,12 +2999,25 @@ impl Shell {
                 ("Close other tabs", Command::CloseOtherTabs),
                 ("Close tabs below", Command::CloseTabsBelow),
                 ("Show command history", Command::History),
+                ("Find in Terminal", Command::FindInTerminal),
+                ("Find within selected block", Command::FindInBlock),
+                ("Bookmark selected block", Command::BookmarkBlock),
+                ("Previous bookmark", Command::PreviousBookmark),
+                ("Next bookmark", Command::NextBookmark),
+                ("Jump to bottom of block", Command::JumpToBottom),
+                ("Compact mode", Command::CompactMode),
+                ("Zoom in", Command::ZoomIn),
+                ("Zoom out", Command::ZoomOut),
+                ("Reset zoom", Command::ZoomReset),
+                ("Move tab up", Command::MoveTabUp),
+                ("Move tab down", Command::MoveTabDown),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
                     (label.into(), "".into(), PaletteAction::Menu(command))
                 }),
             );
+            rows.extend(self.page_entries());
         }
         rows.extend(
             self.session_entries()
@@ -2871,6 +3028,50 @@ impl Shell {
         matching_commands(&self.palette_query, &rows)
             .into_iter()
             .cloned()
+            .collect()
+    }
+
+    /// The sidebar's pages, by the keyboard.
+    fn page_entries(&self) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        use spiral_gpui::library::Kind;
+        let mut pages = vec![
+            (
+                "Search sessions, agents and files".to_string(),
+                ShellAction::Search,
+            ),
+            (
+                "Open shared agents".into(),
+                ShellAction::OpenLibrary(Kind::SharedAgents),
+            ),
+            (
+                "Open shared skills".into(),
+                ShellAction::OpenLibrary(Kind::SharedSkills),
+            ),
+            ("Open Factory templates".into(), ShellAction::OpenTemplates),
+        ];
+        if let Some(place) = &self.state.desk.place {
+            pages.push((
+                "Open project agents".into(),
+                ShellAction::OpenLibrary(Kind::Agents(place.clone())),
+            ));
+            pages.push((
+                "Open project skills".into(),
+                ShellAction::OpenLibrary(Kind::Skills(place.clone())),
+            ));
+        }
+        if self.screen == Screen::Templates {
+            for one in self.templates_view().all {
+                let use_it = ShellAction::UseTemplate(one.own, one.id);
+                pages.push((format!("Use template: {}", one.title), use_it));
+            }
+            pages.push((
+                "Save this line as a template".into(),
+                ShellAction::KeepTemplate,
+            ));
+        }
+        pages
+            .into_iter()
+            .map(|(label, act)| (label.into(), "".into(), PaletteAction::Shell(act)))
             .collect()
     }
 
@@ -3035,6 +3236,8 @@ impl Shell {
     /// Rebuild the Terminal's cards, if they changed.
     fn refresh_blocks(&mut self, cx: &mut Context<Self>) {
         let view = (!self.blocks.is_empty()).then(|| PaneView {
+            found: Vec::new(),
+            shown: None,
             pane: Pane::Conversation,
             title: String::new(),
             subtitle: String::new(),
@@ -3045,6 +3248,7 @@ impl Shell {
             follow: None,
             picked: self.blocks.picked(),
         });
+        let view = view.map(|view| self.marked(view));
         if self.blocks_view.as_deref() != view.as_ref() {
             if let Some(view) = &view {
                 self.blocks_scroll.sync(view);
@@ -3062,12 +3266,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.field == Some(Field::Find) {
+            return self.find_key(event, cx);
+        }
         if self.field != Some(Field::Command) {
             return false;
         }
         let keys = &event.keystroke;
         let command = keys.modifiers.platform;
         match keys.key.as_str() {
+            "up" | "down" if command && keys.modifiers.alt => {
+                let to = match keys.key.as_str() {
+                    "up" => Command::PreviousBookmark,
+                    _ => Command::NextBookmark,
+                };
+                self.view_command(to, window, cx);
+            }
+            "escape" if self.find.is_some() => self.close_find(cx),
             "enter" if !command => self.run_command(cx),
             // A selection is let go first; the line is kept.
             "escape" if self.blocks.unpick() => self.refresh_blocks(cx),
@@ -3303,6 +3518,8 @@ impl Shell {
     /// Rebuild the conversation's cards, if they changed.
     fn refresh_talk(&mut self, cx: &mut Context<Self>) {
         let view = self.talk.title().map(|title| PaneView {
+            found: Vec::new(),
+            shown: None,
             pane: Pane::Conversation,
             title: title.to_string(),
             subtitle: String::new(),
@@ -3320,6 +3537,7 @@ impl Shell {
             self.talk_view = view.map(std::rc::Rc::new);
             cx.notify();
         }
+        self.keep_history(cx);
     }
 
     fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3498,6 +3716,7 @@ impl Shell {
                 }
                 if self.session == Screen::Terminal {
                     self.blocks.rename(&name);
+                    self.refresh_blocks(cx);
                 } else {
                     self.talk.rename(&name);
                     self.refresh_talk(cx);
@@ -3508,6 +3727,10 @@ impl Shell {
             PaletteAction::Session(act) => {
                 self.close_palette();
                 self.session_act(act, window, cx);
+            }
+            PaletteAction::Shell(action) => {
+                self.close_palette();
+                self.act(action, window, cx);
             }
             PaletteAction::Assign | PaletteAction::RunNext => {
                 self.close_palette();
@@ -3540,6 +3763,7 @@ impl Shell {
             Field::Palette => &self.palette_query,
             Field::Rename => self.renaming.as_ref().map_or("", |name| &name.text),
             Field::Setting => self.setting_text(),
+            Field::Find => self.find_words(),
         }
     }
 
@@ -3553,6 +3777,10 @@ impl Shell {
             Field::Palette => {
                 self.palette_query = text;
                 cx.notify();
+                return;
+            }
+            Field::Find => {
+                self.set_find_words(text, cx);
                 return;
             }
             Field::Setting => {
@@ -3573,6 +3801,7 @@ impl Shell {
                     Field::Prompt => self.prompt = text,
                     _ => self.command_line = text,
                 }
+                self.keep_history(cx);
                 cx.notify();
                 return;
             }
@@ -3739,7 +3968,7 @@ impl Shell {
             Screen::Terminal => context::TERMINAL,
             Screen::Factory | Screen::FactoryFile => context::FACTORY,
             Screen::Fleet => context::WORK,
-            Screen::Overview | Screen::Templates => context::OTHER,
+            Screen::Overview | Screen::Templates | Screen::Library => context::OTHER,
         };
         let chord = keys_in_force::chord(&event.keystroke);
         let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
@@ -4283,6 +4512,8 @@ impl Shell {
                 let read = self.review.read.is_some() && self.review.item.as_ref() == Some(item);
                 let follow = change.and_then(|change| self.followed(change));
                 PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane,
                     title: title.clone(),
                     subtitle: change.map(Change::summary).unwrap_or_default(),
@@ -4320,6 +4551,8 @@ impl Shell {
                     Blank::Reading("Reading the run log…")
                 };
                 PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane,
                     title: title.clone(),
                     subtitle,
@@ -4982,6 +5215,8 @@ impl Shell {
                 }
                 self.changes_revision += 1;
                 let view = std::rc::Rc::new(PaneView {
+                    found: Vec::new(),
+                    shown: None,
                     pane: Pane::Diff,
                     title: String::new(),
                     subtitle: summary,
@@ -5032,6 +5267,7 @@ impl Render for Shell {
         }
         self.reflow(window, cx);
         self.follow_caret(window, cx);
+        self.follow_look(window, cx);
         let width = width_of(window);
         let weak = cx.weak_entity();
         let on: OnAction = std::rc::Rc::new(move |action, window, cx| {
@@ -5041,6 +5277,12 @@ impl Render for Shell {
         // A field's line: what it holds, and where its caret stands -
         // kept inside the text, which may have changed from elsewhere.
         self.state.desk.own = self.own_sessions();
+        let mut shown_projects = projects::projects(&self.state);
+        for project in &mut shown_projects {
+            if let Some(count) = self.agent_counts.get(&project.key) {
+                project.agents = *count;
+            }
+        }
         let thinking = self.thinking();
         let search = |field| self.search_text(field);
         let conversation = conversation::View {
@@ -5187,7 +5429,7 @@ impl Render for Shell {
                 )
                 .child(projects_sidebar(
                     &sidebar::View {
-                        projects: projects::projects(&self.state),
+                        projects: shown_projects,
                         search: search(Field::Projects),
                         items_show: self.screen == Screen::Fleet,
                     },
@@ -5309,12 +5551,15 @@ impl Render for Shell {
                     self.field.is_some() || self.palette_open || self.screen == Screen::FactoryFile;
                 let blocks = self.screen == Screen::Terminal
                     && !self.palette_open
-                    && matches!(self.field, None | Some(Field::Command));
-                match (typing, blocks) {
-                    (true, true) => "TextField Terminal",
-                    (true, false) => "TextField",
-                    (false, true) => "Terminal",
-                    (false, false) => "",
+                    && matches!(self.field, None | Some(Field::Command | Field::Find));
+                let picked = blocks && self.blocks.picked().is_some();
+                match (typing, blocks, picked) {
+                    (true, true, true) => "TextField Terminal BlockPicked",
+                    (true, true, false) => "TextField Terminal",
+                    (true, false, _) => "TextField",
+                    (false, true, true) => "Terminal BlockPicked",
+                    (false, true, false) => "Terminal",
+                    (false, false, _) => "",
                 }
             })
             .on_mouse_down(
@@ -5340,9 +5585,11 @@ impl Render for Shell {
                             }
                         })
                     }
-                    Screen::Terminal | Screen::Overview | Screen::Factory | Screen::Templates => {
-                        None
-                    }
+                    Screen::Terminal
+                    | Screen::Overview
+                    | Screen::Factory
+                    | Screen::Templates
+                    | Screen::Library => None,
                     Screen::FactoryFile => self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
                         TitleBarStatus::Diff {
                             added: tree.added,
@@ -5372,6 +5619,7 @@ impl Render for Shell {
                                 healthy: self.stream(),
                                 blocks: self.blocks_view.clone(),
                                 running: self.blocks.running(),
+                                find: self.find_view(),
                             },
                             &self.blocks_scroll,
                             &on,
@@ -5390,6 +5638,12 @@ impl Render for Shell {
                         Screen::Templates => {
                             templates::templates(&self.templates_view(), &on).into_any_element()
                         }
+                        Screen::Library => spiral_gpui::screens::library::library(
+                            &self.library.view,
+                            &self.library.scroll,
+                            &on,
+                        )
+                        .into_any_element(),
                         Screen::FactoryFile => match &file {
                             Some((view, page)) => factory_yaml(view, page, &on).into_any_element(),
                             None => div().into_any_element(),
@@ -5506,7 +5760,10 @@ impl Render for Shell {
                 }
                 if this.palette_open {
                     match key {
-                        "escape" => this.close_palette(),
+                        "escape" => {
+                            this.close_palette();
+                            cx.notify();
+                        }
                         "up" => this.palette_selected = this.palette_at(cx).saturating_sub(1),
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1)
@@ -5623,6 +5880,9 @@ impl Render for Shell {
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
                     }
+                    (_, Screen::Library) => {
+                        this.field.is_none() && this.library_key(event, window, cx)
+                    }
                     ("enter", Screen::Fleet)
                         if this.field.is_none()
                             && !event.keystroke.modifiers.modified()
@@ -5715,6 +5975,11 @@ impl Render for Shell {
                     PaletteMode::Navigation => "Go to a session…",
                     PaletteMode::History => "Search the commands run…",
                     PaletteMode::Rename => "Name this tab…",
+                    PaletteMode::Search => "Search sessions, agents, files…",
+                };
+                let none = match self.palette_mode {
+                    PaletteMode::Search => "Nothing matches",
+                    _ => "No commands",
                 };
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
@@ -5734,6 +5999,7 @@ impl Render for Shell {
                     self.palette_selected,
                     &entries,
                     placeholder,
+                    none,
                     &pick,
                 ))
             })
@@ -5754,7 +6020,7 @@ fn own_home() -> std::path::PathBuf {
 }
 
 fn width_of(window: &Window) -> f32 {
-    window.viewport_size().width.into()
+    f32::from(window.viewport_size().width) / spiral_gpui::look::scale()
 }
 
 fn focus_ring() -> impl IntoElement {
@@ -5793,9 +6059,12 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
     if std::mem::replace(&mut cx.default_global::<Windows>().main_opening, true) {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let bounds = Bounds::centered(None, size(gpui::px(1440.0), gpui::px(900.0)), cx);
     let options = gpui::WindowOptions {
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        window_min_size: Some(size(
+            gpui::px(MIN_WINDOW_WIDTH),
+            gpui::px(MIN_WINDOW_HEIGHT),
+        )),
         ..window_options("Spiral", bounds)
     };
     let opening = cx.open_window(options, |window, cx| {
@@ -6023,7 +6292,7 @@ fn main() {
             let t = gpui_component::Theme::global_mut(cx);
             t.font_family = FONT_UI.into();
             t.mono_font_family = FONT_MONO.into();
-            t.font_size = px(BODY_SIZE);
+            t.font_size = gpui::px(BODY_SIZE);
             t.colors.background = rgb(GROUND).into();
             t.colors.foreground = rgb(TEXT).into();
             t.colors.border = rgb(BORDER).into();
@@ -6039,7 +6308,8 @@ fn main() {
 fn zoom_to(line: &mut Factory, zoom: factory::Zoom) {
     let ratio = zoom.scale() / line.zoom.scale();
     let (seen, offset) = (line.flow.bounds().size, line.flow.offset());
-    let kept = |half: f32, at: gpui::Pixels| px((half - (half - f32::from(at)) * ratio).min(0.0));
+    let kept =
+        |half: f32, at: gpui::Pixels| gpui::px((half - (half - f32::from(at)) * ratio).min(0.0));
     line.flow.set_offset(gpui::point(
         kept(f32::from(seen.width) / 2.0, offset.x),
         kept(f32::from(seen.height) / 2.0, offset.y),
@@ -6708,6 +6978,16 @@ mod tests {
         let before = target(&shell, cx);
         cx.simulate_keystrokes("down");
         assert_ne!(target(&shell, cx), before);
+    }
+
+    /// Choose the standard template, as a person does on the empty canvas.
+    fn choose_standard(shell: &mut Shell) {
+        use spiral_core::factory_line::draft::TEMPLATES;
+        let line = shell.factory().filter(|line| line.draft.is_empty());
+        if let Some(line) = line {
+            line.draft.change(TEMPLATES[0].1.into());
+            line.draft.point(0, false);
+        }
     }
 
     #[gpui::test]
@@ -8032,6 +8312,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
             let pick = super::factory::Act::Pick(Place::Step("build".into()));
             shell.act_on_factory(pick, cx);
         });
@@ -8265,6 +8546,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_card_lands_where_it_is_let_go_with_the_app_zoomed(cx: &mut TestAppContext) {
+        let dir = desk_home("app-zoom");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let home = dir.join("spiral-home");
+        assert_eq!(
+            spiral_gpui::look::change(&home, |look| look.zoom = 125),
+            Ok(())
+        );
+        let (_, cx) = canvas_on(&dir, cx);
+        let from = middle(cx, "card-build");
+        let to = from + gpui::point(gpui::px(100.0), gpui::px(150.0));
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(3.0), gpui::px(3.0)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        let off = middle(cx, "card-build") - to;
+        assert!(
+            f32::from(off.x).abs() < 7.0 && f32::from(off.y).abs() < 7.0,
+            "{off:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn space_and_a_drag_move_the_view_and_no_card(cx: &mut TestAppContext) {
         let dir = desk_home("canvas-pan");
         assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
@@ -8327,6 +8633,7 @@ mod tests {
                 shell.state.desk.folders.insert("o/a".into(), folder);
                 shell.state.desk.folders_read = true;
                 shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+                choose_standard(shell);
             });
             cx.run_until_parked();
         };
@@ -8442,6 +8749,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
         });
         cx.run_until_parked();
         let origin = shell.update(cx, |shell, _| {
@@ -8498,6 +8806,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
         });
         cx.run_until_parked();
         let seen = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
@@ -8595,6 +8904,7 @@ mod tests {
             shell.state.desk.folders.insert("o/a".into(), folder);
             shell.state.desk.folders_read = true;
             shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
             shell.act_on_factory(super::factory::Act::ShowFile, cx);
         });
         cx.run_until_parked();

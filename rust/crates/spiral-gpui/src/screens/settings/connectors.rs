@@ -2,7 +2,7 @@
 //! the catalog by group, and for each connector what it may do.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement};
+use gpui::{div, rgb, AnyElement};
 use spiral_core::connectors::page::{counts, sections, standing, Filter, Fold, Folds};
 use spiral_core::connectors::page::{Row, Section, State};
 use spiral_core::connectors::sheet::{Does, Sheet};
@@ -10,6 +10,7 @@ use spiral_core::connectors::Connections;
 
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
+use crate::look::px;
 use crate::shell::{acts, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI,

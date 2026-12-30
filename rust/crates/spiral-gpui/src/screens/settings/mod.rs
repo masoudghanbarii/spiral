@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, SharedString, StyledText, TextRun};
+use gpui::{div, rgb, AnyElement, SharedString, StyledText, TextRun};
 use spiral_core::settings_tabs::{entries, Entry, SettingsTab};
 
 use crate::kit::press::{link_text, Feel};
@@ -17,6 +17,7 @@ use crate::kit::{
     NavItem,
 };
 use crate::layout::Panel;
+use crate::look::px;
 use crate::menus::Command;
 use crate::screens::new_agent_conversation::framed_preview;
 use crate::settings_window;
@@ -32,6 +33,7 @@ use crate::theme::{
 mod about;
 mod connect_sheet;
 pub mod connectors;
+pub mod looks;
 #[rustfmt::skip]
 mod pages;
 pub mod shortcuts;
@@ -208,7 +210,7 @@ impl Ink {
 }
 
 /// The frames a tab is drawn in.
-fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
+pub(crate) fn pages_of(tab: SettingsTab) -> &'static [&'static Page] {
     match tab {
         SettingsTab::Account => &[&pages::ACCOUNT],
         SettingsTab::SpiralAgent => &[
@@ -252,6 +254,8 @@ pub struct View {
     pub shortcuts: shortcuts::View,
     /// The friend's address on the Referrals tab.
     pub friend: SearchText,
+    /// Where the keyboard stands among the Appearance controls.
+    pub looks: looks::View,
     /// Where the open tab is scrolled to.
     pub scroll: gpui::ScrollHandle,
 }
@@ -271,6 +275,7 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
     let painter = Painter {
         friend: (view.tab == SettingsTab::Referrals).then_some(&view.friend),
         version: view.version.as_deref(),
+        looks: view.looks,
         on,
         count: Cell::new(0),
     };
@@ -465,6 +470,7 @@ struct Painter<'a> {
     /// The address field of the Referrals tab, where it is the one shown.
     friend: Option<&'a SearchText>,
     version: Option<&'a str>,
+    looks: looks::View,
     on: &'a OnAction,
     /// Counts the pieces that can be clicked, to tell them apart.
     count: Cell<usize>,
@@ -497,6 +503,12 @@ impl Painter<'_> {
                 let place = place.when(wraps, |place| place.min_w(px(0.0)));
                 self.group(place, *layout, *card, nodes).into_any_element()
             }
+            Part::Toggle { id, .. } if looks::of_toggle(id).is_some() => place
+                .flex_shrink_0()
+                .children(
+                    looks::of_toggle(id).map(|control| looks::toggle(self.looks, control, self.on)),
+                )
+                .into_any_element(),
             Part::Toggle { id, on } => {
                 // The switch says what the frame draws: nothing reads its
                 // value yet, so a click says so instead of trading a lie
@@ -516,6 +528,10 @@ impl Painter<'_> {
                     ))
                     .into_any_element()
             }
+            Part::Select(choice) if looks::is_zoom(choice) => place
+                .flex_shrink_0()
+                .child(looks::zoom(self.looks, self.on))
+                .into_any_element(),
             Part::Select(choice) => place
                 .flex_shrink_0()
                 .child(self.unbuilt(
@@ -809,6 +825,7 @@ impl Render for Preview {
             connectors: Default::default(),
             shortcuts: Default::default(),
             friend: Default::default(),
+            looks: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
@@ -832,6 +849,7 @@ impl Render for TabPreview {
             connectors: connectors::drawn(),
             shortcuts: Default::default(),
             friend: Default::default(),
+            looks: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
@@ -855,6 +873,7 @@ impl Render for SheetPreview {
             connectors: connectors::drawn_sheet(),
             shortcuts: Default::default(),
             friend: Default::default(),
+            looks: Default::default(),
             scroll: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))

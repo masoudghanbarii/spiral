@@ -9,8 +9,7 @@ use spiral_core::factory_line::work;
 use spiral_core::projects::ProjectFolder;
 use spiral_core::serde_json;
 
-/// Where a project keeps its skills, each in a folder of its own.
-const SKILLS: [&str; 2] = [".claude/skills", ".agents/skills"];
+use crate::library::SKILL_DIRS as SKILLS;
 
 /// The folders found, by project, and the first one added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

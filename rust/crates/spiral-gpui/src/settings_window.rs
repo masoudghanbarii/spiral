@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent,
+    div, rgb, size, App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent,
     PathPromptOptions, Pixels, ScrollHandle, SharedString, Size, Subscription, Task, Window,
     WindowHandle, WindowOptions,
 };
@@ -22,8 +22,11 @@ use spiral_store::connections;
 
 use crate::caret::{Blink, Typing};
 use crate::fields::{Edit, Step};
+use crate::look::px;
+use crate::look::{self, Look};
 use crate::menus::{Command, MenuCommand};
 use crate::screens::settings::connectors::{self, Act};
+use crate::screens::settings::looks;
 use crate::screens::settings::shortcuts;
 use crate::screens::settings::{settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
@@ -32,8 +35,8 @@ use crate::theme::{GROUND, TEXT};
 
 /// As large as the frame draws it.
 pub const SIZE: Size<Pixels> = Size {
-    width: px(1000.0),
-    height: px(788.0),
+    width: gpui::px(1000.0),
+    height: gpui::px(788.0),
 };
 
 /// Runs a command that is not this window's own, such as "Open Terminal".
@@ -112,6 +115,8 @@ pub struct SettingsWindow {
     /// Why the last change to the bindings was refused.
     warning: Option<(String, String)>,
     scroll: ScrollHandle,
+    /// The keyboard's place among the Appearance controls.
+    looks: looks::View,
     toast: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     outside: Outside,
@@ -125,7 +130,7 @@ pub fn open(
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<SettingsWindow>>> {
     let options = WindowOptions {
-        window_min_size: Some(size(px(760.0), px(480.0))),
+        window_min_size: Some(size(gpui::px(760.0), gpui::px(480.0))),
         ..window_options("Settings", Bounds::centered(None, SIZE, cx))
     };
     cx.open_window(options, move |window, cx| {
@@ -151,6 +156,7 @@ impl SettingsWindow {
             cursor: None,
             warning: None,
             scroll: ScrollHandle::new(),
+            looks: Default::default(),
             toast: None,
             focus: cx.focus_handle(),
             outside,
@@ -539,8 +545,9 @@ impl SettingsWindow {
             Some(shortcuts::Target::Row(id)) => view.depth(id),
             _ => 0.0,
         };
-        let seen = f32::from(self.scroll.bounds().size.height);
-        let top = -f32::from(self.scroll.offset().y);
+        let z = crate::look::scale();
+        let seen = f32::from(self.scroll.bounds().size.height) / z;
+        let top = -f32::from(self.scroll.offset().y) / z;
         let to = if depth < top + 40.0 {
             (depth - 60.0).max(0.0)
         } else if depth + 70.0 > top + seen {
@@ -629,6 +636,7 @@ impl SettingsWindow {
                 cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
                 self.say("Copied", words, cx);
             }
+            ShellAction::Look(act) => self.act_on_looks(act, cx),
             ShellAction::NotBuilt(what) => {
                 let (title, body) = crate::shell::not_built(&what);
                 self.say(title, body, cx);
@@ -638,8 +646,80 @@ impl SettingsWindow {
         }
     }
 
+    /// Change how the app looks and keep it; a file that does not take it
+    /// leaves everything as it is, and says so.
+    fn choose(&mut self, change: impl FnOnce(&mut Look), cx: &mut Context<Self>) {
+        match look::change(self.outside.connector.home(), change) {
+            Ok(()) => self.toast = None,
+            Err(why) => self.toast = Some(("Not saved".into(), why.into())),
+        }
+        // The main window is drawn by it too.
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn act_on_looks(&mut self, act: looks::Act, cx: &mut Context<Self>) {
+        match act {
+            looks::Act::Press(looks::Control::Zoom) => self.looks.sizes = !self.looks.sizes,
+            looks::Act::Press(control) => self.choose(|look| control.toggle(look), cx),
+            looks::Act::Zoom(size) => {
+                self.looks.sizes = false;
+                self.choose(|look| look.zoom = size, cx);
+            }
+        }
+    }
+
+    /// The Appearance tab's own keys: Tab walks the wired controls, Enter or
+    /// Space presses one, and ↑ and ↓ step through the open sizes.
+    fn looks_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        let at = self
+            .looks
+            .cursor
+            .and_then(|cursor| looks::ORDER.iter().position(|one| *one == cursor));
+        match key {
+            "tab" => {
+                let len = looks::ORDER.len();
+                let next = match at {
+                    Some(at) if shift => (at + len - 1) % len,
+                    Some(at) => (at + 1) % len,
+                    None if shift => len - 1,
+                    None => 0,
+                };
+                self.typing = None;
+                self.looks = looks::View {
+                    cursor: looks::ORDER.get(next).copied(),
+                    sizes: false,
+                };
+                let pages = crate::screens::settings::pages_of(self.tab);
+                let part = self
+                    .looks
+                    .cursor
+                    .and_then(|control| looks::part_of(pages, control));
+                if let Some(part) = part {
+                    self.scroll.scroll_to_item(part);
+                }
+            }
+            "enter" | "space" => match self.looks.cursor {
+                Some(control) => self.act_on_looks(looks::Act::Press(control), cx),
+                None => return false,
+            },
+            "up" if self.looks.sizes => self.choose(|look| look.zoom = look.farther(), cx),
+            "down" if self.looks.sizes => self.choose(|look| look.zoom = look.closer(), cx),
+            "escape" if self.looks.cursor.is_some() || self.looks.sizes => match self.looks.sizes {
+                true => self.looks.sizes = false,
+                false => self.looks.cursor = None,
+            },
+            _ => return false,
+        }
+        true
+    }
+
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
+            Command::ZoomIn => self.choose(|look| look.zoom = look.closer(), cx),
+            Command::ZoomOut => self.choose(|look| look.zoom = look.farther(), cx),
+            Command::ZoomReset => self.choose(|look| look.zoom = Look::DEFAULT.zoom, cx),
+            Command::CompactMode => self.choose(|look| look.compact = !look.compact, cx),
             Command::Settings(tab) => self.show(tab, cx),
             Command::CloseWindow => window.remove_window(),
             Command::Minimize => window.minimize_window(),
@@ -695,6 +775,10 @@ impl SettingsWindow {
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.shortcuts_key(key, keys.modifiers.shift, window, cx) => {}
+            key if self.tab == SettingsTab::Appearance
+                && !command
+                && (self.typing.is_none() || key == "tab")
+                && self.looks_key(key, keys.modifiers.shift, cx) => {}
             "escape" => window.remove_window(),
             // The window is up: ⌘, has nothing left to open.
             "," if command => {}
@@ -739,6 +823,7 @@ impl Render for SettingsWindow {
         });
         self.blink
             .follow(typing, |this: &mut Self| &mut this.blink, window, cx);
+        window.set_rem_size(look::px(16.0));
         let weak = cx.weak_entity();
         let on: OnAction = Rc::new(move |action, window, cx| {
             // The window may close between the click and its run.
@@ -766,7 +851,7 @@ impl Render for SettingsWindow {
             .child(settings(
                 Chrome::Native,
                 &View {
-                    width: Some(f32::from(window.viewport_size().width)),
+                    width: Some(f32::from(window.viewport_size().width) / crate::look::scale()),
                     version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
                     tab: self.tab,
                     search: self
@@ -782,6 +867,7 @@ impl Render for SettingsWindow {
                     friend: self
                         .friend
                         .shown(self.typing == Some(Search::Friend), self.blink.dark()),
+                    looks: self.looks,
                     scroll: self.scroll.clone(),
                 },
                 &on,
@@ -1078,6 +1164,55 @@ mod tests {
             });
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_appearance_controls_change_the_look_and_keep_it(cx: &mut TestAppContext) {
+        let (view, sent, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert_eq!(look::load(&home), None);
+        view.update(cx, |view, cx| view.show(SettingsTab::Appearance, cx));
+        cx.run_until_parked();
+        // Tab walks the zoom and the four switches; Enter presses.
+        cx.simulate_keystrokes("tab enter down enter");
+        assert_eq!(look::current().zoom, 110);
+        view.read_with(cx, |view, _| assert!(!view.looks.sizes));
+        cx.simulate_keystrokes("tab enter tab space tab enter tab enter");
+        let chosen = Look {
+            zoom: 110,
+            compact: true,
+            jump: false,
+            dividers: false,
+            blink: false,
+        };
+        assert_eq!(look::current(), chosen);
+        assert!(cx.debug_bounds("setting-blink-focused").is_some());
+        // A click does the same, and a restart reads it all.
+        view.update_in(cx, |view, window, cx| {
+            let press = looks::Act::Press(looks::Control::Blink);
+            view.act(ShellAction::Look(press), window, cx);
+        });
+        assert_eq!(look::load(&home), None);
+        assert_eq!(
+            look::current(),
+            Look {
+                blink: true,
+                ..chosen
+            }
+        );
+        // The View lines answer here too, and stay here.
+        cx.dispatch_action(MenuCommand(Command::ZoomReset));
+        cx.run_until_parked();
+        assert_eq!(look::current().zoom, 100);
+        assert!(sent.borrow().is_empty());
+        // A file that does not read is left, and nothing changes.
+        assert!(std::fs::write(home.join("settings.json"), "{").is_ok());
+        view.update(cx, |view, cx| {
+            view.act_on_looks(looks::Act::Zoom(150), cx);
+            assert!(view.toast.is_some());
+        });
+        assert_eq!(look::current().zoom, 100);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[gpui::test]
