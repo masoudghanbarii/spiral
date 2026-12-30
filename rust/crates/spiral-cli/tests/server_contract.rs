@@ -6462,3 +6462,36 @@ fn test_workitems_keeps_automation_children_until_the_terminal_span() {
     assert_eq!(children[1].get("ended_at"), None);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The trace download is the export of a span's attributes (issue #5325):
+/// every attribute that is present comes out, a zero, an empty string or a
+/// `false` included, and one never set stays absent.
+#[test]
+fn test_trace_export_keeps_zero_empty_and_false_attrs_apart_from_unset(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("trace-falsy-attrs");
+    let item = "masoudghanbarii/spiral#5325";
+    let span = work_span(
+        item,
+        Some(1),
+        "2026-12-30T10:00:00Z",
+        "run_started",
+        serde_json::json!({"seed": 0, "temperature": 0.0, "model": "", "resumed": false}),
+    );
+    spiral_store::trace::TraceStore::open(std::path::Path::new(&home))?.append(&span)?;
+
+    let port = serve_home(&home);
+    let (status, body, _) = get(port, "/api/items/masoudghanbarii%2Fspiral%235325/trace");
+    assert_eq!(status, 200);
+    let exported: Value = serde_json::from_slice(&body)?;
+    let attrs = exported["attrs"].as_object().ok_or("no attrs")?;
+
+    assert_eq!(attrs.get("seed"), Some(&serde_json::json!(0)));
+    assert_eq!(attrs.get("temperature"), Some(&serde_json::json!(0.0)));
+    assert_eq!(attrs.get("model"), Some(&serde_json::json!("")));
+    assert_eq!(attrs.get("resumed"), Some(&serde_json::json!(false)));
+    assert_eq!(attrs.get("max_tokens"), None, "never set, so never emitted");
+    assert_eq!(attrs.len(), 4);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
