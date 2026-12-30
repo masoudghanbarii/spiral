@@ -83,7 +83,7 @@ use spiral_store::run_logs;
 use spiral_store::session_cache::SessionCache;
 use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
-use spiral_store::trace::{spiral_home, TraceStore, TraceStoreReader};
+use spiral_store::trace::{expand_tilde, spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
 use spiral_store::user_state::{UpsertOutcome, UserStateError, UserStateStore};
 
@@ -315,7 +315,10 @@ pub fn load_options(
             .or_else(|| env_get(env, "ISSUE_AGENT_DIR"))
             .unwrap_or_default(),
         daemon_dir_hint: String::new(),
-        home: env_get(env, "SPIRAL_HOME").unwrap_or_default(),
+        home: env_get(env, "SPIRAL_HOME")
+            .map(|raw| expand_tilde(&raw, env_get(env, "HOME").as_deref()))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         observability: String::new(),
         auth_token: env_get(env, "AGENT_DASHBOARD_AUTH_TOKEN").unwrap_or_default(),
         factory_root: String::new(),
@@ -1200,6 +1203,29 @@ pub enum StartError {
     PortBindFailed { port: i64, reason: String },
 }
 
+impl StartError {
+    /// The one line a failed start prints (issue #5246): plain words, no
+    /// variant or type name.
+    pub fn message(&self) -> String {
+        match self {
+            StartError::ForeignBind(host) => refusal_message(host).trim_end().to_string(),
+            StartError::OSError(why) => format!("spiral serve: {why}"),
+            StartError::PortBindFailed { port, reason } => format!(
+                "spiral serve: failed to bind to port {port}: {reason} \
+                 (the port may be in use or require elevated privileges)"
+            ),
+        }
+    }
+
+    /// The exit code launchers key off; the words may change, this may not.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            StartError::ForeignBind(_) => 2,
+            StartError::OSError(_) | StartError::PortBindFailed { .. } => 1,
+        }
+    }
+}
+
 /// The in-memory pending-event guard of the retry endpoint (issue #115):
 /// the item refs whose retries this server process accepted, each with
 /// the wall-clock second it was accepted at. A POST inside
@@ -2066,7 +2092,7 @@ impl AgentDashboard {
             resolve_bind_result(bind).map_err(|_| StartError::ForeignBind(bind.to_string()))?;
         if !(0..=65535).contains(&port) {
             return Err(StartError::OSError(format!(
-                "[Errno 24] port {} out of range / not available",
+                "port {} is out of range (use 0 to 65535)",
                 port
             )));
         }

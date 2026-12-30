@@ -22,7 +22,6 @@
 //! partial lines and never both miss the same credit id.
 
 use spiral_core::credits::UsageCredit;
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,26 +32,7 @@ use serde_json::Value;
 /// Directory name under the store home for credit records.
 pub(crate) const CREDITS: &str = "credits";
 
-/// The store's home (ADR-0001 D4, issue #82): `$SPIRAL_HOME` when set
-/// (and non-empty), otherwise the platform's app-support folder.
-pub fn spiral_home() -> PathBuf {
-    if let Ok(home) = env::var("SPIRAL_HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home);
-        }
-    }
-    let leaf = if cfg!(target_os = "macos") {
-        "Library/Application Support/spiral"
-    } else {
-        ".spiral"
-    };
-    match env::var("HOME") {
-        Ok(home) if !home.is_empty() => PathBuf::from(home).join(leaf),
-        // No HOME at all: stay relative rather than guess an absolute
-        // path. Callers that care always set SPIRAL_HOME.
-        _ => PathBuf::from(".spiral"),
-    }
-}
+pub use crate::trace::spiral_home;
 
 /// The outcome of an append. A `Duplicate` is a success: the credit was
 /// already in the store, nothing was written, and the caller carries on.

@@ -50,7 +50,7 @@ use spiral_cli::retry as retry_mod;
 use spiral_cli::run;
 use spiral_cli::scanner;
 use spiral_cli::score;
-use spiral_cli::serve::{self, Options, StartError};
+use spiral_cli::serve::{self, Options};
 use spiral_cli::stage;
 use spiral_cli::stage_index;
 use spiral_cli::sync;
@@ -61,6 +61,13 @@ use spiral_cli::verify;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let var = |key| std::env::var(key).ok();
+    if let Err(why) =
+        spiral_store::trace::check_home(var("SPIRAL_HOME").as_deref(), var("HOME").as_deref())
+    {
+        eprintln!("spiral: {why}");
+        std::process::exit(1);
+    }
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
@@ -185,21 +192,9 @@ fn serve_cmd(flags: &[String]) {
     }
     let httpd = match serve::AgentDashboard::new(&bind, port, options) {
         Ok(h) => h,
-        Err(StartError::ForeignBind(host)) => {
-            eprint!("{}", serve::refusal_message(&host));
-            std::process::exit(2);
-        }
-        Err(StartError::PortBindFailed { port, reason }) => {
-            eprintln!(
-                "spiral serve: failed to bind to port {}: {} \
-                 (the port may be in use or require elevated privileges)",
-                port, reason
-            );
-            std::process::exit(1);
-        }
-        Err(StartError::OSError(msg)) => {
-            eprintln!("spiral serve: OSError: {}", msg);
-            std::process::exit(1);
+        Err(e) => {
+            eprintln!("{}", e.message());
+            std::process::exit(e.exit_code());
         }
     };
 
