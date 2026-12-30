@@ -16,6 +16,7 @@
 use crate::github::wait_for;
 use serde_json::Value;
 use spiral_core::governance::DiffSummary;
+use spiral_core::throughput::{turns_of, Turn};
 use spiral_test_timing::WallClock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
@@ -398,6 +399,13 @@ pub trait AgentRunner {
         let _ = (repo_dir, worktree);
         None
     }
+
+    /// The model turns a session's transcript reports since `since_ms`
+    /// (issue #5292). The default: an agent with no transcript has none.
+    fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
+        let _ = (session, since_ms);
+        Ok(Vec::new())
+    }
 }
 
 /// Where the agent's binary path lives: `local.toml` under the spiral
@@ -406,6 +414,8 @@ pub trait AgentRunner {
 /// default `opencode` on `PATH` takes over.
 const LOCAL_TOML: &str = "local.toml";
 const DEFAULT_BINARY: &str = "opencode";
+/// The most transcript pages one attempt's turns are read from.
+const MAX_TRANSCRIPT_PAGES: usize = 50;
 /// How long one transcript read may take.
 const TRANSCRIPT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -505,6 +515,33 @@ impl OpenCodeRunner {
 }
 
 impl AgentRunner for OpenCodeRunner {
+    /// Newest page first, back to the first message older than
+    /// `since_ms`. A child session's turns are not in the answer.
+    fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
+        let base = format!("/api/session/{session}/message?limit=200");
+        let mut path = format!("{base}&order=desc");
+        let mut turns = Vec::new();
+        for _ in 0..MAX_TRANSCRIPT_PAGES {
+            let page = self.transcript_get(&path)?;
+            let Some(messages) = page["data"].as_array() else {
+                return Err("transcript answer: no messages".into());
+            };
+            turns.extend(turns_of(messages, since_ms));
+            let older = messages
+                .last()
+                .and_then(|message| message["time"]["created"].as_u64())
+                .is_some_and(|at| at >= since_ms);
+            match page["cursor"]["next"].as_str() {
+                Some(next) if older => path = format!("{base}&cursor={next}"),
+                _ => return Ok(turns),
+            }
+        }
+        // A part of the run's turns would read as all of them.
+        Err(format!(
+            "transcript: more than {MAX_TRANSCRIPT_PAGES} pages"
+        ))
+    }
+
     /// The run's primary worktree checkout on disk (issue #231): the
     /// latest attempt's - the delivery playbook's format check walks
     /// it, untracked files included. `None` fails the step open.
@@ -2232,6 +2269,39 @@ mod tests {
             stat.trim().is_empty() || stat.trim().starts_with('Z'),
             "the helper survived: {stat}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_turns_reads_every_page_of_this_attempt() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a directory");
+        let binary = dir.path().join("opencode");
+        let page = |at: u64, next: &str| {
+            format!(
+                r#"{{"data":[{{"type":"assistant","time":{{"created":{at}}},"tokens":{{"output":{at}}}}}],"cursor":{{"next":"{next}"}}}}"#
+            )
+        };
+        let script = format!(
+            "#!/bin/sh\ncase \"$3\" in\n*cursor=two*) echo '{}';;\n\
+             *cursor=one*) echo '{}';;\n*) echo '{}';;\nesac\n",
+            page(10, "three"),
+            page(200, "two"),
+            page(300, "one"),
+        );
+        std::fs::write(&binary, script).expect("the script");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let runner = OpenCodeRunner::with_binary(binary.to_string_lossy());
+        // The page that reaches back past the start ends the walk.
+        let turns = runner.model_turns("ses_1", 100).expect("the transcript");
+        let outputs: Vec<u64> = turns.iter().map(|turn| turn.usage.output).collect();
+        assert_eq!(outputs, [300, 200]);
+        // A transcript that never ends is given up on.
+        std::fs::write(&binary, format!("#!/bin/sh\necho '{}'\n", page(300, "on")))
+            .expect("the script");
+        let endless = runner.model_turns("ses_1", 100);
+        assert!(endless.is_err_and(|why| why.contains("50 pages")));
     }
 
     /// The context the env assertions share.

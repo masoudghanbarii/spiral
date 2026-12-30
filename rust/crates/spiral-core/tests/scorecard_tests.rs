@@ -2052,3 +2052,46 @@ fn sp_with_principal(
     span.principal = principal.map(str::to_string);
     span
 }
+
+#[test]
+fn throughput_comes_from_the_runs_own_model_turns() {
+    let turn = json!({"input": 5, "cached_input": 7, "output": 60, "reasoning": 9,
+        "start_ms": 1_000, "end_ms": 3_000});
+    let mut spans = vec![
+        sp("2026-12-01T09:00:00Z", "run_started", Some(1), json!({})),
+        sp(
+            "2026-12-01T09:01:00Z",
+            "model_turns",
+            Some(1),
+            json!({"turns": [turn.clone()]}),
+        ),
+        // A run that reported none, as one of local commands only does.
+        sp("2026-12-01T10:00:00Z", "run_started", Some(2), json!({})),
+    ];
+    let cards = scorecards(&spans);
+    let first = cards[0].throughput.expect("run 1 reported a turn");
+    assert_eq!(first.usage.output, 60);
+    assert_eq!(first.tokens_per_second, Some(34.5));
+    assert_eq!(cards[1].throughput, None);
+    let json = serde_json::to_value(&cards[0]).expect("serialises");
+    assert_eq!(json["throughput"]["tokens_per_second"], 34.5);
+
+    // The merged run is run 1; the rollback comes later, names no run
+    // and falls in run 2's window.
+    spans.extend([
+        fact("2026-12-01T09:30:00Z", "pr_merged", json!({})),
+        sp(
+            "2026-12-01T10:01:00Z",
+            "model_turns",
+            Some(2),
+            json!({"turns": [turn]}),
+        ),
+        fact("2026-12-01T11:00:00Z", "rolled_back", json!({})),
+    ]);
+    let cards = scorecards(&spans);
+    let undone = cards[0].throughput.expect("counts stay");
+    assert_eq!(undone.usage.output, 60);
+    assert_eq!(undone.tokens_per_second, None);
+    let after = cards[1].throughput.expect("run 2 reported a turn");
+    assert_eq!(after.tokens_per_second, Some(34.5));
+}

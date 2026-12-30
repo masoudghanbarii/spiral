@@ -42,10 +42,10 @@ use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
     agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
     checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
-    empty_run_span, model_retry_span, next_model, parse_checkpoint_request, render_builder_prompt,
-    report_comment, run_denied_span, run_elapsed_warning_span, run_finished_span, run_log_name,
-    run_started_span, worktree_name, BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE,
-    RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    empty_run_span, model_retry_span, model_turns_span, next_model, parse_checkpoint_request,
+    render_builder_prompt, report_comment, run_denied_span, run_elapsed_warning_span,
+    run_finished_span, run_log_name, run_started_span, worktree_name, BuilderJob, Phase,
+    RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -3433,6 +3433,18 @@ pub fn run_one(
                 version,
             ),
         );
+        // The attempt's tokens and streaming time (issue #5292). An
+        // unreadable transcript records nothing and fails nothing.
+        if let Some(session) = session.as_deref() {
+            match agent.model_turns(session, (attempt_start * 1000.0) as u64) {
+                Ok(turns) if !turns.is_empty() => append(
+                    store,
+                    &model_turns_span(item, run, attempts - 1, &turns, &ts, version),
+                ),
+                Ok(_) => {}
+                Err(why) => eprintln!("spiral runner: run {run} token counts: {why}"),
+            }
+        }
         // The startup failure's own span (issue #169): an attempt that
         // never started is recorded beside its `agent_exit` (which
         // keeps the machine-readable `-1`), with the error's own

@@ -70,6 +70,7 @@ fn card(
         desktop_id: None,
         desktop_disk_bytes: 0,
         desktop_boot_seconds: 0.0,
+        throughput: None,
         principal: None,
         environment: None,
     }

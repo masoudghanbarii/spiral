@@ -188,6 +188,7 @@ pub mod sync;
 pub mod sync_plan;
 pub mod task_chat;
 pub mod terminal_blocks;
+pub mod throughput;
 pub mod tool_errors;
 pub mod tracker;
 pub mod transcript;
