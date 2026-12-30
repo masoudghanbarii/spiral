@@ -283,7 +283,11 @@ mod tests {
                 fraction: 0.1,
             },
         );
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // A loaded machine may be slow to schedule the thread.
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while renewer.renewals() == 0 && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(renewer.renewals() >= 1, "at least one renewal fired");
         renewer.stop();
         // The lease spans file in the fleet stream (item-less records,
@@ -293,6 +297,34 @@ mod tests {
         assert_eq!(fold.len(), 1);
         assert!(fold[0].renewals >= 1, "the fold reads the renewal");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A run that ends in the second it began, read back through the
+    /// store: for this thread and run the release's id sorts first.
+    #[test]
+    fn a_release_in_the_acquiring_second_closes_the_hold() -> std::io::Result<()> {
+        let home = scratch("same-second");
+        let store = TraceStore::open(&home)?;
+        let acquired = spiral_core::lease::lease_acquired_span("runner", 7, None, 60, "v");
+        let released = spiral_core::lease::lease_released_span(
+            "runner",
+            7,
+            None,
+            60,
+            spiral_core::lease::ReleaseReason::Finished,
+            "v",
+        );
+        assert!(
+            released.id < acquired.id,
+            "the store reads the release first"
+        );
+        store.append(&acquired)?;
+        store.append(&released)?;
+        let fold = spiral_core::lease::fold_leases(&store.reader().fleet_spans());
+        assert_eq!(fold.len(), 1);
+        assert!(fold[0].released.is_some(), "the hold is closed");
+        std::fs::remove_dir_all(&home).ok();
+        Ok(())
     }
 
     /// A stopped scheduler never renews again: the count freezes after
