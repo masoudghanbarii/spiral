@@ -1043,6 +1043,43 @@ fn a_failed_attempt_falls_back_to_the_next_chain_entry() {
     assert_eq!(attr(finished[0], "model"), &serde_json::json!("beta"));
 }
 
+/// Issue #5100: a failed finish keeps the agent's last words, redacted.
+#[test]
+fn a_failed_finish_carries_the_agents_last_words() -> std::io::Result<()> {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 1);
+    let store = store("last-reply");
+    let runs = store.home().join("runs");
+    std::fs::create_dir_all(&runs)?;
+    std::fs::write(
+        runs.join(run_log_name(&item(), 7, &ts0())),
+        r#"{"type":"text","part":{"text":"Gave up in /tmp/work/a.rs"}}"#,
+    )?;
+    let mut now = clock(&[1000.0, 1001.0, 1000.0, 1002.0, 1003.0]);
+    let cfg = config(&["alpha"]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let fleet = store.fleet_spans();
+    let finish = fleet.iter().find(|span| span.kind == "run_finished");
+    assert_eq!(
+        finish.and_then(|span| span.attrs.get("last_reply")),
+        Some(&serde_json::json!("Gave up in [path]"))
+    );
+    Ok(())
+}
+
 // ------------------------------------------------------------- efforts
 
 #[test]

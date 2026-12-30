@@ -770,6 +770,8 @@ function renderFailLog(item,d){
  document.getElementById('failLogMeta').textContent='state '+(d.state||'-')
   +(d.failure_reason?' · reason '+String(d.failure_reason).replace(/_/g,' '):'')
   +(d.failed_step?' · step '+String(d.failed_step).replace(/_/g,' '):'')
+  +(d.reason_class?' · class '+String(d.reason_class).replace(/_/g,' '):'')
+  +(d.last_reply?' · last reply: '+d.last_reply:'')
   +(d.truncated?' · older content exists, page back for it':'');
  const warn=document.getElementById('failLogWarn');
  warn.innerHTML=(d.missing||[]).map(m=>'<div class="warnbar" role="alert">⚠ '
@@ -908,7 +910,7 @@ function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];
 if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
-'<td>'+cardOutcomePill(c)+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
+'<td>'+cardOutcomePill(c)+(c.reason_class?' <span class="dim" title="'+esc(c.last_reply||'')+'">'+esc(String(c.reason_class).replace(/_/g,' '))+'</span>':'')+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
 '<td>'+fmtS(c.duration_s)+'</td>'+tokCells(c.throughput)+'<td>'+esc(c.ci_runs||0)+'</td><td>'+compactCount(c.final_context_fill)+' / '+compactCount(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
 '<td>'+esc(c.sandbox_allocation||'-')+'</td>'+
 '<td>'+esc(c.runner||'-')+'</td><td>'+relTime(c.finished_ts)+'</td></tr>';});

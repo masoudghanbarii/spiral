@@ -1645,7 +1645,11 @@ fn paint_item_row(state: &AppState, ui: &mut Ui, view: &ItemView, msgs: &mut Vec
 
     // Paint the row with the menu trigger button.
     ui.horizontal(|ui| {
-        let response = ui.selectable_label(selected, row_text(view, state));
+        let mut text = egui::RichText::new(row_text(view, state));
+        if spiral_core::app::is_error_row(view) {
+            text = text.color(crate::theme::tokens::ERROR);
+        }
+        let response = ui.selectable_label(selected, text);
         if response.clicked() {
             msgs.push(Msg::Select(item.clone()));
         }
@@ -1695,8 +1699,16 @@ fn row_text(view: &ItemView, state: &AppState) -> String {
         .as_deref()
         .map(|title| format!(" - {title}"))
         .unwrap_or_default();
+    let unread = match spiral_core::app::unread_count(state.settings.seen.as_ref(), view) {
+        0 => String::new(),
+        count => format!(" · {count} unread"),
+    };
+    let preview = match view.preview.as_str() {
+        "" => String::new(),
+        line => format!("\n{line}"),
+    };
     format!(
-        "{}{title} {} · {} · {} · {} · {}",
+        "{}{title} {} · {} · {} · {} · {}{unread}{preview}",
         view.state.map(glyph).unwrap_or("·"),
         item,
         view.state

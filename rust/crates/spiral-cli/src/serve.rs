@@ -3438,14 +3438,21 @@ pub fn scorecards_payload(home: &str) -> Value {
             .then_with(|| a.1.cmp(&b.1))
             .then(a.2.cmp(&b.2))
     });
+    let cards: Vec<Scorecard> = rows.iter().map(|row| row.3.clone()).collect();
+    let reason_classes = spiral_core::scorecard::reason_class_breakdown(&cards);
     let scorecard_list: Vec<Value> = rows
         .into_iter()
         .take(100)
         .map(|(_, _, _, card)| serde_json::to_value(&card).unwrap_or_default())
         .collect();
-    serde_json::json!({
+    let mut payload = serde_json::json!({
         "scorecards": scorecard_list,
-    })
+    });
+    // Absent while nothing stopped: the empty shape stays as it was.
+    if !reason_classes.is_empty() {
+        payload["reason_classes"] = serde_json::json!(reason_classes);
+    }
+    payload
 }
 
 /// GET /api/metrics (ADR-0001 D8.2, issue #36) - never crash the server
@@ -5809,11 +5816,27 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
             "reason": "no file on the store's logs/runs area (rotated or deleted)",
         })),
     }
+    // A run with no finish on record has no class on its card; the latest
+    // run's spans still say what there is to say.
+    let stopped = scorecards(&trace.spans).pop();
+    let reason_class = stopped
+        .as_ref()
+        .and_then(|card| card.reason_class)
+        .unwrap_or_else(|| {
+            let latest: Vec<_> = trace
+                .spans
+                .iter()
+                .filter(|span| span.run == view.runs.last().copied())
+                .collect();
+            spiral_core::failure_reason::classify(&latest)
+        });
     json(
         200,
         serde_json::json!({
             "item": item.to_string(),
             "state": state,
+            "reason_class": reason_class,
+            "last_reply": stopped.as_ref().and_then(|card| card.last_reply.as_deref()),
             "failure_reason": view.failure_reason,
             "failed_step": view.failed_step,
             "failure_log": name,

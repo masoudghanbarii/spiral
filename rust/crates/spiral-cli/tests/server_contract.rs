@@ -672,6 +672,7 @@ fn test_failure_log_serves_the_anchored_slices_of_a_failed_item() {
     );
     assert_eq!(payload["state"], serde_json::json!("failed"));
     assert_eq!(payload["failure_reason"], serde_json::json!("real_failure"));
+    assert_eq!(payload["reason_class"], serde_json::json!("unknown"));
     // The name - the same field the work-items payload carries, and a
     // bare name: no separator, no path, no home on the wire.
     assert_eq!(payload["failure_log"], serde_json::json!(log_name));

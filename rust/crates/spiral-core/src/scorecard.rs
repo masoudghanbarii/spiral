@@ -255,6 +255,13 @@ pub struct Scorecard {
     /// an inference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<String>,
+    /// Why a failed, interrupted, denied or parked run stopped (issue
+    /// #5100). `None` for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_class: Option<crate::failure_reason::ReasonClass>,
+    /// The agent's last words on such a run, redacted and capped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
     /// Which step of the run failed (issue #212), for a `real_failure`:
     /// the finish's own `failed_step` attribute first, then the newest
     /// failed action's step, then the gate that stopped it
@@ -558,6 +565,8 @@ fn score_run(
         source_identity: None,
         issue_url: None,
         failure_reason: None,
+        reason_class: None,
+        last_reply: None,
         failed_step: None,
         runner: None,
         owner: None,
@@ -943,6 +952,19 @@ fn score_run(
     if card.outcome == Outcome::Failed {
         card.failed_step = crate::failed_step::failed_step(&run_spans);
     }
+    if parked
+        || matches!(
+            card.outcome,
+            Outcome::Failed | Outcome::Interrupted | Outcome::Parked | Outcome::PermissionDenied
+        )
+    {
+        card.reason_class = Some(crate::failure_reason::classify(&run_spans));
+        card.last_reply = run_spans
+            .iter()
+            .rev()
+            .find(|span| span.kind == "run_finished")
+            .and_then(|span| attr_str(&span.attrs, crate::failure_reason::LAST_REPLY_ATTR));
+    }
     card
 }
 
@@ -957,6 +979,17 @@ pub fn failure_reason_breakdown(cards: &[Scorecard]) -> std::collections::BTreeM
         if let Some(reason) = card.failure_reason.as_deref() {
             *counts.entry(reason.to_string()).or_insert(0) += 1;
         }
+    }
+    counts
+}
+
+/// Stopped runs counted per [`crate::failure_reason::ReasonClass`] name.
+pub fn reason_class_breakdown(
+    cards: &[Scorecard],
+) -> std::collections::BTreeMap<&'static str, u64> {
+    let mut counts = std::collections::BTreeMap::new();
+    for class in cards.iter().filter_map(|card| card.reason_class) {
+        *counts.entry(class.as_str()).or_insert(0) += 1;
     }
     counts
 }

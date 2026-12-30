@@ -43,6 +43,8 @@ fn card(
 ) -> Scorecard {
     let no_ref = item_ref.is_empty();
     Scorecard {
+        last_reply: None,
+        reason_class: None,
         item: if no_ref { None } else { Some(item(item_ref)) },
         run: 1,
         factory: factory.to_string(),

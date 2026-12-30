@@ -373,6 +373,8 @@ fn the_timeline_group_carries_the_whole_label_and_the_header_leads_with_it() {
 /// header assertions below read.
 fn answered(run: u64) -> Scorecard {
     Scorecard {
+        last_reply: None,
+        reason_class: None,
         item: Some(item()),
         run,
         factory: String::new(),
