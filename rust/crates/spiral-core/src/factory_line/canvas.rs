@@ -4,8 +4,8 @@
 use super::blocks::{self, Block, Group, Kind, Role, FACTS, TRIGGERS};
 use super::check::{self, edges, Edge, Way, DONE};
 use super::edit::{apply, Edit};
-use super::wiring::{self, Out};
 use super::triggers::cron_label;
+use super::wiring::{self, Out};
 use super::{Line, Problem, Step};
 use crate::automation_yaml::Yaml;
 
