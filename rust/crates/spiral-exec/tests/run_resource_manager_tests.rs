@@ -172,6 +172,8 @@ fn test_full_process_tree_cancellation() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(pid.is_some(), "the step should be tracked");
+    // Let the shell start its children, so there is a tree to kill.
+    std::thread::sleep(Duration::from_millis(200));
     assert!(manager.cancel_step("octo/repo#3"));
 
     let outcome = handle.join().unwrap();

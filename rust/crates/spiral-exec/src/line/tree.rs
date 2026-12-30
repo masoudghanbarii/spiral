@@ -146,8 +146,23 @@ fn git_heard(
         return Ok(output.trim_end().to_string());
     }
     let last = errors.lines().rev().find(|line| !line.trim().is_empty());
-    let short = format!("git {name}: {}", redact(last.unwrap_or("it failed")));
-    Err((short, redact(errors.trim())))
+    let clean = |text: &str| redact(&without_userinfo(text));
+    let short = format!("git {name}: {}", clean(last.unwrap_or("it failed")));
+    Err((short, clean(errors.trim())))
+}
+
+/// An address may carry a name and a password. Neither is kept.
+fn without_userinfo(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let ends = |c: char| c.is_whitespace() || "/?#'\"".contains(c);
+        let host = &part[..part.find(ends).unwrap_or(part.len())];
+        let from = host.rfind('@').map_or(0, |at| at + 1);
+        out.push_str("://");
+        out.push_str(&part[from..]);
+    }
+    out
 }
 
 /// What a pipe has brought so far, read beside the waiting: a full one would
@@ -521,11 +536,16 @@ const DROPPED: [&str; 14] = [
 ];
 
 /// What no second try mends, whatever else is said beside it.
-const REFUSED: [&str; 4] = [
+const REFUSED: [&str; 8] = [
     "connection refused",
     "permission denied",
     "host key verification failed",
     "authentication failed",
+    // Offline behind a jump host, ssh says these and then "connection closed".
+    "could not resolve",
+    "network is unreachable",
+    "no route to host",
+    "closed by unknown port",
 ];
 
 /// Whether all that a fetch said tells of a dropped connection. What is not
@@ -548,8 +568,8 @@ fn dropped(said: &str) -> bool {
 }
 
 /// Fetch, and once more when the connection was dropped. `lost` hears what
-/// each failure that does not end the run's start said. `Err` after two
-/// drops; after any other failure the last known state must do.
+/// the failures said, but not a second drop: that one is the `Err`. After
+/// any other failure, first or second, the last known state must do.
 fn fetch(project: &Path, stop: &dyn Fn() -> bool, lost: &dyn Fn(&str)) -> Result<(), String> {
     let once = || git_heard(project, &["fetch", "-q", "origin"], &[], FAR, stop);
     let Err((_, said)) = once() else {
@@ -558,19 +578,24 @@ fn fetch(project: &Path, stop: &dyn Fn() -> bool, lost: &dyn Fn(&str)) -> Result
     if stop() {
         return Ok(());
     }
-    let told = |said: &str| said.chars().take(500).collect::<String>();
+    let tell = |what: &str, said: &str| {
+        let said: String = said.chars().take(500).collect();
+        lost(&format!("{what}: {said}"));
+    };
+    let kept = "the base fetch failed, so the last known state is used";
     if !dropped(&said) {
-        lost(&format!(
-            "the base fetch failed, so the last known state is used: {}",
-            told(&said)
-        ));
+        tell(kept, &said);
         return Ok(());
     }
-    lost(&format!(
-        "the base fetch was dropped and is tried once more: {}",
-        told(&said)
-    ));
-    once().map(drop).map_err(|(short, _)| short)
+    tell("the base fetch was dropped and is tried once more", &said);
+    match once() {
+        Ok(_) => Ok(()),
+        Err((short, said)) if dropped(&said) => Err(short),
+        Err((_, said)) => {
+            tell(kept, &said);
+            Ok(())
+        }
+    }
 }
 
 /// The branch new work goes to and its newest commit, as the person's own
