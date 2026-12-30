@@ -1,6 +1,6 @@
 ---
 issue: 4959
-pr: 0
+pr: 5862
 area: ui
 status: partial
 date: 2026-12-30
