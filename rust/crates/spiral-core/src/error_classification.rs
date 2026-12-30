@@ -37,7 +37,7 @@
 //!     is discarded before any message exists;
 //!   * a 403 with an HTML body is an [`ErrorClass::InfrastructureBlock`]
 //!     (the load balancer decided), a 403 with a JSON body is an
-//!     [`ErrorClass::AuthError`] (the API decided) - the content type
+//!     [`ErrorClass::PermissionDenied`] (the API decided) - the content type
 //!     disambiguates them;
 //!   * the original status code rides on every classification as a
 //!     typed `status` field, so retry logic, metrics and dashboards
@@ -195,6 +195,19 @@ fn infer_error_source(status: u16, content_type: Option<&str>, body: &[u8]) -> E
     ErrorSource::ProviderError
 }
 
+/// The machine error codes and phrases that name a rejected credential
+/// (issue #5070), matched over the bounded, lowercased body prefix.
+const TOKEN_REJECTIONS: [&str; 8] = [
+    "invalid_token",
+    "expired_token",
+    "token_expired",
+    "token_revoked",
+    "invalid_grant",
+    "invalid_api_key",
+    "authentication_error",
+    "bad credentials",
+];
+
 /// The class of one failed HTTP exchange (issue #123's variants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorClass {
@@ -208,9 +221,13 @@ pub enum ErrorClass {
     GatewayError,
     /// The provider throttled the request (429).
     RateLimited,
-    /// The API itself refused the credentials or permissions (401/403
-    /// with non-HTML content): application-level, not a firewall.
-    AuthError,
+    /// The API rejected the credential itself (issue #5070): a 401, or a
+    /// refusal whose body names a missing, expired or revoked token. Only
+    /// signing in again fixes it.
+    AuthenticationFailed,
+    /// The API accepted the credential and refused the action (403,
+    /// issue #5070): the remedy is a permission grant.
+    PermissionDenied,
     /// The provider's application failed (5xx with non-HTML content).
     ServerInternal,
     /// The request timed out before any answer arrived.
@@ -229,7 +246,8 @@ impl ErrorClass {
             ErrorClass::InfrastructureBlock => "infrastructure_block",
             ErrorClass::GatewayError => "gateway_error",
             ErrorClass::RateLimited => "rate_limited",
-            ErrorClass::AuthError => "auth_error",
+            ErrorClass::AuthenticationFailed => "authentication_failed",
+            ErrorClass::PermissionDenied => "permission_denied",
             ErrorClass::ServerInternal => "server_internal",
             ErrorClass::Timeout => "timeout",
             ErrorClass::ConnectionRefused => "connection_refused",
@@ -347,9 +365,21 @@ pub fn classify(
             ErrorClass::Unknown
         }
     } else {
+        let prefix = &body[..body.len().min(HTML_SNIFF_PREFIX)];
+        let text = String::from_utf8_lossy(prefix).to_ascii_lowercase();
+        let token_rejected = TOKEN_REJECTIONS.iter().any(|code| text.contains(code));
         match status {
             429 => ErrorClass::RateLimited,
-            401 | 403 => ErrorClass::AuthError,
+            // A throttle answered as 403 is neither sign-in nor permission.
+            403 if text.contains("rate limit")
+                || text.contains("rate_limit")
+                || quota_marker_in(&text).is_some() =>
+            {
+                ErrorClass::RateLimited
+            }
+            401 => ErrorClass::AuthenticationFailed,
+            400 | 403 if token_rejected => ErrorClass::AuthenticationFailed,
+            403 => ErrorClass::PermissionDenied,
             502..=504 => ErrorClass::GatewayError,
             500..=599 => ErrorClass::ServerInternal,
             _ => ErrorClass::Unknown,
@@ -392,10 +422,18 @@ pub fn classify(
             format!("rate limited: HTTP {status} - the provider throttled the request"),
             target,
         ),
-        (false, ErrorClass::AuthError) => message(
+        (false, ErrorClass::AuthenticationFailed) => message(
             format!(
-                "auth error: HTTP {status} - the API refused the credentials or permissions \
-                 (application-level, not a firewall)"
+                "authentication failed: HTTP {status} - the credential is missing, expired or \
+                 revoked; re-authentication is required (sign in again)"
+            ),
+            target,
+        ),
+        (false, ErrorClass::PermissionDenied) => message(
+            format!(
+                "permission denied: HTTP {status} - the credential was accepted but lacks \
+                 permission for this action; grant the access (application-level, not a \
+                 firewall)"
             ),
             target,
         ),
@@ -608,7 +646,7 @@ mod tests {
             None,
         );
         assert_eq!(page.class, ErrorClass::InfrastructureBlock);
-        assert_eq!(api.class, ErrorClass::AuthError);
+        assert_eq!(api.class, ErrorClass::PermissionDenied);
         assert_ne!(page.class, api.class);
         assert_ne!(page.message, api.message);
     }
@@ -626,13 +664,13 @@ mod tests {
                 401,
                 "application/json",
                 r#"{"error":"unauthorized"}"#,
-                ErrorClass::AuthError,
+                ErrorClass::AuthenticationFailed,
             ),
             (
                 403,
                 "application/json",
                 r#"{"error":"forbidden"}"#,
-                ErrorClass::AuthError,
+                ErrorClass::PermissionDenied,
             ),
             (
                 429,
