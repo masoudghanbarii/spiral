@@ -21,6 +21,8 @@ type Row = (SharedString, SharedString, PaletteAction);
 pub(super) struct Found {
     dir: PathBuf,
     files: Vec<String>,
+    /// The folder has been read, or could not be.
+    pub(super) read: bool,
     agents: Vec<String>,
 }
 
@@ -32,6 +34,44 @@ impl Shell {
         self.open_palette(window, cx);
         self.palette_mode = PaletteMode::Search;
         self.palette_query = query;
+        self.read_found(cx);
+    }
+
+    /// Open the project's files, or close them if they are open.
+    pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open && self.palette_mode == PaletteMode::Files {
+            self.close_palette();
+            return cx.notify();
+        }
+        if self.work_dir().is_none() {
+            self.toast = Some((
+                "No project folder".into(),
+                "Add or pick a project in the sidebar.",
+            ));
+            return cx.notify();
+        }
+        self.open_palette(window, cx);
+        self.palette_mode = PaletteMode::Files;
+        self.read_found(cx);
+    }
+
+    pub(super) fn file_rows(&self) -> Vec<Row> {
+        let needle = self.palette_query.to_lowercase();
+        self.found
+            .files
+            .iter()
+            .filter(|path| path.to_lowercase().contains(&needle))
+            .take(ROWS)
+            .map(|path| {
+                let show = Act::Reveal(self.found.dir.join(path));
+                let show = PaletteAction::Shell(ShellAction::Library(show));
+                (path.clone().into(), "show in Finder".into(), show)
+            })
+            .collect()
+    }
+
+    /// Read the project's files and agents, off the thread that paints.
+    fn read_found(&mut self, cx: &mut Context<Self>) {
         self.found = Found::default();
         let (Some(key), Some(dir)) = (self.state.desk.place.clone(), self.work_dir()) else {
             return;
@@ -45,9 +85,11 @@ impl Shell {
                 .spawn(async move { (library::files(&at), library::agents(&home, &key, &at)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.palette_mode != PaletteMode::Search || this.found.dir != dir {
+                let open = matches!(this.palette_mode, PaletteMode::Search | PaletteMode::Files);
+                if !open || this.found.dir != dir {
                     return;
                 }
+                this.found.read = true;
                 match (files, agents) {
                     (files, Ok(agents)) => {
                         this.found.agents = agents.into_iter().map(|one| one.name).collect();
