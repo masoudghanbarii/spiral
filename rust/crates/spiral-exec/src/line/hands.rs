@@ -498,6 +498,10 @@ impl Desk<'_> {
             "\n\nMade by the factory line `{}`, run `{}`.",
             about.line, about.id
         ));
+        // The project's own template leads, as on its host's web page.
+        if let Some(template) = tree.template(code.hub()) {
+            body = format!("{}\n\n{body}", template.trim_end());
+        }
         let pull = code.open(tree, &about.prompt, &body)?;
         told(out, &pull);
         Ok(())

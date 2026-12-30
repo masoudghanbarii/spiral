@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value};
 use spiral_core::confidence;
 use spiral_core::confidence_gate;
 use spiral_core::factory::Target;
+use spiral_core::reconcile::{readiness_from_merge_state, PR_OBSERVED};
 use spiral_core::review;
 use spiral_core::span::{span_id, ts_key, validate_ts, ItemRef, Span, Stage};
 use spiral_core::state::{fold_batch, ItemState, ItemView};
@@ -293,6 +294,64 @@ fn ingest_repo_facts(
     Ok(())
 }
 
+/// Record the pull request's head and mergeability when they differ from
+/// the last record (issue #5135). A read without either field records
+/// nothing, and so does the host still working out the same head.
+fn observe_pr(
+    store: &TraceStore,
+    report: &mut IngestReport,
+    item: &ItemRef,
+    repo: &str,
+    pr: &PullRequest,
+    factory_version: &str,
+    now: &str,
+) -> Result<(), String> {
+    if pr.mergeable.is_none() && pr.merge_state.is_none() {
+        return Ok(());
+    }
+    let open = pr.state == "open";
+    let word = match open {
+        true => readiness_from_merge_state(pr.mergeable, pr.merge_state.as_deref(), false).word(),
+        false => "unknown",
+    };
+    let spans = store.read_item(item).spans;
+    let last = spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == PR_OBSERVED && span.attrs.get("pr") == Some(&json!(pr.number)));
+    let settled = match last {
+        Some(last) => {
+            last.attrs.get("sha") == Some(&json!(pr.head_sha))
+                && (last.attrs.get("mergeability") == Some(&json!(word))
+                    || (open && word == "unknown"))
+        }
+        None => !open,
+    };
+    if settled {
+        return Ok(());
+    }
+    emit(
+        store,
+        report,
+        fact_span(
+            &format!(
+                "{PR_OBSERVED}:{repo}:{}:{}:{word}:{now}",
+                pr.number, pr.head_sha
+            ),
+            Some(now),
+            Some(item),
+            Stage::Verify,
+            PR_OBSERVED,
+            factory_version,
+            vec![
+                ("pr", json!(pr.number)),
+                ("sha", json!(pr.head_sha)),
+                ("mergeability", json!(word)),
+            ],
+        ),
+    )
+}
+
 /// The first `limit` characters of `text` (issue #35: the cut is
 /// characters, not bytes, so a multi-byte text stays well-formed).
 fn clip_chars(text: &str, limit: usize) -> String {
@@ -414,6 +473,9 @@ fn ingest_item(
                 vec![("pr", json!(pr.number)), ("sha", json!(pr.head_sha))],
             ),
         )?;
+
+        // What the listing shows of the pull request (issue #5135).
+        observe_pr(store, report, item, &repo, pr, factory_version, now)?;
 
         // -- the linkage enforcement (issue #172) ---------------------------
         // The publish path's gate: what gets merged must close its issue.
@@ -1228,6 +1290,50 @@ mod tests {
 
     fn attr<'a>(span: &'a Span, key: &str) -> Option<&'a Value> {
         span.attrs.get(key)
+    }
+
+    #[test]
+    fn a_pull_request_is_observed_again_only_when_it_reads_differently() -> Result<(), String> {
+        let home = TempHome::new("observed");
+        let store = open_store(&home);
+        let it = item("octo/sp#7");
+        let mut report = IngestReport::default();
+        let mut pr = PullRequest::open(5, "a1", "2026-12-10T10:00:00Z");
+        let mut read = |pr: &PullRequest, now: &str| {
+            observe_pr(&store, &mut report, &it, "octo/sp", pr, FACTORY, now)
+        };
+        // A read that says nothing about mergeability records nothing.
+        read(&pr, "2026-12-11T00:00:00Z")?;
+        assert!(store.read_item(&it).spans.is_empty());
+        (pr.mergeable, pr.merge_state) = (Some(true), Some("clean".into()));
+        read(&pr, "2026-12-11T01:00:00Z")?;
+        read(&pr, "2026-12-11T02:00:00Z")?;
+        // The host still working out the same head is not news.
+        (pr.mergeable, pr.merge_state) = (None, Some("unknown".into()));
+        read(&pr, "2026-12-11T03:00:00Z")?;
+        // A new head it has not judged is: the old answer does not carry.
+        pr.head_sha = "b2".into();
+        read(&pr, "2026-12-11T04:00:00Z")?;
+        (pr.mergeable, pr.merge_state) = (Some(true), Some("behind".into()));
+        read(&pr, "2026-12-11T05:00:00Z")?;
+        pr.state = "closed".into();
+        read(&pr, "2026-12-11T06:00:00Z")?;
+        let seen: Vec<String> = store
+            .read_item(&it)
+            .spans
+            .iter()
+            .map(|span| format!("{} {}", span.attrs["sha"], span.attrs["mergeability"]))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                r#""a1" "ready""#,
+                r#""b2" "unknown""#,
+                r#""b2" "behind""#,
+                r#""b2" "unknown""#
+            ]
+        );
+        Ok(())
     }
 
     #[test]
