@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use spiral_core::factory_line::work;
 use spiral_core::projects::ProjectFolder;
 use spiral_core::serde_json;
 
@@ -123,9 +124,7 @@ fn project_of(dir: &Path) -> Option<(String, ProjectFolder)> {
     if !dir.join(".git").exists() {
         return None;
     }
-    let key = git(dir, &["config", "--get", "remote.origin.url"])
-        .and_then(|url| repo_of(&url))
-        .or_else(|| name_of(dir))?;
+    let key = remote_of(dir).or_else(|| name_of(dir))?;
     Some((key, folder_at(dir, git(dir, &["branch", "--show-current"]))))
 }
 
@@ -155,13 +154,52 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// `owner/repo` of a remote's address, over https or ssh.
-fn repo_of(url: &str) -> Option<String> {
-    let url = url.trim_end_matches('/');
-    let url = url.strip_suffix(".git").unwrap_or(url);
-    let mut parts = url.rsplit(['/', ':']);
-    let (repo, owner) = (parts.next()?, parts.next()?);
-    (!repo.is_empty() && !owner.is_empty()).then(|| format!("{owner}/{repo}"))
+/// The project `origin` names: as it is written, else as git reads the
+/// person's own short names for hosts.
+fn remote_of(dir: &Path) -> Option<String> {
+    let written = git(dir, &["config", "--get", "remote.origin.url"])?;
+    let key = repo_of(&written, ssh_host)?;
+    if key.matches('/').count() == 1 {
+        return Some(key);
+    }
+    let read = git(dir, &["remote", "get-url", "origin"]);
+    read.and_then(|url| repo_of(&url, ssh_host)).or(Some(key))
+}
+
+/// `owner/repo` for a repository at GitHub, which is where the work items
+/// are. One elsewhere keeps its host (`host/owner/repo`), so it is never
+/// taken for GitHub's project of that name. `None` for an address with no
+/// host, such as a path on this machine. `ssh` says which host a name in
+/// the person's ssh settings stands for.
+fn repo_of(url: &str, ssh: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (host, path) = work::remote(url)?;
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    // Nothing from `file:///path`, one letter from `C:/path`.
+    if host.len() < 2 {
+        return None;
+    }
+    let github = |host: &str| {
+        ["github.com", "ssh.github.com", "www.github.com"]
+            .iter()
+            .any(|one| host.eq_ignore_ascii_case(one))
+    };
+    let over_ssh = url.starts_with("ssh://") || !url.contains("://");
+    let at_github = github(&host) || (over_ssh && ssh(&host).is_some_and(|real| github(&real)));
+    match at_github && path.matches('/').count() == 1 {
+        true => Some(path),
+        false => Some(format!("{host}/{path}")),
+    }
+}
+
+/// The host ssh would connect to for `name`. It only reads the settings.
+fn ssh_host(name: &str) -> Option<String> {
+    if name.starts_with('-') {
+        return None;
+    }
+    let said = Command::new("ssh").args(["-G", "--", name]).output().ok()?;
+    let text = String::from_utf8_lossy(&said.stdout).into_owned();
+    let host = text.lines().find_map(|line| line.strip_prefix("hostname "));
+    host.filter(|_| said.status.success()).map(str::to_string)
 }
 
 /// A skill in both places is one skill.
@@ -185,15 +223,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_remote_names_its_repository() {
+    fn only_a_github_remote_is_an_owner_and_a_repository() {
+        let ssh = |name: &str| (name == "work").then(|| "github.com".to_string());
         for url in [
             "git@github.com:o/spiral.git",
             "https://github.com/o/spiral",
+            "https://token@GitHub.com/o/spiral.git",
             "ssh://git@github.com/o/spiral.git/",
+            "ssh://git@ssh.github.com:443/o/spiral.git",
+            "git@work:o/spiral.git",
         ] {
-            assert_eq!(repo_of(url).as_deref(), Some("o/spiral"), "{url}");
+            assert_eq!(repo_of(url, ssh).as_deref(), Some("o/spiral"), "{url}");
         }
-        assert_eq!(repo_of("spiral"), None);
+        for (url, key) in [
+            ("git@gitlab.com:o/spiral.git", "gitlab.com/o/spiral"),
+            ("https://mirror.example/o/spiral", "mirror.example/o/spiral"),
+            (
+                "https://proxy.example/github.com/o/spiral",
+                "proxy.example/github.com/o/spiral",
+            ),
+            // Over https the ssh settings say nothing.
+            ("https://work/o/spiral", "work/o/spiral"),
+        ] {
+            assert_eq!(repo_of(url, ssh).as_deref(), Some(key), "{url}");
+        }
+        for url in [
+            "spiral",
+            "/srv/git/o/spiral.git",
+            "../o/spiral",
+            "file:///srv/o/spiral",
+            "C:/git/o/spiral",
+            "https://proxy.example/https://github.com/o/spiral",
+        ] {
+            assert_eq!(repo_of(url, ssh), None, "{url}");
+        }
     }
 
     #[test]
